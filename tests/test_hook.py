@@ -286,11 +286,23 @@ class HookTest(RepoTestCase):
         log = read(os.path.join(self.store, hook.ERROR_LOG))
         self.assertRegex(log, r"antigravity SessionStart: OSError: boom\n$")
 
+    def test_state_names_agree(self):
+        from oss_sidecar import connection
+
+        self.assertEqual(hook.STATE, connection.STATE)
+
+    def test_log_keeps_one_failure_per_line(self):
+        with mock.patch.object(antigravity, "wants_pointer", side_effect=OSError("first\nsecond")):
+            self.call("antigravity")
+        log = read(os.path.join(self.store, hook.ERROR_LOG))
+        self.assertEqual(log.count("\n"), 1)
+        self.assertTrue(log.endswith("OSError: first\\nsecond\n"))
+
     def test_log_does_not_follow_a_symlink(self):
         readme = os.path.join(self.checkout, "README.md")
         os.makedirs(os.path.join(self.store, hook.STATE))
         os.symlink(readme, os.path.join(self.store, hook.ERROR_LOG))
-        with mock.patch.object(session_start, "_uncommitted", side_effect=OSError("boom")):
+        with mock.patch.object(session_start, "uncommitted", side_effect=OSError("boom")):
             out = self.call()
         self.assertIn("OSError: boom", out["systemMessage"])
         self.assertEqual(read(readme), "# foo\n")
@@ -308,7 +320,7 @@ class HookTest(RepoTestCase):
     def test_no_log_where_state_is_not_ignored(self):
         write(os.path.join(self.store, ".gitignore"), "translations/\n")
         git(self.store, "commit", "-qam", "track state")
-        with mock.patch.object(session_start, "_uncommitted", side_effect=OSError("boom")):
+        with mock.patch.object(session_start, "uncommitted", side_effect=OSError("boom")):
             out = self.call()
         self.assertIn("OSError: boom", out["systemMessage"])
         self.assertFalse(os.path.exists(os.path.join(self.store, hook.STATE)))

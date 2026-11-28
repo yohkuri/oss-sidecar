@@ -1,0 +1,531 @@
+import contextlib
+import io
+import json
+import os
+import shutil
+from unittest import mock
+
+from helpers import MANIFEST, RepoTestCase, git, read, write, write_executable
+
+from oss_sidecar import cli, doctor, link, ownership, prelude
+from oss_sidecar import agents as ag
+from oss_sidecar import connection as conn
+from oss_sidecar.report import Report
+
+
+def found(report, state):
+    return [message for s, message in report.lines if s == state]
+
+
+class LinkedTestCase(RepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.checkout = self.make_checkout()
+        self.store = self.make_sidecar()
+        link.run(None, self.store, interactive=False)
+
+    def doctor(self, cwd=None, **kwargs):
+        return doctor.run(cwd or self.checkout, **kwargs)
+
+    def main(self, *argv, cwd=None):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("os.getcwd", return_value=cwd or self.checkout), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["doctor", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+
+class DoctorTest(LinkedTestCase):
+    def test_a_fresh_link_needs_nothing(self):
+        report = self.doctor()
+        self.assertFalse(report.attention, report.lines)
+        self.assertIn(f"the link to {self.store}", found(report, "ok"))
+        self.assertIn(os.path.join(self.checkout, "GEMINI.md"), found(report, "ok"))
+        self.assertIn(os.path.join(self.checkout, ".codex") + "/", found(report, "ok"))
+        self.assertIn(os.path.join(self.checkout, conn.SETTINGS), found(report, "ok"))
+        code, out, _ = self.main()
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("ok"))
+
+    def test_items_hidden_only_by_info_exclude_are_noted(self):
+        notes = found(self.doctor(), "note")
+        self.assertTrue(any(n.startswith(os.path.join(self.checkout, "GEMINI.md") + ": hidden by") for n in notes), notes)
+        self.assertTrue(any(n.startswith(os.path.join(self.checkout, ".codex") + "/: hidden by") for n in notes), notes)
+
+    def test_a_public_gitignore_needs_no_note(self):
+        checkout = self.make_checkout("bar", remote="https://github.com/example/bar.git", gitignore="/GEMINI.md\n/.codex/\n/.claude/settings.local.json\n")
+        store = self.make_sidecar("bar-local", manifest='version = 1\npublic = "github.com/example/bar"\n')
+        link.run(None, store, interactive=False)
+        self.assertEqual(found(self.doctor(checkout), "note"), [])
+
+    def test_missing_and_changed_items(self):
+        os.unlink(os.path.join(self.checkout, "GEMINI.md"))
+        write(os.path.join(self.checkout, ".codex", "config.toml"), "# edited\n")
+        write(os.path.join(self.checkout, ".codex", "rules.toml"), "")
+        report = self.doctor()
+        self.assertEqual(found(report, "missing"), [f"{os.path.join(self.checkout, 'GEMINI.md')}: the tool made it, and it is gone; sidecar link creates it"])
+        self.assertEqual(len(found(report, "changed")), 1)
+        self.assertEqual(len(found(report, "foreign")), 1)
+        self.assertTrue(report.attention)
+        self.assertFalse(report.incomplete)
+        # doctor changes nothing.
+        self.assertFalse(os.path.lexists(os.path.join(self.checkout, "GEMINI.md")))
+        self.assertEqual(self.main()[0], 1)
+
+    def test_foreign_and_identical_items(self):
+        # A record that lost the items: the symlink is the tool's content, but
+        # not the tool's, and the .codex/ holds someone else's. (Replacing the
+        # directory instead would not do on Linux, which may reuse its inode
+        # and reports no birth time, so the fingerprint still matches.)
+        git_dir = git(self.checkout, "rev-parse", "--absolute-git-dir")
+        record = ownership.load(git_dir)
+        ownership.drop_item(record, "GEMINI.md")
+        ownership.drop_item(record, ".codex")
+        ownership.save(git_dir, record)
+        write(os.path.join(self.checkout, ".codex", "config.toml"), "model = 'x'\n")
+        report = self.doctor()
+        self.assertEqual(len(found(report, "used")), 1)
+        self.assertEqual(found(report, "foreign"), [f"{os.path.join(self.checkout, '.codex')}/: holds content the tool did not write; left alone"])
+
+    def test_lost_settings_entry(self):
+        path = os.path.join(self.checkout, conn.SETTINGS)
+        write(path, json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
+        report = self.doctor()
+        self.assertEqual(len(found(report, "lost")), 2)  # the directory and the deny for .codex/
+
+    def test_a_link_that_fails_its_check_cannot_be_checked(self):
+        git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/other.git")
+        report = self.doctor()
+        self.assertTrue(report.incomplete)
+        self.assertIn("no remote matches github.com/example/foo", found(report, "failed")[0])
+        self.assertEqual(self.main()[0], 2)
+
+    def test_unverified_link(self):
+        other = self.make_sidecar("foo-local-2")
+        git(self.checkout, "config", "--local", link.STORE_KEY, other)
+        report = self.doctor()
+        self.assertEqual(len(found(report, "unverified")), 1)
+        self.assertIn(f"it verified {self.store}", found(report, "unverified")[0])
+
+    def test_unfinished_unlink(self):
+        git(self.checkout, "config", "--local", "--unset", link.STORE_KEY)
+        report = self.doctor()
+        self.assertEqual(len(found(report, "unfinished")), 1)
+        self.assertEqual(self.main()[0], 1)
+
+    def test_unreadable_record(self):
+        write(ownership.record_path(git(self.checkout, "rev-parse", "--absolute-git-dir")), "{")
+        report = self.doctor()
+        self.assertTrue(report.incomplete)
+        self.assertEqual(len(found(report, "unreadable")), 1)
+
+    def test_unlinked_repository_is_refused_without_global(self):
+        other = self.make_checkout("bar")
+        code, _, err = self.main(cwd=other)
+        self.assertEqual(code, 2)
+        self.assertIn("neither a sidecar nor a linked checkout", err)
+
+    def test_provisional_binding(self):
+        checkout = self.make_checkout("baz", remote=None)
+        store = self.make_sidecar("baz-local", manifest='version = 1\npublic = "github.com/example/baz"\n')
+        link.run(checkout, store, interactive=False)
+        self.assertEqual(len(found(self.doctor(checkout), "provisional")), 1)
+        git(checkout, "remote", "add", "origin", "https://github.com/example/baz.git")
+        notes = found(self.doctor(checkout), "note")
+        self.assertIn("oss-sidecar.public = github.com/example/baz is no longer used, since the checkout has a remote", notes)
+
+    def test_legacy_pointer(self):
+        os.symlink(os.path.join(self.store, "config.md"), os.path.join(self.checkout, "CLAUDE.local.md"))
+        git(self.checkout, "config", "--local", "core.excludesFile", os.devnull)
+        with open(os.path.join(git(self.checkout, "rev-parse", "--git-common-dir"), "info", "exclude"), "a") as f:
+            f.write("/CLAUDE.local.md\n")
+        self.assertEqual(len(found(self.doctor(), "legacy")), 1)
+
+    def test_linked_worktree_items_are_checked(self):
+        wt = os.path.join(self.work, "foo-wt")
+        git(self.checkout, "worktree", "add", "-q", "-b", "topic", wt)
+        report = self.doctor()
+        self.assertIn(f"{os.path.join(wt, 'GEMINI.md')}: absent; sidecar link creates it", found(report, "missing"))
+        link.run(None, self.store, interactive=False)
+        self.assertFalse(self.doctor(wt).attention)
+
+    def snapshot(self, *roots):
+        state = {}
+        for root in roots:
+            for base, dirs, files in os.walk(root):
+                for name in dirs + files:
+                    path = os.path.join(base, name)
+                    st = os.lstat(path)
+                    state[path] = (st.st_mode, st.st_size, st.st_mtime_ns, os.readlink(path) if os.path.islink(path) else None)
+        return state
+
+    def test_doctor_writes_nothing(self):
+        os.unlink(os.path.join(self.checkout, "GEMINI.md"))
+        write(os.path.join(self.store, "config.md"), "# changed\n")
+        before = self.snapshot(self.checkout, self.store)
+        self.doctor()
+        self.doctor(self.store)
+        self.assertEqual(self.snapshot(self.checkout, self.store), before)
+
+    def test_staged_connection_files_leak_the_sidecar(self):
+        git(self.checkout, "add", "-f", "GEMINI.md", ".codex/config.toml")
+        report = self.doctor()
+        self.assertEqual(len(found(report, "tracked")), 2)
+        self.assertIn("git rm --cached", found(report, "tracked")[0])
+        self.assertEqual(self.main()[0], 1)
+
+    def test_unreachable_worktree_record(self):
+        wt = os.path.join(self.work, "foo-wt")
+        git(self.checkout, "worktree", "add", "-q", "-b", "topic", wt)
+        link.run(None, self.store, interactive=False)
+        shutil.rmtree(wt)
+        report = self.doctor()
+        self.assertEqual(len(found(report, "kept")), 1)
+        common = git(self.checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        write(ownership.record_path(os.path.join(common, "worktrees", "foo-wt")), "{")
+        self.assertTrue(self.doctor().incomplete)
+
+    def test_record_shapes(self):
+        path = ownership.record_path(git(self.checkout, "rev-parse", "--absolute-git-dir"))
+        for text in ('{"version": 1, "items": [null]}', '{"version": 99, "items": []}'):
+            with self.subTest(text=text):
+                write(path, text)
+                report = self.doctor()
+                self.assertTrue(report.incomplete)
+                self.assertEqual(len(found(report, "unreadable")), 1)
+
+    def test_negation_link_cannot_override(self):
+        write(os.path.join(self.checkout, ".gitignore"), "!/GEMINI.md\n!/.codex/\n!/.claude/settings.local.json\n")
+        os.unlink(os.path.join(self.checkout, conn.SETTINGS))
+        report = self.doctor()
+        blocked = found(report, "not-ignored")
+        self.assertEqual(len(blocked), 3, report.lines)
+        self.assertTrue(all("info/exclude cannot override that" in m for m in blocked), blocked)
+        self.assertEqual(found(report, "missing"), [])
+        self.assertEqual(found(report, "lost"), [])
+
+    def test_pending_codex_of_the_previous_sidecar(self):
+        other = self.make_sidecar("foo-local-2")
+        git_dir = git(self.checkout, "rev-parse", "--absolute-git-dir")
+        record = ownership.load(git_dir)
+        ownership.put_item(record, {"path": ".codex", "kind": "codex", "state": "pending"})
+        ownership.save(git_dir, record)
+        git(self.checkout, "config", "--local", link.STORE_KEY, other)
+        report = self.doctor()
+        self.assertEqual(found(report, "foreign"), [])
+        config = os.path.join(self.checkout, ".codex", "config.toml")
+        self.assertIn(f"{config}: the tool's content for another sidecar; sidecar link replaces it", found(report, "stale"))
+
+    def test_grant_removed_by_hand_before_a_relink(self):
+        other = self.make_sidecar("foo-local-2")
+        path = os.path.join(self.checkout, conn.SETTINGS)
+        settings = json.loads(read(path))
+        settings["permissions"]["additionalDirectories"].remove(self.store)
+        write(path, json.dumps(settings))
+        link.run(None, other, interactive=False)
+        report = self.doctor()
+        self.assertEqual(found(report, "stale"), [])
+        self.assertFalse(report.attention, report.lines)
+
+    def test_settings_that_is_not_a_regular_file(self):
+        path = os.path.join(self.checkout, conn.SETTINGS)
+        os.unlink(path)
+        os.mkfifo(path)
+        self.assertEqual(len(found(self.doctor(), "skipped")), 1)
+
+    def test_relative_gemini_that_leads_to_config(self):
+        path = os.path.join(self.checkout, "GEMINI.md")
+        os.unlink(path)
+        os.symlink(os.path.relpath(os.path.join(self.store, "config.md"), self.checkout), path)
+        self.assertIn("It leads to config.md, so Antigravity reads it", found(self.doctor(), "foreign")[0])
+
+    def test_identical_unowned_codex_keeps_its_note(self):
+        git_dir = git(self.checkout, "rev-parse", "--absolute-git-dir")
+        record = ownership.load(git_dir)
+        ownership.drop_item(record, ".codex")
+        ownership.save(git_dir, record)
+        notes = found(self.doctor(), "note")
+        self.assertTrue(any(n.startswith(os.path.join(self.checkout, ".codex") + "/: hidden by") for n in notes), notes)
+
+    def test_failed_status_cannot_be_checked(self):
+        with mock.patch.object(doctor.session_start, "uncommitted", return_value=None):
+            report = self.doctor()
+        self.assertTrue(report.incomplete)
+
+    def test_separate_git_dir_from_a_linked_worktree(self):
+        checkout = os.path.join(self.work, "sep")
+        git(self.work, "init", "-q", "--separate-git-dir", os.path.join(self.tmp, "sep.git"), checkout)
+        git(checkout, "remote", "add", "origin", "https://github.com/example/sep.git")
+        git(checkout, "commit", "-q", "--allow-empty", "-m", "init")
+        store = self.make_sidecar("sep-local", manifest='version = 1\npublic = "github.com/example/sep"\n')
+        link.run(checkout, store, interactive=False)
+        wt = os.path.join(self.work, "sep-wt")
+        git(checkout, "worktree", "add", "-q", "-b", "topic", wt)
+        report = self.doctor(wt)
+        self.assertTrue(report.incomplete)
+        self.assertIn("run sidecar doctor in the main checkout", found(report, "skipped")[-1])
+        self.assertFalse(self.doctor(checkout).incomplete)
+
+    def test_findings_stay_on_one_line(self):
+        out = io.StringIO()
+        report = Report()
+        report.add("note", "a\nb\u2028c\udcffd")
+        report.print(out)
+        self.assertEqual(out.getvalue(), "note  a\\nb\\u2028c\\udcffd\n")
+        out.getvalue().encode("ascii")  # a path that is not UTF-8 still prints
+
+    def test_a_negation_of_lower_rank_is_overridable(self):
+        exclude = os.path.join(git(self.checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude")
+        write(exclude, read(exclude).replace("/GEMINI.md\n", ""))
+        user = os.path.join(self.tmp, "user-ignore")
+        write(user, "!GEMINI.md\n")
+        git(self.checkout, "config", "--local", "core.excludesFile", user)
+        report = self.doctor()
+        self.assertEqual(found(report, "not-ignored"), [f"{os.path.join(self.checkout, 'GEMINI.md')}: not ignored here; sidecar link adds it to info/exclude"])
+
+    def test_a_negation_for_a_missing_directory(self):
+        shutil.rmtree(os.path.join(self.checkout, ".codex"))
+        write(os.path.join(self.checkout, ".gitignore"), "!/.codex/\n")
+        report = self.doctor()
+        self.assertIn("info/exclude cannot override that", found(report, "not-ignored")[0])
+        self.assertEqual(found(report, "missing"), [])
+
+    def test_symlinked_codex_is_foreign_only(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        shutil.rmtree(os.path.join(self.checkout, ".codex"))
+        os.symlink(elsewhere, os.path.join(self.checkout, ".codex"))
+        report = self.doctor()
+        self.assertEqual(found(report, "not-ignored"), [])
+        self.assertEqual(len(found(report, "foreign")), 1)
+        self.assertFalse(report.incomplete)
+
+    def test_wrong_value_types_in_a_record(self):
+        path = ownership.record_path(git(self.checkout, "rev-parse", "--absolute-git-dir"))
+        record = json.loads(read(path))
+        next(e for e in record["shared"] if e["kind"] == "settings")["added"] = []
+        write(path, json.dumps(record))
+        self.assertEqual(len(found(self.doctor(), "unreadable")), 1)
+
+    def test_lazy_fetch_is_forbidden_only_for_doctor(self):
+        self.assertNotIn("GIT_NO_LAZY_FETCH", os.environ)
+        link.run(None, self.store, interactive=False)
+        self.assertNotIn("GIT_NO_LAZY_FETCH", os.environ)
+        self.doctor()
+        self.assertEqual(os.environ.get("GIT_NO_LAZY_FETCH"), "1")
+
+    def test_tracked_settings_of_another_sidecar_is_no_leak(self):
+        path = os.path.join(self.checkout, conn.SETTINGS)
+        write(path, json.dumps({"permissions": {"additionalDirectories": [self.store + "-2"]}}))
+        git(self.checkout, "add", "-f", conn.SETTINGS)
+        report = self.doctor()
+        self.assertIn(f"{path}: tracked here, so link leaves it alone", found(report, "tracked"))
+
+
+class SidecarDoctorTest(LinkedTestCase):
+    def test_manifest_findings(self):
+        write(os.path.join(self.store, ".sidecar", "manifest.toml"), MANIFEST + 'colour = "red"\n[translations]\nlang = "?"\nsuffix = "-ja"\n')
+        report = self.doctor()
+        self.assertEqual(found(report, "unknown"), [f"{os.path.join(self.store, '.sidecar', 'manifest.toml')}: unknown key colour; hooks ignore it"])
+        self.assertEqual(len(found(report, "invalid")), 1)
+        self.assertEqual(len(found(report, "uncommitted")), 1)
+
+    def test_newer_manifest_asks_for_an_upgrade(self):
+        write(os.path.join(self.store, ".sidecar", "manifest.toml"), 'version = 2\npublic = "github.com/example/foo"\nnew = 1\n')
+        report = self.doctor()
+        self.assertEqual(len(found(report, "upgrade")), 1)
+        self.assertEqual(found(report, "unknown"), [])
+
+    def test_long_or_missing_config(self):
+        write(os.path.join(self.store, "config.md"), "x" * (doctor.RULE_LIMIT + 1))
+        self.assertEqual(len(found(self.doctor(), "too-long")), 1)
+        os.unlink(os.path.join(self.store, "config.md"))
+        self.assertEqual(len(found(self.doctor(), "missing")), 1)
+
+    def test_hook_error_log_counts_lines_only(self):
+        write(os.path.join(self.store, ".state", "hook-errors.log"), "t claude SessionStart: a\u2028b\n")
+        self.assertIn("1 hook failure(s)", found(self.doctor(), "logged")[0])
+
+    def test_hook_error_log(self):
+        write(os.path.join(self.store, ".state", "hook-errors.log"), "t claude SessionStart: one\nt codex Stop: two\n")
+        logged = found(self.doctor(), "logged")
+        self.assertEqual(len(logged), 1)
+        self.assertIn("2 hook failure(s), the last: t codex Stop: two", logged[0])
+
+    def test_symlinked_state_is_not_read(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        write(os.path.join(elsewhere, "hook-errors.log"), "t claude SessionStart: one\n")
+        os.symlink(elsewhere, os.path.join(self.store, ".state"))
+        report = self.doctor()
+        self.assertEqual(found(report, "logged"), [])
+        self.assertEqual(len(found(report, "not-ignored")), 1)
+
+    def test_state_must_be_ignored(self):
+        write(os.path.join(self.store, ".gitignore"), "translations/\n")
+        git(self.store, "commit", "-q", "-am", "track state")
+        self.assertEqual(len(found(self.doctor(), "not-ignored")), 1)
+
+    def test_from_the_sidecar_only_the_sidecar(self):
+        report = self.doctor(self.store)
+        self.assertFalse(report.attention, report.lines)
+        self.assertNotIn(f"the link to {self.store}", found(report, "ok"))
+        self.assertIn("this is the sidecar", found(report, "note")[-1])
+
+
+class GlobalDoctorTest(RepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.exe = os.path.join(self.home, ".local", "bin", "sidecar")
+        write_executable(self.exe, "#!/bin/sh\n")
+        self.shell = os.path.join(self.tmp, "quiet-sh")
+        write_executable(self.shell, "#!/bin/sh\nexit 0\n")
+        self.enterContext(mock.patch.object(doctor.shutil, "which", return_value=None))
+
+    def register(self, agent, edit=None):
+        snippet = cli.setup(agent, self.exe)
+        if edit:
+            edit(snippet)
+        path = doctor._config_dirs({})[agent][1]
+        write(path, json.dumps(snippet))
+        return path
+
+    def check(self, env=None):
+        report = Report()
+        doctor.check_global({"SHELL": self.shell, **(env or {})}, report)
+        return report
+
+    def test_registered_hooks_are_ok(self):
+        for agent in ag.AGENTS:
+            self.register(agent)
+        self.trust(os.path.join(self.home, ".codex", "hooks.json"))
+        report = self.check()
+        self.assertFalse(report.attention, report.lines)
+        self.assertIn("claude: Project instructions is claude-md-or-agents-md (the default)", found(report, "note"))
+
+    def trust(self, source, extra="", entry='trusted_hash = "sha256:x"'):
+        """Trust records as Codex writes them, keyed by the source's real path."""
+        real = os.path.realpath(source)
+        events = ("session_start", "user_prompt_submit", "post_tool_use", "stop")
+        write(os.path.join(self.home, ".codex", "config.toml"), "[features]\nhooks = true\n" + extra + "".join(
+            f'[hooks.state."{real}:{e}:0:0"]\n{entry}\n' for e in events
+        ))
+
+    def test_missing_agent_directory_is_skipped(self):
+        report = self.check()
+        self.assertEqual(len(found(report, "note")), 3)
+        self.assertFalse(report.attention)
+
+    def test_unregistered_and_outdated(self):
+        def drop_stop(snippet):
+            del snippet["hooks"]["Stop"]
+            snippet["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 99
+
+        self.register("claude", drop_stop)
+        report = self.check()
+        self.assertEqual(len(found(report, "unregistered")), 1)
+        self.assertEqual(found(report, "outdated"), ["claude SessionStart: differs from what sidecar setup claude prints now; replace it"])
+
+    def test_missing_executable(self):
+        self.register("claude")
+        os.unlink(self.exe)
+        self.assertEqual(len(found(self.check(), "missing")), len(ag.claude.EVENTS))
+
+    def test_codex_untrusted_and_disabled(self):
+        self.register("codex")
+        write(os.path.join(self.home, ".codex", "config.toml"), "[features]\nhooks = false\n")
+        report = self.check()
+        self.assertEqual(len(found(report, "disabled")), 1)
+        self.assertEqual(len(found(report, "untrusted")), 1)
+
+    def test_codex_feature_from_codex_itself(self):
+        self.register("codex")
+        codex = os.path.join(self.tmp, "codex")
+        write_executable(codex, "#!/bin/sh\necho 'hooks    stable    false'\n")
+        with mock.patch.object(doctor.shutil, "which", return_value=codex):
+            self.assertEqual(found(self.check(), "disabled"), ["codex: features.hooks is off, so no hook runs"])
+
+    def test_registered_exe_reads_the_prelude(self):
+        command = prelude.agent("codex", "Stop", self.exe)
+        self.assertEqual(doctor.registered_exe(command, "codex", "Stop"), self.exe)
+        self.assertIsNone(doctor.registered_exe(command, "claude", "Stop"))
+        self.assertIsNone(doctor.registered_exe("echo 'unbalanced", "codex", "Stop"))
+        for spelling in ("~/", "${HOME}/", '"$HOME"/'):
+            command = f"exec {spelling}.local/bin/sidecar hook codex Stop"
+            self.assertEqual(doctor.registered_exe(command, "codex", "Stop"), self.exe)
+
+    def test_shell_that_prints(self):
+        loud = os.path.join(self.tmp, "loud-sh")
+        write_executable(loud, "#!/bin/sh\necho hello\n")
+        self.assertIn("printed 'hello\\n'", found(self.check({"SHELL": loud}), "shell")[0])
+
+    def test_global_runs_outside_a_repository(self):
+        out = io.StringIO()
+        with mock.patch("os.getcwd", return_value=self.work), contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {"SHELL": self.shell}):
+            self.assertEqual(cli.main(["doctor", "--global"]), 0)
+
+    def test_codex_hooks_inline_in_config_toml(self):
+        os.makedirs(os.path.join(self.home, ".codex"))
+        inline = ""
+        for event, entries in cli.setup("codex", self.exe)["hooks"].items():
+            handler = entries[0]["hooks"][0]
+            inline += f"[[hooks.{event}]]\n[[hooks.{event}.hooks]]\n"
+            inline += "".join(f"{k} = {json.dumps(v)}\n" for k, v in handler.items())
+        self.trust(os.path.join(self.home, ".codex", "config.toml"), extra=inline)
+        report = Report()
+        doctor._check_agent("codex", *doctor._config_dirs({})["codex"], {}, report)
+        self.assertFalse(report.attention, report.lines)
+
+    def test_codex_trust_keys_use_the_real_path(self):
+        real = os.path.join(self.tmp, "codex-home")
+        os.makedirs(real)
+        os.symlink(real, os.path.join(self.home, ".codex"))
+        self.register("codex")
+        self.trust(os.path.join(real, "hooks.json"))
+        report = self.check({"CODEX_HOME": os.path.join(self.home, ".codex")})
+        self.assertEqual(found(report, "untrusted"), [])
+
+    def test_codex_unreadable_config(self):
+        self.register("codex")
+        write(os.path.join(self.home, ".codex", "config.toml"), "[features\n")
+        report = self.check()
+        self.assertTrue(report.incomplete)
+        self.assertEqual(found(report, "untrusted"), [])
+
+    def test_codex_hooks_alias_and_disabled_without_trust(self):
+        self.register("codex")
+        self.trust(os.path.join(self.home, ".codex", "hooks.json"), entry="enabled = false")
+        path = os.path.join(self.home, ".codex", "config.toml")
+        with open(path) as f:
+            text = f.read().replace("hooks = true", "codex_hooks = false")
+        write(path, text)
+        report = self.check()
+        self.assertIn("codex: features.hooks is off, so no hook runs", found(report, "disabled"))
+        self.assertEqual(len(found(report, "disabled")), 1 + len(ag.codex.EVENTS))
+        self.assertEqual(found(report, "untrusted"), [])
+        self.assertFalse(any("trust record" in n for n in found(report, "note")))
+
+    def test_antigravity_disabled_entry(self):
+        def disable(snippet):
+            snippet["oss-sidecar"]["enabled"] = False
+
+        self.register("antigravity", disable)
+        report = self.check()
+        self.assertEqual(len(found(report, "disabled")), 1)
+        self.assertEqual(found(report, "unregistered"), [])
+        self.assertEqual(found(report, "ok")[-1:], [f"{self.shell} -c true prints nothing"])
+
+    def test_extra_handler_fields_are_outdated(self):
+        def condition(snippet):
+            snippet["hooks"]["SessionStart"][0]["hooks"][0]["if"] = "Bash(git *)"
+
+        self.register("claude", condition)
+        self.assertEqual(found(self.check(), "outdated"), ["claude SessionStart: differs from what sidecar setup claude prints now; replace it"])
+
+    def test_project_instructions_without_registration(self):
+        write(os.path.join(self.home, ".claude", "settings.json"), json.dumps(
+            {"pluginConfigs": {"agents-md@builtin": {"options": {"instructionFiles": "claude-md-and-agents-md"}}}}
+        ))
+        notes = found(self.check(), "note")
+        self.assertIn("claude: Project instructions is claude-md-and-agents-md (pluginConfigs.agents-md@builtin)", notes)
+
+    def test_failing_shell(self):
+        self.assertIn("exited 1", found(self.check({"SHELL": "/usr/bin/false"}), "shell")[0])

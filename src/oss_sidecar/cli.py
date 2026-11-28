@@ -12,7 +12,7 @@ import os
 import shutil
 import sys
 
-from . import __version__, git, link, locate, ownership, prelude, unlink, where
+from . import __version__, doctor, git, link, locate, ownership, prelude, unlink, where
 from . import agents as ag
 from . import connection as conn
 from . import manifest as mf
@@ -29,6 +29,9 @@ def _parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("unlink", help="remove the clone's link and the items the tool owns")
     s.add_argument("--dry-run", action="store_true", help="print the actions without taking them")
+
+    s = sub.add_parser("doctor", help="say what is wrong with the link, the connection and the sidecar; changes nothing")
+    s.add_argument("--global", dest="include_global", action="store_true", help="also check each agent's hook registration")
 
     s = sub.add_parser("where", help="print the sidecar's or the checkout's root, for scripts in the sidecar")
     s.add_argument("what", choices=["store", "public"])
@@ -75,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
             link.run(args.checkout, cwd, report=report)
         elif args.command == "unlink":
             unlink.run(cwd, dry_run=args.dry_run, report=report)
+        elif args.command == "doctor":
+            doctor.run(cwd, include_global=args.include_global, report=report)
         elif args.command == "where":
             if args.what == "store":
                 if args.checkout is not None:
@@ -108,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     report.print()
+    if report.incomplete:
+        return 2
     return 1 if report.attention else 0
 
 

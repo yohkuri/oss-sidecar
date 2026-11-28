@@ -1,0 +1,683 @@
+"""`sidecar doctor`: say what is wrong, and change nothing of the tool's or
+the repositories'.
+
+Run in a linked checkout, it checks the link, the clone's connection items
+and records, and the sidecar. Run in the sidecar, it checks the sidecar
+alone. `--global` adds the hook registration of each agent. The advice it
+gives follows what `link` would do, and the ownership rules are `link`'s
+own. See "doctor" under CLI in docs/design.md.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import tomllib
+from dataclasses import dataclass
+from typing import Mapping
+
+from . import agents as ag
+from . import connection as conn
+from . import git, link, locate, ownership, prelude, session_start, unlink
+from . import manifest as mf
+from .hook import ERROR_LOG, utf8
+from .report import Report
+
+# Antigravity truncates a rule file here (docs bundled with 1.5.18).
+RULE_LIMIT = 24_000
+PROVISIONAL_KEY = "oss-sidecar.public"
+# Where Claude Code keeps the Project instructions setting, and its default.
+INSTRUCTIONS_PLUGINS = ("agents-md@builtin", "cc-plugin-agents-md@builtin")
+DEFAULT_INSTRUCTIONS = "claude-md-or-agents-md"
+UNREADABLE = "link and unlink stop at it"
+
+
+def _settings_name(path: str, store: str) -> bool:
+    """Whether the settings file grants the sidecar."""
+    try:
+        data = json.loads(link.read_regular(path) or b"{}")
+    except ValueError:
+        return False
+    perms = data.get("permissions") if isinstance(data, dict) else None
+    dirs = perms.get("additionalDirectories") if isinstance(perms, dict) else None
+    return isinstance(dirs, list) and store in dirs
+
+
+def _codex_name(path: str, store: str) -> bool:
+    """Whether the Codex config gives the sidecar as a writable root."""
+    try:
+        data = tomllib.loads((link.read_regular(path) or b"").decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    table = data.get("sandbox_workspace_write")
+    roots = table.get("writable_roots") if isinstance(table, dict) else None
+    return isinstance(roots, list) and store in roots
+
+
+# --- the sidecar ----------------------------------------------------------------
+
+
+def check_sidecar(store: str, manifest: mf.Manifest, report: Report) -> bool:
+    """Returns whether the sidecar's .state/ is usable."""
+    if not utf8(store):
+        report.problem("not-utf8", f"{store}: not valid UTF-8, so hooks cannot tell agents the sidecar's paths")
+    path = manifest.path
+    if manifest.newer:
+        report.problem(
+            "upgrade",
+            f"{path}: version {manifest.version} is newer than this tool supports; upgrade oss-sidecar. "
+            "Until then hooks run no module but the guard and repair nothing, and link refuses",
+        )
+    else:
+        for key in manifest.unknown_keys:
+            report.problem("unknown", f"{path}: unknown key {key}; hooks ignore it")
+    for name, reason in manifest.invalid.items():
+        report.problem("invalid", f"{path}: [{name}] {reason}; hooks turn the module off, and link refuses")
+    if not (manifest.newer or manifest.unknown_keys or manifest.invalid):
+        report.add("ok", path)
+
+    config = os.path.join(store, conn.CONFIG_MD)
+    if not os.path.isfile(config):
+        report.problem("missing", f"{config}: agents are pointed at it")
+    elif (size := os.path.getsize(config)) > RULE_LIMIT:
+        report.problem("too-long", f"{config}: {size} bytes; Antigravity reads a rule file only up to {RULE_LIMIT} bytes")
+    else:
+        report.add("ok", config)
+
+    usable = conn.state_usable(store)
+    if not usable:
+        report.problem(
+            "not-ignored",
+            f"{os.path.join(store, conn.STATE)}/: not an ignored, untracked directory in the sidecar; "
+            "hooks log no failure there, and link moves nothing aside into it",
+        )
+    changed = session_start.uncommitted(store)
+    if changed is None:
+        report.unchecked("unchecked", f"{store}: git status failed, so changes to config.md and the manifest are unknown")
+    elif changed:
+        report.problem("uncommitted", f"{store}: uncommitted changes to {', '.join(changed)}; they steer later sessions, so review them")
+
+    log = os.path.join(store, ERROR_LOG)
+    content = link.read_regular(log) if usable else None
+    # One failure per line: hook escapes anything else that would break one.
+    lines = [line for line in (content or b"").decode("utf-8", "replace").split("\n") if line.strip()]
+    if lines:
+        report.problem("logged", f"{log}: {len(lines)} hook failure(s), the last: {lines[-1]}; delete the file once read")
+    return usable
+
+
+# --- the clone ------------------------------------------------------------------
+
+
+@dataclass
+class _Clone:
+    store: str
+    previous: str | None  # the sidecar the last explicit link verified
+    state_usable: bool
+
+
+def _ignore(wt: str, name: str, label: str, *, directory: bool, exists: bool, report: Report) -> bool:
+    """Report a connection path that is not ignored, and note an existing one
+    that no .gitignore of the worktree hides, since tools that read only
+    .gitignore still see it. Returns whether link can act on the path: it
+    adds the tool's pattern to info/exclude, which a negation in a
+    .gitignore outranks."""
+    status = git.ignore_status(wt, name, directory=directory)
+    if status is None:
+        report.unchecked("unchecked", f"{label}: git check-ignore failed, so whether it is ignored is unknown")
+        return False
+    ignored, match = status
+    if ignored:
+        source = match[0] if match else ""
+        if exists and source and (os.path.isabs(source) or os.path.basename(source) != ".gitignore"):
+            report.add("note", f"{label}: hidden by {source}, not by a .gitignore; tools that read only .gitignore, such as markdownlint, still see it")
+        return True
+    # A negation in info/exclude itself comes before the tool's block, which link appends.
+    in_exclude = match is not None and match[0].endswith(os.path.join("info", "exclude"))
+    if in_exclude or git.would_ignore(wt, name, conn.PATTERNS[name], directory=directory):
+        report.problem("not-ignored", f"{label}: not ignored here; sidecar link adds it to info/exclude")
+        return True
+    negation = f"{match[1]} in {match[0]}" if match is not None and match[1].startswith("!") else "a negation in a .gitignore"
+    report.problem("not-ignored", f"{label}: un-ignored by {negation}; info/exclude cannot override that, so link leaves it alone")
+    return False
+
+
+def _tracked(label: str, leaks: str | None, report: Report, project_note: str) -> None:
+    if leaks:
+        report.problem(
+            "tracked",
+            f"{label}: tracked, though {leaks}, so the index or a commit holds the sidecar's path. "
+            "Remove it with git rm --cached, and from any commit that holds it",
+        )
+    else:
+        report.add("note", f"{label}: {project_note}")
+
+
+def _check_gemini(wt: str, record: dict, clone: _Clone, report: Report) -> None:
+    path = os.path.join(wt, conn.GEMINI)
+    want = os.path.join(clone.store, conn.CONFIG_MD)
+    item = ownership.find_item(record, conn.GEMINI)
+    if git.tracked(wt, conn.GEMINI):
+        leaks = "the tool made it" if item else "it points into the sidecar" if os.path.islink(path) and conn.contains(clone.store, path) else None
+        _tracked(path, leaks, report, "the project tracks it; Antigravity reads that file and gets the paths by injection")
+        return
+    exists = os.path.lexists(path)
+    if not _ignore(wt, conn.GEMINI, path, directory=False, exists=exists, report=report):
+        return
+    if not exists:
+        report.problem("missing", f"{path}: {'the tool made it, and it is gone' if item else 'absent'}; sidecar link creates it")
+        return
+    current = os.readlink(path) if os.path.islink(path) else None
+    owned = link.gemini_owned(item, current, want)
+    if owned and current == want:
+        report.add("ok", path)
+    elif owned:
+        report.problem("stale", f"{path} -> {current}: the tool's link to another sidecar; sidecar link replaces it")
+    elif current == want:
+        report.add("used", f"{path}: identical to the tool's, but not created by it; unlink leaves it")
+    elif os.path.realpath(path) == os.path.realpath(want):
+        report.problem("foreign", f"{path}: not the tool's; left alone. It leads to config.md, so Antigravity reads it")
+    else:
+        report.problem("foreign", f"{path}: not the tool's; left alone, and Antigravity gets the paths by injection")
+
+
+def _check_codex(wt: str, record: dict, clone: _Clone, report: Report) -> bool:
+    """Returns whether the tool owns the worktree's .codex/."""
+    where = os.path.join(wt, conn.CODEX_DIR) + "/"
+    directory = os.path.join(wt, conn.CODEX_DIR)
+    config = os.path.join(directory, conn.CODEX_CONFIG)
+    item = ownership.find_item(record, conn.CODEX_DIR)
+    if git.tracked(wt, conn.CODEX_DIR):
+        leaks = "the tool made it" if item else "its config.toml names the sidecar" if _codex_name(config, clone.store) else None
+        _tracked(where, leaks, report, "the project tracks files there; Codex loads them, and the tool writes nothing")
+        return False
+    exists = os.path.lexists(directory)
+    # Before asking Git, which fails for paths beyond a symlink.
+    if exists and (os.path.islink(directory) or not os.path.isdir(directory)):
+        report.problem("foreign", f"{where}: not a directory the tool made; left alone")
+        return False
+    if not _ignore(wt, conn.CODEX_DIR, where, directory=True, exists=exists, report=report):
+        return False
+    if not exists:
+        report.problem("missing", f"{where}: {'the tool made it, and it is gone' if item else 'absent'}; sidecar link creates it")
+        return False
+    want = conn.codex_config(clone.store)
+    earlier = conn.codex_config(clone.previous) if clone.previous and clone.previous != clone.store else None
+    if not link.codex_owned(directory, item, want, earlier):
+        if link.looks_like_ours(directory, want, allow_empty=False):
+            report.add("used", f"{where}: identical to the tool's, but not created by it; unlink leaves it")
+        else:
+            report.problem("foreign", f"{where}: holds content the tool did not write; left alone")
+        return False
+    cannot_move = "link cannot move it aside until the sidecar's .state/ is an ignored, untracked directory"
+    fine = True
+    for name in sorted(os.listdir(directory)):
+        if name != conn.CODEX_CONFIG:
+            advice = "sidecar link moves it aside" if clone.state_usable else f"{cannot_move}; move it out by hand"
+            report.problem("foreign", f"{where}{name}: not written by the tool; {advice}")
+            fine = False
+    current = link.read_regular(config)
+    if current != want:
+        fine = False
+        label = f"{where}{conn.CODEX_CONFIG}"
+        if current is None and not os.path.lexists(config):
+            report.problem("missing", f"{label}: gone; sidecar link writes it again")
+        elif current is not None and (ownership.sha256(current) == item.get("sha256") or current == earlier):
+            report.problem("stale", f"{label}: the tool's content for another sidecar; sidecar link replaces it")
+        elif clone.state_usable:
+            report.problem("changed", f"{label}: not what the tool wrote; sidecar link moves it aside and writes its own")
+        else:
+            report.problem("changed", f"{label}: not what the tool wrote; {cannot_move}, so it leaves the file")
+    if fine:
+        report.add("ok", where)
+    return True
+
+
+def _check_settings(root: str, root_git_dir: str, deny: bool, common: dict, clone: _Clone, report: Report) -> None:
+    path = os.path.join(root, conn.SETTINGS)
+    blocked = conn.settings_path_problem(root)
+    if blocked:
+        report.problem(*blocked)
+        return
+    if git.tracked(root, conn.SETTINGS):
+        if _settings_name(path, clone.store):
+            _tracked(path, "it holds the tool's entries", report, "")
+        else:
+            report.problem("tracked", f"{path}: tracked here, so link leaves it alone")
+        return
+    if not _ignore(root, conn.SETTINGS, path, directory=False, exists=os.path.lexists(path), report=report):
+        return
+    entry = ownership.find_shared(common, f"settings:{root_git_dir}")
+    added = entry.get("added", {}) if entry else {}
+    recorded = [d for d in added.get("additionalDirectories", []) if d != clone.store]
+    # One read of the file: the wanted entries and the recorded ones for another sidecar.
+    asked = {"additionalDirectories": [clone.store, *recorded]}
+    if deny:
+        asked["deny"] = [conn.CODEX_DENY]
+    try:
+        absent = conn.settings_missing(path, asked)
+    except conn.SettingsError as e:
+        report.problem("invalid", str(e))
+        return
+    gone = absent.get("additionalDirectories", [])
+    missing = {"additionalDirectories": [clone.store] if clone.store in gone else [], "deny": absent.get("deny", [])}
+    for key, values in missing.items():
+        for value in values:
+            if value in added.get(key, []):
+                report.problem("lost", f"{key} {value}: the tool added it to {path}, and it is gone; sidecar link adds it again")
+            else:
+                report.problem("missing", f"{key} {value} in {path}; sidecar link adds it")
+    stale = [d for d in recorded if d not in gone]
+    for value in stale:
+        report.problem("stale", f"additionalDirectories {value} in {path}: the tool's entry for another sidecar; sidecar link drops it")
+    if not any(missing.values()) and not stale:
+        report.add("ok", path)
+
+
+def _load_records(common_dir: str, main: str | None) -> tuple[list[tuple[str, str | None]], dict[str, dict]]:
+    """(Git directory, root) of every worktree that has one, and each
+    record. Raises RecordError."""
+    dirs = unlink.git_dirs(common_dir, main)
+    return dirs, {gd: ownership.load(gd) for gd, _ in dirs}
+
+
+def check_unlinked(top: str, report: Report) -> bool:
+    """For a clone with no link: report ownership records left by an
+    unfinished unlink. Returns whether there were any to report."""
+    try:
+        _, records = _load_records(git.common_dir(top), None)
+    except ownership.RecordError as e:
+        report.unchecked("unreadable", f"{e}; {UNREADABLE}")
+        return True
+    held = [gd for gd, record in records.items() if not ownership.is_empty(record)]
+    if held:
+        report.problem(
+            "unfinished",
+            f"{top}: not linked, but ownership records remain in {', '.join(held)}; an unlink did not finish, "
+            "and the guard keeps checking this clone. Run sidecar unlink again",
+        )
+    return bool(held)
+
+
+def check_clone(top: str, linked: str, report: Report) -> None:
+    stop = "hooks inject nothing and repair nothing until it does"
+    if not os.path.isabs(linked):
+        report.unchecked("failed", f"the link {linked} is not an absolute path; {stop}. Run sidecar link from the sidecar")
+        return
+    try:
+        target, _ = link.resolve(linked, top, explicit=False, strict=False)
+    except link.LinkError as e:
+        report.unchecked("failed", f"the link does not check out: {e}; {stop}")
+        return
+    try:
+        dirs, records = _load_records(target.common_dir, target.main)
+    except ownership.RecordError as e:
+        report.unchecked("unreadable", f"{e}; {UNREADABLE}")
+        return
+    common = records[target.common_dir]
+    store = target.store
+    report.add("ok", f"the link to {store}")
+    planned = git.config_get(top, PROVISIONAL_KEY)
+    if planned is not None:
+        if git.remotes(top):
+            report.add("note", f"{PROVISIONAL_KEY} = {planned} is no longer used, since the checkout has a remote")
+        else:
+            report.add("provisional", f"no remote yet, so the link is checked against {PROVISIONAL_KEY} = {planned}; once a remote exists, its URL must match")
+    verified = common.get("store")
+    if verified != store:
+        named = f"; it verified {verified}" if verified else ""
+        report.problem("unverified", f"sidecar link has not verified {store}{named}. Hooks repair nothing until it does; run sidecar link")
+
+    usable = check_sidecar(store, target.manifest, report)
+    if not utf8(store):
+        report.unchecked("not-utf8", "the connection items were not checked, since they would hold the sidecar's path")
+        return
+    clone = _Clone(store, verified, usable)
+
+    worktrees = link.reachable(target, report)
+    reached = [gd for _, gd in worktrees]
+
+    def accounted(gd: str) -> bool:
+        """Checked below, or already reported as out of reach."""
+        return any(git.same_path(gd, d) for d in reached) or target.main is None and git.same_path(gd, target.common_dir)
+
+    owns_codex: dict[str, bool] = {}
+    for path, gd in worktrees:
+        record = next((r for d, r in records.items() if git.same_path(d, gd)), ownership.empty())
+        _check_gemini(path, record, clone, report)
+        owns_codex[path] = _check_codex(path, record, clone, report)
+        link.report_legacy(path, store, report)
+    for gd, root in dirs:
+        items = records[gd]["items"]
+        if items and not accounted(gd):
+            # The main worktree's record is in the common Git directory, which prune keeps.
+            remedy = (
+                "run sidecar unlink or link from the main checkout"
+                if git.same_path(gd, target.common_dir)
+                else "git worktree prune drops the record with the worktree's Git directory"
+            )
+            report.problem("kept", f"{root or gd}: the worktree cannot be reached, and its record keeps {len(items)} item(s), so unlink stops short; {remedy}")
+
+    if target.main is None:
+        report.unchecked("skipped", "settings.local.json: the main worktree's root is unknown from here; run sidecar doctor in the main checkout")
+    elif conn.settings_per_worktree(target.main):
+        for path, gd in worktrees:
+            _check_settings(path, gd, owns_codex[path], common, clone, report)
+    else:
+        for path, gd in worktrees:
+            if git.same_path(gd, target.common_dir):
+                _check_settings(path, gd, any(owns_codex.values()), common, clone, report)
+                break
+    removed = link.removed_worktree_settings(common, target.common_dir)
+    for entry in removed:
+        report.add("note", f"{entry.get('file')}: its worktree was removed; the next link or unlink closes its record")
+    for entry in common.get("shared", []):
+        gd = entry.get("git_dir")
+        if entry.get("kind") == "settings" and entry not in removed and gd and not accounted(gd):
+            report.problem("kept", f"{entry.get('file')}: its worktree cannot be reached; the record keeps the tool's entries there, and unlink stops short")
+    for moved in common.get("moved", []):
+        report.add("note", f"moved aside earlier, still in the sidecar: {moved}")
+
+
+# --- hook registration ----------------------------------------------------------
+
+
+def _config_dirs(env: Mapping[str, str]) -> dict[str, tuple[str, str]]:
+    """Each agent's user configuration directory and the file holding its hooks."""
+    home = os.path.expanduser("~")
+    claude = env.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+    codex = env.get("CODEX_HOME") or os.path.join(home, ".codex")
+    gemini = os.path.join(home, ".gemini", "config")
+    return {
+        "claude": (claude, os.path.join(claude, "settings.json")),
+        "codex": (codex, os.path.join(codex, "hooks.json")),
+        "antigravity": (gemini, os.path.join(gemini, "hooks.json")),
+    }
+
+
+def registered_exe(command: object, agent: str, event: str) -> str | None:
+    """The executable a registered command runs as `<exe> hook <agent> <event>`
+    at its end, or None when the command is not that hook."""
+    if not isinstance(command, str):
+        return None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    if len(words) < 4 or words[-3:] != ["hook", agent, event]:
+        return None
+    exe = words[-4]
+    for home in ("$HOME/", "${HOME}/", "~/"):  # what the shell expands in the prelude
+        if exe.startswith(home):
+            return os.path.join(os.path.expanduser("~"), exe[len(home) :])
+    return exe
+
+
+@dataclass
+class _Hit:
+    event: str
+    exe: str  # the executable the command runs
+    source: str  # the file that registers it
+    matcher: object
+    handler: dict
+    entry: int
+    index: int | None  # the handler's index in its entry, when entries hold handlers
+
+
+def _hits(source: str, entries: object, agent: str, event: str) -> list[_Hit]:
+    """Each handler in an event's list that runs this hook."""
+    found: list[_Hit] = []
+    for gi, entry in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(entry, dict):
+            continue
+        grouped = isinstance(entry.get("hooks"), list)
+        for hi, handler in enumerate(entry["hooks"]) if grouped else [(None, entry)]:
+            exe = registered_exe(handler.get("command"), agent, event) if isinstance(handler, dict) else None
+            if exe:
+                found.append(_Hit(event, exe, source, entry.get("matcher") if grouped else None, handler, gi, hi))
+    return found
+
+
+def _expected_matcher(agent: str, event: str) -> str | None:
+    if agent == "claude":
+        return ag.claude.MATCHERS.get(event)
+    if agent == "antigravity" and event in ag.antigravity.GROUPED:
+        return "*"
+    return None
+
+
+def _load_json(path: str) -> dict:
+    """{} when the file is missing. Raises OSError or ValueError."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def _load_toml(path: str) -> dict:
+    """{} when the file is missing. Raises ValueError when it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ValueError(str(e)) from None
+
+
+def _snake(event: str) -> str:
+    return "".join(f"_{c.lower()}" if c.isupper() else c for c in event).lstrip("_")
+
+
+def codex_hooks_feature(config: dict, env: Mapping[str, str]) -> bool | None:
+    """The effective `features.hooks`: from `codex features list` when Codex is
+    installed, otherwise from config.toml (`hooks`, or its alias
+    `codex_hooks`), or None when neither tells."""
+    exe = shutil.which("codex")
+    if exe is not None:
+        try:
+            proc = subprocess.run(
+                [exe, "features", "list"], capture_output=True, stdin=subprocess.DEVNULL, timeout=20, env=dict(env)
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            proc = None
+        if proc is not None and proc.returncode == 0:
+            for line in proc.stdout.decode(errors="replace").splitlines():
+                words = line.split()
+                if words[:1] == ["hooks"] and words[-1] in ("true", "false"):
+                    return words[-1] == "true"
+    features = config.get("features")
+    if not isinstance(features, dict):
+        return None
+    for key in ("hooks", "codex_hooks"):
+        if isinstance(features.get(key), bool):
+            return features[key]
+    return None
+
+
+def _sources(agent: str, directory: str, hooks_file: str, report: Report) -> tuple[list[tuple[str, dict]], dict, dict, set[str]] | None:
+    """(file, its event lists) for each file the agent reads hooks from, the
+    hooks file's content, Codex's config.toml, and the events registered only
+    in a disabled Antigravity entry, already reported. None, reported, when a
+    file cannot be read."""
+    try:
+        data = _load_json(hooks_file)
+    except (OSError, ValueError) as e:
+        report.unchecked("invalid", f"{hooks_file}: {e}")
+        return None
+    if agent == "antigravity":
+        lists: dict[str, list] = {}
+        disabled: set[str] = set()
+        for name, named in data.items():
+            if not isinstance(named, dict):
+                continue
+            ours = {event for event, entries in named.items() if _hits(hooks_file, entries, agent, event)}
+            if named.get("enabled") is False:
+                if ours:
+                    report.problem("disabled", f"antigravity: the entry {name} in {hooks_file} is disabled")
+                    disabled |= ours
+                continue
+            for event, entries in named.items():
+                if isinstance(entries, list):
+                    lists.setdefault(event, []).extend(entries)
+        return [(hooks_file, lists)], data, {}, disabled
+    hooks = data.get("hooks")
+    sources = [(hooks_file, hooks if isinstance(hooks, dict) else {})]
+    config: dict = {}
+    if agent == "codex":
+        path = os.path.join(directory, "config.toml")
+        try:
+            config = _load_toml(path)
+        except ValueError as e:
+            report.unchecked("invalid", f"{path}: {e}")
+            return None
+        inline = config.get("hooks")
+        if isinstance(inline, dict):
+            sources.append((path, {k: v for k, v in inline.items() if k != "state"}))
+    return sources, data, config, set()
+
+
+def _check_codex_hooks(hits: list[_Hit], config: dict, env: Mapping[str, str], report: Report) -> None:
+    feature = codex_hooks_feature(config, env)
+    if feature is False:
+        report.problem("disabled", "codex: features.hooks is off, so no hook runs")
+    elif feature is None:
+        report.add("note", "codex: could not tell whether features.hooks is on")
+    hooks = config.get("hooks")
+    state = hooks.get("state") if isinstance(hooks, dict) else None
+    state = state if isinstance(state, dict) else {}
+    untrusted = []
+    checked = 0
+    for hit in hits:
+        # Codex keys trust by the file's real path, the event, and the indexes.
+        entry = state.get(f"{os.path.realpath(hit.source)}:{_snake(hit.event)}:{hit.entry}:{hit.index}")
+        entry = entry if isinstance(entry, dict) else {}
+        if entry.get("enabled") is False:
+            report.problem("disabled", f"codex {hit.event}: turned off in /hooks")
+            continue
+        checked += 1
+        if not entry.get("trusted_hash"):
+            untrusted.append(hit.event)
+    if untrusted:
+        report.problem("untrusted", f"codex {', '.join(untrusted)}: no trust record; restart Codex and trust the hooks in /hooks")
+    elif checked:
+        report.add("note", "codex: each hook has a trust record; whether it covers the current definition is not checked")
+
+
+def _instructions(data: dict) -> list[str]:
+    """Claude Code's Project instructions values in the user settings, by plugin id."""
+    plugins = data.get("pluginConfigs")
+    found = []
+    for pid in INSTRUCTIONS_PLUGINS:
+        plugin = plugins.get(pid) if isinstance(plugins, dict) else None
+        options = plugin.get("options") if isinstance(plugin, dict) else None
+        value = options.get("instructionFiles") if isinstance(options, dict) else None
+        if isinstance(value, str):
+            found.append(f"{value} (pluginConfigs.{pid})")
+    return found
+
+
+def _check_agent(agent: str, directory: str, hooks_file: str, env: Mapping[str, str], report: Report) -> None:
+    if not os.path.isdir(directory):
+        report.add("note", f"{agent}: {directory} does not exist; skipped")
+        return
+    loaded = _sources(agent, directory, hooks_file, report)
+    if loaded is None:
+        return
+    sources, data, config, disabled = loaded
+    if agent == "claude":
+        values = _instructions(data) or [f"{DEFAULT_INSTRUCTIONS} (the default)"]
+        report.add("note", f"claude: Project instructions is {', '.join(values)}")
+        if data.get("disableAllHooks") is True:
+            report.problem("disabled", f"claude: disableAllHooks is set in {hooks_file}, so no hook runs")
+    module = ag.AGENTS[agent]
+    found = {
+        event: [hit for source, lists in sources for hit in _hits(source, lists.get(event), agent, event)]
+        for event in module.EVENTS
+    }
+    where = " or ".join(source for source, _ in sources)
+    if not any(found.values()) and not disabled:
+        report.problem("unregistered", f"{agent}: no oss-sidecar hook in {where}; sidecar setup {agent} prints them")
+        return
+    for event, hits in found.items():
+        if not hits and event not in disabled:
+            report.problem("unregistered", f"{agent} {event}: no oss-sidecar hook in {where}; sidecar setup {agent} prints it")
+            continue
+        if len(hits) > 1:
+            report.problem("duplicate", f"{agent} {event}: registered {len(hits)} times in {where}")
+        for hit in hits:
+            expected = {"type": "command", "command": prelude.agent(agent, event, hit.exe), "timeout": ag.timeout(event)}
+            if not (os.path.isfile(hit.exe) and os.access(hit.exe, os.X_OK)):
+                report.problem("missing", f"{agent} {event}: {hit.exe} is not an executable file, so the hook does nothing")
+            elif hit.handler != expected or (hit.matcher or None) != _expected_matcher(agent, event):
+                report.problem("outdated", f"{agent} {event}: differs from what sidecar setup {agent} prints now; replace it")
+            else:
+                report.add("ok", f"{agent} {event}")
+    if agent == "codex":
+        _check_codex_hooks([hit for hits in found.values() for hit in hits], config, env, report)
+
+
+def check_shell(env: Mapping[str, str], report: Report) -> None:
+    """Codex runs hook commands through `$SHELL -c`; anything the shell's
+    startup prints joins the hook's output."""
+    shell = env.get("SHELL")
+    if not shell:
+        report.add("note", "SHELL is not set; Codex then runs hooks through its default shell")
+        return
+    try:
+        proc = subprocess.run(
+            [shell, "-c", "true"], capture_output=True, stdin=subprocess.DEVNULL, timeout=10, env=dict(env)
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        report.unchecked("shell", f"{shell} -c true: {e}")
+        return
+    if proc.stdout:
+        shown = proc.stdout[:80].decode("utf-8", "backslashreplace")
+        report.problem(
+            "shell",
+            f"{shell} -c true printed {shown!r}; Codex runs hooks this way, and the text turns their JSON into plain context",
+        )
+    elif proc.returncode != 0:
+        why = proc.stderr[:200].decode("utf-8", "backslashreplace").strip()
+        report.problem("shell", f"{shell} -c true exited {proc.returncode}{': ' + why if why else ''}; Codex runs hooks this way")
+    else:
+        report.add("ok", f"{shell} -c true prints nothing")
+
+
+def check_global(env: Mapping[str, str], report: Report) -> None:
+    for agent, (directory, hooks_file) in _config_dirs(env).items():
+        _check_agent(agent, directory, hooks_file, env, report)
+    check_shell(env, report)
+
+
+# --- the command ----------------------------------------------------------------
+
+
+def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None = None, report: Report | None = None) -> Report:
+    report = report if report is not None else Report()
+    env = os.environ if env is None else env
+    git.require()
+    git.forbid_lazy_fetch()
+    top = git.toplevel(cwd) if os.path.isdir(cwd) else None
+    if top is not None and mf.has_manifest(top):
+        try:
+            manifest = mf.load(top)
+        except mf.ManifestError as e:
+            report.unchecked("invalid", str(e))
+        else:
+            check_sidecar(top, manifest, report)
+        report.add("note", "this is the sidecar; run sidecar doctor in a linked checkout to check its connection")
+    elif top is not None and (linked := git.config_get(top, link.STORE_KEY)) is not None:
+        check_clone(top, linked, report)
+    elif not (top is not None and check_unlinked(top, report)) and not include_global:
+        raise locate.NotFound(f"{cwd} is neither a sidecar nor a linked checkout; --global checks only the hook registration")
+    if include_global:
+        check_global(env, report)
+    return report

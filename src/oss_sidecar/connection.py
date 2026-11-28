@@ -27,6 +27,7 @@ CODEX_CONFIG = "config.toml"
 SETTINGS = ".claude/settings.local.json"
 CODEX_DENY = "Edit(/.codex/**)"
 CONFIG_MD = "config.md"
+STATE = ".state"  # in the sidecar, ignored there: hook failures and content moved aside
 
 PATTERNS = {GEMINI: "/GEMINI.md", CODEX_DIR: "/.codex/", SETTINGS: "/.claude/settings.local.json"}
 EXCLUDE_BEGIN = "# >>> oss-sidecar: connection files >>>"
@@ -305,14 +306,37 @@ def _ensure_real_dir(path: str) -> None:
         raise OSError(f"{path} is not a directory")
 
 
+def state_usable(store: str) -> bool:
+    """Whether the sidecar's .state/ may take what hooks log and what link
+    moves aside: ignored and untracked there, and a real directory if it exists."""
+    path = os.path.join(store, STATE)
+    if os.path.islink(path) or os.path.lexists(path) and not os.path.isdir(path):
+        return False
+    return git.ignored_untracked(store, STATE, directory=True)
+
+
+def settings_path_problem(root: str) -> tuple[str, str] | None:
+    """Why the tool neither reads nor writes the worktree's settings file:
+    (state, message), or None."""
+    path = os.path.join(root, SETTINGS)
+    claude_dir = os.path.dirname(path)
+    if os.path.islink(claude_dir):
+        return "skipped", f"{claude_dir} is a symlink; Claude Code holds its rules until you trust the folder, and the tool does not go through it"
+    if os.path.lexists(claude_dir) and not os.path.isdir(claude_dir):
+        return "foreign", f"{claude_dir} is not a directory; left alone"
+    if os.path.islink(path) or os.path.lexists(path) and not os.path.isfile(path):
+        return "skipped", f"{path} is not a regular file; the tool does not go through it"
+    return None
+
+
 def move_aside(src: str, store: str, parts: list[str]) -> str:
     """Move src into a new directory under the sidecar's .state/, never
     overwriting and never following a symlinked parent. Returns the new path.
 
-    The caller checks that .state/ is ignored and untracked in the sidecar.
+    The caller checks state_usable.
     """
     path = store
-    for part in (".state", "moved", *parts):
+    for part in (STATE, "moved", *parts):
         path = os.path.join(path, part)
         _ensure_real_dir(path)
     dest_dir = tempfile.mkdtemp(dir=path, prefix=time.strftime("%Y%m%dT%H%M%S-"))

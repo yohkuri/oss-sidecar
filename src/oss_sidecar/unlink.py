@@ -30,7 +30,7 @@ class Plan:
     unreachable: list[str] = field(default_factory=list)  # worktree roots that could not be checked
 
 
-def _records(common_dir: str, main: str | None) -> list[tuple[str, str | None]]:
+def git_dirs(common_dir: str, main: str | None) -> list[tuple[str, str | None]]:
     """(Git directory, worktree root) for the main worktree and every linked one."""
     found: list[tuple[str, str | None]] = [(common_dir, main)]
     base = os.path.join(common_dir, "worktrees")
@@ -201,7 +201,7 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
         # Read every record first, so that an unreadable one stops unlink
         # before it changes anything.
         common = ownership.load(common_dir)
-        records = _records(common_dir, main)
+        records = git_dirs(common_dir, main)
         loaded = {gd: common if gd == common_dir else ownership.load(gd) for gd, _ in records}
 
         # 1. The link and the clone's other oss-sidecar.* keys go first.

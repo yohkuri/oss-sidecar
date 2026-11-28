@@ -45,9 +45,60 @@ def load(git_dir: str) -> dict:
         return empty()
     except (OSError, ValueError) as e:  # ValueError covers JSON and UTF-8 errors
         raise RecordError(f"{path}: {e}") from None
-    if not isinstance(data, dict) or not isinstance(data.setdefault("items", []), list):
-        raise RecordError(f"{path}: not an ownership record")
+    problem = _shape_problem(data)
+    if problem:
+        raise RecordError(f"{path}: {problem}")
     return data
+
+
+def _shape_problem(data: object) -> str | None:
+    """Why data is not an ownership record this version can use, or None.
+    Fills in an absent items list."""
+    if not isinstance(data, dict):
+        return "not an ownership record"
+    version = data.get("version", RECORD_VERSION)
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        return "not an ownership record"
+    if version > RECORD_VERSION:
+        return f"record version {version} is newer than this tool supports; upgrade oss-sidecar"
+    items = data.setdefault("items", [])
+    if not isinstance(items, list) or not all(_valid_item(i) for i in items):
+        return "items is not a list of entries with a path"
+    shared = data.get("shared", [])
+    if not isinstance(shared, list) or not all(_valid_shared(e) for e in shared):
+        return "shared is not a list of entries with an id"
+    if "store" in data and not isinstance(data["store"], str):
+        return "store is not a path"
+    moved = data.get("moved", [])
+    if not isinstance(moved, list) or not all(isinstance(m, str) for m in moved):
+        return "moved is not a list of paths"
+    return None
+
+
+def _strings(entry: dict, *keys: str) -> bool:
+    """Whether each of keys that entry holds is a string."""
+    return all(isinstance(entry[k], str) for k in keys if k in entry)
+
+
+def _string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _valid_item(item: object) -> bool:
+    return (
+        isinstance(item, dict)
+        and isinstance(item.get("path"), str)
+        and _strings(item, "kind", "state", "target", "previous", "sha256")
+    )
+
+
+def _valid_shared(entry: object) -> bool:
+    if not (isinstance(entry, dict) and isinstance(entry.get("id"), str) and _strings(entry, "kind", "file", "git_dir", "rel")):
+        return False
+    if "patterns" in entry and not _string_list(entry["patterns"]):
+        return False
+    added = entry.get("added", {})
+    return isinstance(added, dict) and all(_string_list(v) for v in added.values())
 
 
 def is_empty(data: dict) -> bool:
