@@ -1,0 +1,103 @@
+"""Throwaway repositories for the tests.
+
+Each test gets its own temporary directory with a fake home, and Git reads
+neither the user's global nor the system config.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+MANIFEST = 'version = 1\npublic = "github.com/example/foo"\n'
+SIDECAR_GITIGNORE = ".state/\ntranslations/\n"
+
+
+def sh(args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
+    proc = subprocess.run(args, cwd=cwd, capture_output=True, input=input, env=env)
+    if check and proc.returncode != 0:
+        raise AssertionError(f"{args} failed in {cwd}:\n{proc.stdout.decode()}\n{proc.stderr.decode()}")
+    return proc
+
+
+def git(cwd: str, *args: str, check: bool = True) -> str:
+    return sh(["git", *args], cwd, check=check).stdout.decode().strip()
+
+
+def git_version() -> tuple[int, ...]:
+    text = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout
+    return tuple(int(x) for x in text.split()[2].split(".")[:2])
+
+
+def write(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def write_executable(path: str, text: str) -> None:
+    write(path, text)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+
+
+def read(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+class RepoTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="oss-sidecar-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        global_config = os.path.join(self.tmp, "gitconfig")
+        write(global_config, "[init]\n\tdefaultBranch = main\n[user]\n\tname = Test\n\temail = test@example.invalid\n")
+        env = {
+            "HOME": self.home,
+            "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
+            "GIT_CONFIG_GLOBAL": global_config,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            # Keep Git from finding a repository that encloses the temporary directory.
+            "GIT_CEILING_DIRECTORIES": os.path.dirname(self.tmp),
+            "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+            "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+        }
+        self.enterContext(mock.patch.dict(os.environ, env))
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_PROJECT_DIR"):
+            os.environ.pop(key, None)
+        # No ghq unless a test provides one.
+        real_which = shutil.which
+        which = mock.patch("oss_sidecar.locate.shutil.which", side_effect=lambda name, *a, **k: None if name == "ghq" else real_which(name, *a, **k))
+        self.enterContext(which)
+        self.work = os.path.join(self.tmp, "work")
+        os.makedirs(self.work)
+
+    def make_checkout(self, name: str = "foo", remote: str | None = "https://github.com/example/foo.git", gitignore: str | None = None) -> str:
+        path = os.path.join(self.work, name)
+        os.makedirs(path)
+        git(path, "init", "-q")
+        if remote:
+            git(path, "remote", "add", "origin", remote)
+        write(os.path.join(path, "README.md"), "# foo\n")
+        if gitignore is not None:
+            write(os.path.join(path, ".gitignore"), gitignore)
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", "init")
+        return path
+
+    def make_sidecar(self, name: str = "foo-local", manifest: str = MANIFEST, parent: str | None = None) -> str:
+        path = os.path.join(parent or self.work, name)
+        os.makedirs(path)
+        git(path, "init", "-q")
+        write(os.path.join(path, ".sidecar", "manifest.toml"), manifest)
+        write(os.path.join(path, ".gitignore"), SIDECAR_GITIGNORE)
+        write(os.path.join(path, "config.md"), "# instructions\n")
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", "init")
+        return path

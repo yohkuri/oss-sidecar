@@ -1,6 +1,6 @@
 # oss-sidecar design
 
-- Status: draft. The tool is not implemented yet.
+- Status: draft. Implementation has started: `link`, `unlink` and `where` exist; the rest of the CLI does not yet.
 - Measured against: Claude Code 2.1.332, codex-cli 0.172.0, Antigravity CLI (`agy`) 1.5.18 and Git 2.54.0, on 2026-11-27 and 2026-11-28.
 
 Claims about agent behavior carry their source:
@@ -170,14 +170,14 @@ Since 2.1.211, Claude Code keeps this file at the main checkout's root and uses 
 - **Scope.** `sidecar unlink` acts on the whole clone, from any of its worktrees, since the link is shared. It works from the ownership records alone, so it also works after the sidecar was moved or deleted, and can run again after a partial failure. `unlink --dry-run` prints what it would do.
 - **Lock.** `link`, `unlink` and hooks that write a connection item take an `flock` on `oss-sidecar/lock` in the common Git directory, and re-read the link once they hold it. A hook that cannot get the lock before its deadline skips repair. The lock file is never deleted, so two processes cannot lock different files. The tool targets Unix.
 - **Order.**
-  1. The link and the clone's other `oss-sidecar.*` keys go first, so hooks stop injecting and repairing. If that fails, nothing else changes. The sidecar's path stays in the common record until its last entry closes, so the guard keeps its names. `git config --unset` leaves no empty section (measured: `git-worktree`).
+  1. `unlink` first reads every ownership record, so that an unreadable one stops it before it changes anything. Of the changes, the link and the clone's other `oss-sidecar.*` keys go first, so hooks stop injecting and repairing. If that fails, nothing else changes. The sidecar's path stays in the common record until its last entry closes, so the guard keeps its names. `git config --unset` leaves no empty section (measured: `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory exists and is that worktree, owned items that still match their fingerprint and are still ignored and untracked are removed. Symlinks are compared by reading their target, without following it. An owned `.codex/` is removed only once it is empty.
   3. The tool's entries leave each `settings.local.json` it edited, once per file. A file the tool created is deleted if nothing else is left in it. The deny for `.codex/` stays while that `.codex/` remains.
-  4. The `info/exclude` block goes last, except the patterns that still hide an item left behind. Lines someone else added inside the block stay.
-  5. A record entry is closed only when its item is gone or was confirmed absent. A worktree whose directory is missing, which Git lists as `prunable`, or as `locked` if someone locked it (measured: `git-worktree` saw both labels), an item whose fingerprint changed, and any error keep their entries, are reported, and make `unlink` exit non-zero.
+  4. The `info/exclude` block goes last, except the patterns that still hide something left behind, the tool's item or a file it does not own. A tracked file counts as nothing left behind, since no pattern hides it. Lines someone else added inside the block stay. When nothing of the tool's is left open, `unlink` removes the block's markers and keeps the remaining lines, which from then on are yours and still hide those files.
+  5. A record entry is closed only when its item is gone or was confirmed absent, with two exceptions: the `info/exclude` entry closes when its block is handed over as in step 4, and a settings entry of a linked worktree closes once both its Git directory and its file are gone, as `git worktree remove` leaves them. A worktree whose directory is missing, which Git lists as `prunable`, or as `locked` if someone locked it (measured: `git-worktree` saw both labels), an item whose fingerprint changed, and any error keep their entries, are reported, and make `unlink` exit non-zero.
 - **What stays.** The sidecar and everything in it, including foreign `.codex/` content moved into `.state/`, whose paths `unlink` prints; items the tool does not own, which it lists; the public `.gitignore`; Claude Code's saved allow rules; the global agent hooks and the Git hook registration, which inject and repair nothing afterwards, while the guard keeps checking the clone as long as any ownership record remains (see [guard](#guard)); and Codex trust in the checkout, which keeps loading any `.codex/` placed there.
 - **Open sessions** keep the instructions already in their context. Claude Code reloads `settings.local.json` during a session (docs), but whether an open session then loses the sidecar directory is not measured. Codex sessions keep their grant, also when resumed (measured: `codex-resume-grant-removed`).
-- **Removing a worktree** needs no `unlink`. `git worktree remove` is not blocked by ignored connection items and, when it succeeds, deletes them with the worktree's Git directory and its record; an untracked file that is not ignored does block it (measured: `git-worktree`). A removal that deletes the Git directory but fails to delete the worktree's files is not measured.
+- **Removing a worktree** needs no `unlink`. `git worktree remove` is not blocked by ignored connection items and, when it succeeds, deletes them with the worktree's Git directory and its record. A settings file kept in that worktree goes with it, and the next `link` or `unlink` closes its entry in the common record. An untracked file that is not ignored does block it (measured: `git-worktree`). A removal that deletes the Git directory but fails to delete the worktree's files is not measured.
 
 ### Permissions
 
@@ -441,15 +441,20 @@ sidecar setup <agent>|git                              print the global hook sni
 ## Implementation
 
 - **Language**: Python with the standard library only, to keep hook startup light; this also avoids the startup cost of `uv run`. Installed with `uv tool install` as `~/.local/bin/sidecar`. The hooks' prelude is shell, so an unlinked repository never starts Python.
-- **Layout**:
-  - `link.py`: git config, connection files, ignore checks
+- **Layout**, under `src/oss_sidecar/`:
+  - `manifest.py` and `public.py`: the manifest, and matching `public` against remotes
+  - `link.py`, `unlink.py` and `connection.py`: git config, connection files, ignore checks
+  - `ownership.py`: ownership records and the clone-wide lock
+  - `locate.py` and `where.py`: finding the checkout from the sidecar, for `link` and `where`
+  - `prelude.py`: the shell preludes of registered hook commands
   - `agents/{claude,codex,antigravity}.py`: payload translation, output, connection files
   - `modules/{handoff,translations,guard}.py`
+- **Git**: 2.36 or later, for `git worktree list --porcelain -z`; older versions are refused with that reason. The guard's config-based hooks need 2.54 (see [guard](#guard)).
 - **Templates**: the tool ships a minimal one, and reads personal ones from `~/.config/oss-sidecar/templates/`. The tool does not choose any language: which language the sidecar or the handoff's sections use is the template's choice.
 - **Not supported**: a bare repository with worktrees, which has no main checkout root for `settings.local.json`.
 - **Tests**:
   - unit tests with fixtures shaped like the payloads the probes captured, filled with synthetic values. Raw captures hold absolute paths and prompts, so they are never committed
-  - an integration test that runs new, link and guard in throwaway repositories
+  - an integration test that runs new, link and guard in throwaway repositories. Run the tests with `PYTHONPATH=src:tests python3 -m unittest discover -s tests`
   - `probes/run.py` stays as the check that new sessions really load what the tool sets up. Run it whenever an agent's version changes.
 
 ## Not measured yet

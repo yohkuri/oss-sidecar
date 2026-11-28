@@ -1,0 +1,175 @@
+"""Ownership records and the clone-wide lock.
+
+Each worktree keeps `oss-sidecar/owned.json` in its Git directory, listing
+the items the tool created there. Entries in shared files, and the sidecar's
+real path that `link` verified, go in the same file under the common Git
+directory; in the main worktree the two are one file. See "Ownership" in
+docs/design.md.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import stat
+import tempfile
+from typing import Iterator
+
+RECORD_DIR = "oss-sidecar"
+RECORD_FILE = "owned.json"
+LOCK_FILE = "lock"
+RECORD_VERSION = 1
+
+
+class RecordError(Exception):
+    """An ownership record that cannot be read."""
+
+
+def record_path(git_dir: str) -> str:
+    return os.path.join(git_dir, RECORD_DIR, RECORD_FILE)
+
+
+def empty() -> dict:
+    return {"version": RECORD_VERSION, "items": []}
+
+
+def load(git_dir: str) -> dict:
+    path = record_path(git_dir)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, NotADirectoryError):
+        return empty()
+    except (OSError, ValueError) as e:  # ValueError covers JSON and UTF-8 errors
+        raise RecordError(f"{path}: {e}") from None
+    if not isinstance(data, dict) or not isinstance(data.setdefault("items", []), list):
+        raise RecordError(f"{path}: not an ownership record")
+    return data
+
+
+def is_empty(data: dict) -> bool:
+    return not (data.get("items") or data.get("shared") or data.get("store"))
+
+
+def save(git_dir: str, data: dict) -> None:
+    """Write the record by one rename, or delete it when nothing is left."""
+    path = record_path(git_dir)
+    if is_empty(data):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_atomic(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode())
+
+
+def _umask() -> int:
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
+def write_atomic(path: str, content: bytes) -> None:
+    """Replace path by one rename, keeping its mode. A symlink is written
+    through, so the link itself stays."""
+    if os.path.islink(path):
+        real = os.path.realpath(path)
+        if not os.path.isdir(os.path.dirname(real)):
+            raise FileNotFoundError(f"{path} is a symlink to {real}, whose directory does not exist")
+        path = real
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        mode = 0o666 & ~_umask()
+    directory = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".oss-sidecar-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+@contextlib.contextmanager
+def lock(common_dir: str) -> Iterator[None]:
+    """An flock on `oss-sidecar/lock` in the common Git directory. The file is never deleted."""
+    directory = os.path.join(common_dir, RECORD_DIR)
+    os.makedirs(directory, exist_ok=True)
+    fd = os.open(os.path.join(directory, LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def find_item(data: dict, path: str) -> dict | None:
+    for item in data["items"]:
+        if item.get("path") == path:
+            return item
+    return None
+
+
+def put_item(data: dict, item: dict) -> None:
+    drop_item(data, item["path"])
+    data["items"].append(item)
+
+
+def drop_item(data: dict, path: str) -> None:
+    data["items"] = [i for i in data["items"] if i.get("path") != path]
+
+
+def find_shared(data: dict, entry_id: str) -> dict | None:
+    """A shared-file entry by its id, such as `exclude` or `settings:<git dir>`."""
+    for entry in data.get("shared", []):
+        if entry.get("id") == entry_id:
+            return entry
+    return None
+
+
+def put_shared(data: dict, entry: dict) -> None:
+    drop_shared(data, entry["id"])
+    data.setdefault("shared", []).append(entry)
+
+
+def drop_shared(data: dict, entry_id: str) -> None:
+    shared = [e for e in data.get("shared", []) if e.get("id") != entry_id]
+    if shared:
+        data["shared"] = shared
+    else:
+        data.pop("shared", None)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: str) -> str | None:
+    try:
+        with open(path, "rb") as f:
+            return sha256(f.read())
+    except OSError:
+        return None
+
+
+def dir_fingerprint(path: str) -> dict:
+    st = os.lstat(path)
+    fp = {"dev": st.st_dev, "ino": st.st_ino}
+    birth = getattr(st, "st_birthtime", None)
+    if birth is not None:
+        fp["birth"] = birth
+    return fp
+
+
+def dir_matches(path: str, item: dict) -> bool:
+    try:
+        current = dir_fingerprint(path)
+    except OSError:
+        return False
+    return all(item.get(k) == v for k, v in current.items()) and "ino" in item
