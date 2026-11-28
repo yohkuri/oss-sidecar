@@ -1,0 +1,169 @@
+"""Reading and validating `.sidecar/manifest.toml`.
+
+See "Manifest" in docs/design.md.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+import unicodedata
+from dataclasses import dataclass, field
+
+from . import git
+from .public import RepoId, parse_public
+
+MANIFEST_PATH = os.path.join(".sidecar", "manifest.toml")
+SUPPORTED_VERSION = 1
+MODULES = ("handoff", "translations", "guard")
+# Well-formed tags under RFC 5646, section 2.1, matched case-insensitively.
+_LANGTAG = (
+    r"(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4}|[a-z]{5,8})"  # language, with up to three extlang
+    r"(?:-[a-z]{4})?"  # script
+    r"(?:-(?:[a-z]{2}|[0-9]{3}))?"  # region
+    r"(?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*"  # variants
+    r"(?:-[0-9a-wyz](?:-[a-z0-9]{2,8})+)*"  # extensions
+    r"(?:-x(?:-[a-z0-9]{1,8})+)?"  # private use
+)
+_PRIVATEUSE = r"x(?:-[a-z0-9]{1,8})+"
+_IRREGULAR = (
+    "en-gb-oed|i-ami|i-bnn|i-default|i-enochian|i-hak|i-klingon|i-lux|i-mingo|i-navajo|i-pwn|i-tao|i-tay|i-tsu"
+    "|sgn-be-fr|sgn-be-nl|sgn-ch-de"
+)
+_BCP47 = re.compile(f"(?:{_LANGTAG}|{_PRIVATEUSE}|{_IRREGULAR})", re.IGNORECASE | re.ASCII)
+
+
+class ManifestError(Exception):
+    pass
+
+
+@dataclass
+class Manifest:
+    path: str
+    version: int
+    public: RepoId
+    handoff: dict | None = None
+    translations: dict | None = None
+    guard_forbid: list[str] = field(default_factory=list)
+    # Module name -> reason. An invalid module is off in hooks and makes `link` fail.
+    invalid: dict[str, str] = field(default_factory=dict)
+    unknown_keys: list[str] = field(default_factory=list)
+
+    @property
+    def newer(self) -> bool:
+        return self.version > SUPPORTED_VERSION
+
+    def problems(self) -> list[str]:
+        """Everything that makes `link` refuse."""
+        found = [f"[{name}] {reason}" for name, reason in self.invalid.items()]
+        if self.newer:
+            found.insert(0, f"manifest version {self.version} is newer than this tool supports; upgrade oss-sidecar")
+        return found
+
+
+def _one_line(value: object) -> bool:
+    return isinstance(value, str) and value.splitlines() == [value]
+
+
+def _has_control(value: str) -> bool:
+    return any(unicodedata.category(c) == "Cc" for c in value)
+
+
+def _check_handoff(table: object) -> tuple[dict | None, str | None]:
+    if not isinstance(table, dict):
+        return None, "must be a table"
+    sections = table.get("sections")
+    if not (isinstance(sections, list) and len(sections) == 3 and all(_one_line(s) and s.strip() for s in sections)):
+        return None, "sections must be three non-empty, one-line strings"
+    if len(set(sections)) != 3:
+        return None, "sections must be distinct"
+    return {"sections": list(sections)}, None
+
+
+def _check_translations(table: object) -> tuple[dict | None, str | None]:
+    if not isinstance(table, dict):
+        return None, "must be a table"
+    lang, suffix = table.get("lang"), table.get("suffix")
+    if not (isinstance(lang, str) and _BCP47.fullmatch(lang)):
+        return None, "lang must be a BCP 47 language tag"
+    if not (isinstance(suffix, str) and suffix) or any(c in suffix for c in "/\\") or _has_control(suffix):
+        return None, "suffix must be non-empty, with no path separator or control character"
+    return {"lang": lang, "suffix": suffix}, None
+
+
+def _check_guard(table: object) -> tuple[list[str] | None, str | None]:
+    if not isinstance(table, dict):
+        return None, "must be a table"
+    forbid = table.get("forbid", [])
+    if not (isinstance(forbid, list) and all(_one_line(w) for w in forbid)):
+        return None, "forbid must be a list of non-empty, one-line strings"
+    return list(forbid), None
+
+
+_KNOWN = {
+    "": {"version", "public", *MODULES},
+    "handoff": {"sections"},
+    "translations": {"lang", "suffix"},
+    "guard": {"forbid"},
+}
+
+
+def parse(text: str, path: str = MANIFEST_PATH) -> Manifest:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ManifestError(f"{path}: {e}") from None
+    version = data.get("version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ManifestError(f"{path}: version must be a positive integer")
+    public = parse_public(data.get("public"))
+    if public is None:
+        raise ManifestError(f"{path}: public must look like host/owner/name")
+
+    m = Manifest(path=path, version=version, public=public)
+    for table, known in _KNOWN.items():
+        section = data if table == "" else data.get(table)
+        if isinstance(section, dict):
+            prefix = f"{table}." if table else ""
+            m.unknown_keys += [prefix + k for k in section if k not in known]
+    # `[guard] forbid` stays fixed across versions, so it is read even from a newer manifest.
+    modules = [("guard", "guard_forbid", _check_guard)]
+    if not m.newer:
+        modules += [
+            ("handoff", "handoff", _check_handoff),
+            ("translations", "translations", _check_translations),
+        ]
+    for name, field_name, check in modules:
+        if name not in data:
+            continue
+        value, reason = check(data[name])
+        if reason:
+            m.invalid[name] = reason
+        else:
+            setattr(m, field_name, value)
+    return m
+
+
+def load(store: str) -> Manifest:
+    path = os.path.join(store, MANIFEST_PATH)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        raise ManifestError(f"{path}: no manifest") from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise ManifestError(f"{path}: {e}") from None
+    return parse(text, path)
+
+
+def has_manifest(root: str) -> bool:
+    return os.path.isfile(os.path.join(root, MANIFEST_PATH))
+
+
+def find_store(start: str) -> str | None:
+    """The sidecar root above start: the working tree root that holds a manifest."""
+    top = git.toplevel(start)
+    if top and has_manifest(top):
+        return top
+    return None
