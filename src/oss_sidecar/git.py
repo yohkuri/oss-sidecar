@@ -3,6 +3,10 @@
 Every call passes --no-optional-locks, so that `git status` and friends never
 write the index or hold index.lock against the user's own commands, and
 turns core.fsmonitor off, so that none starts a daemon that outlives it.
+Hooks and `doctor` also set GIT_NO_LAZY_FETCH (`forbid_lazy_fetch`), so a
+partial clone does not fetch missing objects, which would write packs and
+wait on the network; a command that needs them fails. `link` and `unlink`
+write anyway, so they let Git fetch.
 """
 
 from __future__ import annotations
@@ -10,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 
 from . import deadline
@@ -33,6 +38,11 @@ def run(args: list[str], cwd: str, *, check: bool = True, input: bytes | None = 
         msg = proc.stderr.decode(errors="replace").strip()
         raise GitError(f"git {' '.join(args)}: {msg or 'exit ' + str(proc.returncode)}")
     return proc
+
+
+def forbid_lazy_fetch() -> None:
+    """From now on, Git commands of this process fetch no missing object."""
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
 
 
 def decode(data: bytes) -> str:
@@ -243,6 +253,46 @@ def ignored(cwd: str, path: str, *, directory: bool = False) -> bool:
     if directory and not path.endswith("/"):
         path += "/"
     return run(["check-ignore", "-q", "--", path], cwd, check=False).returncode == 0
+
+
+def ignore_status(cwd: str, path: str, *, directory: bool = False) -> tuple[bool, tuple[str, str] | None] | None:
+    """Whether path is ignored, as `ignored` decides it, and the file and
+    pattern behind that, as `git check-ignore -v` names them. The file is
+    relative to the worktree for its own `.gitignore` files, and absolute or
+    under `.git/` for the rest. A pattern starting with `!` is a negation that
+    un-ignores the path; for an existing directory Git reports one only for
+    the name without its trailing slash, so a directory is asked both ways,
+    in one call. None when `git check-ignore` fails, as it does for a path
+    beyond a symlink."""
+    names = [path.rstrip("/") + "/", path.rstrip("/")] if directory else [path]
+    data = b"".join(name.encode("utf-8", "surrogateescape") + b"\0" for name in names)
+    proc = run(["check-ignore", "-v", "-n", "-z", "--stdin"], cwd, check=False, input=data)
+    fields = decode(proc.stdout).split("\0")
+    # Four fields per name: source, line number, pattern, path; empty without a match.
+    matches = [(fields[i], fields[i + 2]) if fields[i] else None for i in range(0, 4 * len(names), 4) if i + 3 < len(fields)]
+    if proc.returncode not in (0, 1) or len(matches) != len(names):
+        return None
+    first = matches[0]
+    if first is not None and not first[1].startswith("!"):
+        return True, first
+    negation = next((m for m in matches if m is not None and m[1].startswith("!")), None)
+    return False, negation or first
+
+
+def would_ignore(cwd: str, path: str, pattern: str, *, directory: bool = False) -> bool:
+    """Whether path would be ignored with pattern added below every ignore
+    file of the repository. Git reads the pattern as core.excludesFile, the
+    lowest of them, from a temporary file outside the repository; a pipe
+    will not do, since Git reads as many bytes as fstat reports, which is 0
+    for a pipe on Linux. A negation in a .gitignore, which outranks
+    info/exclude, keeps the path from being ignored."""
+    if directory and not path.endswith("/"):
+        path += "/"
+    with tempfile.NamedTemporaryFile(prefix="oss-sidecar-", suffix=".ignore") as f:
+        f.write(pattern.encode("utf-8", "surrogateescape") + b"\n")
+        f.flush()
+        proc = run(["-c", f"core.excludesFile={f.name}", "check-ignore", "-q", "--", path], cwd, check=False)
+    return proc.returncode == 0
 
 
 def ignored_untracked(cwd: str, path: str, *, directory: bool = False) -> bool:

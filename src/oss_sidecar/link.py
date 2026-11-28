@@ -100,7 +100,7 @@ def reachable(target: Target, report: Report) -> list[tuple[str, str]]:
     for index, wt in enumerate(target.worktrees):
         path = target.main if index == 0 else wt.path
         if path is None:
-            report.problem("skipped", "the main worktree: its root is unknown from here (separate Git directory); run link there")
+            report.problem("skipped", "the main worktree: its root is unknown from here (separate Git directory); run the command there")
             continue
         why = git.worktree_problem(path, target.common_dir, target.common_dir if index == 0 else None)
         if why:
@@ -163,6 +163,30 @@ def _replace_symlink(path: str, want: str, git_dir: str) -> None:
     os.replace(tmp, path)
 
 
+def gemini_owned(item: dict | None, current: str | None, want: str) -> bool:
+    """Whether the symlink at GEMINI.md, pointing at current, is the tool's:
+    its recorded target, whether done or cut off before done. A record cut
+    off before done also takes what the tool would write, and the previous
+    target of a replacement cut off before its rename."""
+    if item is None or current is None:
+        return False
+    pending = item.get("state") == "pending"
+    return item.get("target") == current or pending and current in (want, item.get("previous"))
+
+
+def codex_owned(directory: str, item: dict | None, want: bytes, previous: bytes | None) -> bool:
+    """Whether the existing .codex/ directory is the tool's: the recorded one,
+    or, for a record cut off before done, one holding only what the tool would
+    write now or, as previous, for the sidecar the link named before."""
+    if item is None:
+        return False
+    if item.get("state") != "pending":
+        return ownership.dir_matches(directory, item)
+    return looks_like_ours(directory, want, allow_empty=True) or (
+        previous is not None and looks_like_ours(directory, previous, allow_empty=False)
+    )
+
+
 def _ensure_gemini(wt: str, record: dict, git_dir: str, store: str, report: Report) -> None:
     path = os.path.join(wt, conn.GEMINI)
     want = os.path.join(store, conn.CONFIG_MD)
@@ -170,12 +194,11 @@ def _ensure_gemini(wt: str, record: dict, git_dir: str, store: str, report: Repo
         report.problem("skipped", f"{path}: tracked or not ignored here")
         return
     item = ownership.find_item(record, conn.GEMINI)
-    pending = item is not None and item.get("state") == "pending"
     if os.path.lexists(path):
         current = os.readlink(path) if os.path.islink(path) else None
+        owned = gemini_owned(item, current, want)
         if current == want:
-            # A pending record takes only an item identical to what the tool writes.
-            if item is not None and (item.get("target") == want or pending):
+            if owned:
                 if item.get("state") != "done" or item.get("target") != want:
                     item.update(state="done", target=want)
                     item.pop("previous", None)
@@ -187,11 +210,6 @@ def _ensure_gemini(wt: str, record: dict, git_dir: str, store: str, report: Repo
                 ownership.save(git_dir, record)
             report.add("used", f"{path}: identical to the tool's, but not created by it; unlink leaves it")
             return
-        # The recorded target, whether done or cut off before done, or the
-        # previous target of a replacement cut off before its rename.
-        owned = current is not None and item is not None and (
-            item.get("target") == current or pending and item.get("previous") == current
-        )
         if owned:
             # Record the replacement first, so a call cut off in between still knows the link.
             ownership.put_item(record, {"path": conn.GEMINI, "kind": "symlink", "target": want, "previous": current, "state": "pending"})
@@ -216,8 +234,8 @@ def _ensure_gemini(wt: str, record: dict, git_dir: str, store: str, report: Repo
 
 
 def _move_aside(src: str, target: Target, git_dir: str, common: dict, report: Report) -> bool:
-    if not git.ignored_untracked(target.store, ".state", directory=True):
-        report.problem("foreign", f"{src}: cannot move it aside, since .state/ is not ignored and untracked in the sidecar")
+    if not conn.state_usable(target.store):
+        report.problem("foreign", f"{src}: cannot move it aside, since .state/ is not an ignored, untracked directory in the sidecar")
         return False
     parts = [conn.clone_id(target.common_dir), conn.worktree_id(git_dir, target.common_dir)]
     try:
@@ -242,12 +260,17 @@ def _read(path: str) -> bytes | None:
         return None
 
 
-def _looks_like_ours(directory: str, want: bytes, *, allow_empty: bool) -> bool:
+def read_regular(path: str) -> bytes | None:
+    """The content of a regular file that is not a symlink, or None."""
+    return _read(path) if _regular(path) else None
+
+
+def looks_like_ours(directory: str, want: bytes, *, allow_empty: bool) -> bool:
     names = os.listdir(directory)
     if not names:
         return allow_empty
     config = os.path.join(directory, conn.CODEX_CONFIG)
-    return names == [conn.CODEX_CONFIG] and _regular(config) and _read(config) == want
+    return names == [conn.CODEX_CONFIG] and read_regular(config) == want
 
 
 def _record_codex(record: dict, git_dir: str, directory: str, content: bytes) -> None:
@@ -297,21 +320,16 @@ def _ensure_codex(
     if os.path.islink(directory) or not os.path.isdir(directory):
         report.problem("foreign", f"{where}: not a directory the tool made; left alone")
         return False
+    old = conn.codex_config(previous) if previous and previous != target.store else None
+    owned = codex_owned(directory, item, want, old)
     earlier = {item.get("sha256")} if item is not None else set()
-    if item is not None and item.get("state") == "pending":
-        # A call cut off at its deadline: take only what the tool would have written.
-        owned = _looks_like_ours(directory, want, allow_empty=True)
-        if not owned and previous and previous != target.store:
-            old = conn.codex_config(previous)
-            owned = _looks_like_ours(directory, old, allow_empty=False)
-            earlier.add(ownership.sha256(old))
-    else:
-        owned = item is not None and ownership.dir_matches(directory, item)
+    if old is not None:
+        earlier.add(ownership.sha256(old))
     if not owned:
         if item is not None:
             ownership.drop_item(record, conn.CODEX_DIR)
             ownership.save(git_dir, record)
-        if _looks_like_ours(directory, want, allow_empty=False):
+        if looks_like_ours(directory, want, allow_empty=False):
             report.add("used", f"{where}: identical to the tool's, but not created by it; unlink leaves it")
         else:
             report.problem("foreign", f"{where}: holds content the tool did not write; sidecar codex refuses until you remove it")
@@ -320,7 +338,7 @@ def _ensure_codex(
     for name in sorted(os.listdir(directory)):
         if name != conn.CODEX_CONFIG:
             _move_aside(os.path.join(directory, name), target, git_dir, common, report)
-    current = _read(config) if _regular(config) else None
+    current = read_regular(config)
     if current != want:
         if os.path.lexists(config):
             if current is not None and ownership.sha256(current) in earlier:
@@ -339,14 +357,9 @@ def _ensure_codex(
 def _ensure_settings(root: str, root_git_dir: str, target: Target, deny: bool, common: dict, report: Report) -> None:
     path = os.path.join(root, conn.SETTINGS)
     claude_dir = os.path.dirname(path)
-    if os.path.islink(claude_dir):
-        report.problem("skipped", f"{claude_dir} is a symlink; Claude Code holds its rules until you trust the folder, and the tool does not write through it")
-        return
-    if os.path.lexists(claude_dir) and not os.path.isdir(claude_dir):
-        report.problem("foreign", f"{claude_dir} is not a directory; left alone")
-        return
-    if os.path.islink(path) or os.path.lexists(path) and not os.path.isfile(path):
-        report.problem("skipped", f"{path} is not a regular file; the tool does not write through it")
+    blocked = conn.settings_path_problem(root)
+    if blocked:
+        report.problem(*blocked)
         return
     if not git.ignored_untracked(root, conn.SETTINGS):
         report.problem("skipped", f"{path}: tracked or not ignored here")
@@ -392,6 +405,9 @@ def _ensure_settings(root: str, root_git_dir: str, target: Target, deny: bool, c
         entry["created_file"] = False  # someone else created it meanwhile
     for key, values in removed.items():
         entry["added"][key] = [v for v in entry["added"].get(key, []) if v not in values]
+    # After the merge no stale entry is in the file, whether it removed one
+    # or someone already had, so the record lets go of them all.
+    entry["added"]["additionalDirectories"] = [v for v in entry["added"].get("additionalDirectories", []) if v not in stale]
     entry["added"] = {k: v for k, v in entry["added"].items() if v}
     if entry["added"] or entry.get("created_dir"):
         ownership.put_shared(common, entry)
@@ -424,7 +440,7 @@ def removed_worktree_settings(common: dict, common_dir: str) -> list[dict]:
     return gone
 
 
-def _report_legacy(wt: str, store: str, report: Report) -> None:
+def report_legacy(wt: str, store: str, report: Report) -> None:
     for name, note in _LEGACY_POINTERS.items():
         path = os.path.join(wt, name)
         if os.path.islink(path) and conn.contains(store, path):
@@ -462,7 +478,7 @@ def connect(target: Target, provisional: str | None, report: Report) -> None:
         record = records[git_dir]
         _ensure_gemini(path, record, git_dir, target.store, report)
         owns_codex[path] = _ensure_codex(path, record, git_dir, target, common, report, previous)
-        _report_legacy(path, target.store, report)
+        report_legacy(path, target.store, report)
 
     if target.main is None:
         report.problem("skipped", "settings.local.json: the main worktree's root is unknown from here")

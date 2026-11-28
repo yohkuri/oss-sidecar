@@ -22,7 +22,7 @@ from typing import BinaryIO, Mapping
 from . import deadline
 from .agents import AGENTS, budget
 
-STATE = ".state"
+STATE = ".state"  # connection.STATE, kept here so this light path need not import connection
 LOG_NAME = "hook-errors.log"
 ERROR_LOG = os.path.join(STATE, LOG_NAME)
 PREFIX = "oss-sidecar: "
@@ -49,7 +49,7 @@ REPO_ENV = (
 )
 
 
-def _utf8(text: str) -> bool:
+def utf8(text: str) -> bool:
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
@@ -74,7 +74,7 @@ class _Call:
         if failure and self.linked:
             notices.append(f"{PREFIX}the hook failed ({failure}); run `sidecar doctor`.")
         context = "\n".join(self.context) if self.prepared else None
-        if context and not _utf8(context):
+        if context and not utf8(context):
             # A path the agent cannot decode would point it nowhere.
             context = None
             notices.append(NOT_UTF8)
@@ -92,9 +92,10 @@ def _dispatch(call: _Call, payload: dict, env: Mapping[str, str], cwd: str) -> N
 
 def _log(store: str, agent: str, event: str, failure: str) -> None:
     """Append the failure to the sidecar's ignored `.state/`, if it is ignored and untracked there."""
-    from . import git
+    from .connection import state_usable
+    from .report import one_line
 
-    if not git.ignored_untracked(store, STATE, directory=True):
+    if not state_usable(store):
         return
     state = os.path.join(store, STATE)
     with contextlib.suppress(FileExistsError):
@@ -111,7 +112,8 @@ def _log(store: str, agent: str, event: str, failure: str) -> None:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return
         stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-        os.write(fd, f"{stamp} {agent} {event}: {failure}\n".encode("utf-8", "backslashreplace"))
+        # One failure per line, whatever the error message holds.
+        os.write(fd, f"{stamp} {agent} {event}: {one_line(failure)}\n".encode("utf-8", "backslashreplace"))
     finally:
         os.close(fd)
 
@@ -130,6 +132,7 @@ def run(
         return {}
     for name in REPO_ENV:
         os.environ.pop(name, None)  # Git children inherit os.environ
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"  # git.forbid_lazy_fetch, without importing git here
     call = _Call(agent, event)
     failure = None
     try:

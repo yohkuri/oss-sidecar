@@ -39,10 +39,12 @@ def find_link(candidates: list) -> tuple[str, str] | None:
     return None
 
 
-def _uncommitted(store: str) -> list[str]:
+def uncommitted(store: str) -> list[str] | None:
+    """config.md and the manifest where they have uncommitted changes, or
+    None when `git status` failed, such as on a failing clean filter."""
     proc = git.run(["status", "--porcelain", "-z", "--untracked-files=all", "--", *REVIEW], store, check=False)
     if proc.returncode != 0:
-        return []
+        return None
     changed = {entry[3:] for entry in git.decode(proc.stdout).split("\0") if entry}
     return [p for p in REVIEW if p in changed]
 
@@ -84,7 +86,7 @@ def _fill(call, worktree: str, linked: str) -> None:
         call.notices.append(
             f"{PREFIX}this clone's link names a sidecar that `sidecar link` has not verified; run `sidecar link`."
         )
-    changed = _uncommitted(store)
+    changed = uncommitted(store)
     if changed:
         call.notices.append(f"{PREFIX}the sidecar has uncommitted changes to {', '.join(changed)}; review them.")
 
