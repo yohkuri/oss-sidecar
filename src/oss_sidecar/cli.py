@@ -7,10 +7,13 @@ the command could not do its work.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import shutil
 import sys
 
-from . import __version__, git, link, locate, ownership, unlink, where
+from . import __version__, git, link, locate, ownership, prelude, unlink, where
+from . import agents as ag
 from . import connection as conn
 from . import manifest as mf
 from .report import Report
@@ -30,10 +33,40 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("where", help="print the sidecar's or the checkout's root, for scripts in the sidecar")
     s.add_argument("what", choices=["store", "public"])
     s.add_argument("checkout", nargs="?", help="with public: check this checkout and print its root")
+
+    # Listed for --help only: main routes `hook` before parsing.
+    s = sub.add_parser("hook", help="entrypoint for the agent hooks (always exits 0)")
+    s.add_argument("agent", choices=list(ag.AGENTS))
+    s.add_argument("event")
+
+    s = sub.add_parser("setup", help="print the global hook snippet for an agent")
+    s.add_argument("agent", choices=list(ag.AGENTS))
+    s.add_argument("--exe", help="the sidecar executable the hooks run (default: the one on PATH)")
     return p
 
 
+def setup(agent: str, exe: str | None) -> dict:
+    """The JSON to merge into the agent's user configuration. The tool never
+    writes global agent configuration itself."""
+    name = exe or "sidecar"
+    exe = os.path.expanduser(exe) if exe and os.sep in exe else shutil.which(name)
+    if exe is None:
+        raise locate.NotFound(f"{name} is not on PATH; pass --exe with its path")
+    exe = os.path.abspath(exe)
+    # The registered command exits 0 when the executable is missing, so a wrong path would fail unnoticed.
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        raise locate.NotFound(f"{exe} is not an executable file")
+    return ag.AGENTS[agent].snippet(
+        lambda event: {"type": "command", "command": prelude.agent(agent, event, exe), "timeout": ag.timeout(event)}
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["hook"]:  # before argparse, so the hook always exits 0, as through entry.main
+        from . import hook
+
+        return hook.main(argv[1:])
     args = _parser().parse_args(argv)
     cwd = os.getcwd()
     report = Report()
@@ -49,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(where.store(cwd))
             else:
                 print(where.public(cwd, args.checkout))
+            return 0
+        elif args.command == "setup":
+            print(json.dumps(setup(args.agent, args.exe), indent=2))
             return 0
         else:  # pragma: no cover - argparse rejects unknown commands
             return 2

@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-sidecar = "oss_sidecar.cli:main"
+sidecar = "oss_sidecar.entry:main"
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]

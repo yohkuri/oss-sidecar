@@ -21,7 +21,7 @@ def store(cwd: str) -> str:
     top = git.toplevel(cwd)
     if top is not None and mf.has_manifest(top):
         return top
-    linked = git.config_get(top, "oss-sidecar.store") if top else None
+    linked = git.config_get(top, link.STORE_KEY) if top else None
     if linked is None:
         raise locate.NotFound(f"{cwd} is neither a sidecar nor a linked checkout")
     try:

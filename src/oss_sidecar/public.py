@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlsplit
 
-from . import git
+from . import deadline, git
 
 DEFAULT_PORTS = {"https": 443, "ssh": 22, "git": 9418}
 CASE_INSENSITIVE_PATH_HOSTS = {"github.com"}
@@ -95,9 +95,7 @@ def parse_url(url: str) -> RepoId | None:
 def ssh_hostname(alias: str) -> tuple[str, int] | None:
     """The host name and port `ssh -G` reports for an alias, or None."""
     try:
-        proc = subprocess.run(
-            ["ssh", "-G", "--", alias], capture_output=True, timeout=5, stdin=subprocess.DEVNULL
-        )
+        proc = deadline.run(["ssh", "-G", "--", alias], timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0:
@@ -119,7 +117,12 @@ def matches(public: RepoId, url: str, *, resolve_ssh: Callable[[str], tuple[str,
         return False
     if remote.key() == public.key():
         return True
-    if remote.ssh and remote.host.lower() != public.host.lower():
+    # An alias resolves the host only, so the path must already match before `ssh -G` is worth running.
+    if (
+        remote.ssh
+        and remote.host.lower() != public.host.lower()
+        and RepoId(public.host, remote.path).key() == public.key()
+    ):
         real = resolve_ssh(remote.host)
         if real and real[1] == DEFAULT_PORTS["ssh"] and RepoId(real[0], remote.path).key() == public.key():
             return True
