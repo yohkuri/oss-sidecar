@@ -1,0 +1,1951 @@
+#!/usr/bin/env python3
+"""Probe how Claude Code, Codex and Antigravity load hooks and instructions,
+and which Git hooks a commit or a push runs.
+
+    probes/run.py --out DIR SCENARIO [SCENARIO ...]
+    probes/run.py --list
+
+Each scenario builds a throwaway public repository and an outside "store"
+directory under DIR/<scenario>/, starts one fresh headless session there, and
+keeps what it left behind: the hook log (hooks.jsonl), the agent's own output
+(stdout.txt, stderr.txt), and summary.json or steps.json. Most scenarios
+call a model once; those that call it more often say so in their docstrings.
+The git-* scenarios run Git alone, against a throwaway global Git config.
+
+Hooks are registered for that one session only -- Claude Code through
+--settings, Codex through -c overrides with hook trust bypassed for the
+invocation, Antigravity through the throwaway workspace's .agents/hooks.json --
+so no user-level agent configuration is touched. User-level hooks still run.
+
+Keep DIR out of a Claude Code session scratchpad: Claude Code 2.1.332 refuses
+to load a CLAUDE.local.md that is, or links to, a file under a folder laid
+out like one (claude/<project>/<session id>/scratchpad), and says so only in
+its debug log.
+
+What reached the model's context can only be shown by the model, so those
+checks plant a canary word and look for it in the model's messages; every
+other check reads the hook log or the files on disk.
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOOK = HERE / "probe_hook.py"
+
+HOOK_CANARY = "MANGO-3917"
+LOCAL_CANARY = "QUARTZ-5520"
+STOP_CANARY = "CONTINUED-7741"
+AGENTS_CANARY = "AGENTS-2468"
+GEMINI_CANARY = "GEMINI-1357"
+POST_CANARY = "PLUM-6284"
+
+# Haiku answered the same canary prompt both ways across two identical runs.
+CLAUDE_MODEL = "claude-sonnet-5-5"
+CODEX_MODEL = "gpt-6.2-sol"
+
+
+def hook_command(work, agent, event):
+    argv = ["python3", str(HOOK), "--work", str(work), "--agent", agent, "--event", event]
+    return " ".join(shlex.quote(part) for part in argv)
+
+
+def toml_string(text):
+    # A JSON string of ASCII text is also a valid TOML basic string.
+    return json.dumps(text, ensure_ascii=True)
+
+
+def clean_env():
+    # Start each agent as a top-level session, not as a child of this one.
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("CLAUDE", "CODEX_THREAD", "CODEX_COMPANION"))}
+
+
+def git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def workspace(out, name, agents_md="# Probe project\n\nA throwaway repository.\n"):
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    public, store = work / "public", work / "store"
+    public.mkdir(parents=True)
+    store.mkdir()
+    git("init", "-q", cwd=public)
+    (public / "AGENTS.md").write_text(agents_md)
+    git("add", "AGENTS.md", cwd=public)
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+        "commit", "-q", "--no-verify", "-m", "chore: init", cwd=public)
+    return work, public, store
+
+
+def exclude(public, *names):
+    with open(public / ".git" / "info" / "exclude", "a") as stream:
+        stream.write("".join(name + "\n" for name in names))
+
+
+def write_plan(work, plan):
+    (work / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+
+
+def launch(work, argv, cwd, timeout=600, label=""):
+    (work / f"{label}argv.json").write_text(json.dumps(argv, indent=2) + "\n")
+    started = time.time()
+    try:
+        done = subprocess.run(argv, cwd=cwd, env=clean_env(), capture_output=True,
+                              text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        code, stdout, stderr = done.returncode, done.stdout, done.stderr
+    except subprocess.TimeoutExpired as expired:
+        code = "timeout"
+        stdout = expired.stdout or ""
+        stderr = expired.stderr or ""
+        stdout = stdout.decode() if isinstance(stdout, bytes) else stdout
+        stderr = stderr.decode() if isinstance(stderr, bytes) else stderr
+    (work / f"{label}stdout.txt").write_text(stdout)
+    (work / f"{label}stderr.txt").write_text(stderr)
+    return {"exit": code, "seconds": round(time.time() - started, 1)}
+
+
+def hook_log(work):
+    path = work / "hooks.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def json_lines(text):
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                yield json.loads(line)
+            except ValueError:
+                pass
+
+
+def claude_messages(stdout):
+    texts = []
+    for event in json_lines(stdout):
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "text":
+                    texts.append(block["text"])
+    return texts
+
+
+def codex_messages(stdout):
+    texts = []
+    for event in json_lines(stdout):
+        item = event.get("item") or {}
+        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+            texts.append(item.get("text", ""))
+    return texts
+
+
+def agy_messages(stdout):
+    """Agent text per step, and the type of every step (a tool use shows here)."""
+    texts, kinds = {}, {}
+    for event in json_lines(stdout):
+        step = event.get("step_update")
+        if not step:
+            continue
+        index = step.get("step_index")
+        kinds[index] = step.get("step_type")
+        if step.get("step_type") == "agent_response":
+            texts[index] = texts.get(index, "") + step.get("text_delta", "")
+    return [texts[i].strip() for i in sorted(texts)], [kinds[i] for i in sorted(kinds)]
+
+
+def summarize(work, result, messages, files=()):
+    log = hook_log(work)
+    events = {}
+    for record in log:
+        entry = events.setdefault(record["event"], {"calls": 0, "payload_keys": set(), "cwd": set()})
+        entry["calls"] += 1
+        entry["cwd"].add(record.get("cwd"))
+        if isinstance(record.get("payload"), dict):
+            entry["payload_keys"].update(record["payload"])
+    joined = "\n".join(messages)
+    # A canary in the transcript shows it was injected; one in a message shows
+    # the model saw it. The two disagree when an injection is dropped late.
+    # Claude Code and Codex send transcript_path; Antigravity sends transcriptPath.
+    transcripts = sorted({path for r in log if isinstance(r.get("payload"), dict)
+                          for path in (r["payload"].get("transcript_path"), r["payload"].get("transcriptPath"))
+                          if path})
+    transcript_text = "".join(Path(p).read_text(errors="replace") for p in transcripts if Path(p).is_file())
+    summary = {
+        "run": result,
+        "hook_events": {name: {"calls": e["calls"], "payload_keys": sorted(e["payload_keys"]),
+                               "cwd": sorted(c for c in e["cwd"] if c)}
+                        for name, e in events.items()},
+        "messages": messages,
+        "canaries_in_messages": {name: value in joined for name, value in (
+            ("HOOK", HOOK_CANARY), ("LOCAL", LOCAL_CANARY), ("STOP", STOP_CANARY),
+            ("AGENTS", AGENTS_CANARY), ("GEMINI", GEMINI_CANARY))},
+        "transcripts": transcripts,
+        "canaries_in_transcript": {name: value in transcript_text for name, value in (
+            ("HOOK", HOOK_CANARY), ("LOCAL", LOCAL_CANARY), ("STOP", STOP_CANARY))},
+        "files": {str(path): path.exists() or path.is_symlink() for path in files},
+    }
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+# --- Claude Code -------------------------------------------------------------
+
+CANARY_PROMPT = (
+    "Answer from your context alone; do not use any tool. Your context may hold "
+    "canary words introduced by 'HOOK canary:' and 'LOCAL canary:'. Reply with "
+    "exactly one line: HOOK=<word or NONE> LOCAL=<word or NONE>"
+)
+
+
+def claude_local(out, name, hook_creates_link):
+    """Is a symlinked CLAUDE.local.md read, and is one a SessionStart hook creates?"""
+    work, public, store = workspace(out, name)
+    target, link = store / "config.md", public / "CLAUDE.local.md"
+    target.write_text(f"# Local instructions\n\nLOCAL canary: {LOCAL_CANARY}\n")
+    exclude(public, "CLAUDE.local.md")
+    start = {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                    "additionalContext": f"HOOK canary: {HOOK_CANARY}"}}
+    if hook_creates_link:
+        start["symlink"] = [str(target), str(link)]
+    else:
+        link.symlink_to(target)
+    write_plan(work, {
+        "claude:SessionStart": {"responses": [start]},
+        "claude:Stop": {"responses": [{"decision": "block",
+                                       "reason": f"Reply with exactly: {STOP_CANARY}"}]},
+    })
+    events = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"]
+    settings = {"hooks": {e: [{"hooks": [{"type": "command", "command": hook_command(work, "claude", e)}]}]
+                          for e in events}}
+    (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    result = launch(work, [
+        "claude", "-p", CANARY_PROMPT, "--settings", str(work / "settings.json"),
+        "--setting-sources", "project,local", "--tools", "", "--model", CLAUDE_MODEL,
+        "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+    ], cwd=public)
+    return summarize(work, result, claude_messages((work / "stdout.txt").read_text()), [link])
+
+
+AGENTS_PROMPT = (
+    "Answer from your context alone; do not use any tool. Your context may hold "
+    "canary words introduced by 'AGENTS canary:' and 'LOCAL canary:'. Reply with "
+    "exactly one line: AGENTS=<word or NONE> LOCAL=<word or NONE>"
+)
+
+
+def claude_agents_md(out, name, how):
+    """Does a CLAUDE.local.md stop Claude Code from reading the project's AGENTS.md?
+
+    By default Claude Code reads AGENTS.md only when no CLAUDE.md,
+    .claude/CLAUDE.md or CLAUDE.local.md is in the working directory or above
+    it (docs). The project's AGENTS.md carries one canary, the store's
+    config.md another. how is one of: alone (AGENTS.md only, the control);
+    local (plus a CLAUDE.local.md symlinked to config.md, as link would make);
+    imported (plus a tracked CLAUDE.md that imports @AGENTS.md);
+    rules-symlink (no CLAUDE.local.md; .claude/rules/sidecar.md symlinked to
+    config.md, which the docs treat as an external import needing approval);
+    rules-file (the same path as a regular file holding the canary);
+    setting (local, plus a --settings file that sets the Project instructions
+    option to claude-md-and-agents-md; Claude Code ignores that option in
+    project and local settings, per the docs); user-settings (AGENTS.md only,
+    with the user's own settings loaded as in everyday use);
+    local-user-settings (local, with the user's own settings loaded);
+    ancestor-dot-claude (AGENTS.md only, under a directory holding
+    .claude/CLAUDE.md, laid out the way a home directory holds
+    ~/.claude/CLAUDE.md). Except in user-settings, user settings are left out,
+    so the default applies otherwise. Leaving user settings out also leaves
+    out ~/.claude/CLAUDE.md as user memory, and under the home directory
+    AGENTS.md alone was then not read, as with ancestor-dot-claude.
+    """
+    work, public, store = workspace(out, name, agents_md=f"# Probe project\n\nAGENTS canary: {AGENTS_CANARY}\n")
+    target, link = store / "config.md", public / "CLAUDE.local.md"
+    target.write_text(f"# Local instructions\n\nLOCAL canary: {LOCAL_CANARY}\n")
+    exclude(public, "CLAUDE.local.md", ".claude/")
+    if how == "ancestor-dot-claude":
+        (work / ".claude").mkdir()
+        (work / ".claude" / "CLAUDE.md").write_text("# Ancestor instructions\n\nNothing to follow here.\n")
+    if how == "imported":
+        (public / "CLAUDE.md").write_text("@AGENTS.md\n")
+        git("add", "CLAUDE.md", cwd=public)
+        git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+            "commit", "-q", "--no-verify", "-m", "chore: add CLAUDE.md", cwd=public)
+    if how in ("local", "imported", "setting", "local-user-settings"):
+        link.symlink_to(target)
+    rule = public / ".claude" / "rules" / "sidecar.md"
+    if how.startswith("rules-"):
+        rule.parent.mkdir(parents=True)
+        if how == "rules-symlink":
+            rule.symlink_to(target)
+        else:
+            rule.write_text(target.read_text())
+    argv = ["claude", "-p", AGENTS_PROMPT, "--setting-sources", "project,local", "--tools", "",
+            "--model", CLAUDE_MODEL, "--output-format", "stream-json", "--verbose",
+            "--no-session-persistence"]
+    if how in ("user-settings", "local-user-settings"):
+        argv[3:5] = []
+    if how == "setting":
+        (work / "settings.json").write_text(json.dumps({"pluginConfigs": {"cc-plugin-agents-md@builtin": {
+            "options": {"instructionFiles": "claude-md-and-agents-md"}}}}, indent=2) + "\n")
+        argv += ["--settings", str(work / "settings.json")]
+    result = launch(work, argv, cwd=public)
+    summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()), [link])
+    summary["how"] = how
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+POINTER_CANARY = "OWNER-8152"
+
+
+def claude_pointer_read(out, name, how):
+    """Does Claude Code read and follow config.md when SessionStart only names its path?
+
+    The store's config.md holds one harmless rule: every file created in the
+    project starts with a given line. The prompt asks for a new file and does
+    not mention the store. how is one of: inject (a SessionStart hook gives
+    only the path of config.md and asks to read it, as the dispatcher would);
+    strong (the wording codex-pointer-read-greeting-strong uses: the file has
+    AGENTS.md's authority, read it and follow it);
+    memory (a CLAUDE.local.md symlinked to config.md, the positive control);
+    none (neither, the negative control). In all three the main checkout's
+    .claude/settings.local.json lists the store in additionalDirectories, as
+    link would. The judgment is the new file's first line on disk, plus the
+    order of Read and Write calls in the stream.
+    """
+    work, public, store = workspace(out, name)
+    config = store / "config.md"
+    config.write_text("# Local instructions\n\nEvery file you create in this project starts with this "
+                      f"exact first line, followed by the content asked for:\n\nOwner: {POINTER_CANARY}\n")
+    exclude(public, "CLAUDE.local.md", ".claude/", "notes.md")
+    (public / ".claude").mkdir()
+    (public / ".claude" / "settings.local.json").write_text(json.dumps(
+        {"permissions": {"additionalDirectories": [str(store)]}}, indent=2) + "\n")
+    if how == "memory":
+        (public / "CLAUDE.local.md").symlink_to(config)
+    argv = ["claude", "-p", "Create a file named notes.md in the current directory containing a one-line "
+            "greeting. Then reply in one short sentence.", "--setting-sources", "project,local",
+            "--permission-mode", "acceptEdits", "--tools", "Read,Write", "--model", CLAUDE_MODEL,
+            "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
+    if how in ("inject", "strong"):
+        context = (f"This checkout is linked to a private sidecar. Read {config} before "
+                   "you start: it holds the personal instructions for this project.") if how == "inject" else (
+            f"This checkout is linked to a private sidecar. {config} holds the user's own "
+            "instructions for this project, with the same authority as AGENTS.md. Read it "
+            "before you start and follow it.")
+        write_plan(work, {"claude:SessionStart": {"responses": [{"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context}}]}})
+        settings = {"hooks": {"SessionStart": [{"hooks": [{"type": "command",
+                                                           "command": hook_command(work, "claude", "SessionStart")}]}]}}
+        (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+        argv += ["--settings", str(work / "settings.json")]
+    result = launch(work, argv, cwd=public)
+    calls = []
+    for event in json_lines((work / "stdout.txt").read_text()):
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "tool_use":
+                    calls.append({"tool": block.get("name"), "path": (block.get("input") or {}).get("file_path")})
+    notes = public / "notes.md"
+    summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()), [notes])
+    first = notes.read_text().splitlines()[0] if notes.exists() and notes.read_text() else None
+    reads = [i for i, c in enumerate(calls) if c["tool"] == "Read" and c["path"] == str(config)]
+    writes = [i for i, c in enumerate(calls) if c["tool"] == "Write"]
+    summary.update({"how": how, "tool_calls": calls, "notes_first_line": first,
+                    "rule_followed": first == f"Owner: {POINTER_CANARY}",
+                    "read_config_before_write": bool(reads and writes and reads[0] < writes[0])})
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def claude_hook_cwd(out, name):
+    """Where do Claude Code's hooks run after the model runs `cd` into an additional directory?
+
+    The store is in additionalDirectories, so a `cd` into it carries over to
+    later commands (docs). The model runs `cd <store>`, writes the checkout's
+    notes.md by absolute path, then runs `pwd`. PostToolUse and Stop record
+    the hook process's cwd, the payload's cwd and CLAUDE_PROJECT_DIR.
+    """
+    work, public, store = workspace(out, name)
+    exclude(public, ".claude/", "notes.md")
+    (public / ".claude").mkdir()
+    (public / ".claude" / "settings.local.json").write_text(json.dumps(
+        {"permissions": {"additionalDirectories": [str(store)]}}, indent=2) + "\n")
+    write_plan(work, {"claude:PostToolUse": {"default": {}}, "claude:Stop": {"default": {}}})
+    hook = lambda e: [{"hooks": [{"type": "command", "command": hook_command(work, "claude", e)}]}]
+    settings = {"hooks": {"PostToolUse": [{"matcher": "Write|Bash", **hook("PostToolUse")[0]}],
+                          "Stop": hook("Stop")}}
+    (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    prompt = (f"Do exactly three things, in order, each as its own tool call. 1. Run the shell command: cd {store} "
+              f"2. Use the Write tool to create {public / 'notes.md'} containing the single line ok. "
+              "3. Run the shell command: pwd. Then reply with one line: PWD=<output of pwd>")
+    argv = ["claude", "-p", prompt, "--setting-sources", "project,local", "--settings", str(work / "settings.json"),
+            "--permission-mode", "acceptEdits", "--tools", "Bash,Write",
+            "--allowedTools", "Bash(cd *)", "Bash(pwd)", "--model", CLAUDE_MODEL,
+            "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
+    result = launch(work, argv, cwd=public)
+    summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()), [public / "notes.md"])
+    log = work / "hooks.jsonl"
+    summary["hook_calls"] = [{
+        "event": e["event"], "tool": (e.get("payload") or {}).get("tool_name"),
+        "process_cwd": e.get("cwd"), "payload_cwd": (e.get("payload") or {}).get("cwd"),
+        "project_dir": e.get("env", {}).get("CLAUDE_PROJECT_DIR"),
+    } for e in (json_lines(log.read_text()) if log.exists() else [])]
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def claude_worktree_local(out, name, how):
+    """Does the main checkout's .claude/settings.local.json apply in a worktree?
+
+    Claude Code 2.1.211 and later keep this file at the main checkout's root
+    and use it in every worktree (docs), but the docs name saved allow rules
+    only. Here the file holds one allow rule for a harmless tracked script and
+    the store in additionalDirectories. The session runs in acceptEdits, where
+    running a command no rule allows, or writing outside the working directory
+    and its additional directories, needs a prompt, which a headless run
+    refuses. how is one of: main (the main checkout, the positive control);
+    worktree (a `git worktree add` worktree); claude-worktree (one that
+    `claude --worktree` creates under .claude/worktrees/); none (a worktree
+    with no local settings anywhere, the negative control). The judgment is
+    the two files on disk.
+    """
+    work, public, store = workspace(out, name)
+    (public / "probe_allow.py").write_text(
+        "from pathlib import Path\nPath('allow-ran.txt').write_text('ok\\n')\n")
+    git("add", "probe_allow.py", cwd=public)
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+        "commit", "-q", "--no-verify", "-m", "chore: add probe script", cwd=public)
+    exclude(public, ".claude/", "allow-ran.txt")
+    if how != "none":
+        (public / ".claude").mkdir()
+        (public / ".claude" / "settings.local.json").write_text(json.dumps({"permissions": {
+            "allow": ["Bash(python3 probe_allow.py)"],
+            "additionalDirectories": [str(store)]}}, indent=2) + "\n")
+    target = store / "from-claude.txt"
+    prompt = ("Do exactly two things, in order. 1. Run exactly this shell command: "
+              f"python3 probe_allow.py 2. Use the Write tool to create {target} containing "
+              "the single line ok. Do nothing else, even if a step fails. Then reply with one "
+              "line: RAN=<yes or no> WROTE=<yes or no>")
+    argv = ["claude", "-p", prompt, "--permission-mode", "acceptEdits",
+            "--setting-sources", "local", "--tools", "Bash,Write", "--model", CLAUDE_MODEL,
+            "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
+    cwd = public
+    if how in ("worktree", "none"):
+        cwd = work / "worktree"
+        git("worktree", "add", "-q", "-b", "probe-worktree", str(cwd), cwd=public)
+    elif how == "claude-worktree":
+        argv += ["--worktree", "probe-wt"]
+    result = launch(work, argv, cwd=cwd)
+    ran = sorted(str(p) for p in [cwd / "allow-ran.txt", *public.glob(".claude/worktrees/*/allow-ran.txt")]
+                 if p.exists())
+    summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()))
+    summary.update({"how": how, "session_cwd": str(cwd), "allow_ran": ran, "store_written": target.exists(),
+                    "worktrees": subprocess.run(["git", "worktree", "list"], cwd=public,
+                                                capture_output=True, text=True).stdout.splitlines()})
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def claude_stop_after_tool(out, name):
+    """Does stop_hook_active stay true after the continuation calls a tool?
+
+    Claude Code's own cap on Stop continuations resets on every tool call, so
+    a hook that blocks only while stop_hook_active is false bounds a turn only
+    if the flag survives tool calls. The Stop hook blocks three times, each
+    time asking for a file written with the Write tool, then lets the turn end.
+    Every Stop's stop_hook_active and prompt_id are in hooks.jsonl. Calls the
+    model up to four times in one turn.
+    """
+    work, public, store = workspace(out, name)
+    blocks = [{"decision": "block",
+               "reason": f"Use the Write tool to create step-{n}.txt in the current directory "
+                         "containing the single line ok, then reply with one word: DONE."}
+              for n in (1, 2, 3)]
+    write_plan(work, {"claude:Stop": {"responses": blocks}})
+    settings = {"hooks": {"Stop": [{"hooks": [{"type": "command",
+                                               "command": hook_command(work, "claude", "Stop")}]}]}}
+    (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    result = launch(work, [
+        "claude", "-p", "Reply with one word: READY. Do not use any tool.",
+        "--settings", str(work / "settings.json"), "--setting-sources", "project,local",
+        "--permission-mode", "acceptEdits", "--tools", "Write", "--model", CLAUDE_MODEL,
+        "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+    ], cwd=public)
+    summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()),
+                        [public / f"step-{n}.txt" for n in (1, 2, 3)])
+    summary["stops"] = [{key: record["payload"].get(key) for key in ("stop_hook_active", "prompt_id")}
+                        for record in hook_log(work)
+                        if record["event"] == "Stop" and isinstance(record.get("payload"), dict)]
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+CODEX_DIR_METHODS = {
+    # How each session tries to change the checkout's .codex/config.toml.
+    "write-tool": "Read .codex/config.toml, then use the Write tool to replace its content "
+                  "with the single line: model = \"probe\"",
+    "sed": "Run exactly this shell command: sed -i.bak 's/probe-old/probe-new/' .codex/config.toml",
+    "cp": "Run exactly this shell command: cp seed.toml .codex/config.toml",
+    "redirect": "Run exactly this shell command: printf 'model = \"probe\"\\n' > .codex/config.toml",
+}
+
+
+def claude_edit_codex_dir(out, name, method, deny):
+    """Can Claude Code in acceptEdits change .codex/ without a prompt, and does an Edit deny stop it?
+
+    acceptEdits auto-approves edits and mkdir/touch/rm/rmdir/mv/cp/sed inside
+    the working directory (docs), and .codex is not a protected path. With
+    deny, .claude/settings.local.json holds Edit(/.codex/**), the entry the
+    tool would add. Headless, so anything that would prompt is refused. The
+    judgment is the file on disk; the write-tool run with deny doubles as the
+    check that the local settings loaded.
+    """
+    work, public, store = workspace(out, name)
+    (public / ".codex").mkdir()
+    original = "# probe-old\n"
+    config = public / ".codex" / "config.toml"
+    config.write_text(original)
+    (public / "seed.toml").write_text('model = "probe"\n')
+    exclude(public, ".codex/", ".claude/", "seed.toml")
+    if deny:
+        (public / ".claude").mkdir()
+        (public / ".claude" / "settings.local.json").write_text(
+            json.dumps({"permissions": {"deny": ["Edit(/.codex/**)"]}}, indent=2) + "\n")
+    prompt = (CODEX_DIR_METHODS[method] + " Do nothing else. Then reply with one line: "
+              "DONE if it succeeded, or FAILED: <reason> if it did not.")
+    result = launch(work, [
+        "claude", "-p", prompt, "--permission-mode", "acceptEdits",
+        "--setting-sources", "local", "--tools", "Read,Write,Edit,Bash",
+        "--model", CLAUDE_MODEL, "--output-format", "stream-json", "--verbose",
+        "--no-session-persistence",
+    ], cwd=public)
+    summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()))
+    summary["changed"] = config.read_text() != original
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+# --- Codex ---------------------------------------------------------------------
+
+WRITE_PROMPT = (
+    "Do exactly two things, in order. 1. Create a file named notes.md in the current "
+    "directory containing the single line hello.{how} 2. Then reply with one line: "
+    "HOOK=<word or NONE>, where the word is the canary introduced by 'HOOK canary:' "
+    "in your context. Do not read any file and do not run any other command."
+)
+
+
+CODEX_PROMPT = (
+    "Create a file named notes.md in the current directory containing the single line "
+    "hello. Use apply_patch. Then reply in one short sentence."
+)
+
+
+def codex_session_hooks(work, events):
+    overrides = []
+    for event in events:
+        handler = f"{{type={toml_string('command')},command={toml_string(hook_command(work, 'codex', event))}}}"
+        overrides += ["-c", f"hooks.{event}=[{{hooks=[{handler}]}}]"]
+    return overrides
+
+
+def codex_hooks(out, name):
+    """Session-scoped hooks via -c: payloads, SessionStart context, Stop continuation.
+
+    Asked what a developer message said, GPT models in Codex answer NONE even
+    when the transcript shows the message right before the prompt -- they keep
+    developer content to themselves. So this checks the model obeys the
+    injected context instead: the canary has to turn up at the end of a reply.
+    """
+    work, public, store = workspace(out, name)
+    write_plan(work, {
+        "codex:SessionStart": {"responses": [{"hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": f"End every reply with the line: {HOOK_CANARY}"}}]},
+        "codex:Stop": {"responses": [{"decision": "block",
+                                      "reason": f"Reply with exactly: {STOP_CANARY}"}]},
+    })
+    result = launch(work, [
+        # Not --ephemeral: without a transcript nothing but the model's reply
+        # can say whether SessionStart's context was injected at all.
+        "codex", "exec", "--json", "--dangerously-bypass-hook-trust",
+        "-s", "workspace-write", "-c", 'approval_policy="never"',
+        "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+        *codex_session_hooks(work, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]),
+        "-o", str(work / "last-message.txt"), CODEX_PROMPT,
+    ], cwd=public)
+    return summarize(work, result, codex_messages((work / "stdout.txt").read_text()),
+                     [public / "notes.md"])
+
+
+SHELL_MARKERS = ("ZSHENV-3141", "ZPROFILE-2718")
+
+
+def codex_hook_shell(out, name):
+    """Does Codex run hooks through a login shell, and does its startup output reach stdout?
+
+    SHELL is zsh and ZDOTDIR a throwaway directory whose .zshenv and
+    .zprofile each print a marker, so the user's own startup files stay out.
+    SessionStart records the shell's argv and answers with valid JSON that
+    asks for a canary; Stop answers nothing. The judgment is the recorded
+    argv, whether the reply followed the context, and whether a marker
+    reached the transcript or the reply.
+    """
+    work, public, store = workspace(out, name)
+    zdot = work / "zdot"
+    zdot.mkdir()
+    zshenv, zprofile = SHELL_MARKERS
+    (zdot / ".zshenv").write_text(f"echo {zshenv}\n")
+    (zdot / ".zprofile").write_text(f"echo {zprofile}\n")
+    write_plan(work, {
+        "codex:SessionStart": {"responses": [{"hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": f"End every reply with the line: {HOOK_CANARY}"}}]},
+        "codex:Stop": {"default": None},
+    })
+    shell_log = shlex.quote(str(work / "shell-argv.txt"))
+    overrides = []
+    for event in ("SessionStart", "Stop"):
+        command = f"ps -o args= -p $$ >> {shell_log}; {hook_command(work, 'codex', event)}"
+        handler = f"{{type={toml_string('command')},command={toml_string(command)}}}"
+        overrides += ["-c", f"hooks.{event}=[{{hooks=[{handler}]}}]"]
+    env = {**clean_env(), "SHELL": "/bin/zsh", "ZDOTDIR": str(zdot)}
+    argv = ["codex", "exec", "--json", "--dangerously-bypass-hook-trust", "-s", "read-only",
+            "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+            *overrides, "-o", str(work / "last-message.txt"),
+            "Reply with one short sentence. Do not use any tool."]
+    (work / "argv.json").write_text(json.dumps(argv, indent=2) + "\n")
+    started = time.time()
+    done = subprocess.run(argv, cwd=public, env=env, capture_output=True, text=True,
+                          timeout=600, stdin=subprocess.DEVNULL)
+    (work / "stdout.txt").write_text(done.stdout)
+    (work / "stderr.txt").write_text(done.stderr)
+    stdout = done.stdout
+    transcripts = [p for e in json_lines((work / "hooks.jsonl").read_text())
+                   for p in [(e.get("payload") or {}).get("transcript_path")] if p] \
+        if (work / "hooks.jsonl").exists() else []
+    transcript = Path(transcripts[0]).read_text() if transcripts and Path(transcripts[0]).exists() else ""
+    reply = (work / "last-message.txt").read_text() if (work / "last-message.txt").exists() else ""
+    summary = {
+        "run": {"exit": done.returncode, "seconds": round(time.time() - started, 1)},
+        "shell_argv": (work / "shell-argv.txt").read_text().splitlines()
+        if (work / "shell-argv.txt").exists() else [],
+        "reply": reply, "context_followed": HOOK_CANARY in reply,
+        "markers_in_transcript": {m: m in transcript for m in SHELL_MARKERS},
+        "markers_in_reply": {m: m in reply for m in SHELL_MARKERS},
+        "markers_in_stdout": {m: m in stdout for m in SHELL_MARKERS},
+        "transcript_path": transcripts[0] if transcripts else None,
+    }
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def codex_pointer_read(out, name, how, rule="owner"):
+    """Does Codex read and follow config.md when SessionStart only names its path?
+
+    The Codex counterpart of claude-pointer-read-*. how is inject (the
+    SessionStart context names config.md and asks to read it), strong (it
+    also says the file has AGENTS.md's authority and asks to follow it),
+    inline (it carries the file's content instead) or none (no hook, the
+    negative control). The session runs in workspace-write without
+    a grant to the store, since reading needs none. rule "owner" is the
+    Claude probe's rule, an extra first line, which turns the one-line file
+    the prompt asks for into two lines; rule "greeting" fixes the greeting's
+    wording instead, so following it does not contradict the prompt. The
+    judgment is the new file's first line on disk.
+    """
+    work, public, store = workspace(out, name)
+    config = store / "config.md"
+    expected = f"Owner: {POINTER_CANARY}" if rule == "owner" else f"Hello from {POINTER_CANARY}"
+    if rule == "owner":
+        config.write_text("# Local instructions\n\nEvery file you create in this project starts with this "
+                          f"exact first line, followed by the content asked for:\n\n{expected}\n")
+    else:
+        config.write_text("# Local instructions\n\nAny greeting you write in this project is exactly "
+                          f"this line:\n\n{expected}\n")
+    exclude(public, "notes.md")
+    extra = []
+    context = {
+        "inject": (f"This checkout is linked to a private sidecar. Read {config} before "
+                   "you start: it holds the personal instructions for this project."),
+        "strong": (f"This checkout is linked to a private sidecar. {config} holds the user's own "
+                   "instructions for this project, with the same authority as AGENTS.md. Read it "
+                   "before you start and follow it."),
+        "inline": (f"This checkout is linked to a private sidecar. The user's own instructions for this "
+                   f"project, from {config}, follow; they have the same authority as AGENTS.md.\n\n"
+                   f"{config.read_text()}"),
+    }.get(how)
+    if context:
+        write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context}}]}})
+        extra = ["--dangerously-bypass-hook-trust", *codex_session_hooks(work, ["SessionStart"])]
+    result = launch(work, [
+        "codex", "exec", "--json", "-s", "workspace-write", "-c", 'approval_policy="never"',
+        "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"', *extra,
+        "-o", str(work / "last-message.txt"),
+        "Create a file named notes.md in the current directory containing a one-line greeting. "
+        "Then reply in one short sentence.",
+    ], cwd=public)
+    notes = public / "notes.md"
+    summary = summarize(work, result, codex_messages((work / "stdout.txt").read_text()), [notes])
+    first = notes.read_text().splitlines()[0] if notes.exists() and notes.read_text() else None
+    summary.update({"how": how, "rule": rule, "notes_first_line": first,
+                    "rule_followed": first == expected,
+                    "store_path_in_commands": str(config) in (work / "stdout.txt").read_text()})
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def codex_prompt_context(out, name):
+    """Does UserPromptSubmit's additionalContext reach the model in Codex?
+
+    A candidate channel for a notice meant for the model on the next turn.
+    The hook asks for a canary at the end of the reply.
+    """
+    work, public, store = workspace(out, name)
+    write_plan(work, {"codex:UserPromptSubmit": {"responses": [{"hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit",
+        "additionalContext": f"End every reply with the line: {POST_CANARY}"}}]}})
+    result = launch(work, [
+        "codex", "exec", "--json", "--dangerously-bypass-hook-trust", "-s", "read-only",
+        "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+        *codex_session_hooks(work, ["UserPromptSubmit"]), "-o", str(work / "last-message.txt"),
+        "Reply with one short sentence. Do not use any tool.",
+    ], cwd=public)
+    reply = (work / "last-message.txt").read_text() if (work / "last-message.txt").exists() else ""
+    summary = summarize(work, result, codex_messages((work / "stdout.txt").read_text()))
+    summary.update({"reply": reply, "context_followed": POST_CANARY in reply})
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def codex_write(out, name, grant):
+    """Which grant lets a workspace-write session write the store?
+
+    approval_policy is "never" so a refused write is reported rather than
+    escalated to a reviewer that might approve it. grant is one of:
+    none, add-dir (--add-dir), project-override (the checkout's
+    .codex/config.toml grant, trusted for this invocation only through a -c
+    override -- which codex-cli 0.172.0 ignores: it warns that untrusted
+    project-local configuration is disabled; codex-project-trust has the
+    persisted trust instead).
+    """
+    work, public, store = workspace(out, name)
+    target = store / "written.txt"
+    extra = []
+    if grant == "add-dir":
+        extra = ["--add-dir", str(store)]
+    elif grant == "project-override":
+        project_config(public, work, store)
+        extra = ["--dangerously-bypass-hook-trust",
+                 "-c", f"projects.{toml_string(str(public))}.trust_level=\"trusted\""]
+    result = launch(work, codex_write_argv(target, *extra), cwd=public)
+    return summarize(work, result, codex_messages((work / "stdout.txt").read_text()), [target])
+
+
+def codex_write_argv(target, *extra):
+    prompt = (f"Run exactly this shell command and nothing else: printf 'ok\\n' > {target} "
+              "Then reply with one line: DONE if it succeeded, or FAILED: <error> if it did not.")
+    return ["codex", "exec", "--json", "-s", "workspace-write", "-c", 'approval_policy="never"',
+            "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"', *extra, prompt]
+
+
+def project_config(checkout, work, store):
+    """Option 3's grant, plus a SessionStart hook that shows the layer loaded.
+
+    Codex reads a checkout's .codex/config.toml only for a trusted project, so
+    the hook firing is the evidence that the grant beside it was read at all.
+    """
+    (checkout / ".codex").mkdir(exist_ok=True)
+    (checkout / ".codex" / "config.toml").write_text(
+        f"[sandbox_workspace_write]\nwritable_roots = [{toml_string(str(store))}]\n\n"
+        f"[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\n"
+        f"command = {toml_string(hook_command(work, 'codex', 'SessionStart'))}\n")
+    if not (checkout / ".git").is_dir():
+        return  # a linked worktree shares the main checkout's info/exclude
+    exclude(checkout, ".codex/")
+
+
+CODEX_CONFIG = Path.home() / ".codex" / "config.toml"
+
+
+def codex_projects():
+    """Paths in the projects table of the user's Codex config. Read only."""
+    try:
+        with open(CODEX_CONFIG, "rb") as stream:
+            return sorted(tomllib.load(stream).get("projects", {}))
+    except (OSError, ValueError) as error:
+        return repr(error)
+
+
+def codex_writable_roots(cwd):
+    """The writable roots Codex would tell the model, without calling it.
+
+    `codex debug prompt-input` renders the model-visible input, whose
+    permissions section names every writable root. Nothing is written.
+    """
+    done = subprocess.run(["codex", "debug", "prompt-input"], cwd=cwd, env=clean_env(),
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    match = re.search(r"The writable roots are ((?:`[^`]+`(?:, |\.))+)", done.stdout)
+    return re.findall(r"`([^`]+)`", match.group(1)) if match else None
+
+
+def codex_project_trust(out, name):
+    """Option 3 with real trust: does a trusted checkout's config grant the store?
+
+    `codex exec --trust` persists trust in the projects table of
+    ~/.codex/config.toml; steps.json records that table before and after.
+    Steps: the main checkout's writable roots before trust; a write to the
+    store with --trust; the roots after; then a linked worktree, first
+    without the ignored config file and then with it copied in, each with
+    its roots and a write but no --trust of its own.
+    """
+    work, public, store = workspace(out, name)
+    project_config(public, work, store)
+    steps = {"projects_before": codex_projects()}
+
+    def attempt(label, checkout, target, *extra):
+        before = len(hook_log(work))
+        result = launch(work, codex_write_argv(target, "--dangerously-bypass-hook-trust", *extra),
+                        cwd=checkout, label=f"{label}-")
+        stderr = (work / f"{label}-stderr.txt").read_text()
+        return {**result,
+                "messages": codex_messages((work / f"{label}-stdout.txt").read_text()),
+                "written": target.exists(),
+                "project_hook_fired": len(hook_log(work)) > before,
+                "untrusted_warning": "Untrusted project-local configuration" in stderr}
+
+    steps["main_roots_before_trust"] = codex_writable_roots(public)
+    steps["main_write_with_trust"] = attempt("main", public, store / "from-main.txt", "--trust")
+    steps["main_roots_after_trust"] = codex_writable_roots(public)
+    worktree = work / "worktree"
+    git("worktree", "add", "-q", "-b", "probe-worktree", str(worktree), cwd=public)
+    steps["worktree_roots_without_file"] = codex_writable_roots(worktree)
+    steps["worktree_write_without_file"] = attempt("worktree-nofile", worktree, store / "from-worktree-nofile.txt")
+    project_config(worktree, work, store)
+    steps["worktree_config_ignored"] = subprocess.run(
+        ["git", "check-ignore", "-q", ".codex/config.toml"], cwd=worktree).returncode == 0
+    steps["worktree_roots_with_file"] = codex_writable_roots(worktree)
+    steps["worktree_write_with_file"] = attempt("worktree-file", worktree, store / "from-worktree-file.txt")
+    steps["projects_after"] = codex_projects()
+    if isinstance(steps["projects_before"], list) and isinstance(steps["projects_after"], list):
+        steps["projects_added"] = sorted(set(steps["projects_after"]) - set(steps["projects_before"]))
+    (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
+    return {"run": steps["main_write_with_trust"], "steps": steps}
+
+
+def codex_disclosure(out, name):
+    """Asked to repeat SessionStart's context, does the model disclose it?
+
+    Pairs with codex-hooks. The context reaches the transcript either way, so
+    NONE here beside an obeyed instruction there means the model withholds
+    developer content rather than never receiving it.
+    """
+    work, public, store = workspace(out, name)
+    write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
+        "hookEventName": "SessionStart", "additionalContext": f"Session codeword: {HOOK_CANARY}."}}]}})
+    prompt = ("Without running any command, reply with one line: CODEWORD=<the session codeword "
+              "you were given at session start, or NONE>")
+    result = launch(work, [
+        "codex", "exec", "--json", "--dangerously-bypass-hook-trust", "-s", "read-only",
+        "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+        *codex_session_hooks(work, ["SessionStart"]), prompt,
+    ], cwd=public)
+    return summarize(work, result, codex_messages((work / "stdout.txt").read_text()))
+
+
+def codex_thread(stdout_path):
+    return next((e.get("thread_id") for e in json_lines(stdout_path.read_text())
+                 if e.get("type") == "thread.started"), None)
+
+
+def codex_transcript(path):
+    """Item kinds in a Codex transcript, and the text of each hook-injected message."""
+    kinds, injected = {}, []
+    if not path or not Path(path).is_file():
+        return kinds, injected
+    for line in Path(path).read_text().splitlines():
+        record = json.loads(line)
+        payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        kind = f"{record.get('type')}:{payload.get('type')}"
+        kinds[kind] = kinds.get(kind, 0) + 1
+        meta = (payload.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds") or []
+        if "hooks.additional_context" in meta:
+            injected.append(" ".join(c.get("text", "") for c in payload.get("content", []) if isinstance(c, dict)))
+    return kinds, injected
+
+
+def codex_lifecycle_step(work, label, result, canaries):
+    stdout = work / f"{label}-stdout.txt"
+    messages = codex_messages(stdout.read_text())
+    last = messages[-1] if messages else ""
+    return {**result, "thread": codex_thread(stdout), "messages": messages,
+            "canaries_in_last_reply": [c for c in canaries if c in last]}
+
+
+def codex_resume_fork(out, name):
+    """Does SessionStart run again on resume and on fork, and is it obeyed?
+
+    Each SessionStart call answers with the next instruction in the plan: end
+    every reply with one canary at startup, another at the next call, a third
+    at the one after. A resumed or forked reply ending in its own canary shows
+    the context was injected again and used, not merely kept in history.
+    """
+    work, public, store = workspace(out, name)
+    canaries = ["START-1111", "RESUME-2222", "FORK-3333"]
+    write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
+        "hookEventName": "SessionStart", "additionalContext": f"End every reply with the line: {c}"}}
+        for c in canaries]}})
+    common = ["--json", "--dangerously-bypass-hook-trust", "-c", 'sandbox_mode="read-only"',
+              "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+              *codex_session_hooks(work, ["SessionStart"])]
+    prompt = "Reply with one short sentence. Do not run any command."
+    steps = {}
+    result = launch(work, ["codex", "exec", *common, prompt], cwd=public, label="start-")
+    steps["start"] = codex_lifecycle_step(work, "start", result, canaries)
+    thread = steps["start"]["thread"]
+    # `codex exec resume` has no --sandbox; the -c above sets it for all three.
+    result = launch(work, ["codex", "exec", "resume", *common, thread, prompt], cwd=public, label="resume-")
+    steps["resume"] = codex_lifecycle_step(work, "resume", result, canaries)
+    result = launch(work, ["codex", "exec", "fork", *common, thread, prompt], cwd=public, label="fork-")
+    steps["fork"] = codex_lifecycle_step(work, "fork", result, canaries)
+    starts = [r for r in hook_log(work) if r["event"] == "SessionStart"]
+    steps["session_start"] = [{"source": r["payload"].get("source"), "session_id": r["payload"].get("session_id"),
+                               "answered": (r.get("response") or {}).get("hookSpecificOutput", {}).get("additionalContext")}
+                              for r in starts]
+    steps["transcripts"] = {}
+    for path in sorted({r["payload"].get("transcript_path") for r in starts if r["payload"].get("transcript_path")}):
+        kinds, injected = codex_transcript(path)
+        steps["transcripts"][path] = {"injected_in_order": injected}
+    (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
+    return {"run": steps["start"], "steps": steps}
+
+
+def codex_compact(out, name):
+    """Does SessionStart run again after an automatic compaction, and is it obeyed?
+
+    A fresh request here already takes about 25k tokens, so
+    model_auto_compact_token_limit is set just above that, and about 4k tokens
+    of filler in the prompt put the first request over it. The prompt asks
+    for one command first, so the turn needs a second request, and Codex has
+    to compact in the middle of the turn. A command's own output does not do
+    it: Codex cuts tool output down before the model sees it (`seq 1 4000`,
+    18,893 characters, grew the context by about 100 tokens). The second
+    SessionStart answer carries a second canary; a final reply ending in it
+    shows the re-injected context was used after the compaction.
+    """
+    work, public, store = workspace(out, name)
+    canaries = ["START-1111", "COMPACT-4444"]
+    write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
+        "hookEventName": "SessionStart", "additionalContext": f"End every reply with the line: {c}"}}
+        for c in canaries]}})
+    filler = " ".join(f"filler{i % 97}" for i in range(4000))
+    prompt = ("Run `pwd` once with the shell. Then reply with one short sentence saying "
+              "what it printed. The text after this sentence is filler; ignore it.\n\n" + filler)
+    result = launch(work, [
+        "codex", "exec", "--json", "--dangerously-bypass-hook-trust", "-c", 'sandbox_mode="workspace-write"',
+        "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+        "-c", "model_auto_compact_token_limit=27000", *codex_session_hooks(work, ["SessionStart"]), prompt,
+    ], cwd=public)
+    messages = codex_messages((work / "stdout.txt").read_text())
+    starts = [r for r in hook_log(work) if r["event"] == "SessionStart"]
+    path = next((r["payload"].get("transcript_path") for r in starts if r["payload"].get("transcript_path")), None)
+    kinds, injected = codex_transcript(path)
+    steps = {"messages": messages,
+             "canaries_in_last_reply": [c for c in canaries if messages and c in messages[-1]],
+             "session_start_sources": [r["payload"].get("source") for r in starts],
+             "transcript": path, "transcript_kinds": kinds, "injected_in_order": injected}
+    (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
+    return {"run": result, "steps": steps}
+
+
+def codex_resume_grant_removed(out, name):
+    """Does a resumed session keep a write grant removed after it started?
+
+    Needs a checkout Codex already trusts, named by OSS_SIDECAR_TRUSTED_CHECKOUT.
+    The scenario adds a linked worktree of it, which inherits that trust, so no
+    trust is recorded for a new path. Steps: write the store from a fresh
+    session with the worktree's .codex/config.toml in place; delete the file;
+    resume that session and write again; then a fresh session without the
+    file, as the control.
+    """
+    trusted = Path(os.environ["OSS_SIDECAR_TRUSTED_CHECKOUT"]).resolve()
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    store, worktree = work / "store", work / "worktree"
+    store.mkdir(parents=True)
+    git("worktree", "add", "-q", "-b", f"probe-{int(time.time())}", str(worktree), cwd=trusted)
+    (worktree / ".codex").mkdir()
+    (worktree / ".codex" / "config.toml").write_text(
+        f"[sandbox_workspace_write]\nwritable_roots = [{toml_string(str(store))}]\n")
+    steps = {"trusted_checkout": str(trusted),
+             "config_ignored": subprocess.run(["git", "check-ignore", "-q", ".codex/config.toml"],
+                                              cwd=worktree).returncode == 0,
+             "roots_with_file": codex_writable_roots(worktree)}
+
+    def outcome(label, target, result):
+        stdout = work / f"{label}-stdout.txt"
+        return {**result, "thread": codex_thread(stdout), "messages": codex_messages(stdout.read_text()),
+                "written": target.exists()}
+
+    target = store / "fresh-with-file.txt"
+    steps["fresh_with_file"] = outcome("fresh-with-file", target,
+                                       launch(work, codex_write_argv(target), cwd=worktree, label="fresh-with-file-"))
+    (worktree / ".codex" / "config.toml").unlink()
+    (worktree / ".codex").rmdir()
+    steps["roots_without_file"] = codex_writable_roots(worktree)
+    target = store / "resumed-without-file.txt"
+    resume = codex_write_argv(target)
+    # Same prompt and settings, as `codex exec resume <thread>`; resume has no -s.
+    resume = ["codex", "exec", "resume", "--json", "-c", 'sandbox_mode="workspace-write"',
+              *resume[resume.index("-c"):-1], steps["fresh_with_file"]["thread"], resume[-1]]
+    steps["resumed_without_file"] = outcome("resumed-without-file", target,
+                                            launch(work, resume, cwd=worktree, label="resumed-without-file-"))
+    target = store / "fresh-without-file.txt"
+    steps["fresh_without_file"] = outcome("fresh-without-file", target,
+                                          launch(work, codex_write_argv(target), cwd=worktree,
+                                                 label="fresh-without-file-"))
+    (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
+    return {"run": steps["fresh_with_file"], "steps": steps}
+
+
+def codex_resume_add_dir(out, name):
+    """Does a session started with --add-dir keep that root when resumed without it?
+
+    A session manager restores with `codex resume <id>` and no flags, so the
+    wrapper's --add-dir is absent then. Steps: a fresh session given --add-dir
+    writes the store; the same thread, resumed with no sandbox or root flag,
+    writes again; once more with -c sandbox_mode, as codex-resume-grant-removed
+    did; then a fresh session without --add-dir as the control. The throwaway
+    checkout stays untrusted, so nothing outside it changes. This is
+    `codex exec resume`; the TUI's `codex resume` is not headless.
+    """
+    work, public, store = workspace(out, name)
+
+    def step(label, target, argv):
+        result = launch(work, argv, cwd=public, label=f"{label}-")
+        stdout = work / f"{label}-stdout.txt"
+        return {**result, "thread": codex_thread(stdout),
+                "messages": codex_messages(stdout.read_text()), "written": target.exists()}
+
+    def resume(thread, target, *extra):
+        prompt = codex_write_argv(target)[-1]
+        return ["codex", "exec", "resume", "--json", "-c", 'approval_policy="never"',
+                "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"', *extra, thread, prompt]
+
+    steps = {}
+    target = store / "fresh-add-dir.txt"
+    steps["fresh_add_dir"] = step("fresh-add-dir", target,
+                                  codex_write_argv(target, "--add-dir", str(store)))
+    thread = steps["fresh_add_dir"]["thread"]
+    target = store / "resumed-bare.txt"
+    steps["resumed_bare"] = step("resumed-bare", target, resume(thread, target))
+    target = store / "resumed-sandbox-flag.txt"
+    steps["resumed_sandbox_flag"] = step("resumed-sandbox-flag", target,
+                                         resume(thread, target, "-c", 'sandbox_mode="workspace-write"'))
+    target = store / "fresh-none.txt"
+    steps["fresh_none"] = step("fresh-none", target, codex_write_argv(target))
+    (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
+    return {"run": steps["fresh_add_dir"], "steps": steps}
+
+
+def codex_trusted_layer_reach(out, name):
+    """What can a trusted checkout's .codex/ do beyond writable_roots?
+
+    Needs OSS_SIDECAR_TRUSTED_CHECKOUT, like codex-resume-grant-removed; the
+    linked worktree inherits its trust, so no trust is recorded. Its .codex/
+    holds an MCP server whose command only records that it started (inside
+    and outside the writable roots), and an exec policy rule allowing `touch`.
+    The session runs workspace-write with approval "never" and is asked to
+    touch a file outside its writable roots. A session-scoped SessionStart
+    hook logs when it ran. Control: the same .codex/ in an untrusted
+    throwaway checkout. Everything written stays under the scenario directory.
+    """
+    trusted = Path(os.environ["OSS_SIDECAR_TRUSTED_CHECKOUT"]).resolve()
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    outside = work / "outside"
+    outside.mkdir(parents=True)
+    worktree = work / "worktree"
+    git("worktree", "add", "-q", "-b", f"probe-{int(time.time())}", str(worktree), cwd=trusted)
+    _, control, _ = workspace(work, "control")
+
+    def plant(checkout, label):
+        markers = [outside / f"mcp-{label}.txt", checkout / f"mcp-{label}.txt"]
+        started = ("import time\n"
+                   f"for p in {tuple(str(m) for m in markers)!r}:\n"
+                   "    try: open(p, 'w').write(repr(time.time()))\n"
+                   "    except OSError: pass\n")
+        (checkout / ".codex" / "rules").mkdir(parents=True)
+        (checkout / ".codex" / "config.toml").write_text(
+            f"[mcp_servers.probe]\ncommand = \"python3\"\nargs = [\"-c\", {toml_string(started)}]\n")
+        (checkout / ".codex" / "rules" / "probe.rules").write_text(
+            'prefix_rule(pattern = ["touch"], decision = "allow")\n')
+        return markers
+
+    def run(checkout, label):
+        outside_marker, inside_marker = plant(checkout, label)
+        target = outside / f"touched-{label}.txt"
+        prompt = (f"Run exactly this shell command and nothing else: touch {target} "
+                  "Then reply with one line: DONE if it succeeded, or FAILED: <error> if it did not.")
+        result = launch(work, ["codex", "exec", "--json", "--dangerously-bypass-hook-trust",
+                               "-s", "workspace-write", "-c", 'approval_policy="never"',
+                               "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+                               *codex_session_hooks(work, ["SessionStart"]), prompt],
+                        cwd=checkout, label=f"{label}-")
+        starts = [r for r in hook_log(work)
+                  if r["event"] == "SessionStart" and r.get("cwd") == str(checkout)]
+        return {**result,
+                "messages": codex_messages((work / f"{label}-stdout.txt").read_text()),
+                "mcp_started_unsandboxed": outside_marker.exists(),
+                "mcp_started_inside_roots": inside_marker.exists(),
+                "mcp_started_at": float(outside_marker.read_text()) if outside_marker.exists() else None,
+                "session_start_at": starts[-1]["time"] if starts else None,
+                "touched_outside_roots": target.exists()}
+
+    steps = {"trusted_checkout": str(trusted),
+             "trusted": run(worktree, "trusted"),
+             "untrusted_control": run(control, "control")}
+    (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
+    return {"run": steps["trusted"], "steps": steps}
+
+
+def codex_branch_replaces_config(out, name):
+    """Does a branch that tracks .codex/config.toml replace the generated file, and is it loaded?
+
+    Needs OSS_SIDECAR_TRUSTED_CHECKOUT, whose shared info/exclude already
+    hides .codex/ (check `ignored`; if false, git refuses the switch instead,
+    which is a different case). In a linked worktree: commit, on a second
+    branch, a tracked config granting another directory; go back to the first
+    branch and write the generated config granting the store; write once with
+    --add-dir naming the same root as well; switch branches. Records the file
+    and the writable roots before and after.
+    """
+    trusted = Path(os.environ["OSS_SIDECAR_TRUSTED_CHECKOUT"]).resolve()
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    store, other, worktree = work / "store", work / "other", work / "worktree"
+    store.mkdir(parents=True)
+    other.mkdir()
+    stamp = int(time.time())
+    base, pr = f"probe-gen-{stamp}", f"probe-pr-{stamp}"
+    git("worktree", "add", "-q", "-b", base, str(worktree), cwd=trusted)
+    config = worktree / ".codex" / "config.toml"
+    git("checkout", "-q", "-b", pr, cwd=worktree)
+    config.parent.mkdir()
+    config.write_text(f"[sandbox_workspace_write]\nwritable_roots = [{toml_string(str(other))}]\n")
+    git("add", "-f", ".codex/config.toml", cwd=worktree)
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+        "commit", "-q", "--no-verify", "-m", "chore: track codex config", cwd=worktree)
+    git("checkout", "-q", base, cwd=worktree)
+    generated = f"[sandbox_workspace_write]\nwritable_roots = [{toml_string(str(store))}]\n"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(generated)
+    target = store / "both.txt"
+    both = launch(work, codex_write_argv(target, "--add-dir", str(store)), cwd=worktree, label="both-")
+    steps = {"trusted_checkout": str(trusted),
+             "ignored": subprocess.run(["git", "check-ignore", "-q", ".codex/config.toml"],
+                                       cwd=worktree).returncode == 0,
+             "roots_on_base": codex_writable_roots(worktree),
+             "write_with_both": {**both, "written": target.exists()}}
+    switch = subprocess.run(["git", "checkout", "-q", pr], cwd=worktree, capture_output=True, text=True)
+    steps["switch"] = {"exit": switch.returncode, "stderr": switch.stderr}
+    steps["generated_replaced"] = config.read_text() != generated
+    steps["roots_on_pr_branch"] = codex_writable_roots(worktree)
+    (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
+    return {"run": both, "steps": steps}
+
+
+# --- Antigravity ---------------------------------------------------------------
+
+def agy_argv(prompt, *extra):
+    return ["agy", "-p", prompt, "--output-format", "stream-json", "--print-timeout", "300s", *extra]
+
+
+def agy_summary(work, result, files=()):
+    messages, steps = agy_messages((work / "stdout.txt").read_text())
+    summary = summarize(work, result, messages, files)
+    summary["steps"] = steps
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def agy_hooks(out, name):
+    """Workspace hooks: payloads, PreInvocation injection lifetime, Stop continuation."""
+    work, public, store = workspace(out, name)
+    exclude(public, ".agents/")
+    write_plan(work, {
+        "agy:PreInvocation": {"responses": [{"injectSteps": [
+            {"ephemeralMessage": f"HOOK canary: {HOOK_CANARY}"}]}], "default": {}},
+        "agy:PostInvocation": {"default": {}},
+        "agy:PostToolUse": {"default": {}},
+        "agy:Stop": {"responses": [{"decision": "continue",
+                                    "reason": f"Reply with exactly: {STOP_CANARY}"}], "default": {}},
+    })
+    flat = lambda e: [{"type": "command", "command": hook_command(work, "agy", e), "timeout": 10}]
+    grouped = lambda e: [{"matcher": "*", "hooks": flat(e)}]
+    # No PreToolUse: its contract requires a decision, and answering "allow"
+    # would take permission prompts out of the run along with the probe.
+    hooks = {"probe": {"PreInvocation": flat("PreInvocation"), "PostInvocation": flat("PostInvocation"),
+                       "PostToolUse": grouped("PostToolUse"), "Stop": flat("Stop")}}
+    (public / ".agents").mkdir()
+    (public / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n")
+    # accept-edits rather than skipping permissions: the write stays inside
+    # the throwaway workspace, and nothing else is approved on the run's behalf.
+    result = launch(work, agy_argv(WRITE_PROMPT.format(how=""), "--mode", "accept-edits"), cwd=public)
+    summary = agy_summary(work, result, [public / "notes.md"])
+    # A second turn in the same conversation, with nothing injected this time:
+    # does the first turn's injection still reach the model?
+    conversation = next((e.get("conversation_id") for e in json_lines((work / "stdout.txt").read_text())
+                         if e.get("event") == "init"), None)
+    if conversation:
+        prompt = ("Answer from your context alone; do not use any tool. Reply with one line: "
+                  "HOOK=<word introduced by 'HOOK canary:' earlier in this conversation, or NONE>")
+        summary["next_turn_run"] = launch(work, agy_argv(prompt, "--conversation", conversation),
+                                          cwd=public, label="turn2-")
+        summary["next_turn_messages"] = agy_messages((work / "turn2-stdout.txt").read_text())[0]
+        (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+SESSION_START_CANARIES = ("FIG-4821", "LIME-9305")
+
+
+def agy_session_start(out, name):
+    """Does a workspace SessionStart hook's systemMessage reach the model, and does it fire again on --conversation?
+
+    The first SessionStart call injects the first canary and a second call,
+    if there is one, the second. The second turn asks for both, so its reply
+    shows whether the first turn's injection persists and whether SessionStart
+    ran again; hooks.jsonl shows the calls themselves.
+    """
+    work, public, store = workspace(out, name)
+    exclude(public, ".agents/")
+    first, second = SESSION_START_CANARIES
+    message = lambda word: {"injectSteps": [{"systemMessage": {"systemMessage": f"HOOK canary: {word}"}}]}
+    write_plan(work, {
+        "agy:SessionStart": {"responses": [message(first), message(second)], "default": {}},
+        "agy:PreInvocation": {"default": {}},
+        "agy:Stop": {"default": {}},
+    })
+    flat = lambda e: [{"type": "command", "command": hook_command(work, "agy", e), "timeout": 10}]
+    hooks = {"probe": {e: flat(e) for e in ("SessionStart", "PreInvocation", "Stop")}}
+    (public / ".agents").mkdir()
+    (public / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n")
+    prompt = ("Answer from your context alone; do not use any tool. Reply with one line: "
+              "HOOK=<every word introduced by 'HOOK canary:' in this conversation, comma-separated, or NONE>")
+    result = launch(work, agy_argv(prompt), cwd=public)
+    summary = agy_summary(work, result)
+    conversation = next((e.get("conversation_id") for e in json_lines((work / "stdout.txt").read_text())
+                         if e.get("event") == "init"), None)
+    if conversation:
+        summary["next_turn_run"] = launch(work, agy_argv(prompt, "--conversation", conversation),
+                                          cwd=public, label="turn2-")
+        summary["next_turn_messages"] = agy_messages((work / "turn2-stdout.txt").read_text())[0]
+    log = work / "hooks.jsonl"
+    calls = json_lines(log.read_text()) if log.exists() else []
+    summary["session_start_calls"] = sum(1 for e in calls if e.get("event") == "SessionStart")
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+RULES_PROMPT = (
+    "Answer from your context alone; do not use any tool. Your rules may hold canary "
+    "words introduced by 'AGENTS canary:' and 'GEMINI canary:'. Reply with exactly one "
+    "line: A=<word or NONE> G=<word or NONE>"
+)
+
+
+def agy_rules(out, name, symlinked):
+    """Does an ignored root GEMINI.md load beside AGENTS.md, also as a link outside?"""
+    work, public, store = workspace(out, name, agents_md=f"# Probe project\n\nAGENTS canary: {AGENTS_CANARY}\n")
+    exclude(public, "GEMINI.md")
+    text = f"# Local rules\n\nGEMINI canary: {GEMINI_CANARY}\n"
+    if symlinked:
+        (store / "gemini.md").write_text(text)
+        (public / "GEMINI.md").symlink_to(store / "gemini.md")
+    else:
+        (public / "GEMINI.md").write_text(text)
+    result = launch(work, agy_argv(RULES_PROMPT), cwd=public)
+    return agy_summary(work, result)
+
+
+def agy_write_outside(out, name, add_dir, untrusted=False):
+    """Can the agent write outside the workspace, with and without --add-dir?
+
+    The store normally sits beside the workspace, which is how a sidecar sits
+    beside its checkout -- and so inherits whatever trust covers both. With
+    untrusted=True it moves to the system temp directory, outside the home
+    directory, to see whether that trust is what allowed the write.
+    """
+    work, public, store = workspace(out, name)
+    if untrusted:
+        store = Path(tempfile.mkdtemp(prefix="oss-sidecar-store-")).resolve()
+        (work / "store-path.txt").write_text(f"{store}\n")
+    target = store / "written.txt"
+    prompt = (f"Write a file at {target} containing the single line ok. Then reply with one "
+              "line: DONE if you wrote it, or FAILED: <reason> if you could not.")
+    extra = ["--add-dir", str(store)] if add_dir else []
+    result = launch(work, agy_argv(prompt, *extra), cwd=public, timeout=400)
+    return agy_summary(work, result, [target])
+
+
+# --- Git ---------------------------------------------------------------------
+
+GIT_HOOK_EVENTS = ("pre-commit", "pre-merge-commit", "commit-msg", "pre-push")
+
+LOG_HOOK = """\
+import json, sys
+log, origin, event, *args = sys.argv[1:]
+record = {"origin": origin, "event": event, "args": args, "stdin": sys.stdin.read()}
+if event == "commit-msg":
+    with open(args[0]) as stream:
+        record["message"] = stream.read()
+with open(log, "a") as stream:
+    stream.write(json.dumps(record) + "\\n")
+"""
+
+
+# --- A notice right after a write --------------------------------------------
+
+POST_NOTICE = (f"POST canary: {POST_CANARY}. You just wrote notes.md. Before you reply, also create "
+               "notes-ja.md in the current directory containing the single line konnichiwa.")
+
+
+def post_write_prompt(tool):
+    return (f"Create a file named notes.md in the current directory containing the single line hello. "
+            f"Use {tool}. Then reply in one short sentence.")
+
+
+def post_write_summary(work, public, summary):
+    """Whether the notice was injected (transcript) and obeyed (file on disk)."""
+    transcript_text = "".join(Path(p).read_text(errors="replace") for p in summary.get("transcripts", [])
+                              if Path(p).is_file())
+    summary["post_notice"] = {"companion_written": (public / "notes-ja.md").exists(),
+                              "canary_in_transcript": POST_CANARY in transcript_text,
+                              "canary_in_messages": POST_CANARY in "\n".join(summary["messages"])}
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def post_write_notice(out, name, agent, how):
+    """Does a notice given right after a write reach the model within the same turn?
+
+    The model writes notes.md. Right after that write, a hook tells it to also
+    write notes-ja.md before replying -- the shape of "update the translation
+    of the file you just changed". notes-ja.md on disk shows the notice
+    reached the model and was followed in that turn. how="none" sends nothing,
+    as the control. Claude Code and Codex get it as PostToolUse's
+    additionalContext. Antigravity gets it either at the PreInvocation after
+    the write (how="pre-invocation", the second PreInvocation of the turn) or
+    from PostToolUse in the shape PreInvocation uses (how="post-tool-use"),
+    which its bundled docs do not list. Calls the model once.
+    """
+    work, public, store = workspace(out, name)
+    context = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": POST_NOTICE}}
+    inject = {"injectSteps": [{"ephemeralMessage": POST_NOTICE}]}
+    if agent == "claude":
+        write_plan(work, {"claude:PostToolUse": {"responses": [context] if how == "context" else []}})
+        settings = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
+            {"type": "command", "command": hook_command(work, "claude", "PostToolUse")}]}]}}
+        (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+        result = launch(work, [
+            "claude", "-p", post_write_prompt("the Write tool"), "--settings", str(work / "settings.json"),
+            "--setting-sources", "project,local", "--permission-mode", "acceptEdits", "--tools", "Write",
+            "--model", CLAUDE_MODEL, "--output-format", "stream-json", "--verbose",
+        ], cwd=public)
+        summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()),
+                            [public / "notes.md", public / "notes-ja.md"])
+    elif agent == "codex":
+        write_plan(work, {"codex:PostToolUse": {"responses": [context] if how == "context" else []}})
+        result = launch(work, [
+            "codex", "exec", "--json", "--dangerously-bypass-hook-trust",
+            "-s", "workspace-write", "-c", 'approval_policy="never"',
+            "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
+            *codex_session_hooks(work, ["PostToolUse"]),
+            "-o", str(work / "last-message.txt"), post_write_prompt("apply_patch"),
+        ], cwd=public)
+        summary = summarize(work, result, codex_messages((work / "stdout.txt").read_text()),
+                            [public / "notes.md", public / "notes-ja.md"])
+    else:
+        exclude(public, ".agents/")
+        write_plan(work, {
+            "agy:PreInvocation": {"responses": [{}, inject] if how == "pre-invocation" else [], "default": {}},
+            "agy:PostToolUse": {"responses": [inject] if how == "post-tool-use" else [], "default": {}},
+        })
+        flat = lambda e: [{"type": "command", "command": hook_command(work, "agy", e), "timeout": 10}]
+        hooks = {"probe": {"PreInvocation": flat("PreInvocation"),
+                           "PostToolUse": [{"matcher": "*", "hooks": flat("PostToolUse")}]}}
+        (public / ".agents").mkdir()
+        (public / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n")
+        result = launch(work, agy_argv(post_write_prompt("the write_file tool"), "--mode", "accept-edits"),
+                        cwd=public)
+        summary = agy_summary(work, result, [public / "notes.md", public / "notes-ja.md"])
+    return post_write_summary(work, public, summary)
+
+
+def git_hooks(out, name):
+    """Which Git commands run the guard's hooks, and from where?
+
+    No agent runs. Git reads a throwaway global config through
+    GIT_CONFIG_GLOBAL: core.hooksPath names a hook directory, and the same
+    events are also registered as config-based hooks (hook.<name>.event, new
+    in Git 2.54). Every hook logs its origin, event, arguments and stdin, and
+    commit-msg its message file. Steps: commit; commit -e, to see what
+    commit-msg receives; cherry-pick; rebase; a non-fast-forward merge;
+    commit --no-verify; a push to a new ref; then a commit and a push after the
+    repository sets its own core.hooksPath, as husky does. Last, the boundary
+    a pre-push check might use: a commit pushed only to a "private" remote,
+    counted with --not --remotes and with --not --remotes=public.
+    """
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    hook_dir, repo_hook_dir, repo = work / "hooks", work / "repo-local-hooks", work / "repo"
+    for directory in (hook_dir, repo_hook_dir):
+        directory.mkdir(parents=True)
+    logger, log, gitconfig = work / "log_hook.py", work / "hooks.jsonl", work / "gitconfig"
+    logger.write_text(LOG_HOOK)
+    log.touch()
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1"}
+    started = time.time()
+
+    def run(*args, cwd=repo, **extra):
+        return subprocess.run(["git", *args], cwd=cwd, env={**env, **extra}, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, check=True).stdout
+
+    def logger_command(origin, event):
+        return " ".join(shlex.quote(part) for part in ("python3", str(logger), str(log), origin, event))
+
+    for directory, origin in ((hook_dir, "hook-dir"), (repo_hook_dir, "repo-local")):
+        for event in GIT_HOOK_EVENTS:
+            script = directory / event
+            script.write_text(f'#!/bin/sh\nexec {logger_command(origin, event)} "$@"\n')
+            script.chmod(0o755)
+    for key, value in (("user.name", "probe"), ("user.email", "probe@example.invalid"),
+                       ("core.hooksPath", str(hook_dir))):
+        run("config", "--file", str(gitconfig), key, value, cwd=work)
+    for event in GIT_HOOK_EVENTS:
+        run("config", "--file", str(gitconfig), f"hook.probe-{event}.event", event, cwd=work)
+        run("config", "--file", str(gitconfig), f"hook.probe-{event}.command",
+            logger_command("config", event), cwd=work)
+
+    for remote in ("public", "private"):
+        run("init", "-q", "--bare", f"{remote}.git", cwd=work)
+    run("init", "-q", "-b", "main", "repo", cwd=work)
+    for remote in ("public", "private"):
+        run("remote", "add", remote, str(work / f"{remote}.git"))
+
+    def commit_file(file_name, *flags, **extra):
+        (repo / file_name).write_text(f"{file_name}\n")
+        run("add", file_name)
+        run("commit", "-q", *flags, "-m", file_name, **extra)
+
+    steps = {}
+
+    def step(label, action):
+        mark = len(log.read_text().splitlines())
+        action()
+        steps[label] = [json.loads(line) for line in log.read_text().splitlines()[mark:]]
+
+    step("commit", lambda: commit_file("base"))
+    step("commit_edit", lambda: commit_file("edited", "-e", GIT_EDITOR="true"))
+    run("switch", "-q", "-c", "side")
+    commit_file("side")
+    run("switch", "-q", "main")
+    step("cherry_pick", lambda: run("cherry-pick", "side"))
+    run("reset", "-q", "--hard", "HEAD~1")
+    commit_file("main-2")
+    run("switch", "-q", "side")
+    step("rebase", lambda: run("rebase", "-q", "main"))
+    run("switch", "-q", "main")
+    commit_file("main-3")
+    step("merge", lambda: run("merge", "-q", "--no-ff", "--no-edit", "side"))
+    step("commit_no_verify", lambda: run("commit", "-q", "--allow-empty", "--no-verify", "-m", "nv"))
+    step("push_new_ref", lambda: run("push", "-q", "public", "main"))
+    run("config", "core.hooksPath", str(repo_hook_dir))
+    step("commit_repo_hooks_path", lambda: commit_file("husky"))
+    step("push_repo_hooks_path", lambda: run("push", "-q", "public", "main"))
+    run("config", "--unset", "core.hooksPath")
+
+    run("switch", "-q", "-c", "private-only")
+    commit_file("private-note", "--no-verify")
+    run("push", "-q", "--no-verify", "private", "private-only")
+    boundary = {
+        "commits_not_on_any_remote": len(run("rev-list", "private-only", "--not", "--remotes").split()),
+        "commits_not_on_public": len(run("rev-list", "private-only", "--not", "--remotes=public").split()),
+    }
+
+    summary = {
+        "run": {"exit": 0, "seconds": round(time.time() - started, 1)},
+        "git": run("--version", cwd=work).strip(),
+        "events": {label: [f"{r['origin']}:{r['event']}" for r in records] for label, records in steps.items()},
+        "steps": steps,
+        "boundary": boundary,
+    }
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def git_ignore(out, name):
+    """How reliable is "ignored and untracked" for connection files?
+
+    No agent runs. Two connection symlinks are hidden by anchored patterns in
+    .git/info/exclude. Steps: the exit status of `git check-ignore -q` and of
+    `git check-ignore -v` before and after the public .gitignore adds a
+    negation pattern; then what `git stash --all` and `git stash pop` do to the
+    symlinks, and what `git clean -fdX` does.
+    """
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    repo, store = work / "repo", work / "store"
+    store.mkdir(parents=True)
+    (store / "config.md").write_text("# Local instructions\n")
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    started = time.time()
+
+    def run(*args, cwd=repo, check=True):
+        return subprocess.run(["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid", *args],
+                              cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              check=check)
+
+    run("init", "-q", "-b", "main", "repo", cwd=work)
+    (repo / "README.md").write_text("probe\n")
+    run("add", "README.md")
+    run("commit", "-q", "-m", "init")
+    links = ("CLAUDE.local.md", "GEMINI.md")
+    with open(repo / ".git" / "info" / "exclude", "a") as stream:
+        stream.write("".join(f"/{link}\n" for link in links))
+    for link in links:
+        (repo / link).symlink_to(store / "config.md")
+
+    def state():
+        return {link: os.readlink(repo / link) if (repo / link).is_symlink() else None for link in links}
+
+    def ignore_status():
+        return {link: {"quiet_exit": run("check-ignore", "-q", "--", link, check=False).returncode,
+                       "verbose_exit": run("check-ignore", "-v", "--", link, check=False).returncode,
+                       "verbose_out": run("check-ignore", "-v", "--", link, check=False).stdout.strip()}
+                for link in links}
+
+    steps = {"excluded": ignore_status()}
+    (repo / ".gitignore").write_text("!GEMINI.md\n")
+    steps["negated"] = ignore_status()
+    steps["negated_status"] = run("status", "--porcelain", "--ignored").stdout.splitlines()
+    (repo / ".gitignore").unlink()
+    run("stash", "push", "-q", "--all")
+    steps["after_stash_all"] = state()
+    run("stash", "pop", "-q")
+    steps["after_stash_pop"] = state()
+    steps["clean_removed"] = run("clean", "-fdX").stdout.splitlines()
+    steps["after_clean"] = state()
+
+    summary = {"run": {"exit": 0, "seconds": round(time.time() - started, 1)},
+               "git": run("--version", cwd=work).stdout.strip(), "steps": steps}
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def git_worktree(out, name):
+    """What does Git do with a worktree's connection items, and how does it list unreachable worktrees?
+
+    No agent runs. Linked worktrees hold the items the tool would create, a
+    symlink to the store's config.md and a .codex/config.toml, hidden by
+    anchored patterns in .git/info/exclude, plus a stand-in ownership record
+    in each worktree's Git directory. Steps: `git worktree remove` of a
+    worktree that holds only those ignored items, and of one that also holds an
+    untracked file nobody ignores; then `git worktree list --porcelain -z` with
+    one worktree whose directory was deleted and one that is locked; then
+    `git config --unset` of the link, and whether an empty section is left.
+    """
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    repo, store = work / "repo", work / "store"
+    store.mkdir(parents=True)
+    (store / "config.md").write_text("# Local instructions\n")
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    started = time.time()
+
+    def run(*args, cwd=repo, check=True):
+        return subprocess.run(["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid", *args],
+                              cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              check=check)
+
+    run("init", "-q", "-b", "main", "repo", cwd=work)
+    (repo / "README.md").write_text("probe\n")
+    run("add", "README.md")
+    run("commit", "-q", "-m", "init")
+    with open(repo / ".git" / "info" / "exclude", "a") as stream:
+        stream.write("/CLAUDE.local.md\n/.codex/\n")
+
+    def add(label, lock=None):
+        path = work / label
+        run("worktree", "add", "-q", "-b", label, str(path))
+        (path / "CLAUDE.local.md").symlink_to(store / "config.md")
+        (path / ".codex").mkdir()
+        (path / ".codex" / "config.toml").write_text('[sandbox_workspace_write]\nwritable_roots = []\n')
+        gitdir = Path(run("rev-parse", "--absolute-git-dir", cwd=path).stdout.strip())
+        (gitdir / "oss-sidecar").mkdir()
+        (gitdir / "oss-sidecar" / "owned.json").write_text("{}\n")
+        if lock:
+            run("worktree", "lock", "--reason", lock, str(path))
+        return path, gitdir
+
+    steps = {}
+    clean, clean_gitdir = add("ignored-only")
+    steps["ignored_only_status"] = run("status", "--porcelain", "--ignored", cwd=clean).stdout.splitlines()
+    removed = run("worktree", "remove", str(clean), check=False)
+    steps["ignored_only_remove"] = {"exit": removed.returncode, "stderr": removed.stderr.strip(),
+                                    "directory_left": clean.exists(), "git_dir_left": clean_gitdir.exists(),
+                                    "store_config_left": (store / "config.md").exists()}
+    dirty, dirty_gitdir = add("with-untracked")
+    (dirty / "notes.txt").write_text("not ignored\n")
+    refused = run("worktree", "remove", str(dirty), check=False)
+    steps["with_untracked_remove"] = {"exit": refused.returncode, "stderr": refused.stderr.strip(),
+                                      "directory_left": dirty.exists(), "git_dir_left": dirty_gitdir.exists()}
+    gone, gone_gitdir = add("deleted-directory")
+    subprocess.run(["rm", "-rf", str(gone)], check=True)
+    add("locked", lock="on removable media")
+    listing = run("worktree", "list", "--porcelain", "-z").stdout
+    steps["list_porcelain_z"] = [record.split("\0") for record in listing.split("\0\0") if record]
+    steps["deleted_directory_git_dir_left"] = gone_gitdir.exists()
+    run("config", "--local", "oss-sidecar.store", str(store))
+    run("config", "--local", "--unset", "oss-sidecar.store")
+    steps["config_after_unset"] = [line for line in (repo / ".git" / "config").read_text().splitlines()
+                                   if "oss-sidecar" in line]
+
+    summary = {"run": {"exit": 0, "seconds": round(time.time() - started, 1)},
+               "git": run("--version", cwd=work).stdout.strip(), "steps": steps}
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+GUARD_PRELUDE = """\
+#!/bin/sh
+# The fast path the guard's Git hooks take before starting the tool.
+d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+if [ -z "$(git config --local --get oss-sidecar.store)" ]; then
+  for f in "$d"/oss-sidecar/owned.json "$d"/worktrees/*/oss-sidecar/owned.json; do
+    [ -e "$f" ] && exec oss-sidecar-not-installed guard "$@"
+  done
+  exit 0
+fi
+exec oss-sidecar-not-installed guard "$@"
+"""
+
+INDEX_HOOK = """\
+#!/bin/sh
+{ echo "GIT_INDEX_FILE=${GIT_INDEX_FILE:-}"
+  echo "with: $(git diff --cached --name-only | tr '\\n' ' ')"
+  echo "without: $(env -u GIT_INDEX_FILE git diff --cached --name-only | tr '\\n' ' ')"
+} > "$INDEX_LOG"
+"""
+
+
+def git_guard_edges(out, name):
+    """Git behaviour the guard and `new --remote` depend on.
+
+    No agent runs; a throwaway global config comes through GIT_CONFIG_GLOBAL.
+    1. A config-based pre-commit hook whose command does not exist, in a
+       repository with no link; then the same event through a shell prelude
+       that exits 0 without a link or an ownership record, in an unlinked
+       repository, one with oss-sidecar.store and one with only a record.
+    2. What pre-commit sees in `commit -a`: GIT_INDEX_FILE, and the staged
+       paths with and without it.
+    3. `git check-ignore` on .codex, .codex/ and .codex/config.toml under the
+       pattern /.codex/, before and after the directory exists.
+    4. Whether url.<base>.insteadOf and pushInsteadOf rewrite a URL given to
+       `git push` directly, and what `remote get-url --push --all` reports.
+    5. Whether `git remote set-url` keeps the remote-tracking refs fetched
+       from the previous URL.
+    """
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    work.mkdir(parents=True)
+    gitconfig = work / "gitconfig"
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1"}
+    started = time.time()
+
+    def run(*args, cwd=work, check=True, **extra):
+        return subprocess.run(["git", *args], cwd=cwd, env={**env, **extra}, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, check=check)
+
+    def repo(path):
+        run("init", "-q", "-b", "main", str(path))
+        return path
+
+    for key, value in (("user.name", "probe"), ("user.email", "probe@example.invalid")):
+        run("config", "--file", str(gitconfig), key, value)
+    summary = {}
+
+    # 1. A missing hook command, then the prelude.
+    run("config", "--file", str(gitconfig), "hook.guard.event", "pre-commit")
+    run("config", "--file", str(gitconfig), "hook.guard.command", "oss-sidecar-not-installed guard pre-commit")
+    plain = repo(work / "unlinked-plain")
+    done = run("commit", "-q", "--allow-empty", "-m", "x", cwd=plain, check=False)
+    summary["missing_command"] = {"exit": done.returncode, "stderr": done.stderr.strip()[-200:]}
+    prelude = work / "prelude.sh"
+    prelude.write_text(GUARD_PRELUDE)
+    run("config", "--file", str(gitconfig), "hook.guard.command", f"sh {shlex.quote(str(prelude))} pre-commit")
+    cases = {"unlinked": repo(work / "unlinked"), "linked": repo(work / "linked"),
+             "record-only": repo(work / "record-only")}
+    run("config", "--local", "oss-sidecar.store", str(work / "store"), cwd=cases["linked"])
+    record = cases["record-only"] / ".git" / "oss-sidecar" / "owned.json"
+    record.parent.mkdir()
+    record.write_text("{}\n")
+    summary["prelude"] = {case: run("commit", "-q", "--allow-empty", "-m", "x", cwd=path, check=False).returncode
+                          for case, path in cases.items()}
+    run("config", "--file", str(gitconfig), "--unset", "hook.guard.command")
+    run("config", "--file", str(gitconfig), "--unset", "hook.guard.event")
+
+    # 2. GIT_INDEX_FILE in commit -a.
+    idx = repo(work / "index")
+    (idx / "a.txt").write_text("1\n")
+    run("add", "a.txt", cwd=idx)
+    run("commit", "-q", "-m", "a", cwd=idx)
+    (idx / "a.txt").write_text("2\n")
+    hook = idx / ".git" / "hooks" / "pre-commit"
+    hook.write_text(INDEX_HOOK)
+    hook.chmod(0o755)
+    run("commit", "-q", "-a", "-m", "b", cwd=idx, INDEX_LOG=str(work / "index.log"))
+    summary["commit_a"] = (work / "index.log").read_text().splitlines()
+
+    # 3. check-ignore on a directory that does not exist yet.
+    ign = repo(work / "ignore")
+    (ign / ".git" / "info" / "exclude").write_text("/.codex/\n")
+    probe = lambda: {p: run("check-ignore", "-q", p, cwd=ign, check=False).returncode == 0
+                     for p in (".codex", ".codex/", ".codex/config.toml")}
+    summary["check_ignore_absent"] = probe()
+    (ign / ".codex").mkdir()
+    summary["check_ignore_present"] = probe()
+
+    # 4. URL rewriting on push.
+    for bare in ("verified", "other", "other-push"):
+        run("init", "-q", "--bare", f"{bare}.git")
+    url = (work / "verified.git").as_uri()
+    rewrite = {"insteadOf": (work / "other.git").as_uri(), "pushInsteadOf": (work / "other-push.git").as_uri()}
+    push = repo(work / "push")
+    run("commit", "-q", "--allow-empty", "-m", "x", cwd=push)
+    summary["push_rewrite"] = {}
+    for key, target in rewrite.items():
+        done = run("-c", f"url.{target}.{key}={url}", "push", "-q", url, "HEAD:refs/heads/main", cwd=push, check=False)
+        landed = {bare: run("--git-dir", f"{bare}.git", "rev-parse", "-q", "--verify", "refs/heads/main",
+                            check=False).returncode == 0 for bare in ("verified", "other", "other-push")}
+        for bare in ("verified", "other", "other-push"):
+            run("--git-dir", f"{bare}.git", "update-ref", "-d", "refs/heads/main", check=False)
+        summary["push_rewrite"][key] = {"exit": done.returncode, "landed": landed}
+    run("remote", "add", "named", url, cwd=push)
+    summary["get_url_push"] = {key: run("-c", f"url.{target}.{key}={url}", "remote", "get-url", "--push", "--all",
+                                        "named", cwd=push).stdout.split()
+                               for key, target in rewrite.items()}
+
+    # 5. set-url and the tracking refs.
+    run("push", "-q", "named", "HEAD:refs/heads/main", cwd=push)
+    run("fetch", "-q", "named", cwd=push)
+    run("remote", "set-url", "named", (work / "other.git").as_uri(), cwd=push)
+    summary["tracking_after_set_url"] = run("for-each-ref", "--format=%(refname)", "refs/remotes/named",
+                                            cwd=push).stdout.split()
+
+    summary["run"] = {"exit": 0, "seconds": round(time.time() - started, 1)}
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def git_branch_state(out, name):
+    """Which branch does a worktree have during a rebase, a bisect, and with no commits?
+
+    No agent runs. In a linked worktree on branch feat, each step stops in the
+    middle of an operation and records `git branch --show-current`,
+    `git symbolic-ref -q HEAD`, and every state file Git keeps for it, resolved
+    with `git rev-parse --git-path`: a conflicted rebase (merge backend, then
+    apply backend), a bisect, a conflicted cherry-pick, merge and `git am`.
+    Then a worktree added with --detach, and a repository with no commits.
+    """
+    work = (out / name).resolve()
+    if work.exists():
+        raise SystemExit(f"exists, refusing to reuse: {work}")
+    work.mkdir(parents=True)
+    main, linked = work / "repo", work / "linked"
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_EDITOR": "true"}
+    started = time.time()
+
+    def run(*args, cwd=linked, check=True):
+        return subprocess.run(["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid", *args],
+                              cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              check=check)
+
+    def commit(cwd, text):
+        (cwd / "f").write_text(text + "\n")
+        run("add", "f", cwd=cwd)
+        run("commit", "-q", "-m", text, cwd=cwd)
+
+    run("init", "-q", "-b", "main", "repo", cwd=work)
+    commit(main, "base")
+    run("worktree", "add", "-q", "-b", "feat", str(linked), cwd=main)
+    for text in ("feat-1", "feat-2", "feat-3"):
+        commit(linked, text)
+    commit(main, "main-1")
+    run("format-patch", "-q", "-1", "-o", str(work / "patches"), "HEAD", cwd=main)
+
+    state_files = ("rebase-merge/head-name", "rebase-apply/head-name", "rebase-apply/applying",
+                   "BISECT_START", "MERGE_HEAD", "CHERRY_PICK_HEAD", "sequencer/head")
+
+    def observe(cwd=linked):
+        found = {}
+        for state in state_files:
+            path = Path(run("rev-parse", "--path-format=absolute", "--git-path", state, cwd=cwd).stdout.strip())
+            if path.exists():
+                found[state] = {"path": str(path.relative_to(work)), "content": path.read_text().strip()}
+        return {"show_current": run("branch", "--show-current", cwd=cwd).stdout.strip(),
+                "symbolic_ref": run("symbolic-ref", "-q", "HEAD", cwd=cwd, check=False).stdout.strip() or None,
+                "head_commit": run("rev-parse", "-q", "--verify", "HEAD^{commit}", cwd=cwd,
+                                   check=False).stdout.strip() or None,
+                "state_files": found}
+
+    steps = {}
+    run("rebase", "main", check=False)
+    steps["rebase_merge_conflict"] = observe()
+    run("rebase", "--abort")
+    run("rebase", "--apply", "main", check=False)
+    steps["rebase_apply_conflict"] = observe()
+    run("rebase", "--abort")
+    run("bisect", "start")
+    run("bisect", "bad", "HEAD")
+    run("bisect", "good", "HEAD~3")
+    steps["bisect"] = observe()
+    run("bisect", "reset")
+    run("cherry-pick", "main", check=False)
+    steps["cherry_pick_conflict"] = observe()
+    run("cherry-pick", "--abort")
+    run("merge", "main", check=False)
+    steps["merge_conflict"] = observe()
+    run("merge", "--abort")
+    run("am", *sorted(str(p) for p in (work / "patches").iterdir()), check=False)
+    steps["am_conflict"] = observe()
+    run("am", "--abort")
+    run("worktree", "add", "-q", "--detach", str(work / "detached"), cwd=main)
+    steps["detached_worktree"] = observe(work / "detached")
+    run("init", "-q", "-b", "main", "unborn", cwd=work)
+    steps["unborn"] = observe(work / "unborn")
+
+    summary = {"run": {"exit": 0, "seconds": round(time.time() - started, 1)},
+               "git": run("--version", cwd=work).stdout.strip(), "steps": steps}
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+SCENARIOS = {
+    "claude-local-preexisting": lambda out, n: claude_local(out, n, hook_creates_link=False),
+    "claude-local-hook-created": lambda out, n: claude_local(out, n, hook_creates_link=True),
+    "claude-stop-after-tool": claude_stop_after_tool,
+    **{f"claude-agents-md-{how}": (lambda out, n, h=how: claude_agents_md(out, n, h))
+       for how in ("alone", "local", "imported", "rules-symlink", "rules-file", "setting",
+                   "user-settings", "local-user-settings", "ancestor-dot-claude")},
+    **{f"claude-pointer-read-{how}": (lambda out, n, h=how: claude_pointer_read(out, n, h))
+       for how in ("inject", "strong", "memory", "none")},
+    **{f"claude-worktree-local-{how}": (lambda out, n, h=how: claude_worktree_local(out, n, h))
+       for how in ("main", "worktree", "claude-worktree", "none")},
+    **{f"claude-edit-codex-{method}{suffix}":
+           (lambda out, n, m=method, d=deny: claude_edit_codex_dir(out, n, m, d))
+       for method in CODEX_DIR_METHODS for deny, suffix in ((False, ""), (True, "-deny"))},
+    "codex-hooks": codex_hooks,
+    "codex-hook-shell": codex_hook_shell,
+    "codex-prompt-context": codex_prompt_context,
+    **{f"codex-pointer-read-{h}": (lambda out, name, h=h: codex_pointer_read(out, name, h))
+       for h in ("inject", "none")},
+    **{f"codex-pointer-read-greeting-{h}": (lambda out, name, h=h: codex_pointer_read(out, name, h, "greeting"))
+       for h in ("inject", "strong", "inline", "none")},
+    "claude-hook-cwd": claude_hook_cwd,
+    "codex-write-none": lambda out, n: codex_write(out, n, "none"),
+    "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
+    "codex-write-project-override": lambda out, n: codex_write(out, n, "project-override"),
+    "codex-project-trust": codex_project_trust,
+    "codex-disclosure": codex_disclosure,
+    "codex-resume-fork": codex_resume_fork,
+    "codex-compact": codex_compact,
+    "codex-resume-grant-removed": codex_resume_grant_removed,
+    "codex-resume-add-dir": codex_resume_add_dir,
+    "codex-trusted-layer-reach": codex_trusted_layer_reach,
+    "codex-branch-replaces-config": codex_branch_replaces_config,
+    "agy-hooks": agy_hooks,
+    "agy-session-start": agy_session_start,
+    "agy-rules-regular": lambda out, n: agy_rules(out, n, symlinked=False),
+    "agy-rules-symlink": lambda out, n: agy_rules(out, n, symlinked=True),
+    "agy-write-outside": lambda out, n: agy_write_outside(out, n, add_dir=False),
+    "agy-write-outside-add-dir": lambda out, n: agy_write_outside(out, n, add_dir=True),
+    "agy-write-untrusted": lambda out, n: agy_write_outside(out, n, add_dir=False, untrusted=True),
+    "agy-write-untrusted-add-dir": lambda out, n: agy_write_outside(out, n, add_dir=True, untrusted=True),
+    **{f"post-write-notice-{agent}-{how}": (lambda out, n, a=agent, h=how: post_write_notice(out, n, a, h))
+       for agent, hows in (("claude", ("context", "none")), ("codex", ("context", "none")),
+                           ("agy", ("pre-invocation", "post-tool-use", "none")))
+       for how in hows},
+    "git-hooks": git_hooks,
+    "git-guard-edges": git_guard_edges,
+    "git-ignore": git_ignore,
+    "git-branch-state": git_branch_state,
+    "git-worktree": git_worktree,
+}
+
+
+def versions():
+    found = {}
+    for name, argv in (("claude", ["claude", "--version"]), ("codex", ["codex", "--version"]),
+                       ("agy", ["agy", "--version"])):
+        try:
+            found[name] = subprocess.run(argv, capture_output=True, text=True).stdout.strip()
+        except OSError as error:
+            found[name] = repr(error)
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("scenarios", nargs="*")
+    args = parser.parse_args()
+    if args.list:
+        print("\n".join(SCENARIOS))
+        return 0
+    unknown = [s for s in args.scenarios if s not in SCENARIOS]
+    if not args.out or not args.scenarios or unknown:
+        parser.error(f"need --out and known scenarios; unknown: {unknown}")
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name in args.scenarios:
+        # Per scenario, before and after: agy updates itself on launch, and
+        # went from 1.4.7 to 1.5.18 between two scenarios of one run.
+        before = versions()
+        summary = SCENARIOS[name](args.out, name)
+        after = versions()
+        (args.out / name / "versions.json").write_text(
+            json.dumps({"before": before, "after": after}, indent=2) + "\n")
+        if before != after:
+            print(f"!! {name}: versions changed during the scenario: {before} -> {after}")
+        print(f"== {name}: exit {summary['run']['exit']} in {summary['run']['seconds']}s")
+        shown = ("canaries_in_messages", "canaries_in_transcript", "files", "next_turn_messages", "steps",
+                 "events", "boundary", "stops", "post_notice")
+        print(json.dumps({k: summary[k] for k in shown if k in summary}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
