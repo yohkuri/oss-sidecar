@@ -16,6 +16,8 @@ from .public import RepoId, parse_public
 
 MANIFEST_PATH = os.path.join(".sidecar", "manifest.toml")
 SUPPORTED_VERSION = 1
+# How hooks show the branch's handoff note: Manifest.handoff_note.
+NOTE_WITH_FRESHNESS, NOTE_PATH_ONLY = "with freshness", "path only"
 MODULES = ("handoff", "translations", "guard")
 # Well-formed tags under RFC 5646, section 2.1, matched case-insensitively.
 _LANGTAG = (
@@ -44,6 +46,9 @@ class Manifest:
     version: int
     public: RepoId
     handoff: dict | None = None
+    # A newer manifest's tables are not checked, but a `[handoff]` table still
+    # names the branch's note, whose name stays fixed across versions.
+    has_handoff: bool = False
     translations: dict | None = None
     guard_forbid: list[str] = field(default_factory=list)
     # Module name -> reason. An invalid module is off in hooks and makes `link` fail.
@@ -53,6 +58,17 @@ class Manifest:
     @property
     def newer(self) -> bool:
         return self.version > SUPPORTED_VERSION
+
+    @property
+    def handoff_note(self) -> str | None:
+        """A valid `[handoff]` shows the note with its freshness. A newer
+        manifest's `[handoff]` shows only its path, which stays fixed across
+        versions. Otherwise there is no note."""
+        if self.handoff is not None:
+            return NOTE_WITH_FRESHNESS
+        if self.newer and self.has_handoff:
+            return NOTE_PATH_ONLY
+        return None
 
     def problems(self) -> list[str]:
         """Everything that makes `link` refuse."""
@@ -121,7 +137,7 @@ def parse(text: str, path: str = MANIFEST_PATH) -> Manifest:
     if public is None:
         raise ManifestError(f"{path}: public must look like host/owner/name")
 
-    m = Manifest(path=path, version=version, public=public)
+    m = Manifest(path=path, version=version, public=public, has_handoff=isinstance(data.get("handoff"), dict))
     for table, known in _KNOWN.items():
         section = data if table == "" else data.get(table)
         if isinstance(section, dict):

@@ -65,6 +65,11 @@ class ParseUrlTest(unittest.TestCase):
         self.assertFalse(matches(FOO, "other:example/foo.git", resolve_ssh=resolve))
         self.assertFalse(matches(FOO, "gh-alt:example/foo.git", resolve_ssh=resolve))
 
+    def test_ssh_alias_is_resolved_only_when_the_path_matches(self):
+        asked = []
+        self.assertFalse(matches(FOO, "gh:example/other.git", resolve_ssh=lambda host: asked.append(host)))
+        self.assertEqual(asked, [])
+
 
 class ParsePublicTest(unittest.TestCase):
     def test_valid(self):

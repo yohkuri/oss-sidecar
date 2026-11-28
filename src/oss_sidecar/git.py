@@ -1,7 +1,8 @@
 """Thin wrappers around the git command line.
 
 Every call passes --no-optional-locks, so that `git status` and friends never
-write the index or hold index.lock against the user's own commands.
+write the index or hold index.lock against the user's own commands, and
+turns core.fsmonitor off, so that none starts a daemon that outlives it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+
+from . import deadline
 
 # `git worktree list --porcelain -z` needs 2.36.
 MIN_VERSION = (2, 36)
@@ -21,12 +24,7 @@ class GitError(Exception):
 
 def run(args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None) -> subprocess.CompletedProcess:
     try:
-        proc = subprocess.run(
-            ["git", "--no-optional-locks", *args],
-            cwd=cwd,
-            input=input,
-            capture_output=True,
-        )
+        proc = deadline.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, input=input)
     except (FileNotFoundError, NotADirectoryError, PermissionError) as e:
         if not check:
             return subprocess.CompletedProcess(args, 128, b"", str(e).encode())

@@ -16,6 +16,7 @@ from . import manifest as mf
 from .public import check_checkout
 from .report import Report
 
+STORE_KEY = "oss-sidecar.store"  # the link, in each clone's local Git config
 _LEGACY_POINTERS = {
     "CLAUDE.local.md": " It can stop Claude Code from reading AGENTS.md.",
     "AGENTS.override.md": "",
@@ -33,6 +34,7 @@ class Target:
     common_dir: str
     worktrees: list[git.Worktree]
     main: str | None  # the main worktree's root, when known
+    manifest: mf.Manifest
 
 
 # --- checks ---------------------------------------------------------------------
@@ -54,9 +56,11 @@ def check_paths(store: str, worktree_paths: list[str]) -> str | None:
     return None
 
 
-def resolve(store: str, checkout: str, *, explicit: bool) -> tuple[Target, str | None]:
+def resolve(store: str, checkout: str, *, explicit: bool, strict: bool = True) -> tuple[Target, str | None]:
     """Load and check everything `link` needs. Returns the target and the
-    provisional `public` to record, if any. Raises LinkError."""
+    provisional `public` to record, if any. Raises LinkError. Hooks pass
+    strict=False: an invalid module or a newer manifest turns modules off
+    there, rather than failing the link."""
     if not os.path.isdir(store):
         raise LinkError(f"the sidecar {store} does not exist")
     store = os.path.realpath(store)
@@ -64,7 +68,7 @@ def resolve(store: str, checkout: str, *, explicit: bool) -> tuple[Target, str |
         manifest = mf.load(store)
     except mf.ManifestError as e:
         raise LinkError(str(e)) from None
-    problems = manifest.problems()
+    problems = manifest.problems() if strict else []
     if problems:
         raise LinkError("; ".join(problems))
     if not os.path.isdir(checkout):
@@ -79,7 +83,7 @@ def resolve(store: str, checkout: str, *, explicit: bool) -> tuple[Target, str |
     check = check_checkout(manifest.public, top)
     provisional = None
     if not check.ok:
-        if git.remotes(top) or not explicit:
+        if not explicit or git.remotes(top):
             raise LinkError(f"{top}: {check.reason}")
         provisional = str(manifest.public)
     main = git.main_root(top, common, worktrees)
@@ -87,7 +91,7 @@ def resolve(store: str, checkout: str, *, explicit: bool) -> tuple[Target, str |
     reason = check_paths(store, paths)
     if reason:
         raise LinkError(reason)
-    return Target(store, top, common, worktrees, main), provisional
+    return Target(store, top, common, worktrees, main, manifest), provisional
 
 
 def reachable(target: Target, report: Report) -> list[tuple[str, str]]:
@@ -438,8 +442,8 @@ def connect(target: Target, provisional: str | None, report: Report) -> None:
     # record stops link before it changes anything.
     worktrees = reachable(target, report)
     records = {gd: common if git.same_path(gd, target.common_dir) else ownership.load(gd) for _, gd in worktrees}
-    if git.config_get(target.checkout, "oss-sidecar.store") != target.store:
-        git.config_set(target.checkout, "oss-sidecar.store", target.store)
+    if git.config_get(target.checkout, STORE_KEY) != target.store:
+        git.config_set(target.checkout, STORE_KEY, target.store)
         report.add("set", f"oss-sidecar.store = {target.store}")
     if provisional is not None and git.config_get(target.checkout, "oss-sidecar.public") != provisional:
         git.config_set(target.checkout, "oss-sidecar.public", provisional)
@@ -498,7 +502,7 @@ def run(checkout: str | None, cwd: str, *, interactive: bool | None = None, repo
     with ownership.lock(common):
         # Read the link again under the lock: an unlink may have just finished.
         if store is None:
-            store = git.config_get(top, "oss-sidecar.store")
+            store = git.config_get(top, STORE_KEY)
             if store is None:
                 raise LinkError(f"{top} is not linked yet; run sidecar link from the sidecar")
         target, provisional = resolve(store, top, explicit=True)
