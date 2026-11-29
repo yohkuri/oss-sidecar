@@ -101,6 +101,14 @@ def resolve(
     return Target(store, top, common, worktrees, main, manifest), provisional
 
 
+def resolve_existing(store: str, checkout: str) -> Target:
+    """Check an existing link, including those with a newer manifest."""
+    if not os.path.isabs(store):  # A link may be read from different working directories.
+        raise LinkError(f"the link {store} is not an absolute path")
+    target, _ = resolve(store, checkout, explicit=False, strict=False)
+    return target
+
+
 def reachable(target: Target, report: Report) -> list[tuple[str, str]]:
     """(root, Git directory) of each worktree whose directory exists and is that worktree."""
     found = []

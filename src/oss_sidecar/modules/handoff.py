@@ -5,10 +5,12 @@ See "handoff" under Modules in docs/design.md.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
-from collections.abc import Iterable
+import stat
+from collections.abc import Callable, Iterable
 
 from .. import git
 from ..manifest import heading_title
@@ -27,9 +29,13 @@ HEADER_LINE_MAX = 16 * 1024
 FRESH, STALE, UNKNOWN, MISSING = "fresh", "stale", "unknown", "missing"
 
 
+def branch_name(ref: str) -> str:
+    return ref.removeprefix("refs/heads/")
+
+
 def note_name(ref: str) -> str:
     """The note's file name without `.md`, from the full ref alone."""
-    branch = ref.removeprefix("refs/heads/").encode("utf-8", "surrogateescape")
+    branch = branch_name(ref).encode("utf-8", "surrogateescape")
     plain = branch.replace(b"/", b"%2F")
     if _PLAIN.fullmatch(branch) and len(plain) <= MAX_PLAIN:
         return plain.decode()
@@ -40,6 +46,20 @@ def note_name(ref: str) -> str:
 
 def note_path(store: str, ref: str) -> str:
     return os.path.join(store, DIR, note_name(ref) + ".md")
+
+
+def written_notes(paths: Iterable[str], cwd: str, store: str) -> list[str]:
+    """Real paths of written Markdown notes directly under the handoff directory."""
+    directory = os.path.realpath(os.path.join(store, DIR))
+    notes = {}
+    for path in paths:
+        real = os.path.realpath(os.path.join(cwd, path))
+        if not real.endswith(".md") or real in notes:
+            continue
+        parent = os.path.dirname(real)
+        if parent == directory or git.same_path(parent, directory):
+            notes[real] = None
+    return list(notes)
 
 
 def _read_first_line(path: str) -> str | None:
@@ -84,6 +104,14 @@ def head_commit(worktree: str) -> str | None:
     return None
 
 
+def head_snapshot(worktree: str) -> str | None:
+    """HEAD's commit id, `unborn`, or None when it cannot be read."""
+    try:
+        return head_commit(worktree) or UNBORN
+    except git.GitError:
+        return None
+
+
 def _note_line(raw: str) -> str:
     return raw.removesuffix("\n").removesuffix("\r")
 
@@ -95,13 +123,30 @@ def _header_pair(line: str) -> tuple[str, str] | None:
     return None
 
 
-def read_header(path: str) -> dict[str, str] | None:
-    """The leading `branch:` and `head:` lines, or None when the note is missing."""
+def _open_regular(path: str) -> int | None:
+    """A descriptor for the regular file at path, or None when nothing is
+    there. Raises OSError for anything else; a FIFO does not block."""
     try:
-        # Lines end at LF only: a ref may hold other line separators.
-        f = open(path, encoding="utf-8", errors="surrogateescape", newline="\n")
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except (FileNotFoundError, NotADirectoryError):
         return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_header(path: str) -> dict[str, str] | None:
+    """The leading `branch:` and `head:` lines, or None when the note is
+    missing. Raises OSError when it cannot be read or is no regular file."""
+    fd = _open_regular(path)
+    if fd is None:
+        return None
+    # Lines end at LF only: a ref may hold other line separators.
+    f = open(fd, encoding="utf-8", errors="surrogateescape", newline="\n")
     header: dict[str, str] = {}
     with f:
         while prefix := f.readline(_HEADER_PREFIX_LENGTH):
@@ -128,15 +173,56 @@ def compare(header: dict[str, str] | None, ref: str, head: str | None) -> str:
     return FRESH if head else UNKNOWN
 
 
-def verdict(path: str, ref: str, worktree: str) -> str:
+def digest(path: str) -> str | None:
+    """The SHA-256 of the note's bytes, or None when it is missing or no
+    regular file."""
+    try:
+        fd = _open_regular(path)
+    except OSError:
+        return None
+    if fd is None:
+        return None
+    with open(fd, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def start_point(state: dict) -> list | None:
+    """The branch and HEAD a session's state says it started from."""
+    start = state.get("start")
+    return start if isinstance(start, list) and len(start) == 2 else None
+
+
+def remember_version(state: dict, path: str) -> None:
+    """Record in a session's state the version of the note it saw."""
+    seen = state.get("seen")
+    if not isinstance(seen, dict):
+        seen = state["seen"] = {}
+    seen[path] = digest(path)
+
+
+def remember_note(state: dict, told: dict, *, checked: bool) -> None:
+    """Record the branch and note a session was told, and the note's version."""
+    state["told"] = told
+    path = told["note"]
+    if checked and path is not None:
+        remember_version(state, path)
+
+
+def verdict(
+    path: str, ref: str, worktree: str, read_head: Callable[[], str | None] | None = None
+) -> str:
     """Fresh, stale, unknown or missing: the note's header against the
     worktree. HEAD is read only when the branch matches."""
     try:
         header = read_header(path)
-        head = head_commit(worktree) if header is not None and header.get("branch") == ref else None
-    except (OSError, git.GitError):
+    except OSError:
         return UNKNOWN
-    return compare(header, ref, head)
+    if header is None or header.get("branch") != ref:
+        return compare(header, ref, None)
+    head = read_head() if read_head is not None else head_snapshot(worktree)
+    if head is None:
+        return UNKNOWN
+    return compare(header, ref, None if head == UNBORN else head)
 
 
 # --- `sidecar handoff check` ------------------------------------------------------

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import Callable, Mapping
 
+NAME = "claude"  # its key in AGENTS, and in its state files' names
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
-MATCHERS = {"PostToolUse": "Write|Edit|Bash"}
+WRITE_TOOLS = ("Write", "Edit")  # the file tools whose paths count
+MATCHERS = {"PostToolUse": "|".join((*WRITE_TOOLS, "Bash"))}
 GRANT = None
+# PostToolUse's `additionalContext` reaches the model within the turn.
+WRITE_NOTICE_NOW = True
 
 
 def wants_pointer(worktree: str, config: str) -> bool:
@@ -18,6 +22,23 @@ def workspaces(payload: dict, env: Mapping[str, str], cwd: str) -> list:
     """The payload's cwd follows the model's `cd`; CLAUDE_PROJECT_DIR stays at
     the project. The first one inside a linked worktree counts."""
     return [payload.get("cwd") or cwd, env.get("CLAUDE_PROJECT_DIR")]
+
+
+def session_id(payload: dict) -> object:
+    return payload.get("session_id")
+
+
+def written(payload: dict) -> list[str]:
+    """The paths a file tool wrote, as the payload gives them."""
+    args = payload.get("tool_input")
+    if payload.get("tool_name") not in WRITE_TOOLS or not isinstance(args, dict):
+        return []
+    path = args.get("file_path")
+    return [path] if isinstance(path, str) and path else []
+
+
+def turn_start(event: str, payload: dict) -> bool:
+    return event == "UserPromptSubmit"
 
 
 def render(event: str, context: str | None, notices: list[str]) -> dict:

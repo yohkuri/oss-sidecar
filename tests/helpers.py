@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shlex
 import shutil
@@ -15,10 +16,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 MANIFEST = 'version = 1\npublic = "github.com/example/foo"\n'
+HANDOFF_MANIFEST = MANIFEST + '\n[handoff]\nsections = ["Next", "Rejected", "Done"]\n'
 ORIGIN = "https://github.com/example/foo.git"
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 SIDECAR_GITIGNORE = ".state/\ntranslations/\n"
@@ -68,6 +71,23 @@ def run_cli(cwd: str, *argv: str) -> tuple[int, str, str]:
     with mock.patch("os.getcwd", return_value=cwd), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = cli.main(list(argv))
     return code, out.getvalue(), err.getvalue()
+
+
+def call_hook(agent: str, event: str, payload, cwd: str, env: dict | None = None) -> dict:
+    from oss_sidecar import deadline, hook
+
+    stdin = io.BytesIO(payload if isinstance(payload, bytes) else json.dumps(payload).encode())
+    # The budget counts from the package's import; give each call a fresh start.
+    with mock.patch.object(deadline, "STARTED", time.monotonic()):
+        return hook.run(agent, event, stdin=stdin, env=env or {}, cwd=cwd)
+
+
+def hook_context(out: dict) -> list[str]:
+    return out["hookSpecificOutput"]["additionalContext"].splitlines()
+
+
+def handoff_note(branch: str, head: str, body: str = "## Next\n\n- **Do it.**\n") -> str:
+    return f"branch: {branch}\nhead: {head}\n\n{body}"
 
 
 def read(path: str) -> str:

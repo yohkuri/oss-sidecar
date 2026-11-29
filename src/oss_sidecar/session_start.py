@@ -6,12 +6,15 @@ See "Injected context" and "Deadlines and failures" in docs/design.md.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from functools import cache
 from typing import Mapping
 
-from . import git, link, ownership
+from . import git, ownership, session
 from . import manifest as mf
-from .connection import CONFIG_MD
+from .connection import CONFIG_MD, state_usable
 from .hook import PREFIX
+from .hook_workspace import configured_links, find_link, verify
 from .modules import handoff
 
 POINTER = (
@@ -23,41 +26,41 @@ DETACHED = "HEAD is detached, so no branch's handoff note applies."
 REVIEW = (CONFIG_MD, mf.MANIFEST_PATH)
 
 
-def find_link(candidates: list) -> tuple[str, str] | None:
-    """The first candidate inside a linked worktree: (its root, the link).
-    Candidates that are not non-empty strings, and repeats, are skipped."""
-    for d in dict.fromkeys(c for c in candidates if isinstance(c, str) and c):
-        if not os.path.isdir(d):
-            continue
-        # The link first: an unlinked directory then costs one Git command.
-        store = git.config_get(d, link.STORE_KEY)
-        if store is None:
-            continue
-        top = git.toplevel(d)
-        if top is not None:
-            return top, store
-    return None
-
-
 def uncommitted(store: str) -> list[str] | None:
     """config.md and the manifest where they have uncommitted changes, or
     None when `git status` failed, such as on a failing clean filter."""
-    proc = git.run(["status", "--porcelain", "-z", "--untracked-files=all", "--", *REVIEW], store, check=False)
+    proc = git.status(store, REVIEW)
     if proc.returncode != 0:
         return None
-    changed = {entry[3:] for entry in git.decode(proc.stdout).split("\0") if entry}
+    changed = set(git.status_paths(proc.stdout))
     return [p for p in REVIEW if p in changed]
 
 
-def _fill(call, worktree: str, linked: str) -> None:
-    try:
-        if not os.path.isabs(linked):  # `link` writes it absolute; a relative one would follow each call's cwd
-            raise link.LinkError(f"the link {linked} is not an absolute path")
-        target, _ = link.resolve(linked, worktree, explicit=False, strict=False)
-    except link.LinkError:
-        call.notices.append(f"{PREFIX}the link of this checkout does not check out; run `sidecar doctor`.")
+def note_context(
+    path: str | None, ref: str | None, worktree: str, shown: str,
+    read_head: Callable[[], str | None] | None = None,
+) -> str:
+    if path is None or ref is None:
+        return DETACHED
+    verdict = handoff.verdict(path, ref, worktree, read_head) if shown == mf.NOTE_WITH_FRESHNESS else handoff.UNKNOWN
+    return NOTE.format(path=path, verdict=verdict)
+
+
+def _record_start(agent, store: str, session_id: object, told: dict, checked: bool, read_head: Callable[[], str | None]) -> None:
+    """Record the note shown and keep the first SessionStart's branch and HEAD."""
+    if session.file_name(agent.NAME, session_id) is None or not state_usable(store):
         return
-    store = call.store = target.store
+    with session.update(store, agent.NAME, session_id) as state:
+        if checked and handoff.start_point(state) is None and (head := read_head()) is not None:
+            state["start"] = [told["branch"], head]
+        handoff.remember_note(state, told, checked=checked)
+
+
+def _fill(call, worktree: str, linked: str, session_id: object) -> None:
+    target = verify(call, worktree, linked)
+    if target is None:
+        return
+    store = target.store
     config = os.path.join(store, CONFIG_MD)
     if call.agent.wants_pointer(worktree, config):
         call.context.append(POINTER.format(config=config))
@@ -68,15 +71,16 @@ def _fill(call, worktree: str, linked: str) -> None:
     call.prepared = True
 
     shown = target.manifest.handoff_note
+    checked = shown == mf.NOTE_WITH_FRESHNESS
+    told = None
     if shown is not None:
         ref = handoff.current_branch(worktree)
-        if ref is None:
-            call.context.insert(note_at, DETACHED)
-        else:
-            path = handoff.note_path(store, ref)
-            call.context.insert(note_at, NOTE.format(path=path, verdict=handoff.UNKNOWN))
-            if shown == mf.NOTE_WITH_FRESHNESS:
-                call.context[note_at] = NOTE.format(path=path, verdict=handoff.verdict(path, ref, worktree))
+        path = handoff.note_path(store, ref) if ref is not None else None
+        told = {"branch": ref, "note": path}
+        read_head = cache(lambda: handoff.head_snapshot(worktree))
+        call.context.insert(note_at, note_context(path, ref, worktree, mf.NOTE_PATH_ONLY))
+        if checked and path is not None:
+            call.context[note_at] = note_context(path, ref, worktree, shown, read_head)
 
     try:
         verified = ownership.load(target.common_dir).get("store")
@@ -89,13 +93,15 @@ def _fill(call, worktree: str, linked: str) -> None:
     changed = uncommitted(store)
     if changed:
         call.notices.append(f"{PREFIX}the sidecar has uncommitted changes to {', '.join(changed)}; review them.")
+    if told is not None:
+        _record_start(call.agent, store, session_id, told, checked, read_head)
 
 
 def run(call, payload: dict, env: Mapping[str, str], cwd: str) -> None:
     """Fill the call's context and notices. `call.prepared` marks the point
     from which running out of time still returns the context."""
-    found = find_link(call.agent.workspaces(payload, env, cwd))
+    found = find_link(configured_links(call.agent.workspaces(payload, env, cwd)))
     if found is None:
         return
     call.linked = True
-    _fill(call, *found)
+    _fill(call, *found, call.agent.session_id(payload))

@@ -92,6 +92,23 @@ def out(args: list[str], cwd: str, *, check: bool = True) -> str:
     return decode(run(args, cwd, check=check).stdout).rstrip("\n")
 
 
+def status(cwd: str, paths: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+    args = ["status", "--porcelain", "-z", "--untracked-files=all"]
+    if paths:
+        args.extend(("--", *paths))
+    return run(args, cwd, check=False)
+
+
+def status_paths(data: bytes) -> Iterator[str]:
+    """The paths in porcelain status, leaving out rename and copy sources."""
+    fields = iter(decode(data).split("\0"))
+    for entry in fields:
+        if len(entry) > 3:
+            yield entry[3:]
+            if "R" in entry[:2] or "C" in entry[:2]:
+                next(fields, None)
+
+
 @functools.cache
 def version() -> tuple[int, ...]:
     text = out(["--version"], "/")

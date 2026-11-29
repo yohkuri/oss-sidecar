@@ -146,9 +146,7 @@ def _handoff_store(cwd: str, *, worktree: bool) -> tuple[str, list[str], str | N
         top = None
     else:
         try:
-            if not os.path.isabs(linked):
-                raise link.LinkError(f"the link {linked} is not an absolute path")
-            target, _ = link.resolve(linked, root, explicit=False, strict=False)
+            target = link.resolve_existing(linked, root)
         except link.LinkError as e:
             raise locate.NotFound(f"the link does not check out: {e}; run sidecar doctor") from None
         store, manifest, top = target.store, target.manifest, root
