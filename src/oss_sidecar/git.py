@@ -17,6 +17,9 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from . import deadline
@@ -26,21 +29,48 @@ MIN_VERSION = (2, 36)
 # `--attr-source`, which reads attributes from a tree instead of the worktree.
 ATTR_SOURCE = (2, 40)
 SYMLINK_MODE = "120000"
+# Keep variable argument lists well below the system limit.
+ARGS_MAX = 64 * 1024
+
+# A path that cannot be a file: even /dev/null triggers Git's graft warning.
+_STORED_OBJECTS_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
+_stored_env: ContextVar[dict[str, str] | None] = ContextVar("stored_objects_env", default=None)
 
 
 class GitError(Exception):
     pass
 
 
+class LazyFetchUnavailable(GitError):
+    """This Git cannot stop a partial clone from fetching on demand."""
+
+
+@contextmanager
+def stored_objects() -> Iterator[None]:
+    """Run Git commands without replace refs or grafts for this operation."""
+    token = _stored_env.set({**os.environ, **_STORED_OBJECTS_ENV})
+    try:
+        yield
+    finally:
+        _stored_env.reset(token)
+
+
+def _command_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
+    stored_env = _stored_env.get()
+    if env is None:
+        return stored_env
+    return {**env, **_STORED_OBJECTS_ENV} if stored_env is not None else env
+
+
 def run(
     args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess:
     try:
-        proc = deadline.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, input=input, env=env)
-    except (FileNotFoundError, NotADirectoryError, PermissionError) as e:
+        proc = deadline.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, input=input, env=_command_env(env))
+    except OSError as e:  # also E2BIG, for an argument list too long
         if not check:
             return subprocess.CompletedProcess(args, 128, b"", str(e).encode())
-        raise GitError(f"git {' '.join(args)} in {cwd}: {e.strerror}") from None
+        raise GitError(f"git {' '.join(args)} in {cwd}: {e.strerror or e}") from None
     if check and proc.returncode != 0:
         msg = proc.stderr.decode(errors="replace").strip()
         raise GitError(f"git {' '.join(args)}: {msg or 'exit ' + str(proc.returncode)}")
@@ -160,12 +190,77 @@ def remotes(cwd: str) -> list[str]:
     return [line for line in text.splitlines() if line]
 
 
+def _remote_urls(cwd: str, name: str, *options: str) -> list[str]:
+    proc = run(["remote", "get-url", *options, name], cwd, check=False)
+    return decode(proc.stdout).splitlines() if proc.returncode == 0 else []
+
+
 def remote_fetch_url(cwd: str, name: str) -> str | None:
     """The remote's first fetch URL, with url.<base>.insteadOf applied."""
-    proc = run(["remote", "get-url", name], cwd, check=False)
-    if proc.returncode != 0:
-        return None
-    return decode(proc.stdout).splitlines()[0] if proc.stdout else None
+    urls = _remote_urls(cwd, name)
+    return urls[0] if urls else None
+
+
+def remote_push_urls(cwd: str, name: str) -> list[str]:
+    """Every URL Git pushes to through the remote, with url.<base>.insteadOf
+    and pushInsteadOf applied."""
+    return _remote_urls(cwd, name, "--push", "--all")
+
+
+def tracking_refs(cwd: str, remote: str) -> list[str]:
+    """The destination refspecs of a remote's fetch, with the default
+    tracking namespace when no destination is configured."""
+    refspecs = out(["config", "--get-all", f"remote.{remote}.fetch"], cwd, check=False).splitlines()
+    found = []
+    for refspec in refspecs:
+        _, sep, dst = refspec.lstrip("+").partition(":")
+        if sep and dst and not refspec.startswith("^"):
+            found.append(dst)
+    return found or [f"refs/remotes/{remote}/*"]
+
+
+def arg_size(args: list[str]) -> int:
+    return sum(len(os.fsencode(arg)) + 1 for arg in args)
+
+
+def _ref_prefixes(patterns: list[str]) -> list[str]:
+    """Arguments that list at least every matching ref. An empty list asks
+    Git for every ref, including when the arguments would be too long."""
+    prefixes = []
+    for p in patterns:
+        head, star, _ = p.partition("*")
+        prefixes.append(head[: head.rfind("/") + 1] if star else p)
+    unique = list(dict.fromkeys(prefixes))
+    return [] if "" in unique or arg_size(unique) > ARGS_MAX else unique
+
+
+def ref_matcher(patterns: list[str]):
+    """A refspec's `*` matches any string, `/` included. A name without one
+    matches only itself. `for-each-ref` reads both differently."""
+    exact = {p for p in patterns if "*" not in p}
+    globs = [tuple(p.split("*", 1)) for p in patterns if "*" in p]
+    return lambda ref: ref in exact or any(len(ref) >= len(a) + len(b) and ref.startswith(a) and ref.endswith(b) for a, b in globs)
+
+
+def matching_refs(cwd: str, patterns: list[str], *, contains: str | None = None) -> Iterator[tuple[str, str]]:
+    """(object id, name) of each ref matching the destination refspecs, and
+    holding the given commit, when specified. Raises GitError."""
+    if patterns:
+        query = ["--contains", contains] if contains else []
+        output = run(["for-each-ref", "--format=%(objectname) %(refname)", *query, *_ref_prefixes(patterns)], cwd).stdout
+        match = ref_matcher(patterns)
+        for line in decode(output).splitlines():
+            oid, _, ref = line.partition(" ")
+            if match(ref):
+                yield oid, ref
+
+
+def rev_list_parents(cwd: str, tip: str, exclude: list[str]) -> dict[str, list[str]]:
+    """Commits reachable from tip and from none of exclude, with their
+    parents as seen by the walk."""
+    revisions = [tip, *(f"^{oid}" for oid in exclude)]
+    data = run(["rev-list", "--parents", "--stdin"], cwd, input=_batch_input(revisions)).stdout
+    return {fields[0]: fields[1:] for line in decode(data).splitlines() if (fields := line.split())}
 
 
 @dataclass
@@ -281,45 +376,60 @@ def tracked(cwd: str, path: str) -> bool:
     )
 
 
-def blobs(cwd: str, ids: list[str], *, max_size: int | None = None, env: dict[str, str] | None = None) -> dict[str, bytes]:
-    """The content of each blob among ids, as stored; with max_size, only
-    those no larger. A missing object is left out. Raises GitError."""
-    ids = list(dict.fromkeys(ids))
-    if max_size is not None and ids:
-        listing = run(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], cwd, input="".join(f"{i}\n" for i in ids).encode(), env=env)
-        small = []
-        for line in decode(listing.stdout).splitlines():
-            fields = line.split()
-            if len(fields) == 3:
-                oid, kind, size = fields
-                if kind == "blob" and int(size) <= max_size:
-                    small.append(oid)
-        ids = small
+def _batch_input(names: list[str]) -> bytes:
+    return "".join(f"{name}\n" for name in dict.fromkeys(names)).encode()
+
+
+def object_info(cwd: str, ids: list[str], *, env: dict[str, str] | None = None) -> dict[str, tuple[str, int]]:
+    """(type, size) of each object among ids, without reading its body.
+    A missing object is left out. Raises GitError."""
     if not ids:
         return {}
-    data = run(["cat-file", "--batch"], cwd, input="".join(f"{i}\n" for i in ids).encode(), env=env).stdout
-    found: dict[str, bytes] = {}
+    data = run(["cat-file", "--batch-check"], cwd, input=_batch_input(ids), env=env).stdout
+    found = {}
+    for line in decode(data).splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[2].isdigit():
+            oid, kind, size = fields
+            found[oid] = (kind, int(size))
+    return found
+
+
+def objects(cwd: str, ids: list[str], *, env: dict[str, str] | None = None) -> dict[str, tuple[str, bytes]]:
+    """(type, content) of each object among ids, as stored. A missing object
+    is left out. Raises GitError."""
+    if not ids:
+        return {}
+    data = run(["cat-file", "--batch"], cwd, input=_batch_input(ids), env=env).stdout
+    found: dict[str, tuple[str, bytes]] = {}
     pos = 0
     while pos < len(data):
         end = data.index(b"\n", pos)
-        header = data[pos:end].decode().split()
-        if len(header) != 3:  # "<oid> missing"
+        header = data[pos:end].decode(errors="replace").split()
+        if len(header) != 3 or not header[2].isdigit():  # "<name> missing", where the name may hold spaces
             pos = end + 1
             continue
         oid, kind, size = header
         start = end + 1
         stop = start + int(size)
-        if kind == "blob":
-            found[oid] = data[start:stop]
+        found[oid] = (kind, data[start:stop])
         pos = stop + 1
     return found
+
+
+def blobs(cwd: str, ids: list[str], *, max_size: int | None = None, env: dict[str, str] | None = None) -> dict[str, bytes]:
+    """The content of each blob among ids, as stored; with max_size, only
+    those no larger. A missing object is left out. Raises GitError."""
+    if max_size is not None:
+        ids = [oid for oid, (kind, size) in object_info(cwd, ids, env=env).items() if kind == "blob" and size <= max_size]
+    return {oid: content for oid, (kind, content) in objects(cwd, ids, env=env).items() if kind == "blob"}
 
 
 def blob_head(cwd: str, oid: str, size: int) -> bytes:
     """The first size bytes of a blob, without reading the rest. Raises
     GitError when the blob cannot be read."""
     argv = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "cat-file", "blob", oid]
-    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_command_env()) as proc:
         assert proc.stdout is not None and proc.stderr is not None
         head = proc.stdout.read(size)
         if len(head) == size:
@@ -339,8 +449,22 @@ def no_lazy_fetch(cwd: str) -> dict[str, str]:
     """An environment in which Git fetches no missing object of a partial
     clone. Raises GitError in a partial clone whose Git would fetch anyway."""
     if version() < NO_LAZY_FETCH and config_get(cwd, "extensions.partialClone") is not None:
-        raise GitError(f"this partial clone would fetch missing objects, which Git {'.'.join(map(str, version()))} cannot be told not to")
+        raise LazyFetchUnavailable(f"this partial clone would fetch missing objects, which Git {'.'.join(map(str, version()))} cannot be told not to")
     return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
+def present_objects(cwd: str, ids: list[str]) -> set[str]:
+    """The requested IDs already stored locally, without fetching where Git
+    can be told not to. Before 2.44.1 a partial clone may fetch one, which
+    the guard allows: listing every local object instead costs seconds in a
+    large repository."""
+    if not ids:
+        return set()
+    try:
+        env = no_lazy_fetch(cwd)
+    except LazyFetchUnavailable:
+        env = None
+    return set(object_info(cwd, ids, env=env))
 
 
 def tree_entries(cwd: str, *, head: bool, env: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
