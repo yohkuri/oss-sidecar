@@ -3,6 +3,7 @@ import os
 import shutil
 
 from helpers import MANIFEST, RepoTestCase, found, git, run_cli, sh, write, write_executable
+from helpers import handoff_note as note
 
 from oss_sidecar import link
 from oss_sidecar.manifest import heading_title
@@ -12,10 +13,6 @@ from oss_sidecar.report import Report
 
 SECTIONS = ["Next", "Dropped", "Done"]
 HANDOFF_MANIFEST = MANIFEST + f"\n[handoff]\nsections = {json.dumps(SECTIONS)}\n"
-
-
-def note(branch: str, head: str, body: str = "## Next\n\n- **Do it.**\n") -> str:
-    return f"branch: {branch}\nhead: {head}\n\n{body}"
 
 
 class NoteTestCase(RepoTestCase):

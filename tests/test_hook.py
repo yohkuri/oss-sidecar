@@ -11,14 +11,13 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import MANIFEST, RepoTestCase, git, read, sh, write, write_executable
+from helpers import HANDOFF_MANIFEST, MANIFEST, RepoTestCase, call_hook, git, handoff_note, hook_context, read, sh, write, write_executable
 
 from oss_sidecar import agents, cli, deadline, entry, hook, link, prelude, session_start
 from oss_sidecar.agents import antigravity, claude, codex
 from oss_sidecar.modules import handoff
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-HANDOFF_MANIFEST = MANIFEST + '\n[handoff]\nsections = ["Next", "Rejected", "Done"]\n'
 
 
 class NoteNameTest(unittest.TestCase):
@@ -96,25 +95,20 @@ class BranchTest(RepoTestCase):
 class HookTest(RepoTestCase):
     def setUp(self):
         super().setUp()
-        self.checkout = self.make_checkout()
-        self.store = self.make_sidecar(manifest=HANDOFF_MANIFEST)
-        link.run(None, self.store, interactive=False)
+        self.checkout, self.store = self.make_linked(HANDOFF_MANIFEST)
         self.note = os.path.join(self.store, "handoff", "main.md")
 
     def call(self, agent="claude", event="SessionStart", payload=None, env=None, cwd=None):
         cwd = cwd or self.checkout
         if payload is None:
             payload = {"cwd": cwd, "workspacePaths": [cwd]} if agent == "antigravity" else {"cwd": cwd}
-        stdin = io.BytesIO(payload if isinstance(payload, bytes) else json.dumps(payload).encode())
-        # The budget counts from the package's import; give each call a fresh start.
-        with mock.patch.object(deadline, "STARTED", time.monotonic()):
-            return hook.run(agent, event, stdin=stdin, env=env or {}, cwd=cwd)
+        return call_hook(agent, event, payload, cwd, env)
 
     def context(self, out):
-        return out["hookSpecificOutput"]["additionalContext"].splitlines()
+        return hook_context(out)
 
     def write_note(self, head):
-        write(self.note, f"branch: refs/heads/main\nhead: {head}\n\n## Next\n")
+        write(self.note, handoff_note("refs/heads/main", head, "## Next\n"))
 
     def test_session_start_points_at_config_and_note(self):
         self.write_note(git(self.checkout, "rev-parse", "HEAD"))

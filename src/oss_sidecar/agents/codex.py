@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Mapping
 
 from . import claude
 
+NAME = "codex"  # its key in AGENTS, and in its state files' names
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
 wants_pointer = claude.wants_pointer
 # The hook cannot tell whether the session was started with the grant.
@@ -13,6 +15,31 @@ GRANT = (
     "Writing the sidecar needs a grant. If a write there fails with `operation not permitted`, "
     "say so and suggest restarting through `sidecar codex`."
 )
+
+
+# The file lines of an `apply_patch` patch, which `tool_input.command` holds.
+_PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.*)$", re.MULTILINE)
+# How `tool_response` starts (codex-hooks saw "Exit code: 0" for a patch applied).
+_EXIT_CODE = re.compile(r"Exit code: (\d+)")
+WRITE_NOTICE_NOW = claude.WRITE_NOTICE_NOW
+session_id = claude.session_id
+turn_start = claude.turn_start
+
+
+def written(payload: dict) -> list[str]:
+    """The paths an `apply_patch` call wrote, deleted or moved to; relative
+    ones are relative to the session's working directory."""
+    args = payload.get("tool_input")
+    if payload.get("tool_name") != "apply_patch" or not isinstance(args, dict):
+        return []
+    patch = args.get("command")
+    if not isinstance(patch, str):
+        return []
+    response = payload.get("tool_response")
+    if isinstance(response, str) and (code := _EXIT_CODE.match(response)) and code[1] != "0":
+        return []  # the patch failed, so it wrote nothing
+    # Codex trims the whitespace around a header's path.
+    return [path for match in _PATCH_PATH.finditer(patch) if (path := match[1].strip())]
 
 
 def workspaces(payload: dict, env: Mapping[str, str], cwd: str) -> list:

@@ -13,7 +13,7 @@ from types import ModuleType
 
 from . import antigravity, claude, codex
 
-AGENTS: dict[str, ModuleType] = {"claude": claude, "codex": codex, "antigravity": antigravity}
+AGENTS: dict[str, ModuleType] = {agent.NAME: agent for agent in (claude, codex, antigravity)}
 
 # Seconds per call, counted from the start of Python. Ceilings until measured.
 BUDGETS = {"SessionStart": 5.0, "Stop": 5.0}

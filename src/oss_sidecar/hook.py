@@ -21,8 +21,8 @@ from typing import BinaryIO, Mapping
 # every repository. Each event's work imports what it needs.
 from . import deadline
 from .agents import AGENTS, budget
+from .state_paths import STATE, open_dir
 
-STATE = ".state"  # connection.STATE, kept here so this light path need not import connection
 LOG_NAME = "hook-errors.log"
 ERROR_LOG = os.path.join(STATE, LOG_NAME)
 PREFIX = "oss-sidecar: "
@@ -49,6 +49,11 @@ REPO_ENV = (
 )
 
 
+def readable(text: str) -> str:
+    """Text that encodes as UTF-8: bytes of paths that are not UTF-8 written as escapes."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def utf8(text: str) -> bool:
     try:
         text.encode("utf-8")
@@ -68,6 +73,9 @@ class _Call:
         self.context: list[str] = []
         self.notices: list[str] = []
         self.prepared = False
+        # The work is done and its state saved: a deadline that fires after
+        # this is no failure, and what is ready is given.
+        self.done = False
 
     def output(self, failure: str | None = None) -> dict:
         notices = list(self.notices)
@@ -78,16 +86,30 @@ class _Call:
             # A path the agent cannot decode would point it nowhere.
             context = None
             notices.append(NOT_UTF8)
-        notices = [n.encode("utf-8", "backslashreplace").decode("utf-8") for n in notices]
+        notices = [readable(n) for n in notices]
         return self.agent.render(self.event, context, notices)
 
 
 def _dispatch(call: _Call, payload: dict, env: Mapping[str, str], cwd: str) -> None:
-    if call.event != "SessionStart":
-        return  # the other events have no work yet
-    from . import session_start
+    if call.event == "SessionStart":
+        from . import session_start
 
-    session_start.run(call, payload, env, cwd)
+        session_start.run(call, payload, env, cwd)
+    elif call.event in call.agent.EVENTS:
+        paths = []
+        if call.event == "PostToolUse":
+            paths = call.agent.written(payload)
+            if not paths:
+                return  # most tool calls: nothing more is loaded or run
+        elif call.event == "PreInvocation" and not call.agent.turn_start(call.event, payload):
+            from . import session
+
+            # Before every model call in Antigravity: the rest only when notices wait.
+            if not session.held_for_next_call(call.agent.NAME, call.agent.workspaces(payload, env, cwd), call.agent.session_id(payload)):
+                return
+        from . import events
+
+        events.run(call, payload, env, cwd, paths)
 
 
 def _log(store: str, agent: str, event: str, failure: str) -> None:
@@ -97,12 +119,9 @@ def _log(store: str, agent: str, event: str, failure: str) -> None:
 
     if not state_usable(store):
         return
-    state = os.path.join(store, STATE)
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(state)
     # Neither `.state` nor the log may be a symlink, so the line cannot land
     # anywhere else, such as in the checkout.
-    dir_fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    dir_fd = open_dir(store, STATE)
     try:
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
         fd = os.open(LOG_NAME, flags, 0o600, dir_fd=dir_fd)
@@ -143,7 +162,8 @@ def run(
                 raise ValueError("the payload is not a JSON object")
             _dispatch(call, payload, env, cwd)
     except deadline.Expired:
-        failure = "it ran out of time"
+        if not call.done:
+            failure = "it ran out of time"
     except Exception as e:  # noqa: BLE001 - a failing hook must let the agent go on
         failure = f"{type(e).__name__}: {e}"
     if failure and call.store:

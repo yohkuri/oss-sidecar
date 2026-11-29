@@ -20,6 +20,7 @@ from typing import Callable
 
 from . import git
 from .ownership import sha256, write_atomic
+from .state_paths import STATE
 
 GEMINI = "GEMINI.md"
 CODEX_DIR = ".codex"
@@ -27,7 +28,6 @@ CODEX_CONFIG = "config.toml"
 SETTINGS = ".claude/settings.local.json"
 CODEX_DENY = "Edit(/.codex/**)"
 CONFIG_MD = "config.md"
-STATE = ".state"  # in the sidecar, ignored there: hook failures and content moved aside
 
 PATTERNS = {GEMINI: "/GEMINI.md", CODEX_DIR: "/.codex/", SETTINGS: "/.claude/settings.local.json"}
 EXCLUDE_BEGIN = "# >>> oss-sidecar: connection files >>>"

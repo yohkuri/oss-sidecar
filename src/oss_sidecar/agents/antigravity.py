@@ -5,10 +5,15 @@ from __future__ import annotations
 import os
 from typing import Callable, Mapping
 
+NAME = "antigravity"  # its key in AGENTS, and in its state files' names
 EVENTS = ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
 GROUPED = ("PostToolUse",)  # events whose entries take a matcher
 ENTRY = "oss-sidecar"
 GRANT = None
+# `edit_file` is in the bundled docs; that it names its file `Path` too is not measured.
+WRITE_TOOLS = ("write_file", "edit_file")
+# Context returned from PostToolUse reaches nothing; notices wait for the next PreInvocation.
+WRITE_NOTICE_NOW = False
 
 
 def wants_pointer(worktree: str, config: str) -> bool:
@@ -27,9 +32,31 @@ def workspaces(payload: dict, env: Mapping[str, str], cwd: str) -> list:
     return [payload.get("cwd"), *(paths if isinstance(paths, list) else [])]
 
 
+def session_id(payload: dict) -> object:
+    return payload.get("conversationId")
+
+
+def written(payload: dict) -> list[str]:
+    """The path a file tool wrote; none when the call reports an error."""
+    if payload.get("error"):
+        return []
+    call = payload.get("toolCall")
+    if not isinstance(call, dict) or call.get("name") not in WRITE_TOOLS:
+        return []
+    args = call.get("args")
+    path = args.get("Path") if isinstance(args, dict) else None
+    return [path] if isinstance(path, str) and path else []
+
+
+def turn_start(event: str, payload: dict) -> bool:
+    """A turn starts at the PreInvocation whose `invocationNum` is 0."""
+    num = payload.get("invocationNum")
+    return event == "PreInvocation" and type(num) is int and num == 0
+
+
 def render(event: str, context: str | None, notices: list[str]) -> dict:
     """Context goes to the model as a `systemMessage` step. Antigravity has no
-    channel for notices to you at SessionStart, so they are left out."""
+    channel for notices to you at these events, so they are left out."""
     if not context:
         return {}
     return {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
