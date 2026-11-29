@@ -304,9 +304,6 @@ def added_lines(patch: str):
                 new -= 1
 
 
-_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-
-
 def merge_heads(repo: Repo, hook: str) -> list[str]:
     """The commits being merged in. An automatic merge commit writes no
     MERGE_HEAD before `pre-merge-commit`,
@@ -322,7 +319,7 @@ def merge_heads(repo: Repo, hook: str) -> list[str]:
                 heads = f.read().split()
         except (OSError, UnicodeDecodeError):
             heads = []
-    return [h for h in heads if _OBJECT_ID.fullmatch(h)]
+    return [h for h in heads if git.OBJECT_ID.fullmatch(h)]
 
 
 class PublishedRefs:
@@ -575,7 +572,7 @@ class Update:
         # From the right: the local ref is the push command's own spelling,
         # which may hold a space, as in HEAD^{/fix bug}.
         fields = line.rsplit(" ", 3)
-        if len(fields) != 4 or not _OBJECT_ID.fullmatch(fields[1]) or not _OBJECT_ID.fullmatch(fields[3]):
+        if len(fields) != 4 or not git.OBJECT_ID.fullmatch(fields[1]) or not git.OBJECT_ID.fullmatch(fields[3]):
             return None
         return cls(*fields[1:])
 
@@ -648,7 +645,7 @@ def _peel(repo: Repo, oid: str, info: dict[str, tuple[str, int]]) -> tuple[str, 
             raise Stop(f"cannot read {oid}")
         tags.append(data)
         oid = _headers(data)[0].get("object", [b""])[0].decode("ascii", "replace")
-        if not _OBJECT_ID.fullmatch(oid):
+        if not git.OBJECT_ID.fullmatch(oid):
             raise Stop(f"a tag points at {oid!r}, which is no object id")
         if oid not in info:
             info.update(git.object_info(repo.top, [oid]))

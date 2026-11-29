@@ -15,15 +15,25 @@ from .public import check_checkout
 from .report import Report
 
 
-def store(cwd: str) -> str:
-    """The sidecar's root, from the sidecar or from a linked checkout whose link checks out."""
+def store_or_link(cwd: str) -> tuple[str, str | None]:
+    """The working-tree root and its configured link, or None for the link
+    when the root is itself a sidecar."""
     git.require()
     top = git.toplevel(cwd)
-    if top is not None and mf.has_manifest(top):
-        return top
-    linked = git.config_get(top, link.STORE_KEY) if top else None
+    if top is not None:
+        if mf.has_manifest(top):
+            return top, None
+        linked = git.config_get(top, link.STORE_KEY)
+        if linked is not None:
+            return top, linked
+    raise locate.NotFound(f"{cwd} is neither a sidecar nor a linked checkout")
+
+
+def store(cwd: str) -> str:
+    """The sidecar's root, from the sidecar or from a linked checkout whose link checks out."""
+    top, linked = store_or_link(cwd)
     if linked is None:
-        raise locate.NotFound(f"{cwd} is neither a sidecar nor a linked checkout")
+        return top
     try:
         target, _ = link.resolve(linked, top, explicit=False)
     except link.LinkError as e:

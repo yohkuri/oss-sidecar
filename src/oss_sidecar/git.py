@@ -31,6 +31,7 @@ ATTR_SOURCE = (2, 40)
 SYMLINK_MODE = "120000"
 # Keep variable argument lists well below the system limit.
 ARGS_MAX = 64 * 1024
+OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 # A path that cannot be a file: even /dev/null triggers Git's graft warning.
 _STORED_OBJECTS_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
@@ -67,10 +68,10 @@ def run(
 ) -> subprocess.CompletedProcess:
     try:
         proc = deadline.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, input=input, env=_command_env(env))
-    except OSError as e:  # also E2BIG, for an argument list too long
+    except (OSError, ValueError) as e:  # also E2BIG, for an argument list too long, and a NUL in an argument
         if not check:
             return subprocess.CompletedProcess(args, 128, b"", str(e).encode())
-        raise GitError(f"git {' '.join(args)} in {cwd}: {e.strerror or e}") from None
+        raise GitError(f"git {' '.join(args)} in {cwd}: {getattr(e, 'strerror', None) or e}") from None
     if check and proc.returncode != 0:
         msg = proc.stderr.decode(errors="replace").strip()
         raise GitError(f"git {' '.join(args)}: {msg or 'exit ' + str(proc.returncode)}")
@@ -187,12 +188,12 @@ def ignore_case(cwd: str) -> bool:
 
 def remotes(cwd: str) -> list[str]:
     text = out(["remote"], cwd, check=False)
-    return [line for line in text.splitlines() if line]
+    return [line for line in text.split("\n") if line]  # not splitlines: a name may hold U+2028
 
 
 def _remote_urls(cwd: str, name: str, *options: str) -> list[str]:
     proc = run(["remote", "get-url", *options, name], cwd, check=False)
-    return decode(proc.stdout).splitlines() if proc.returncode == 0 else []
+    return [u for u in decode(proc.stdout).split("\n") if u] if proc.returncode == 0 else []
 
 
 def remote_fetch_url(cwd: str, name: str) -> str | None:
@@ -207,14 +208,22 @@ def remote_push_urls(cwd: str, name: str) -> list[str]:
     return _remote_urls(cwd, name, "--push", "--all")
 
 
+def _parse_fetch_refspec(refspec: str) -> tuple[str, str, bool]:
+    """The source, destination and whether the refspec excludes the source."""
+    if refspec.startswith("^"):
+        return refspec[1:], "", True
+    src, _, dst = refspec.lstrip("+").partition(":")
+    return src, dst, False
+
+
 def tracking_refs(cwd: str, remote: str) -> list[str]:
     """The destination refspecs of a remote's fetch, with the default
     tracking namespace when no destination is configured."""
-    refspecs = out(["config", "--get-all", f"remote.{remote}.fetch"], cwd, check=False).splitlines()
+    refspecs = out(["config", "--get-all", f"remote.{remote}.fetch"], cwd, check=False).split("\n")
     found = []
     for refspec in refspecs:
-        _, sep, dst = refspec.lstrip("+").partition(":")
-        if sep and dst and not refspec.startswith("^"):
+        _, dst, _ = _parse_fetch_refspec(refspec)
+        if dst:
             found.append(dst)
     return found or [f"refs/remotes/{remote}/*"]
 
@@ -234,12 +243,16 @@ def _ref_prefixes(patterns: list[str]) -> list[str]:
     return [] if "" in unique or arg_size(unique) > ARGS_MAX else unique
 
 
+def _matches_wildcard(ref: str, before: str, after: str) -> bool:
+    return len(ref) >= len(before) + len(after) and ref.startswith(before) and ref.endswith(after)
+
+
 def ref_matcher(patterns: list[str]):
     """A refspec's `*` matches any string, `/` included. A name without one
     matches only itself. `for-each-ref` reads both differently."""
     exact = {p for p in patterns if "*" not in p}
     globs = [tuple(p.split("*", 1)) for p in patterns if "*" in p]
-    return lambda ref: ref in exact or any(len(ref) >= len(a) + len(b) and ref.startswith(a) and ref.endswith(b) for a, b in globs)
+    return lambda ref: ref in exact or any(_matches_wildcard(ref, a, b) for a, b in globs)
 
 
 def matching_refs(cwd: str, patterns: list[str], *, contains: str | None = None) -> Iterator[tuple[str, str]]:
@@ -249,10 +262,85 @@ def matching_refs(cwd: str, patterns: list[str], *, contains: str | None = None)
         query = ["--contains", contains] if contains else []
         output = run(["for-each-ref", "--format=%(objectname) %(refname)", *query, *_ref_prefixes(patterns)], cwd).stdout
         match = ref_matcher(patterns)
-        for line in decode(output).splitlines():
+        for line in decode(output).split("\n"):  # not splitlines: a ref may hold U+2028
             oid, _, ref = line.partition(" ")
-            if match(ref):
+            if ref and match(ref):
                 yield oid, ref
+
+
+def _fetch_destination(dst: str) -> str:
+    """A fetch refspec's destination as Git expands a short one."""
+    if dst.startswith("refs/"):
+        return dst
+    if dst.startswith(("heads/", "tags/", "remotes/")):
+        return "refs/" + dst
+    return "refs/heads/" + dst
+
+
+def _fetch_source(src: str) -> str:
+    """A fetch refspec's source that names no pattern, as a full ref. Git
+    tries a short one against several namespaces on the remote; this takes
+    the branch."""
+    if src.startswith("refs/") or "*" in src or src == "HEAD":
+        return src
+    if src.startswith(("heads/", "tags/", "remotes/")):
+        return "refs/" + src
+    return "refs/heads/" + src
+
+
+def branch_refs(cwd: str, worktrees: list[Worktree]) -> set[str]:
+    """Local branches, worktree branches (including unborn ones), and
+    branches represented by remote-tracking refs, less those a negative
+    refspec of the same remote excludes. Raises GitError."""
+    exact: dict[str, set[tuple[str, str]]] = {}
+    wildcards = []
+    negative: dict[str, list[str]] = {}
+    patterns = ["refs/heads/*"]
+    fetch_keys = {f"remote.{remote}.fetch" for remote in remotes(cwd)}
+    config = out(["config", "-z", "--get-regexp", r"^remote\..+\.fetch$"], cwd, check=False) if fetch_keys else ""
+    for entry in config.split("\0"):
+        key, _, value = entry.partition("\n")
+        if key not in fetch_keys:
+            continue
+        for refspec in value.split("\n"):
+            src, dst, exclude = _parse_fetch_refspec(refspec)
+            if exclude:
+                negative.setdefault(key, []).append(src)
+                continue
+            src = _fetch_source(src)
+            stars = src.count("*")
+            if not (src.startswith("refs/") and dst) or stars > 1 or stars != dst.count("*"):
+                continue
+            if stars:
+                dst_before, dst_after = dst.split("*", 1)
+                src_before, src_after = src.split("*", 1)
+                wildcards.append((dst_before, dst_after, src_before, src_after, key))
+            else:
+                dst = _fetch_destination(dst)
+                exact.setdefault(dst, set()).add((src, key))
+            patterns.append(dst)
+
+    # A prunable worktree is gone but for its administrative files.
+    branches = {w.branch for w in worktrees if w.branch and not w.prunable}
+    remote_branches = set()
+    output = out(["for-each-ref", "--format=%(symref) %(refname)", *_ref_prefixes(patterns)], cwd)
+    for line in output.split("\n"):
+        symref, _, ref = line.partition(" ")
+        if ref.startswith("refs/heads/"):
+            branches.add(ref)
+        # Symbolic refs, such as a remote's HEAD, stand for no branch.
+        if symref or not ref:
+            continue
+        remote_branches.update(exact.get(ref, ()))
+        for dst_before, dst_after, src_before, src_after, key in wildcards:
+            if _matches_wildcard(ref, dst_before, dst_after):
+                middle = ref[len(dst_before) : len(ref) - len(dst_after)]
+                remote_branches.add((src_before + middle + src_after, key))
+    excluded = {key: ref_matcher(patterns) for key, patterns in negative.items()}
+    branches.update(
+        ref for ref, key in remote_branches if ref.startswith("refs/heads/") and not (key in excluded and excluded[key](ref))
+    )
+    return branches
 
 
 def rev_list_parents(cwd: str, tip: str, exclude: list[str]) -> dict[str, list[str]]:

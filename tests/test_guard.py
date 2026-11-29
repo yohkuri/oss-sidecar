@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import MANIFEST, ORIGIN, RepoTestCase, found, git, git_version, read, sh, write, write_executable, write_launcher
+from helpers import MANIFEST, ORIGIN, RepoTestCase, found, git, git_version, read, run_cli, sh, write, write_executable, write_launcher
 
 from oss_sidecar import cli, doctor, link, prelude
 from oss_sidecar import git as gitlib
@@ -734,10 +734,7 @@ class GitHelpersTest(RepoTestCase):
 
 class CliTest(GuardTestCase):
     def main(self, *argv):
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch("os.getcwd", return_value=self.checkout), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
+        return run_cli(self.checkout, *argv)
 
     def test_exit_codes_and_messages(self):
         self.assertEqual(self.main("guard", "pre-commit")[0], 0)

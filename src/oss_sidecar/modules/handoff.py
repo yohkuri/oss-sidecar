@@ -8,17 +8,21 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Iterable
 
 from .. import git
+from ..manifest import heading_title
+from ..report import Report
 
 DIR = "handoff"
 _PLAIN = re.compile(rb"[a-z0-9._/-]+")
 _OTHER = re.compile(rb"[^a-z0-9._-]+")
 MAX_PLAIN = 100
 KEEP = 40
-_HEADER = re.compile(r"(branch|head): ?(.*)")
-_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_HEADER_KEYS = ("branch", "head")
+_HEADER_PREFIX_LENGTH = max(map(len, _HEADER_KEYS)) + 1  # the longest key and its colon
 UNBORN = "unborn"
+HEADER_LINE_MAX = 16 * 1024
 
 FRESH, STALE, UNKNOWN, MISSING = "fresh", "stale", "unknown", "missing"
 
@@ -61,7 +65,7 @@ def current_branch(worktree: str) -> str | None:
     # BISECT_START holds the short branch name, or a full commit id when
     # bisect began detached; a branch named like a commit id counts as detached.
     name = _read_first_line(os.path.join(git_dir, "BISECT_START"))
-    if not name or _OBJECT_ID.fullmatch(name):
+    if not name or git.OBJECT_ID.fullmatch(name):
         return None
     ref = f"refs/heads/{name}"
     if git.run(["show-ref", "--verify", "-q", ref], worktree, check=False).returncode != 0:
@@ -70,27 +74,49 @@ def current_branch(worktree: str) -> str | None:
 
 
 def head_commit(worktree: str) -> str | None:
-    """The full commit id of HEAD, or None before the first commit."""
+    """The full commit id of HEAD, or None before the first commit. Raises
+    GitError when HEAD names an object that is no readable commit."""
     proc = git.run(["rev-parse", "-q", "--verify", "HEAD^{commit}"], worktree, check=False)
-    if proc.returncode != 0:
-        return None
-    return git.decode(proc.stdout).strip() or None
+    if proc.returncode == 0 and (head := git.decode(proc.stdout).strip()):
+        return head
+    if git.has_head(worktree):
+        raise git.GitError(f"{worktree}: HEAD names no readable commit")
+    return None
+
+
+def _note_line(raw: str) -> str:
+    return raw.removesuffix("\n").removesuffix("\r")
+
+
+def _header_pair(line: str) -> tuple[str, str] | None:
+    key, sep, value = line.partition(":")
+    if sep and key in _HEADER_KEYS:
+        return key, value
+    return None
 
 
 def read_header(path: str) -> dict[str, str] | None:
     """The leading `branch:` and `head:` lines, or None when the note is missing."""
     try:
-        with open(path, encoding="utf-8", errors="surrogateescape") as f:
-            # Lines end at LF only: a ref may hold other line separators.
-            lines = f.read(4096).split("\n")
+        # Lines end at LF only: a ref may hold other line separators.
+        f = open(path, encoding="utf-8", errors="surrogateescape", newline="\n")
     except (FileNotFoundError, NotADirectoryError):
         return None
     header: dict[str, str] = {}
-    for line in lines:
-        m = _HEADER.fullmatch(line.removesuffix("\r").rstrip(" \t"))
-        if not m:
-            break
-        header.setdefault(m.group(1), m.group(2).strip(" \t"))
+    with f:
+        while prefix := f.readline(_HEADER_PREFIX_LENGTH):
+            pair = _header_pair(prefix)
+            if pair is None:
+                break
+            key, value = pair
+            if not prefix.endswith("\n"):
+                rest = f.readline(HEADER_LINE_MAX)
+                if len(rest) == HEADER_LINE_MAX and not rest.endswith("\n"):
+                    break  # too long for a header line
+                value += rest
+            header.setdefault(key, _note_line(value).strip(" \t"))
+            if len(header) == len(_HEADER_KEYS):
+                break
     return header
 
 
@@ -103,11 +129,198 @@ def compare(header: dict[str, str] | None, ref: str, head: str | None) -> str:
 
 
 def verdict(path: str, ref: str, worktree: str) -> str:
-    """Fresh, stale, unknown or missing: the note's header against the worktree."""
+    """Fresh, stale, unknown or missing: the note's header against the
+    worktree. HEAD is read only when the branch matches."""
     try:
         header = read_header(path)
-    except OSError:  # unreadable, such as a directory in its place
+        head = head_commit(worktree) if header is not None and header.get("branch") == ref else None
+    except (OSError, git.GitError):
         return UNKNOWN
-    if header is None or header.get("branch") != ref:
-        return compare(header, ref, None)  # decided without HEAD
-    return compare(header, ref, head_commit(worktree))
+    return compare(header, ref, head)
+
+
+# --- `sidecar handoff check` ------------------------------------------------------
+
+
+def check(worktree: str, store: str, report: Report) -> None:
+    """The verdict for the worktree's note, as SessionStart and Stop give it."""
+    ref = current_branch(worktree)
+    if ref is None:
+        report.add("detached", f"{worktree}: HEAD is detached, so no branch's note applies")
+        return
+    path = note_path(store, ref)
+    try:
+        header = read_header(path)
+    except OSError as e:
+        report.unchecked("unreadable", f"{path}: {e}")
+        return
+    if header is None:
+        report.problem(MISSING, f"{path}: no note for {ref}")
+        return
+    try:
+        head = head_commit(worktree)
+        shown = head or UNBORN
+    except git.GitError as e:
+        if header.get("branch") == ref:  # the verdict needs HEAD
+            report.unchecked("no-head", str(e))
+            return
+        head, shown = None, "(unreadable)"  # the branch alone makes it stale
+    state = compare(header, ref, head)
+    if state == STALE:
+        written = f"{header.get('branch', '(no branch)')} at {header.get('head', '(no head)')}"
+        report.problem(STALE, f"{path}: written for {written}; the worktree is on {ref} at {shown}")
+    elif state == UNKNOWN:
+        report.add(UNKNOWN, f"{path}: the note and {ref} are both unborn")
+    else:
+        report.add(FRESH, path)
+
+
+# --- `sidecar handoff lint` -------------------------------------------------------
+
+SECTION_LINES = 40
+_SECTION = re.compile(r" {0,3}##(?:[ \t]+(.*))?")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+
+
+def notes(store: str) -> list[str]:
+    """Every `handoff/*.md` file, sorted. Raises OSError when the directory
+    cannot be read."""
+    directory = os.path.join(store, DIR)
+    try:
+        with os.scandir(directory) as entries:
+            return sorted(e.path for e in entries if e.name.endswith(".md") and e.is_file())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _blank(line: str) -> bool:
+    return not line.strip(" \t")
+
+
+def _sections(lines: Iterable[str], first: int) -> tuple[list[tuple[int, str, int]], int | None, int | None]:
+    """(line number, title, line count) of each `## ` heading outside fenced
+    code; the number of the first other non-blank line
+    before the first of them, if any; and the number of the line that opens
+    a fence left unclosed, if any. A count leaves out the heading and
+    trailing blank lines. The scan reads lines, not Markdown's nesting."""
+    found: list[tuple[int, str, int]] = []
+    section: tuple[int, str] | None = None
+    last_nonblank = 0
+    stray = None
+    fence: tuple[str, int] | None = None
+    for n, raw in enumerate(lines, first):
+        line = _note_line(raw)
+        m = _FENCE.fullmatch(line)
+        if fence is not None:
+            marker, _ = fence
+            if m and m.group(1)[0] == marker[0] and len(m.group(1)) >= len(marker) and _blank(m.group(2)):
+                fence = None
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1), n
+        elif h := _SECTION.fullmatch(line):
+            if section is not None:
+                start, title = section
+                found.append((start, title, last_nonblank - start))
+            section = n, heading_title(h.group(1) or "")
+            last_nonblank = n
+            continue
+        if not _blank(line):
+            last_nonblank = n
+            if section is None and stray is None:
+                stray = n
+    if section is not None:
+        start, title = section
+        found.append((start, title, last_nonblank - start))
+    return found, stray, fence[1] if fence is not None else None
+
+
+def lint(path: str, sections: list[str], report: Report) -> None:
+    """The header's form, the file's name against `branch:`, the sections
+    against the manifest's, and each section's length."""
+    try:
+        with open(path, encoding="utf-8", newline="\n") as f:
+            header = [_header_pair(_note_line(f.readline())) for _ in _HEADER_KEYS]
+            found, stray, unclosed = _sections(f, len(_HEADER_KEYS) + 1)
+    except UnicodeDecodeError as e:
+        report.problem("invalid", f"{path}: not valid UTF-8: {e}")
+        return
+    except OSError as e:
+        report.unchecked("unreadable", f"{path}: {e}")
+        return
+    before = len(report.lines)
+    values: dict[str, str] = {}
+    for n, (key, pair) in enumerate(zip(_HEADER_KEYS, header), 1):
+        if pair is None or pair[0] != key or not pair[1].startswith(" ") or not pair[1].strip():
+            report.problem("header", f"{path}: line {n} must be `{key}: ...`")
+        else:
+            values[key] = pair[1][1:]
+    branch, head = values.get("branch"), values.get("head")
+    if branch is not None:
+        valid = branch.startswith("refs/heads/") and git.run(["check-ref-format", branch], os.path.dirname(path), check=False).returncode == 0
+        if not valid:
+            report.problem("header", f"{path}: line 1: {branch!r} is not a full branch ref, refs/heads/...")
+        elif (expected := note_name(branch) + ".md") != os.path.basename(path):
+            report.problem("name", f"{path}: the note of {branch} is {expected}")
+    if head is not None and head != UNBORN and not git.OBJECT_ID.fullmatch(head):
+        report.problem("header", f"{path}: line 2: {head!r} is neither a full commit id nor {UNBORN}")
+
+    if stray is not None:
+        report.problem("outside", f"{path}: line {stray}: text before the first section")
+    if unclosed is not None:
+        report.problem("fence", f"{path}: line {unclosed}: a fence never closed, so the rest is not read for sections")
+    seen: set[str] = set()
+    for n, title, count in found:
+        if title not in sections:
+            report.problem("section", f"{path}: line {n}: section {title!r} is not one of {', '.join(map(repr, sections))}")
+        elif title in seen:
+            report.problem("section", f"{path}: line {n}: section {title!r} again")
+        seen.add(title)
+        if count > SECTION_LINES:
+            report.problem("too-long", f"{path}: line {n}: section {title!r} has {count} lines; at most {SECTION_LINES}")
+    if len(report.lines) == before:
+        report.add("ok", path)
+
+
+def lint_all(store: str, sections: list[str], report: Report) -> None:
+    try:
+        paths = notes(store)
+    except OSError as e:
+        report.unchecked("unreadable", f"{os.path.join(store, DIR)}/: {e}")
+        return
+    if not paths:
+        report.add("none", f"{os.path.join(store, DIR)}/: no notes")
+    for path in paths:
+        lint(path, sections, report)
+
+
+# --- `sidecar doctor` -------------------------------------------------------------
+
+
+def report_unmatched(top: str, store: str, worktrees: list[git.Worktree], report: Report) -> None:
+    """The notes no branch of the clone derives, each with the branch its
+    header names. The tool never parses a file name back into a branch."""
+    try:
+        paths = notes(store)
+    except OSError as e:
+        report.unchecked("unreadable", f"{os.path.join(store, DIR)}/: {e}; its notes were not checked against the branches")
+        return
+    if not paths:
+        return
+    try:
+        names = {note_name(ref) for ref in git.branch_refs(top, worktrees)}
+    except git.GitError as e:
+        report.unchecked("unchecked", f"{os.path.join(store, DIR)}/: the clone's branches could not be listed: {e}")
+        return
+    for path in paths:
+        if os.path.basename(path).removesuffix(".md") in names:
+            continue
+        try:
+            named = (read_header(path) or {}).get("branch")
+            header = f"its header names {named}" if named else "it names no branch"
+        except OSError as e:
+            header = f"its header could not be read: {e}"
+        report.problem(
+            "unmatched",
+            f"{path}: no branch of this clone has this note, and {header}. "
+            "It may belong to another clone or to a renamed or deleted branch; remove it by hand once you are done with it",
+        )
