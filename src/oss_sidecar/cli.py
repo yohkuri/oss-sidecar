@@ -12,10 +12,11 @@ import os
 import shutil
 import sys
 
-from . import __version__, doctor, git, link, locate, ownership, prelude, unlink, where
+from . import __version__, git, link, locate, ownership, prelude, unlink, where
 from . import agents as ag
 from . import connection as conn
 from . import manifest as mf
+from .modules import guard
 from .report import Report
 
 
@@ -26,6 +27,9 @@ def _parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("link", help="create or repair the connection (idempotent)")
     s.add_argument("checkout", nargs="?", help="the checkout, when run from the sidecar")
+    s.add_argument(
+        "--allow-name", action="store_true", help="let the guard pass the sidecar's directory name in this clone"
+    )
 
     s = sub.add_parser("unlink", help="remove the clone's link and the items the tool owns")
     s.add_argument("--dry-run", action="store_true", help="print the actions without taking them")
@@ -42,26 +46,101 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("agent", choices=list(ag.AGENTS))
     s.add_argument("event")
 
-    s = sub.add_parser("setup", help="print the global hook snippet for an agent")
-    s.add_argument("agent", choices=list(ag.AGENTS))
+    s = sub.add_parser("guard", help="entrypoint for the Git hooks; exits 1 to stop the Git command")
+    s.add_argument("hook", metavar="<git-hook>")
+    s.add_argument("args", nargs=argparse.REMAINDER)
+
+    s = sub.add_parser("setup", help="print the global hook snippet for an agent, or the Git config for the guard")
+    s.add_argument("agent", choices=[*ag.AGENTS, "git"])
     s.add_argument("--exe", help="the sidecar executable the hooks run (default: the one on PATH)")
     return p
 
 
-def setup(agent: str, exe: str | None) -> dict:
-    """The JSON to merge into the agent's user configuration. The tool never
-    writes global agent configuration itself."""
+def executable(exe: str | None) -> str:
+    """The absolute path of the sidecar executable registered hooks run."""
     name = exe or "sidecar"
     exe = os.path.expanduser(exe) if exe and os.sep in exe else shutil.which(name)
     if exe is None:
         raise locate.NotFound(f"{name} is not on PATH; pass --exe with its path")
     exe = os.path.abspath(exe)
     # The registered command exits 0 when the executable is missing, so a wrong path would fail unnoticed.
-    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+    if not prelude.executable_file(exe):
         raise locate.NotFound(f"{exe} is not an executable file")
+    return exe
+
+
+def setup(agent: str, exe: str | None) -> dict:
+    """The JSON to merge into the agent's user configuration. The tool never
+    writes global agent configuration itself."""
+    exe = executable(exe)
     return ag.AGENTS[agent].snippet(
         lambda event: {"type": "command", "command": prelude.agent(agent, event, exe), "timeout": ag.timeout(event)}
     )
+
+
+def _config_value(value: str) -> str:
+    """value quoted for a Git config file, where `;` and `#` would start a
+    comment, with the escapes Git reads back."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    return '"' + escaped + '"'
+
+
+def setup_git(exe: str | None, *, scripts: bool = False) -> str:
+    """The lines to add to your global Git config (`git config --global
+    --edit`). The tool never edits your Git config itself.
+
+    With scripts, for a Git older than 2.54, one hook script per event
+    instead. Git appends `"$@"` to a config-based command; a script passes
+    its own arguments on the same way."""
+    exe = executable(exe)
+    if scripts:
+        return "\n\n".join(
+            f"# {event}\n{prelude.git_guard(event, exe)} \"$@\"" for event in guard.EVENTS
+        )
+    lines = []
+    for event in guard.EVENTS:
+        lines += [
+            f'[hook "{guard.HOOK_PREFIX}{event}"]',
+            f"\tevent = {event}",
+            f"\tcommand = {_config_value(prelude.git_guard(event, exe))}",
+        ]
+    return "\n".join(lines)
+
+
+def print_setup_git(exe: str | None) -> None:
+    """The config entries, or on a Git without config-based hooks the hook scripts and how to place them."""
+    old = git.version() < guard.CONFIG_HOOKS
+    print(setup_git(exe, scripts=old))
+    if old:
+        needed = ".".join(map(str, guard.CONFIG_HOOKS))
+        print(
+            f"sidecar setup: this Git is older than {needed} and runs no hooks from the config. "
+            "Put each command above in the hook of that name in your global core.hooksPath, as the whole script "
+            "after #!/bin/sh. Where a hook of that name is already there, rename it and run it first from the new "
+            "script, keeping its failure: a line such as `\"$(dirname \"$0\")\"/commit-msg.orig \"$@\" || exit $?` "
+            "before the command. "
+            "A global core.hooksPath replaces each repository's .git/hooks, and a repository's own core.hooksPath replaces it",
+            file=sys.stderr,
+        )
+
+
+def run_guard(hook: str, args: list[str], cwd: str) -> int:
+    """Exit 0 to let the Git command go on, 1 to stop it."""
+    try:
+        problems = guard.run(hook, args, cwd)
+    except guard.Stop as e:
+        print(f"sidecar guard: {hook} stopped, since the guard cannot check it: {e}", file=sys.stderr)
+        return 1
+    if not problems:
+        return 0
+    for problem in problems:
+        print(f"sidecar guard: {problem}", file=sys.stderr)
+    print(
+        f"sidecar guard: {hook} stopped; the commit would carry the sidecar's traces into the public repository. "
+        "Remove them, or, for a directory name meant to be public, run sidecar link --allow-name",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,11 +153,15 @@ def main(argv: list[str] | None = None) -> int:
     cwd = os.getcwd()
     report = Report()
     try:
+        if args.command == "guard":
+            return run_guard(args.hook, args.args, cwd)
         if args.command == "link":
-            link.run(args.checkout, cwd, report=report)
+            link.run(args.checkout, cwd, report=report, allow_name=args.allow_name)
         elif args.command == "unlink":
             unlink.run(cwd, dry_run=args.dry_run, report=report)
         elif args.command == "doctor":
+            from . import doctor  # not for `guard`, which runs on every commit
+
             doctor.run(cwd, include_global=args.include_global, report=report)
         elif args.command == "where":
             if args.what == "store":
@@ -89,7 +172,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(where.public(cwd, args.checkout))
             return 0
         elif args.command == "setup":
-            print(json.dumps(setup(args.agent, args.exe), indent=2))
+            if args.agent == "git":
+                print_setup_git(args.exe)
+            else:
+                print(json.dumps(setup(args.agent, args.exe), indent=2))
             return 0
         else:  # pragma: no cover - argparse rejects unknown commands
             return 2

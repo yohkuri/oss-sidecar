@@ -11,6 +11,8 @@ write anyway, so they let Git fetch.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import os
 import re
 import subprocess
@@ -21,15 +23,20 @@ from . import deadline
 
 # `git worktree list --porcelain -z` needs 2.36.
 MIN_VERSION = (2, 36)
+# `--attr-source`, which reads attributes from a tree instead of the worktree.
+ATTR_SOURCE = (2, 40)
+SYMLINK_MODE = "120000"
 
 
 class GitError(Exception):
     pass
 
 
-def run(args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None) -> subprocess.CompletedProcess:
+def run(
+    args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     try:
-        proc = deadline.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, input=input)
+        proc = deadline.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, input=input, env=env)
     except (FileNotFoundError, NotADirectoryError, PermissionError) as e:
         if not check:
             return subprocess.CompletedProcess(args, 128, b"", str(e).encode())
@@ -54,6 +61,7 @@ def out(args: list[str], cwd: str, *, check: bool = True) -> str:
     return decode(run(args, cwd, check=check).stdout).rstrip("\n")
 
 
+@functools.cache
 def version() -> tuple[int, ...]:
     text = out(["--version"], "/")
     m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
@@ -99,6 +107,26 @@ def config_get(cwd: str, key: str) -> str | None:
     return decode(proc.stdout).rstrip("\n")
 
 
+def config_get_any(cwd: str, key: str, *, env: dict[str, str] | None = None) -> str | None:
+    """A value as Git itself reads it, from every scope; the last one wins.
+    A value may span lines."""
+    proc = run(["config", "-z", "--get", key], cwd, check=False, env=env)
+    if proc.returncode != 0:
+        return None
+    return decode(proc.stdout).removesuffix("\0")
+
+
+def config_last(cwd: str, pattern: str) -> tuple[str, str] | None:
+    """(key, value) of the last entry, in the order Git reads the config,
+    whose key matches the regular expression pattern."""
+    proc = run(["config", "-z", "--get-regexp", pattern], cwd, check=False)
+    entries = [e for e in decode(proc.stdout).split("\0") if e]
+    if proc.returncode != 0 or not entries:
+        return None
+    key, _, value = entries[-1].partition("\n")
+    return key, value
+
+
 def config_set(cwd: str, key: str, value: str) -> None:
     run(["config", "--local", key, value], cwd)
 
@@ -118,8 +146,13 @@ def config_unset_all(cwd: str, key: str) -> None:
         raise GitError(f"git config --unset-all {key}: {proc.stderr.decode(errors='replace').strip()}")
 
 
+def config_bool(cwd: str, key: str) -> bool:
+    """A boolean setting as Git reads it; False when unset."""
+    return out(["config", "--type=bool", "--get", key], cwd, check=False) == "true"
+
+
 def ignore_case(cwd: str) -> bool:
-    return out(["config", "--bool", "--get", "core.ignorecase"], cwd, check=False) == "true"
+    return config_bool(cwd, "core.ignorecase")
 
 
 def remotes(cwd: str) -> list[str]:
@@ -220,8 +253,8 @@ def worktree_problem(path: str, common: str, expected_git_dir: str | None = None
     return None
 
 
-def has_head(cwd: str) -> bool:
-    return run(["rev-parse", "--verify", "--quiet", "HEAD"], cwd, check=False).returncode == 0
+def has_head(cwd: str, *, env: dict[str, str] | None = None) -> bool:
+    return run(["rev-parse", "--verify", "--quiet", "HEAD"], cwd, check=False, env=env).returncode == 0
 
 
 def tracked(cwd: str, path: str) -> bool:
@@ -246,6 +279,103 @@ def tracked(cwd: str, path: str) -> bool:
         for name in map(str.casefold, decode(data).split("\0"))
         if name
     )
+
+
+def blobs(cwd: str, ids: list[str], *, max_size: int | None = None, env: dict[str, str] | None = None) -> dict[str, bytes]:
+    """The content of each blob among ids, as stored; with max_size, only
+    those no larger. A missing object is left out. Raises GitError."""
+    ids = list(dict.fromkeys(ids))
+    if max_size is not None and ids:
+        listing = run(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], cwd, input="".join(f"{i}\n" for i in ids).encode(), env=env)
+        small = []
+        for line in decode(listing.stdout).splitlines():
+            fields = line.split()
+            if len(fields) == 3:
+                oid, kind, size = fields
+                if kind == "blob" and int(size) <= max_size:
+                    small.append(oid)
+        ids = small
+    if not ids:
+        return {}
+    data = run(["cat-file", "--batch"], cwd, input="".join(f"{i}\n" for i in ids).encode(), env=env).stdout
+    found: dict[str, bytes] = {}
+    pos = 0
+    while pos < len(data):
+        end = data.index(b"\n", pos)
+        header = data[pos:end].decode().split()
+        if len(header) != 3:  # "<oid> missing"
+            pos = end + 1
+            continue
+        oid, kind, size = header
+        start = end + 1
+        stop = start + int(size)
+        if kind == "blob":
+            found[oid] = data[start:stop]
+        pos = stop + 1
+    return found
+
+
+def blob_head(cwd: str, oid: str, size: int) -> bytes:
+    """The first size bytes of a blob, without reading the rest. Raises
+    GitError when the blob cannot be read."""
+    argv = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "cat-file", "blob", oid]
+    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        assert proc.stdout is not None and proc.stderr is not None
+        head = proc.stdout.read(size)
+        if len(head) == size:
+            proc.kill()  # it may have more to write
+            return head
+        error = proc.stderr.read()
+        if proc.wait() != 0:
+            raise GitError(f"git cat-file blob {oid}: {decode(error).strip() or 'exit ' + str(proc.returncode)}")
+    return head
+
+
+# The first Git that honours GIT_NO_LAZY_FETCH.
+NO_LAZY_FETCH = (2, 44, 1)
+
+
+def no_lazy_fetch(cwd: str) -> dict[str, str]:
+    """An environment in which Git fetches no missing object of a partial
+    clone. Raises GitError in a partial clone whose Git would fetch anyway."""
+    if version() < NO_LAZY_FETCH and config_get(cwd, "extensions.partialClone") is not None:
+        raise GitError(f"this partial clone would fetch missing objects, which Git {'.'.join(map(str, version()))} cannot be told not to")
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
+def tree_entries(cwd: str, *, head: bool, env: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
+    """(path, mode, object id) of every file at HEAD, or in the index."""
+    listing = ["ls-tree", "-r", "-z", "HEAD"] if head else ["ls-files", "-s", "-z"]
+    entries = []
+    for record in decode(run(listing, cwd, env=env).stdout).split("\0"):
+        meta, _, path = record.partition("\t")
+        fields = meta.split()
+        if not path or len(fields) != 3:
+            continue
+        if head:
+            mode, _kind, oid = fields
+        else:
+            mode, oid, _stage = fields
+        entries.append((path, mode, oid))
+    return entries
+
+
+def empty_tree(cwd: str, object_format: str | None = None) -> str:
+    """The id of the empty tree, computed for the repository's object format."""
+    if object_format is None:
+        object_format = out(["rev-parse", "--show-object-format"], cwd)
+    if object_format in ("sha1", "sha256"):
+        return hashlib.new(object_format, b"tree 0\0").hexdigest()
+    return out(["hash-object", "-t", "tree", "--stdin"], cwd)
+
+
+def plain_attributes(cwd: str, object_format: str | None = None) -> list[str]:
+    """Options that keep every `.gitattributes`, tracked or not, and the
+    user's attributes file from applying, where Git allows it, so that
+    no attribute can pass a text file off as binary or convert it."""
+    if version() < ATTR_SOURCE:
+        return []
+    return ["-c", "core.attributesFile=/dev/null", f"--attr-source={empty_tree(cwd, object_format)}"]
 
 
 def ignored(cwd: str, path: str, *, directory: bool = False) -> bool:

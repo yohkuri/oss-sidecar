@@ -40,6 +40,10 @@ class ManifestError(Exception):
     pass
 
 
+class ManifestUnreadable(ManifestError):
+    """The file is missing or cannot be opened, as opposed to holding invalid content."""
+
+
 @dataclass
 class Manifest:
     path: str
@@ -167,8 +171,10 @@ def load(store: str) -> Manifest:
         with open(path, encoding="utf-8") as f:
             text = f.read()
     except FileNotFoundError:
-        raise ManifestError(f"{path}: no manifest") from None
-    except (OSError, UnicodeDecodeError) as e:
+        raise ManifestUnreadable(f"{path}: no manifest") from None
+    except OSError as e:
+        raise ManifestUnreadable(f"{path}: {e}") from None
+    except UnicodeDecodeError as e:
         raise ManifestError(f"{path}: {e}") from None
     return parse(text, path)
 

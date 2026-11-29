@@ -3,7 +3,8 @@ the repositories'.
 
 Run in a linked checkout, it checks the link, the clone's connection items
 and records, and the sidecar. Run in the sidecar, it checks the sidecar
-alone. `--global` adds the hook registration of each agent. The advice it
+alone. In a clone the guard checks, it also checks the guard's Git hooks.
+`--global` adds the hook registration of each agent. The advice it
 gives follows what `link` would do, and the ownership rules are `link`'s
 own. See "doctor" under CLI in docs/design.md.
 """
@@ -23,7 +24,8 @@ from . import agents as ag
 from . import connection as conn
 from . import git, link, locate, ownership, prelude, session_start, unlink
 from . import manifest as mf
-from .hook import ERROR_LOG, utf8
+from .hook import ERROR_LOG, REPO_ENV, utf8
+from .modules import guard
 from .report import Report
 
 # Antigravity truncates a rule file here (docs bundled with 1.5.18).
@@ -291,6 +293,7 @@ def check_unlinked(top: str, report: Report) -> bool:
         _, records = _load_records(git.common_dir(top), None)
     except ownership.RecordError as e:
         report.unchecked("unreadable", f"{e}; {UNREADABLE}")
+        check_git_hooks(top, report, repository=True)  # an unreadable record keeps the guard on
         return True
     held = [gd for gd, record in records.items() if not ownership.is_empty(record)]
     if held:
@@ -299,23 +302,29 @@ def check_unlinked(top: str, report: Report) -> bool:
             f"{top}: not linked, but ownership records remain in {', '.join(held)}; an unlink did not finish, "
             "and the guard keeps checking this clone. Run sidecar unlink again",
         )
+        check_git_hooks(top, report, repository=True)
     return bool(held)
 
 
 def check_clone(top: str, linked: str, report: Report) -> None:
+    """The guard runs in a linked clone whatever else is wrong, so its hooks
+    are checked on every path."""
     stop = "hooks inject nothing and repair nothing until it does"
     if not os.path.isabs(linked):
         report.unchecked("failed", f"the link {linked} is not an absolute path; {stop}. Run sidecar link from the sidecar")
+        check_git_hooks(top, report, repository=True)
         return
     try:
         target, _ = link.resolve(linked, top, explicit=False, strict=False)
     except link.LinkError as e:
         report.unchecked("failed", f"the link does not check out: {e}; {stop}")
+        check_git_hooks(top, report, repository=True)
         return
     try:
         dirs, records = _load_records(target.common_dir, target.main)
     except ownership.RecordError as e:
         report.unchecked("unreadable", f"{e}; {UNREADABLE}")
+        check_git_hooks(top, report, repository=True)
         return
     common = records[target.common_dir]
     store = target.store
@@ -331,6 +340,8 @@ def check_clone(top: str, linked: str, report: Report) -> None:
         named = f"; it verified {verified}" if verified else ""
         report.problem("unverified", f"sidecar link has not verified {store}{named}. Hooks repair nothing until it does; run sidecar link")
 
+    _check_allowed_name(top, store, linked, report)
+    check_git_hooks(top, report, repository=True)
     usable = check_sidecar(store, target.manifest, report)
     if not utf8(store):
         report.unchecked("not-utf8", "the connection items were not checked, since they would hold the sidecar's path")
@@ -339,6 +350,10 @@ def check_clone(top: str, linked: str, report: Report) -> None:
 
     worktrees = link.reachable(target, report)
     reached = [gd for _, gd in worktrees]
+    others = [path for path, _ in worktrees if not git.same_path(path, top)]
+    if others and git.config_bool(top, "extensions.worktreeConfig"):  # a worktree's own config may disable a hook
+        for path in others:
+            check_git_hooks(path, report, repository=True, labelled=True)
 
     def accounted(gd: str) -> bool:
         """Checked below, or already reported as out of reach."""
@@ -385,6 +400,127 @@ def check_clone(top: str, linked: str, report: Report) -> None:
 # --- hook registration ----------------------------------------------------------
 
 
+def _check_allowed_name(top: str, store: str, linked: str, report: Report) -> None:
+    allowed = git.config_get(top, link.ALLOW_KEY)
+    if allowed is None:
+        return
+    names = guard.directory_names(store, linked)
+    if allowed in names:
+        report.add("note", f"the guard skips the sidecar's directory name {allowed} in this clone ({link.ALLOW_KEY}); it still checks the path")
+    else:
+        report.add("note", f"{link.ALLOW_KEY} = {allowed} names another directory, so the guard checks {', '.join(names)}; the next link clears it")
+
+
+HOOKDIR = "hook from hookdir"  # how `git hook list` shows a script in the hook directory
+
+
+@dataclass
+class _GitHook:
+    where: str  # `hook.<name>` or the script's path
+    exe: str | None  # None when the command does not start the guard
+    current: bool  # the command is what setup git prints now
+    disabled: bool
+
+
+def _hookdir_hook(cwd: str, event: str, env: dict[str, str] | None) -> _GitHook | None:
+    """The guard in the hook directory's script for event, as `setup git`
+    prints it for an older Git, or None."""
+    if env is None:
+        path = git.out(["rev-parse", "--path-format=absolute", "--git-path", f"hooks/{event}"], cwd, check=False)
+    else:  # outside a repository only an absolute global core.hooksPath has scripts
+        hooks = os.path.expanduser(git.config_get_any(cwd, "core.hooksPath", env=env) or "")
+        path = os.path.join(hooks, event) if os.path.isabs(hooks) else ""
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            script = f.read()
+    except OSError:
+        return None
+    # Line by line, so that a commented-out command does not count and one
+    # command does not run into the next; a line that starts the guard counts
+    # as current only as setup git prints it.
+    found = None
+    for line in script.splitlines():
+        line = line.strip()
+        if line.startswith("#") or (exe := prelude.git_guard_exe(line, event)) is None:
+            continue
+        hit = _GitHook(path, exe, line == f'{prelude.git_guard(event, exe)} "$@"', disabled=False)
+        if hit.current:
+            return hit
+        found = found or hit
+    return found
+
+
+def _check_old_git(cwd: str, shown: str, report: Report, *, repository: bool, at: str) -> None:
+    """Before Git 2.54 the guard runs only from hook scripts, which doctor
+    cannot read; a repository's own core.hooksPath shuts out the global one."""
+    if repository:
+        proc = git.run(["config", "--show-scope", "--get", "core.hooksPath"], cwd, check=False)
+        scope, _, own = git.decode(proc.stdout).rstrip("\n").partition("\t")
+        if proc.returncode == 0 and scope in ("local", "worktree"):
+            if own != git.out(["config", "--global", "--get", "core.hooksPath"], cwd, check=False):
+                report.problem(
+                    "guard",
+                    f"Git {shown} runs no hooks from the config, and this repository's own core.hooksPath ({own}) "
+                    f"replaces your global one{at}, so the guard does not run here",
+                )
+                return
+    report.add("note", f"Git {shown} runs no hooks from the config; the guard runs only where your global core.hooksPath calls sidecar guard, which doctor does not check")
+
+
+def check_git_hooks(cwd: str, report: Report, *, repository: bool, labelled: bool = False) -> None:
+    """Whether Git runs the guard's hooks here. In a repository, Git reads
+    every scope of the config; elsewhere, only the global and system ones,
+    whatever repository the environment names. labelled names cwd in each
+    finding."""
+    env = None if repository else {k: v for k, v in os.environ.items() if k not in REPO_ENV}
+    at = f" in {cwd}" if labelled else ""
+    current = git.version()
+    if current < guard.CONFIG_HOOKS:
+        _check_old_git(cwd, ".".join(map(str, current)), report, repository=repository, at=at)
+        return
+    for event in guard.EVENTS:
+        proc = git.run(["hook", "list", "-z", event], cwd, check=False, env=env)
+        if proc.returncode not in (0, 1):
+            report.unchecked("guard", f"git hook list {event}{at}: {git.decode(proc.stderr).strip() or 'exit ' + str(proc.returncode)}")
+            continue
+        hits = []
+        for entry in (n for n in git.decode(proc.stdout).split("\0") if n):
+            if entry == HOOKDIR:
+                if (hit := _hookdir_hook(cwd, event, env)) is not None:
+                    hits.append(hit)
+                continue
+            name = entry.removeprefix("disabled\t")
+            command = git.config_get_any(cwd, f"hook.{name}.command", env=env)
+            exe = prelude.git_guard_exe(command, event) if command else None
+            if exe is not None or name == guard.HOOK_PREFIX + event:
+                current = exe is not None and command == prelude.git_guard(event, exe)
+                hits.append(_GitHook(f"hook.{name}", exe, current, disabled=entry != name))
+        if not repository and not any(hit.where.startswith("/") for hit in hits):
+            # `git hook list` names no hook directory outside a repository.
+            if (hit := _hookdir_hook(cwd, event, env)) is not None:
+                hits.append(hit)
+        if not hits:
+            report.problem("unregistered", f"git {event}{at}: the guard is not registered; sidecar setup git prints the config")
+            continue
+        enabled = [hit for hit in hits if not hit.disabled]
+        if len(enabled) > 1:
+            report.problem("duplicate", f"git {event}{at}: the guard runs {len(enabled)} times")
+        for hit in hits:
+            if hit.disabled:
+                if any(h.exe is not None for h in enabled):
+                    report.add("note", f"git {event}{at}: {hit.where} is disabled; another entry runs the guard")
+                else:
+                    report.problem("disabled", f"git {event}{at}: {hit.where} is disabled, so the guard does not run")
+            elif hit.exe is None:
+                report.problem("outdated", f"git {event}{at}: {hit.where} does not run sidecar guard; replace it with what sidecar setup git prints")
+            elif not prelude.executable_file(hit.exe):
+                report.problem("missing", f"git {event}{at}: {hit.exe} is not an executable file, so {hit.where} stops every Git command it runs for in a clone the guard checks")
+            elif not hit.current:
+                report.problem("outdated", f"git {event}{at}: {hit.where} differs from what sidecar setup git prints now; replace it")
+            else:
+                report.add("ok", f"git {event}{at}")
+
+
 def _config_dirs(env: Mapping[str, str]) -> dict[str, tuple[str, str]]:
     """Each agent's user configuration directory and the file holding its hooks."""
     home = os.path.expanduser("~")
@@ -409,11 +545,7 @@ def registered_exe(command: object, agent: str, event: str) -> str | None:
         return None
     if len(words) < 4 or words[-3:] != ["hook", agent, event]:
         return None
-    exe = words[-4]
-    for home in ("$HOME/", "${HOME}/", "~/"):  # what the shell expands in the prelude
-        if exe.startswith(home):
-            return os.path.join(os.path.expanduser("~"), exe[len(home) :])
-    return exe
+    return prelude.expand_home(words[-4])
 
 
 @dataclass
@@ -614,7 +746,7 @@ def _check_agent(agent: str, directory: str, hooks_file: str, env: Mapping[str, 
             report.problem("duplicate", f"{agent} {event}: registered {len(hits)} times in {where}")
         for hit in hits:
             expected = {"type": "command", "command": prelude.agent(agent, event, hit.exe), "timeout": ag.timeout(event)}
-            if not (os.path.isfile(hit.exe) and os.access(hit.exe, os.X_OK)):
+            if not prelude.executable_file(hit.exe):
                 report.problem("missing", f"{agent} {event}: {hit.exe} is not an executable file, so the hook does nothing")
             elif hit.handler != expected or (hit.matcher or None) != _expected_matcher(agent, event):
                 report.problem("outdated", f"{agent} {event}: differs from what sidecar setup {agent} prints now; replace it")
@@ -666,6 +798,7 @@ def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None
     git.require()
     git.forbid_lazy_fetch()
     top = git.toplevel(cwd) if os.path.isdir(cwd) else None
+    guarded = False  # the guard's Git hooks were checked from a clone
     if top is not None and mf.has_manifest(top):
         try:
             manifest = mf.load(top)
@@ -676,8 +809,13 @@ def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None
         report.add("note", "this is the sidecar; run sidecar doctor in a linked checkout to check its connection")
     elif top is not None and (linked := git.config_get(top, link.STORE_KEY)) is not None:
         check_clone(top, linked, report)
-    elif not (top is not None and check_unlinked(top, report)) and not include_global:
+        guarded = True
+    elif top is not None and check_unlinked(top, report):
+        guarded = True
+    elif not include_global:
         raise locate.NotFound(f"{cwd} is neither a sidecar nor a linked checkout; --global checks only the hook registration")
     if include_global:
         check_global(env, report)
+        if not guarded:
+            check_git_hooks("/", report, repository=False)
     return report
