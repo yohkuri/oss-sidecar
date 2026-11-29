@@ -5,16 +5,12 @@ import os
 import shutil
 from unittest import mock
 
-from helpers import MANIFEST, RepoTestCase, git, read, write, write_executable
+from helpers import MANIFEST, RepoTestCase, found, git, read, write, write_executable
 
 from oss_sidecar import cli, doctor, link, ownership, prelude
 from oss_sidecar import agents as ag
 from oss_sidecar import connection as conn
 from oss_sidecar.report import Report
-
-
-def found(report, state):
-    return [message for s, message in report.lines if s == state]
 
 
 class LinkedTestCase(RepoTestCase):
@@ -23,6 +19,9 @@ class LinkedTestCase(RepoTestCase):
         self.checkout = self.make_checkout()
         self.store = self.make_sidecar()
         link.run(None, self.store, interactive=False)
+        exe = os.path.join(self.tmp, "bin", "sidecar")
+        write_executable(exe, "#!/bin/sh\n")
+        self.register_guard(exe)
 
     def doctor(self, cwd=None, **kwargs):
         return doctor.run(cwd or self.checkout, **kwargs)
@@ -458,6 +457,7 @@ class GlobalDoctorTest(RepoTestCase):
         self.assertIn("printed 'hello\\n'", found(self.check({"SHELL": loud}), "shell")[0])
 
     def test_global_runs_outside_a_repository(self):
+        self.register_guard(self.exe)
         out = io.StringIO()
         with mock.patch("os.getcwd", return_value=self.work), contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {"SHELL": self.shell}):
             self.assertEqual(cli.main(["doctor", "--global"]), 0)

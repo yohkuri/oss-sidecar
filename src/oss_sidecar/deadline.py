@@ -98,15 +98,21 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 
 def run(
-    argv: list[str], *, cwd: str | None = None, input: bytes | None = None, timeout: float | None = None
+    argv: list[str],
+    *,
+    cwd: str | None = None,
+    input: bytes | None = None,
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a child with captured output and no terminal input. Under an armed
     deadline it runs in its own process group, which is killed if the
-    deadline passes while it runs. `timeout` raises TimeoutExpired."""
+    deadline passes while it runs. `timeout` raises TimeoutExpired. env, when
+    given, replaces the environment."""
     global _held
     if _until is None:
         feed = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
-        return subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout, **feed)
+        return subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout, env=env, **feed)
     # Deferred from before the child exists until it is cleaned up, except
     # while waiting for it: a deadline inside Popen or the grace wait would
     # otherwise leave the child running.
@@ -115,6 +121,7 @@ def run(
         proc = subprocess.Popen(
             argv,
             cwd=cwd,
+            env=env,
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

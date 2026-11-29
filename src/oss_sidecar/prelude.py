@@ -8,6 +8,7 @@ link and exits 0 when there is none. See "Hooks: one global dispatcher" and
 from __future__ import annotations
 
 import os
+import re
 import shlex
 
 from .hook import REPO_ENV
@@ -19,6 +20,19 @@ _LOOKUP = f"config --local --get {STORE_KEY} >/dev/null 2>&1"
 # `env -u`, not `unset`: Codex runs the command through $SHELL, which may be
 # fish, and fish has no `unset`.
 _GIT = "env " + " ".join(f"-u {name}" for name in REPO_ENV) + " git"
+
+
+def executable_file(path: str) -> bool:
+    """Whether path is a file that may be run: what a registered command needs."""
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def expand_home(word: str) -> str:
+    """A path as the shell expands the home directory at its start."""
+    for home in ("$HOME/", "${HOME}/", "~/"):
+        if word.startswith(home):
+            return os.path.join(os.path.expanduser("~"), word[len(home) :])
+    return word
 
 
 def word(exe: str) -> str:
@@ -65,7 +79,7 @@ def git_guard(hook: str, exe: str = "sidecar") -> str:
     function and the appended arguments become the function's. Git does not
     tell a config-based hook its event, so each event gets its own command.
     """
-    run = f'exec {word(exe)} guard {shlex.quote(hook)} "$@"'
+    run = _guard_run(word(exe), hook)
     record = shlex.quote(record_path(""))
     return (
         "oss_sidecar_guard() { "
@@ -75,3 +89,24 @@ def git_guard(hook: str, exe: str = "sidecar") -> str:
         f'[ -e "$f" ] && {run}; '
         "done; exit 0; }; oss_sidecar_guard"
     )
+
+
+def _guard_tail(hook: str) -> str:
+    """What follows the executable where `git_guard` starts the guard."""
+    return f'guard {shlex.quote(hook)} "$@"'
+
+
+def _guard_run(exe_word: str, hook: str) -> str:
+    return f"exec {exe_word} {_guard_tail(hook)}"
+
+
+def git_guard_exe(command: str, hook: str) -> str | None:
+    """The executable a Git hook command starts as the guard for hook, or None."""
+    m = re.search("exec (.+?) " + re.escape(_guard_tail(hook)), command, re.DOTALL)
+    if m is None:
+        return None
+    try:
+        words = shlex.split(m.group(1))
+    except ValueError:
+        return None
+    return expand_home(words[0]) if len(words) == 1 else None

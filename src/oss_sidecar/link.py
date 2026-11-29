@@ -17,6 +17,9 @@ from .public import check_checkout
 from .report import Report
 
 STORE_KEY = "oss-sidecar.store"  # the link, in each clone's local Git config
+# The sidecar's directory name the guard skips in this clone. Only `link` sets
+# or clears it: a hook that did would let a staged leak exempt itself.
+ALLOW_KEY = "oss-sidecar.allowName"
 _LEGACY_POINTERS = {
     "CLAUDE.local.md": " It can stop Claude Code from reading AGENTS.md.",
     "AGENTS.override.md": "",
@@ -56,18 +59,22 @@ def check_paths(store: str, worktree_paths: list[str]) -> str | None:
     return None
 
 
-def resolve(store: str, checkout: str, *, explicit: bool, strict: bool = True) -> tuple[Target, str | None]:
+def resolve(
+    store: str, checkout: str, *, explicit: bool, strict: bool = True, manifest: mf.Manifest | None = None
+) -> tuple[Target, str | None]:
     """Load and check everything `link` needs. Returns the target and the
     provisional `public` to record, if any. Raises LinkError. Hooks pass
     strict=False: an invalid module or a newer manifest turns modules off
-    there, rather than failing the link."""
+    there, rather than failing the link. A caller that already loaded the
+    sidecar's manifest passes it."""
     if not os.path.isdir(store):
         raise LinkError(f"the sidecar {store} does not exist")
     store = os.path.realpath(store)
-    try:
-        manifest = mf.load(store)
-    except mf.ManifestError as e:
-        raise LinkError(str(e)) from None
+    if manifest is None:
+        try:
+            manifest = mf.load(store)
+        except mf.ManifestError as e:
+            raise LinkError(str(e)) from None
     problems = manifest.problems() if strict else []
     if problems:
         raise LinkError("; ".join(problems))
@@ -113,6 +120,69 @@ def reachable(target: Target, report: Report) -> list[tuple[str, str]]:
             continue
         found.append((path, gd))
     return found
+
+
+def name_at_head(top: str, name: str) -> str | None:
+    """A tracked path at HEAD, or in the index before the first commit, whose
+    name, text or symlink target holds name; None when none does. Files are
+    read as the guard reads them: binary ones are skipped, and no attribute
+    applies. A partial clone fetches nothing for this: a sparse checkout
+    would otherwise fetch every blob outside its cone, one by one. Raises
+    GitError, also when an object is missing."""
+    env = git.no_lazy_fetch(top)
+    head = git.has_head(top, env=env)
+    links = {}
+    for path, mode, oid in git.tree_entries(top, head=head, env=env):
+        if name in path:
+            return path
+        if mode == git.SYMLINK_MODE:
+            links[oid] = path
+    targets = git.blobs(top, list(links), env=env)
+    if len(targets) < len(links):
+        raise git.GitError("some symlinks at HEAD are missing from this partial clone")
+    for oid, target in targets.items():
+        if name in git.decode(target):
+            return links[oid]
+    where = ["HEAD"] if head else ["--cached"]
+    grep = [*git.plain_attributes(top), "grep", "-l", "-z", "-I", "-F", "--no-color", "--no-textconv", "-e", name, *where, "--"]
+    proc = git.run(grep, top, check=False, env=env)
+    # A blob it cannot read is only an error message: the exit status stays 1, as for no match.
+    if proc.returncode == 1 and not proc.stderr.strip():
+        return None
+    if proc.returncode != 0:
+        raise git.GitError(f"git grep: {git.decode(proc.stderr).strip() or 'exit ' + str(proc.returncode)}")
+    return git.decode(proc.stdout.split(b"\0", 1)[0]).removeprefix("HEAD:")
+
+
+def _ensure_allow_name(target: Target, allow_name: bool, report: Report) -> None:
+    """Set the guard's exception for the sidecar's directory name when the
+    name is already in the files tracked at HEAD, or when asked; clear it
+    otherwise."""
+    name = os.path.basename(target.store)
+    current = git.config_get(target.checkout, ALLOW_KEY)
+    if allow_name:
+        why = "as --allow-name asked"
+    else:
+        try:
+            where = name_at_head(target.checkout, name)
+        except git.GitError as e:
+            report.problem(
+                "skipped",
+                f"{ALLOW_KEY}: cannot tell whether the files at HEAD already hold {name} ({e}); left as it is. "
+                "If they do, run sidecar link --allow-name",
+            )
+            return
+        why = f"since {where} at HEAD already holds it" if where is not None else None
+    if why is None:
+        if current is not None:
+            git.config_unset_all(target.checkout, ALLOW_KEY)
+            report.add("unset", f"{ALLOW_KEY}: the guard checks the name {name} again")
+        return
+    if current != name:
+        git.config_set(target.checkout, ALLOW_KEY, name)
+        report.add("set", f"{ALLOW_KEY} = {name}: the guard skips the sidecar's directory name in this clone, {why}")
+    else:
+        report.add("ok", f"{ALLOW_KEY} = {name}, {why}")
 
 
 # --- items ----------------------------------------------------------------------
@@ -450,7 +520,7 @@ def report_legacy(wt: str, store: str, report: Report) -> None:
 # --- the command ----------------------------------------------------------------
 
 
-def connect(target: Target, provisional: str | None, report: Report) -> None:
+def connect(target: Target, provisional: str | None, report: Report, *, allow_name: bool = False) -> None:
     """Write the link and the connection items. The caller holds the lock."""
     common = ownership.load(target.common_dir)
     previous = common.get("store")
@@ -468,6 +538,7 @@ def connect(target: Target, provisional: str | None, report: Report) -> None:
         report.add("note", f"the link moves from {previous}")
     common["store"] = target.store
     ownership.save(target.common_dir, common)
+    _ensure_allow_name(target, allow_name, report)
 
     for entry in removed_worktree_settings(common, target.common_dir):
         ownership.drop_shared(common, entry["id"])
@@ -494,7 +565,14 @@ def connect(target: Target, provisional: str | None, report: Report) -> None:
         report.problem("missing", f"{os.path.join(target.store, conn.CONFIG_MD)}: GEMINI.md points at it")
 
 
-def run(checkout: str | None, cwd: str, *, interactive: bool | None = None, report: Report | None = None) -> Report:
+def run(
+    checkout: str | None,
+    cwd: str,
+    *,
+    interactive: bool | None = None,
+    report: Report | None = None,
+    allow_name: bool = False,
+) -> Report:
     """Link and return the report. Pass report to keep what was done when an
     exception stops the run partway."""
     report = report if report is not None else Report()
@@ -522,5 +600,5 @@ def run(checkout: str | None, cwd: str, *, interactive: bool | None = None, repo
             if store is None:
                 raise LinkError(f"{top} is not linked yet; run sidecar link from the sidecar")
         target, provisional = resolve(store, top, explicit=True)
-        connect(target, provisional, report)
+        connect(target, provisional, report, allow_name=allow_name)
     return report

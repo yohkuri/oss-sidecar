@@ -7,14 +7,17 @@ neither the user's global nor the system config.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 MANIFEST = 'version = 1\npublic = "github.com/example/foo"\n'
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 SIDECAR_GITIGNORE = ".state/\ntranslations/\n"
 
 
@@ -45,6 +48,16 @@ def write_executable(path: str, text: str) -> None:
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
 
+def write_launcher(path: str) -> None:
+    """An executable that runs this checkout's `sidecar` with its arguments."""
+    write_executable(path, f'#!/bin/sh\nPYTHONPATH={shlex.quote(SRC)} exec {shlex.quote(sys.executable)} -m oss_sidecar.entry "$@"\n')
+
+
+def found(report, state: str) -> list[str]:
+    """The messages of a report's findings in one state."""
+    return [message for s, message in report.lines if s == state]
+
+
 def read(path: str) -> str:
     with open(path, encoding="utf-8") as f:
         return f.read()
@@ -56,12 +69,12 @@ class RepoTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
-        global_config = os.path.join(self.tmp, "gitconfig")
-        write(global_config, "[init]\n\tdefaultBranch = main\n[user]\n\tname = Test\n\temail = test@example.invalid\n")
+        self.global_config = os.path.join(self.tmp, "gitconfig")
+        write(self.global_config, "[init]\n\tdefaultBranch = main\n[user]\n\tname = Test\n\temail = test@example.invalid\n")
         env = {
             "HOME": self.home,
             "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
-            "GIT_CONFIG_GLOBAL": global_config,
+            "GIT_CONFIG_GLOBAL": self.global_config,
             "GIT_CONFIG_NOSYSTEM": "1",
             # Keep Git from finding a repository that encloses the temporary directory.
             "GIT_CEILING_DIRECTORIES": os.path.dirname(self.tmp),
@@ -77,6 +90,13 @@ class RepoTestCase(unittest.TestCase):
         self.enterContext(which)
         self.work = os.path.join(self.tmp, "work")
         os.makedirs(self.work)
+
+    def register_guard(self, exe: str, config: str | None = None) -> None:
+        """Add what `sidecar setup git` prints for exe to a Git config file, the global one by default."""
+        from oss_sidecar import cli
+
+        with open(config or self.global_config, "a", encoding="utf-8") as f:
+            f.write(cli.setup_git(exe) + "\n")
 
     def make_checkout(self, name: str = "foo", remote: str | None = "https://github.com/example/foo.git", gitignore: str | None = None) -> str:
         path = os.path.join(self.work, name)
