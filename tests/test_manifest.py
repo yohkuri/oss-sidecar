@@ -39,6 +39,20 @@ class ManifestTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ManifestError):
                 parse(text)
 
+    def test_section_names_read_as_headings(self):
+        base = 'version = 1\npublic = "github.com/example/foo"\n[handoff]\nsections = '
+        for bad in ("Next ", " Next", "Issue #", "Issue\t##", "###"):
+            with self.subTest(name=bad):
+                m = parse(base + f'["{bad}", "b", "c"]\n'.replace("\t", "\\t"))
+                self.assertIn("handoff", m.invalid)
+        for good in ("C#", "Issue#1", "次にやること"):
+            with self.subTest(name=good):
+                self.assertNotIn("handoff", parse(base + f'["{good}", "b", "c"]\n').invalid)
+
+    def test_a_manifest_number_too_long(self):
+        with self.assertRaises(ManifestError):
+            parse(f'version = {"1" * 5000}\npublic = "github.com/example/foo"\n')
+
     def test_invalid_modules(self):
         base = 'version = 1\npublic = "github.com/example/foo"\n'
         cases = {

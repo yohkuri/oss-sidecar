@@ -6,6 +6,8 @@ neither the user's global nor the system config.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import shlex
 import shutil
@@ -57,6 +59,15 @@ def write_launcher(path: str) -> None:
 def found(report, state: str) -> list[str]:
     """The messages of a report's findings in one state."""
     return [message for s, message in report.lines if s == state]
+
+
+def run_cli(cwd: str, *argv: str) -> tuple[int, str, str]:
+    from oss_sidecar import cli
+
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch("os.getcwd", return_value=cwd), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
 
 
 def read(path: str) -> str:
@@ -122,3 +133,12 @@ class RepoTestCase(unittest.TestCase):
         git(path, "add", "-A")
         git(path, "commit", "-q", "-m", "init")
         return path
+
+    def make_linked(self, manifest: str = MANIFEST) -> tuple[str, str]:
+        """A checkout and its linked sidecar."""
+        from oss_sidecar import link
+
+        checkout = self.make_checkout()
+        store = self.make_sidecar(manifest=manifest)
+        link.run(None, store, interactive=False)
+        return checkout, store

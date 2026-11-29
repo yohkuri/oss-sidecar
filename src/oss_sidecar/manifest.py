@@ -90,6 +90,16 @@ def _has_control(value: str) -> bool:
     return any(unicodedata.category(c) == "Cc" for c in value)
 
 
+def heading_title(text: str) -> str:
+    """The title a `## ` heading with this text gives: without surrounding
+    spaces and tabs, and without a closing run of `#`."""
+    title = text.strip(" \t")
+    before = title.rstrip("#")
+    if not before.strip(" \t"):
+        return ""
+    return before.rstrip(" \t") if before.endswith((" ", "\t")) else title
+
+
 def _check_handoff(table: object) -> tuple[dict | None, str | None]:
     if not isinstance(table, dict):
         return None, "must be a table"
@@ -98,6 +108,8 @@ def _check_handoff(table: object) -> tuple[dict | None, str | None]:
         return None, "sections must be three non-empty, one-line strings"
     if len(set(sections)) != 3:
         return None, "sections must be distinct"
+    if any(heading_title(s) != s for s in sections):
+        return None, "sections must read the same as `## ` headings: no surrounding space or tab, and no closing #s"
     return {"sections": list(sections)}, None
 
 
@@ -132,7 +144,7 @@ _KNOWN = {
 def parse(text: str, path: str = MANIFEST_PATH) -> Manifest:
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as e:
+    except ValueError as e:  # TOMLDecodeError, or an integer too long to convert
         raise ManifestError(f"{path}: {e}") from None
     version = data.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:

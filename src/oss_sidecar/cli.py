@@ -17,7 +17,7 @@ from . import agents as ag
 from . import connection as conn
 from . import manifest as mf
 from .modules import guard
-from .report import Report
+from .report import Report, one_line
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -45,6 +45,9 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("hook", help="entrypoint for the agent hooks (always exits 0)")
     s.add_argument("agent", choices=list(ag.AGENTS))
     s.add_argument("event")
+
+    s = sub.add_parser("handoff", help="check the current branch's handoff note, or lint every note")
+    s.add_argument("action", choices=["check", "lint"])
 
     s = sub.add_parser("guard", help="entrypoint for the Git hooks; exits 1 to stop the Git command")
     s.add_argument("hook", metavar="<git-hook>")
@@ -132,6 +135,44 @@ def print_setup_git(exe: str | None) -> None:
         )
 
 
+def _handoff_store(cwd: str, *, worktree: bool) -> tuple[str, list[str], str | None]:
+    """The sidecar, its validated handoff section names, and the linked
+    worktree, or None in the sidecar."""
+    root, linked = where.store_or_link(cwd)
+    if linked is None:
+        if worktree:
+            raise locate.NotFound("handoff check compares a note with a worktree; run it in a linked checkout")
+        store, manifest = root, mf.load(root)
+        top = None
+    else:
+        try:
+            if not os.path.isabs(linked):
+                raise link.LinkError(f"the link {linked} is not an absolute path")
+            target, _ = link.resolve(linked, root, explicit=False, strict=False)
+        except link.LinkError as e:
+            raise locate.NotFound(f"the link does not check out: {e}; run sidecar doctor") from None
+        store, manifest, top = target.store, target.manifest, root
+    if manifest.newer:
+        raise mf.ManifestError(f"{manifest.path}: version {manifest.version} is newer than this tool supports; upgrade oss-sidecar")
+    if "handoff" in manifest.invalid:
+        raise mf.ManifestError(f"{manifest.path}: [handoff] {manifest.invalid['handoff']}")
+    if manifest.handoff is None:
+        raise mf.ManifestError(f"{manifest.path}: no [handoff] table, so the sidecar keeps no notes")
+    return store, manifest.handoff["sections"], top
+
+
+def run_handoff(action: str, cwd: str, report: Report) -> None:
+    from .modules import handoff
+
+    git.forbid_lazy_fetch()
+    store, sections, top = _handoff_store(cwd, worktree=action == "check")
+    if action == "check":
+        assert top is not None
+        handoff.check(top, store, report)
+    else:
+        handoff.lint_all(store, sections, report)
+
+
 def run_guard(hook: str, args: list[str], cwd: str) -> int:
     """Exit 0 to let the Git command go on, 1 to stop it."""
     is_push = hook == "pre-push"
@@ -169,6 +210,8 @@ def main(argv: list[str] | None = None) -> int:
             link.run(args.checkout, cwd, report=report, allow_name=args.allow_name)
         elif args.command == "unlink":
             unlink.run(cwd, dry_run=args.dry_run, report=report)
+        elif args.command == "handoff":
+            run_handoff(args.action, cwd, report)
         elif args.command == "doctor":
             from . import doctor  # not for `guard`, which runs on every commit
 
@@ -201,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         UnicodeError,
     ) as e:
         report.print(sys.stderr)  # what was done before the error
-        print(f"sidecar {args.command}: {e}", file=sys.stderr)
+        print(one_line(f"sidecar {args.command}: {e}"), file=sys.stderr)
         return 2
     except EOFError:
         print(f"sidecar {args.command}: no answer", file=sys.stderr)

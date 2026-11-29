@@ -25,7 +25,7 @@ from . import connection as conn
 from . import git, link, locate, ownership, prelude, session_start, unlink
 from . import manifest as mf
 from .hook import ERROR_LOG, REPO_ENV, utf8
-from .modules import guard
+from .modules import guard, handoff
 from .report import Report
 
 # Antigravity truncates a rule file here (docs bundled with 1.5.18).
@@ -343,6 +343,8 @@ def check_clone(top: str, linked: str, report: Report) -> None:
     _check_allowed_name(top, store, linked, report)
     check_git_hooks(top, report, repository=True)
     usable = check_sidecar(store, target.manifest, report)
+    if target.manifest.handoff is not None:
+        handoff.report_unmatched(top, store, target.worktrees, report)
     if not utf8(store):
         report.unchecked("not-utf8", "the connection items were not checked, since they would hold the sidecar's path")
         return

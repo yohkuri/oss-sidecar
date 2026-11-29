@@ -5,7 +5,7 @@ import os
 import shutil
 from unittest import mock
 
-from helpers import MANIFEST, RepoTestCase, found, git, read, write, write_executable
+from helpers import MANIFEST, RepoTestCase, found, git, read, run_cli, write, write_executable
 
 from oss_sidecar import cli, doctor, link, ownership, prelude
 from oss_sidecar import agents as ag
@@ -16,9 +16,7 @@ from oss_sidecar.report import Report
 class LinkedTestCase(RepoTestCase):
     def setUp(self):
         super().setUp()
-        self.checkout = self.make_checkout()
-        self.store = self.make_sidecar()
-        link.run(None, self.store, interactive=False)
+        self.checkout, self.store = self.make_linked()
         exe = os.path.join(self.tmp, "bin", "sidecar")
         write_executable(exe, "#!/bin/sh\n")
         self.register_guard(exe)
@@ -27,10 +25,7 @@ class LinkedTestCase(RepoTestCase):
         return doctor.run(cwd or self.checkout, **kwargs)
 
     def main(self, *argv, cwd=None):
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch("os.getcwd", return_value=cwd or self.checkout), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["doctor", *argv])
-        return code, out.getvalue(), err.getvalue()
+        return run_cli(cwd or self.checkout, "doctor", *argv)
 
 
 class DoctorTest(LinkedTestCase):
