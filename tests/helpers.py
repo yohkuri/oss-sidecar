@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 MANIFEST = 'version = 1\npublic = "github.com/example/foo"\n'
+ORIGIN = "https://github.com/example/foo.git"
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 SIDECAR_GITIGNORE = ".state/\ntranslations/\n"
 
@@ -98,7 +99,7 @@ class RepoTestCase(unittest.TestCase):
         with open(config or self.global_config, "a", encoding="utf-8") as f:
             f.write(cli.setup_git(exe) + "\n")
 
-    def make_checkout(self, name: str = "foo", remote: str | None = "https://github.com/example/foo.git", gitignore: str | None = None) -> str:
+    def make_checkout(self, name: str = "foo", remote: str | None = ORIGIN, gitignore: str | None = None) -> str:
         path = os.path.join(self.work, name)
         os.makedirs(path)
         git(path, "init", "-q")

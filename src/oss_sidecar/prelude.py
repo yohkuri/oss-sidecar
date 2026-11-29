@@ -91,6 +91,25 @@ def git_guard(hook: str, exe: str = "sidecar") -> str:
     )
 
 
+def git_guard_script(hook: str, exe: str) -> str:
+    """The body of a file-based hook, which passes its own arguments."""
+    return f'{git_guard(hook, exe)} "$@"'
+
+
+def chained_pre_push(exe: str) -> str:
+    """Run a renamed pre-push hook first, with the same stdin as the guard."""
+    copy = '''in=$(mktemp) || exit
+cat >"$in" && "$(dirname "$0")"/pre-push.orig "$@" <"$in" || {
+    s=$?
+    rm -f "$in"
+    exit "$s"
+}
+exec <"$in"
+rm -f "$in"
+'''
+    return copy + git_guard_script("pre-push", exe)
+
+
 def _guard_tail(hook: str) -> str:
     """What follows the executable where `git_guard` starts the guard."""
     return f'guard {shlex.quote(hook)} "$@"'

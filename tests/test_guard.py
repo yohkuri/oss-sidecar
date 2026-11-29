@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import io
 import os
 import shutil
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import MANIFEST, RepoTestCase, found, git, git_version, sh, write, write_executable, write_launcher
+from helpers import MANIFEST, ORIGIN, RepoTestCase, found, git, git_version, read, sh, write, write_executable, write_launcher
 
 from oss_sidecar import cli, doctor, link, prelude
 from oss_sidecar import git as gitlib
@@ -54,10 +55,28 @@ class ParseTest(unittest.TestCase):
         expected = [(1, "subject", False), (2, "", False), (3, "# On branch x", True), (4, "body", False)]
         self.assertEqual(guard.message_lines(text, "#"), expected)
         # Under core.commentChar=auto no line is a comment, but the cut line still ends the message.
-        lines = guard.message_lines(text.replace("# -", "; -"), None)
+        lines = guard.message_lines(text.replace("# -", "; -"), "auto")
         self.assertEqual(lines, [(n, line, False) for n, line, _ in expected])
         # A cut line is the whole line, as Git requires.
         self.assertEqual(len(guard.message_lines(f"a\n# {guard.SCISSORS} x\nb\n", "#")), 4)
+
+    def test_pre_push_lines_with_a_line_break_in_the_local_ref(self):
+        oid = "a" * 40
+        updates = guard.Update.read(f"HEAD^{{/a\n\nb}} {oid} refs/heads/x {ZERO}\nmain {oid} refs/heads/main {oid}\n".encode())
+        self.assertEqual(updates, [guard.Update(oid, "refs/heads/x", ZERO), guard.Update(oid, "refs/heads/main", oid)])
+        self.assertEqual(guard.Update.read(b""), [])
+        with self.assertRaisesRegex(guard.Stop, "cannot read the pre-push line"):
+            guard.Update.read(f"main {oid} refs/heads/main {oid}\ngarbage\n".encode())
+
+    def test_refspec_destinations(self):
+        match = gitlib.ref_matcher(["refs/remotes/origin/*", "refs/mirror/stable"])
+        self.assertTrue(match("refs/remotes/origin/feature/x"))
+        self.assertTrue(match("refs/mirror/stable"))
+        self.assertFalse(match("refs/mirror/stable/wip"))
+        self.assertFalse(match("refs/remotes/originals/main"))
+        self.assertEqual(gitlib._ref_prefixes(["refs/remotes/origin/*", "refs/remotes/origin/pr-*", "refs/mirror/stable"]), ["refs/remotes/origin/", "refs/mirror/stable"])
+        self.assertEqual(gitlib._ref_prefixes([f"refs/m/{i:0100}" for i in range(1000)]), [])  # too long: list every ref
+        self.assertEqual(gitlib._ref_prefixes(["*"]), [])
 
     def test_path_forms(self):
         with mock.patch.dict(os.environ, {"HOME": "/home/u"}):
@@ -85,6 +104,11 @@ class GuardTestCase(RepoTestCase):
         repo = repo or self.checkout
         write(os.path.join(repo, rel), text)
         git(repo, "add", "-f", "--", rel)
+
+    def make_push_destination(self):
+        dest = os.path.join(self.work, "dest.git")
+        git(self.work, "init", "-q", "--bare", dest)
+        return dest
 
     def pre_commit(self, repo=None):
         return guard.run("pre-commit", [], repo or self.checkout)
@@ -174,6 +198,12 @@ class IndexTest(GuardTestCase):
         git(self.checkout, "config", "--local", "core.bigFileThreshold", "10")
         self.assertEqual(self.pre_commit(), [f"a.txt:1: holds the sidecar's path {self.store!r}"])
 
+    def test_a_symlink_under_diff_default_binary(self):
+        git(self.checkout, "config", "--local", "diff.default.binary", "true")
+        os.symlink(os.path.join(self.store, "other.md"), os.path.join(self.checkout, "docs-link"))
+        git(self.checkout, "add", "docs-link")
+        self.assertEqual(self.pre_commit(), [f"docs-link:1: holds the sidecar's path {self.store!r}"])
+
     def test_a_path_with_a_line_break_stops(self):
         checkout = self.make_checkout("my\nfoo", remote="https://github.com/example/bar.git")
         store = self.make_sidecar("bar-local", manifest='version = 1\npublic = "github.com/example/bar"\n')
@@ -212,13 +242,15 @@ class IndexTest(GuardTestCase):
             self.assertEqual(guard.run("pre-merge-commit", [], self.checkout), [])  # what Git sets for a real merge
 
     def test_a_custom_tracking_destination(self):
-        git(self.checkout, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/mirror/origin/*")
+        git(self.checkout, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/upstream-mirror/*")
         git(self.checkout, "switch", "-q", "-c", "upstream")
         self.stage("up.txt", "foo-local\n")
         git(self.checkout, "commit", "-q", "--no-verify", "-m", "upstream")
         git(self.checkout, "update-ref", "refs/mirror/origin/main", "upstream")
         git(self.checkout, "switch", "-q", "main")
         git(self.checkout, "merge", "-q", "--no-ff", "--no-commit", "upstream")
+        self.assertEqual(len(self.pre_commit()), 1)  # outside refs/remotes/, a ref proves nothing
+        git(self.checkout, "update-ref", "refs/remotes/upstream-mirror/main", "upstream")
         self.assertEqual(self.pre_commit(), [])
 
     def test_the_binary_re_read_follows_renames(self):
@@ -430,6 +462,275 @@ class VerifyTest(GuardTestCase):
         with self.assertRaisesRegex(guard.Stop, "not a hook the guard handles"):
             guard.run("post-commit", [], self.checkout)
 
+    def test_guard_restores_the_git_environment_when_it_stops(self):
+        git(self.checkout, "config", "--local", link.STORE_KEY, "relative/path")
+        with mock.patch.dict(os.environ, {"GIT_NO_REPLACE_OBJECTS": "0"}):
+            os.environ.pop("GIT_GRAFT_FILE", None)
+            with self.assertRaises(guard.Stop):
+                self.pre_commit()
+            self.assertEqual(os.environ["GIT_NO_REPLACE_OBJECTS"], "0")
+            self.assertNotIn("GIT_GRAFT_FILE", os.environ)
+
+
+FORK = {"remote": "fork", "url": "https://github.com/me/foo.git"}
+ZERO = "0" * 40
+
+
+def push_line(repo, local="HEAD", remote_ref="refs/heads/main", remote_oid=None):
+    oid = git(repo, "rev-parse", local) if local else ZERO
+    return f"{local or '(delete)'} {oid} {remote_ref} {remote_oid or ZERO}\n".encode()
+
+
+class PushTest(GuardTestCase):
+    def commit(self, rel, text, repo=None):
+        repo = repo or self.checkout
+        self.stage(rel, text, repo)
+        git(repo, "commit", "-q", "--no-verify", "-m", "change")
+
+    def pre_push(self, local="HEAD", remote_ref="refs/heads/main", remote_oid=None, *, remote="origin", url=ORIGIN, repo=None):
+        """Check a single update, with a None local rev for a deletion."""
+        repo = repo or self.checkout
+        return guard.run("pre-push", [remote, url], repo, push_line(repo, local, remote_ref, remote_oid))
+
+    def test_every_commit_to_be_pushed(self):
+        self.assertEqual(self.pre_push(), [])
+        self.commit("a.txt", "foo-local\n")
+        bad = git(self.checkout, "rev-parse", "HEAD")
+        self.commit("b.txt", "fine\n")
+        self.assertEqual(self.pre_push(), [f"{bad[:12]} a.txt:1: holds the sidecar's directory name 'foo-local'"])
+
+    def test_the_full_message(self):
+        self.stage("a.txt", "fine\n")
+        git(self.checkout, "commit", "-q", "--no-verify", "--cleanup=verbatim", "-m", "subject\n\n# foo-local\n# ------------------------ >8 ------------------------\nhandoff/")
+        write(os.path.join(self.store, ".sidecar", "manifest.toml"), MANIFEST + '[guard]\nforbid = ["handoff/"]\n')
+        short = git(self.checkout, "rev-parse", "--short=12", "HEAD")
+        self.assertEqual(
+            self.pre_push(),
+            [f"{short} commit message line 3: holds the sidecar's directory name 'foo-local'", f"{short} commit message line 5: holds the forbidden word 'handoff/'"],
+        )
+
+    def test_the_commit_encoding(self):
+        self.stage("a.txt", "fine\n")
+        git(self.checkout, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "--no-verify", "-m", "x")
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        data = sh(["git", "cat-file", "commit", "HEAD"], self.checkout).stdout
+        self.assertIn(b"\nencoding ISO-8859-1\n", data)
+        store = os.path.join(self.work, "f\u00f6o-local")
+        os.rename(self.store, store)
+        link.run(None, store, interactive=False)
+        message = f"see {os.path.basename(store)}\n".encode("latin-1")
+        oid = sh(["git", "hash-object", "-t", "commit", "-w", "--stdin"], self.checkout, input=data.split(b"\n\n", 1)[0] + b"\n\n" + message).stdout.decode().strip()
+        git(self.checkout, "update-ref", "refs/heads/latin", oid)
+        self.assertEqual(self.pre_push("latin", "refs/heads/latin"), [f"{oid[:12]} commit message line 1: holds the sidecar's directory name 'f\u00f6o-local'"])
+
+    def test_what_the_destination_has_is_skipped(self):
+        self.commit("a.txt", "foo-local\n")
+        bad = git(self.checkout, "rev-parse", "HEAD")
+        self.commit("b.txt", "fine\n")
+        # The destination's current tip, when it is here.
+        self.assertEqual(self.pre_push(remote_oid=bad), [])
+        self.assertEqual(len(self.pre_push(remote_oid="1" * 40)), 1)
+        # The destination remote's remote-tracking refs, when Git pushes to its fetch URL.
+        git(self.checkout, "remote", "add", FORK["remote"], FORK["url"])
+        git(self.checkout, "update-ref", "refs/remotes/fork/main", bad)
+        self.assertEqual(self.pre_push(**FORK), [])
+        self.assertEqual(len(self.pre_push(remote="fork", url="https://github.com/me/elsewhere.git")), 1)
+        self.assertEqual(len(self.pre_push(remote=FORK["url"], url=FORK["url"])), 1)
+
+    def test_a_private_remote_does_not_count_but_a_public_one_does(self):
+        self.commit("a.txt", "foo-local\n")
+        bad = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "remote", "add", "private", "https://github.com/me/private.git")
+        git(self.checkout, "update-ref", "refs/remotes/private/main", bad)
+        self.assertEqual(len(self.pre_push(**FORK)), 1)
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", bad)  # out already
+        self.assertEqual(self.pre_push(**FORK), [])
+        # Unless the manifest cannot be read, which leaves no remote public.
+        os.unlink(os.path.join(self.store, ".sidecar", "manifest.toml"))
+        self.assertEqual(len(self.pre_push(**FORK)), 1)
+
+    def test_a_merge_answers_only_for_what_it_adds_to_published_work(self):
+        base = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "switch", "-q", "-c", "upstream")
+        self.commit("up.txt", "foo-local\n")
+        up = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", up)
+        git(self.checkout, "switch", "-q", "main")
+        self.commit("mine.txt", "mine\n")
+        git(self.checkout, "merge", "-q", "--no-ff", "--no-verify", "--no-edit", "upstream")
+        merge = git(self.checkout, "rev-parse", "HEAD")
+        self.assertEqual(self.pre_push(remote_oid=base), [])
+        git(self.checkout, "update-ref", "-d", "refs/remotes/origin/main")
+        problems = self.pre_push(remote_oid=base)
+        self.assertEqual(sorted(problems), sorted([f"{up[:12]} up.txt:1: holds the sidecar's directory name 'foo-local'", f"{merge[:12]} up.txt:1: holds the sidecar's directory name 'foo-local'"]))
+
+    def test_ref_names_and_tag_messages(self):
+        self.assertEqual(self.pre_push("HEAD", "refs/heads/foo-local-notes"), ["refs/heads/foo-local-notes (destination ref): holds the sidecar's directory name 'foo-local'"])
+        git(self.checkout, "tag", "-a", "-m", "release\n\nfrom foo-local", "v1")
+        git(self.checkout, "tag", "-a", "-m", "points at v1", "v1-again", "v1")
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.pre_push("v1-again", "refs/tags/v1-again"), ["refs/tags/v1-again tag message line 3: holds the sidecar's directory name 'foo-local'"])
+
+    def test_deletions_pass_and_what_is_no_commit_stops(self):
+        self.assertEqual(self.pre_push(None, "refs/heads/foo-local", "1" * 40), [])
+        git(self.checkout, "tag", "-a", "-m", "a tree", "t", "HEAD^{tree}")
+        with self.assertRaisesRegex(guard.Stop, "refs/tags/t: .* is not a commit"):
+            self.pre_push("t", "refs/tags/t")
+        with self.assertRaisesRegex(guard.Stop, "cannot read the pre-push line"):
+            guard.run("pre-push", ["origin", ORIGIN], self.checkout, b"garbage\n")
+        with self.assertRaisesRegex(guard.Stop, "no remote and URL"):
+            guard.run("pre-push", [], self.checkout, b"")
+
+    def test_a_root_commit_and_the_tools_items(self):
+        git(self.checkout, "switch", "-q", "--orphan", "fresh")
+        self.commit("a.txt", "foo-local\n")
+        root = git(self.checkout, "rev-parse", "HEAD")
+        self.assertEqual(self.pre_push("HEAD", "refs/heads/fresh"), [f"{root[:12]} a.txt:1: holds the sidecar's directory name 'foo-local'"])
+        os.symlink(os.path.join(self.store, "config.md"), os.path.join(self.checkout, "copy.md"))
+        git(self.checkout, "add", "copy.md")
+        git(self.checkout, "commit", "-q", "--no-verify", "-m", "link")
+        short = git(self.checkout, "rev-parse", "--short=12", "HEAD")
+        problems = self.pre_push("HEAD", "refs/heads/fresh")
+        self.assertIn(f"{short} copy.md: the same as GEMINI.md, which the tool created in this worktree", problems)
+        self.assertIn(f"{root[:12]} a.txt:1: holds the sidecar's directory name 'foo-local'", problems)
+
+    def test_a_shallow_boundary_stops(self):
+        self.commit("a.txt", "one\n")
+        self.commit("b.txt", "two\n")
+        clone = os.path.join(self.work, "shallow")
+        git(self.work, "clone", "-q", "--depth=1", f"file://{self.checkout}", clone)
+        git(clone, "remote", "set-url", "origin", ORIGIN)
+        git(clone, "update-ref", "-d", "refs/remotes/origin/main")  # nothing published
+        link.run(clone, self.store, interactive=False)
+        with self.assertRaisesRegex(guard.Stop, "shallow clone's boundary"):
+            self.pre_push(remote="elsewhere", url=FORK["url"], repo=clone)
+        # A commit on top of what the destination has stops short of the boundary.
+        old = git(clone, "rev-parse", "HEAD")
+        self.commit("c.txt", "three\n", repo=clone)
+        self.assertEqual(self.pre_push(remote_oid=old, remote="elsewhere", url=FORK["url"], repo=clone), [])
+
+    def test_a_shallow_boundary_from_the_environment(self):
+        self.commit("a.txt", "one\n")
+        shallow = os.path.join(self.tmp, "shallow")
+        write(shallow, git(self.checkout, "rev-parse", "HEAD") + "\n")
+        with mock.patch.dict(os.environ, {"GIT_SHALLOW_FILE": shallow}), self.assertRaisesRegex(guard.Stop, "shallow clone's boundary"):
+            self.pre_push(**FORK)
+
+    def test_a_remote_that_fetches_from_public_and_pushes_to_a_fork(self):
+        git(self.checkout, "config", "--local", "remote.origin.pushurl", "git@github.com:me/foo.git")
+        self.commit("a.txt", "foo-local\n")
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.pre_push(**FORK), [])
+        # A merge of what it holds answers only for what the merge adds.
+        git(self.checkout, "switch", "-q", "-c", "upstream")
+        self.commit("up.txt", "foo-local\n")
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "upstream")
+        git(self.checkout, "switch", "-q", "main")
+        self.commit("mine.txt", "mine\n")
+        git(self.checkout, "merge", "-q", "--no-ff", "--no-commit", "upstream")
+        self.assertEqual(guard.run("pre-commit", [], self.checkout), [])
+
+    def test_refs_people_make_prove_nothing(self):
+        self.commit("a.txt", "foo-local\n")
+        git(self.checkout, "config", "--local", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+        git(self.checkout, "tag", "wip")
+        self.assertEqual(len(self.pre_push(**FORK)), 1)
+        git(self.checkout, "config", "--local", "--replace-all", "remote.origin.fetch", "+refs/*:refs/*")  # a mirror
+        self.assertEqual(len(self.pre_push(**FORK)), 1)
+        git(self.checkout, "remote", "add", "fork", FORK["url"])
+        git(self.checkout, "config", "--local", "--replace-all", "remote.fork.fetch", "+refs/heads/*:refs/heads/*")
+        self.assertEqual(len(self.pre_push(**FORK)), 1)  # nor what the destination seems to have
+        git(self.checkout, "config", "--local", "--replace-all", "remote.origin.fetch", "+refs/notes/*:refs/notes/*")
+        git(self.checkout, "notes", "add", "-m", "about foo-local", "HEAD~1")
+        problems = self.pre_push("refs/notes/commits", "refs/notes/commits", **FORK)
+        self.assertEqual(len(problems), 1)
+        self.assertIn(":1: holds the sidecar's directory name 'foo-local'", problems[0])  # the note itself
+
+    def test_the_tips_of_refs_the_push_deletes(self):
+        self.commit("a.txt", "foo-local\n")
+        bad = git(self.checkout, "rev-parse", "HEAD")
+        lines = push_line(self.checkout, "HEAD", "refs/heads/new") + push_line(self.checkout, None, "refs/heads/old", bad)
+        self.assertEqual(guard.run("pre-push", ["origin", ORIGIN], self.checkout, lines), [])
+
+    def test_the_tips_of_the_other_refs_the_push_updates(self):
+        self.commit("a.txt", "foo-local\n")
+        bad = git(self.checkout, "rev-parse", "HEAD")
+        self.commit("b.txt", "fine\n")
+        lines = push_line(self.checkout, "HEAD", "refs/heads/main", bad) + push_line(self.checkout, "HEAD", "refs/heads/new")
+        self.assertEqual(guard.run("pre-push", ["origin", ORIGIN], self.checkout, lines), [])
+
+    def test_a_tag_name_in_the_commit_encoding(self):
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        store = os.path.join(self.work, "f\u00f6o-local")
+        os.rename(self.store, store)
+        link.run(None, store, interactive=False)
+        git(self.checkout, "config", "--local", "i18n.commitEncoding", "ISO-8859-1")
+        tag = f"object {git(self.checkout, 'rev-parse', 'HEAD')}\ntype commit\ntag \u00e0-f\u00f6o-local\ntagger T <t@example.invalid> 0 +0000\n\nrelease\n"
+        oid = sh(["git", "hash-object", "-t", "tag", "-w", "--stdin"], self.checkout, input=tag.encode("latin-1")).stdout.decode().strip()
+        git(self.checkout, "update-ref", "refs/tags/v1", oid)
+        self.assertEqual(self.pre_push("v1", "refs/tags/v1"), ["refs/tags/v1 tag name: holds the sidecar's directory name 'f\u00f6o-local'"])
+
+    def test_tag_names_and_merged_tags(self):
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.checkout, "tag", "-a", "-m", "release", "foo-local-v1")
+        self.assertEqual(self.pre_push("foo-local-v1", "refs/tags/v1"), ["refs/tags/v1 tag name: holds the sidecar's directory name 'foo-local'"])
+        head = git(self.checkout, "rev-parse", "HEAD")
+        tag = f"object {head}\ntype commit\ntag v2\ntagger T <t@example.invalid> 0 +0000\n\nsigned, from foo-local\n"
+        headers = sh(["git", "cat-file", "commit", "HEAD"], self.checkout).stdout.decode().partition("\n\n")[0]
+        mergetag = "mergetag " + tag.rstrip("\n").replace("\n", "\n ")  # continuation lines start with a space
+        body = f"{headers}\n{mergetag}\n\nmerge\n"
+        oid = sh(["git", "hash-object", "-t", "commit", "-w", "--stdin"], self.checkout, input=body.encode()).stdout.decode().strip()
+        git(self.checkout, "update-ref", "refs/heads/merged", oid)
+        self.assertEqual(self.pre_push("merged", "refs/heads/merged"), [f"{oid[:12]} merged tag message line 1: holds the sidecar's directory name 'foo-local'"])
+
+    def test_tracking_refs_are_read_as_refspecs(self):
+        self.commit("a.txt", "foo-local\n")
+        bad = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "update-ref", "refs/remotes/origin/feature/x", bad)  # `*` matches a `/`
+        self.assertEqual(self.pre_push(**FORK), [])
+        git(self.checkout, "config", "--local", "--replace-all", "remote.origin.fetch", "+refs/heads/stable:refs/remotes/origin/stable")
+        git(self.checkout, "update-ref", "-d", "refs/remotes/origin/feature/x")
+        git(self.checkout, "update-ref", "refs/remotes/origin/stable/wip", bad)  # outside the exact name
+        self.assertEqual(len(self.pre_push(**FORK)), 1)
+
+    def test_grafts_do_not_hide_commits(self):
+        self.commit("a.txt", "foo-local\n")
+        bad = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "switch", "-q", "--orphan", "public")
+        self.commit("p.txt", "public\n")
+        published = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", published)
+        write(os.path.join(self.checkout, ".git", "info", "grafts"), f"{published} {bad}\n")
+        git(self.checkout, "switch", "-q", "main")
+        self.assertEqual(self.pre_push("main", **FORK), [f"{bad[:12]} a.txt:1: holds the sidecar's directory name 'foo-local'"])
+
+    def test_a_push_that_only_deletes_passes_whatever_the_link(self):
+        git(self.checkout, "config", "--local", link.STORE_KEY, "relative/path")
+        self.assertEqual(self.pre_push(None, "refs/heads/x", "1" * 40), [])
+        with self.assertRaises(guard.Stop):
+            self.pre_push("HEAD", "refs/heads/x")
+
+
+class GitHelpersTest(RepoTestCase):
+    def test_an_argument_list_too_long_is_a_git_error(self):
+        with mock.patch.object(gitlib.deadline, "run", side_effect=OSError(errno.E2BIG, "Argument list too long")):
+            with self.assertRaisesRegex(gitlib.GitError, "Argument list too long"):
+                gitlib.run(["status"], self.tmp)
+            self.assertEqual(gitlib.run(["status"], self.tmp, check=False).returncode, 128)
+
+    def test_objects_skip_names_git_cannot_find(self):
+        repo = os.path.join(self.tmp, "r")
+        git(self.tmp, "init", "-q", repo)
+        self.assertEqual(gitlib.objects(repo, ["not an-oid", "0" * 40]), {})
+
+    def test_present_objects_in_an_older_partial_clone(self):
+        repo = self.make_checkout()
+        git(repo, "config", "--local", "extensions.partialClone", "origin")
+        git(repo, "remote", "set-url", "origin", os.path.join(self.tmp, "gone"))  # Git may try to fetch; let it fail here
+        present = git(repo, "rev-parse", "HEAD")
+        with mock.patch.object(gitlib, "version", return_value=(2, 43, 0)):
+            self.assertEqual(gitlib.present_objects(repo, [present, "1" * 40, present]), {present})
+
 
 class CliTest(GuardTestCase):
     def main(self, *argv):
@@ -449,6 +750,14 @@ class CliTest(GuardTestCase):
         code, _, err = self.main("guard", "pre-commit")
         self.assertEqual(code, 1)
         self.assertIn("cannot check it", err)
+
+    def test_pre_push_reads_standard_input(self):
+        git(self.checkout, "commit", "-q", "--no-verify", "--allow-empty", "-m", "about foo-local")
+        with mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(push_line(self.checkout)))):
+            code, _, err = self.main("guard", "pre-push", "origin", ORIGIN)
+        self.assertEqual(code, 1)
+        self.assertIn("commit message line 1: holds the sidecar's directory name 'foo-local'", err)
+        self.assertIn("pre-push stopped; the push would carry", err)
 
 
 
@@ -473,6 +782,7 @@ class SetupGitTest(RepoTestCase):
                 self.assertEqual(cli.main(["setup", "git", "--exe", self.exe]), 0)
             self.assertEqual(out.getvalue(), cli.setup_git(self.exe, scripts=scripts) + "\n")
             self.assertEqual("older than 2.54" in err.getvalue(), scripts)
+            self.assertEqual(prelude.chained_pre_push(self.exe) in err.getvalue(), scripts)
 
 
 class EndToEndTest(GuardTestCase):
@@ -548,6 +858,20 @@ class EndToEndTest(GuardTestCase):
         self.assertIn(b"late.txt:1: holds the sidecar's directory name", proc.stderr)
         self.assertIn(b"commit-msg stopped", proc.stderr)
 
+    def test_push(self):
+        dest = self.make_push_destination()
+        git(self.checkout, "remote", "add", "dest", dest)
+        self.assertEqual(self.git("commit", "-q", "--allow-empty", "-m", "fine").returncode, 0)
+        git(self.checkout, "commit", "-q", "--no-verify", "--allow-empty", "-m", "about foo-local")
+        proc = self.git("push", "-q", "dest", "HEAD:refs/heads/main")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn(b"commit message line 1: holds the sidecar's directory name 'foo-local'", proc.stderr)
+        self.assertEqual(git(self.checkout, "ls-remote", dest), "")
+        proc = self.git("push", "-q", "dest", "HEAD~1:refs/heads/main", "HEAD~1:refs/tags/v1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self.git("push", "-q", "dest", "--delete", "v1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_doctor_sees_the_registration(self):
         report = doctor.run(self.checkout)
         self.assertEqual([m for m in found(report, "ok") if m.startswith("git ")], [f"git {e}" for e in guard.EVENTS])
@@ -558,10 +882,10 @@ class ScriptHooksTest(GuardTestCase):
 
     def setUp(self):
         super().setUp()
-        exe = os.path.join(self.tmp, "bin", "sidecar")
-        write_launcher(exe)
+        self.exe = os.path.join(self.tmp, "bin", "sidecar")
+        write_launcher(self.exe)
         hooks = os.path.join(self.tmp, "hooks")
-        for block in cli.setup_git(exe, scripts=True).split("\n\n"):
+        for block in cli.setup_git(self.exe, scripts=True).split("\n\n"):
             header, command = block.split("\n", 1)
             write_executable(os.path.join(hooks, header.removeprefix("# ")), f"#!/bin/sh\n{command}\n")
         git(self.checkout, "config", "--global", "core.hooksPath", hooks)
@@ -571,6 +895,19 @@ class ScriptHooksTest(GuardTestCase):
             f.write("x\n")
         git(repo, "add", "f.txt")
         return sh(["git", "commit", "-q", "-m", message], repo, check=False)
+
+    def test_pre_push_beside_a_hook_already_there(self):
+        """The copy of standard input that `setup git` tells you to give a pre-push hook already there."""
+        hooks = os.path.join(self.tmp, "hooks")
+        seen = os.path.join(self.tmp, "seen")
+        write_executable(os.path.join(hooks, "pre-push.orig"), f"#!/bin/sh\ncat > {seen}\n")
+        write_executable(os.path.join(hooks, "pre-push"), f"#!/bin/sh\n{prelude.chained_pre_push(self.exe)}\n")
+        dest = self.make_push_destination()
+        git(self.checkout, "commit", "-q", "--no-verify", "--allow-empty", "-m", "about foo-local")
+        proc = sh(["git", "push", "-q", dest, "HEAD:refs/heads/main"], self.checkout, check=False)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn(b"commit message line 1", proc.stderr)
+        self.assertIn(" refs/heads/main ", read(seen))
 
     def test_the_scripts_pass_the_message_file_on(self):
         self.assertEqual(self.commit(self.checkout, "fine").returncode, 0)

@@ -92,10 +92,13 @@ def setup_git(exe: str | None, *, scripts: bool = False) -> str:
     With scripts, for a Git older than 2.54, one hook script per event
     instead. Git appends `"$@"` to a config-based command; a script passes
     its own arguments on the same way."""
-    exe = executable(exe)
+    return _setup_git(executable(exe), scripts=scripts)
+
+
+def _setup_git(exe: str, *, scripts: bool) -> str:
     if scripts:
         return "\n\n".join(
-            f"# {event}\n{prelude.git_guard(event, exe)} \"$@\"" for event in guard.EVENTS
+            f"# {event}\n{prelude.git_guard_script(event, exe)}" for event in guard.EVENTS
         )
     lines = []
     for event in guard.EVENTS:
@@ -110,24 +113,30 @@ def setup_git(exe: str | None, *, scripts: bool = False) -> str:
 def print_setup_git(exe: str | None) -> None:
     """The config entries, or on a Git without config-based hooks the hook scripts and how to place them."""
     old = git.version() < guard.CONFIG_HOOKS
-    print(setup_git(exe, scripts=old))
+    exe = executable(exe)
+    print(_setup_git(exe, scripts=old))
     if old:
         needed = ".".join(map(str, guard.CONFIG_HOOKS))
         print(
             f"sidecar setup: this Git is older than {needed} and runs no hooks from the config. "
             "Put each command above in the hook of that name in your global core.hooksPath, as the whole script "
-            "after #!/bin/sh. Where a hook of that name is already there, rename it and run it first from the new "
-            "script, keeping its failure: a line such as `\"$(dirname \"$0\")\"/commit-msg.orig \"$@\" || exit $?` "
-            "before the command. "
-            "A global core.hooksPath replaces each repository's .git/hooks, and a repository's own core.hooksPath replaces it",
+            "after #!/bin/sh. Where pre-commit, pre-merge-commit or commit-msg is already there, rename it and run "
+            "it first from the new script, keeping its failure: a line such as "
+            "`\"$(dirname \"$0\")\"/commit-msg.orig \"$@\" || exit $?` before the command. Not so for pre-push: "
+            "the hook already there would use up the refs on standard input and leave the guard none to check. "
+            "Rename it to pre-push.orig and use the script below after #!/bin/sh instead, which gives both hooks "
+            "the same standard input. A global core.hooksPath replaces each repository's .git/hooks, "
+            "and a repository's own core.hooksPath replaces it.\n\n"
+            f"{prelude.chained_pre_push(exe)}",
             file=sys.stderr,
         )
 
 
 def run_guard(hook: str, args: list[str], cwd: str) -> int:
     """Exit 0 to let the Git command go on, 1 to stop it."""
+    is_push = hook == "pre-push"
     try:
-        problems = guard.run(hook, args, cwd)
+        problems = guard.run(hook, args, cwd, sys.stdin.buffer.read() if is_push else b"")
     except guard.Stop as e:
         print(f"sidecar guard: {hook} stopped, since the guard cannot check it: {e}", file=sys.stderr)
         return 1
@@ -135,9 +144,10 @@ def run_guard(hook: str, args: list[str], cwd: str) -> int:
         return 0
     for problem in problems:
         print(f"sidecar guard: {problem}", file=sys.stderr)
+    fix = "Fix the reported commits, destination ref names or tag messages" if is_push else "Remove them"
     print(
-        f"sidecar guard: {hook} stopped; the commit would carry the sidecar's traces into the public repository. "
-        "Remove them, or, for a directory name meant to be public, run sidecar link --allow-name",
+        f"sidecar guard: {hook} stopped; the {'push' if is_push else 'commit'} would carry the sidecar's traces "
+        f"into the public repository. {fix}, or, for a directory name meant to be public, run sidecar link --allow-name",
         file=sys.stderr,
     )
     return 1
