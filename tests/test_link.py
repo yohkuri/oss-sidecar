@@ -27,19 +27,13 @@ class LinkTest(RepoTestCase):
         return link.run(checkout, self.store, interactive=False)
 
     def assert_linked(self, worktree):
-        gemini = os.path.join(worktree, "GEMINI.md")
-        self.assertEqual(os.readlink(gemini), os.path.join(self.store, "config.md"))
-        config = read(os.path.join(worktree, ".codex", "config.toml"))
-        self.assertEqual(config, f'[sandbox_workspace_write]\nwritable_roots = ["{self.store}"]\n')
-        self.assertEqual(git(worktree, "status", "--porcelain"), "")
+        self.assert_connection_items(worktree, self.store)
 
     def settings(self):
         return json.loads(read(os.path.join(self.checkout, conn.SETTINGS)))
 
     def make_topic_worktree(self, *options):
-        path = os.path.join(self.work, "foo-wt")
-        git(self.checkout, "worktree", "add", "-q", *options, "-b", "topic", path)
-        return path
+        return self.make_worktree(self.checkout, "foo-wt", "topic", *options)
 
     def test_link_from_sidecar_finds_the_checkout_beside_it(self):
         report = self.link_from_sidecar()
@@ -528,10 +522,11 @@ class LinkTest(RepoTestCase):
     # --- edge cases found in the second review ----------------------------------
 
     def test_unlink_removes_a_codex_dir_left_pending(self):
-        with mock.patch("oss_sidecar.link._record_codex", side_effect=OSError("cut off")):
+        with mock.patch("oss_sidecar.item_writes.record_codex", side_effect=OSError("cut off")):
             with self.assertRaises(OSError):
                 self.link_from_sidecar()
-        self.assertEqual(ownership.load(os.path.join(self.checkout, ".git"))["items"][-1]["state"], "pending")
+        record = ownership.load(os.path.join(self.checkout, ".git"))
+        self.assertEqual(ownership.find_item(record, conn.CODEX_DIR)["state"], "pending")
         report = unlink.run(self.checkout)
         self.assertFalse(report.attention, report.lines)
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, ".codex")))

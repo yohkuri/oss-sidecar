@@ -25,7 +25,6 @@ MAX_BYTES = 1 << 20  # a larger file is not this tool's, and starts over
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # Notices that wait for Antigravity's next PreInvocation (see events.py).
 NEXT_CALL = "soon"
-LINK_KEY = "oss-sidecar.store"  # link.STORE_KEY, kept here so this light path need not import link
 _CREATE_TRIES = 100
 
 
@@ -161,11 +160,12 @@ def held_for_next_call(agent: str, candidates: list, session_id: object) -> bool
     call. Reads the link and the state file only, before anything is checked:
     Antigravity runs this before every model call."""
     from . import git
+    from .connection import STORE_KEY
 
-    for directory in dict.fromkeys(c for c in candidates if isinstance(c, str) and c):
+    for directory in git.candidate_paths(candidates):
         if not os.path.isdir(directory):
             continue
-        linked = git.config_get(directory, LINK_KEY)
+        linked = git.config_get(directory, STORE_KEY)
         if linked is None:
             continue
         if not os.path.isabs(linked):

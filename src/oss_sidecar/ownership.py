@@ -17,6 +17,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from typing import Iterator
 
 from . import git
@@ -151,15 +152,33 @@ def write_atomic(path: str, content: bytes) -> None:
         raise
 
 
+class LockBusy(Exception):
+    """The lock stayed taken for as long as the caller would wait."""
+
+
 @contextlib.contextmanager
-def lock(common_dir: str) -> Iterator[None]:
+def lock(common_dir: str, wait: float | None = None) -> Iterator[None]:
     """An flock on `oss-sidecar/lock` in the common Git directory. The file is never deleted.
-    Git lookups under it are answered anew (`git.fresh_answers`)."""
+    Git lookups under it are answered anew (`git.fresh_answers`). With wait,
+    raises LockBusy when the lock is still taken after that many seconds."""
     directory = os.path.join(common_dir, RECORD_DIR)
     os.makedirs(directory, exist_ok=True)
-    fd = os.open(os.path.join(directory, LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+    path = os.path.join(directory, LOCK_FILE)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if wait is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            end = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise LockBusy(path) from None
+                    time.sleep(min(0.02, left))
         with git.fresh_answers():
             yield
     finally:
@@ -214,13 +233,15 @@ def valid_sha256(value: object) -> bool:
 def sha256_file(path: str) -> str | None:
     try:
         with open(path, "rb") as f:
-            return sha256(f.read())
+            return hashlib.file_digest(f, "sha256").hexdigest()
     except OSError:
         return None
 
 
-def dir_fingerprint(path: str) -> dict:
-    st = os.lstat(path)
+def dir_fingerprint(path: str | int) -> dict:
+    """The fingerprint of the directory at path, or of the one an open
+    descriptor names."""
+    st = os.fstat(path) if isinstance(path, int) else os.lstat(path)
     fp = {"dev": st.st_dev, "ino": st.st_ino}
     birth = getattr(st, "st_birthtime", None)
     if birth is not None:
@@ -228,9 +249,27 @@ def dir_fingerprint(path: str) -> dict:
     return fp
 
 
-def dir_matches(path: str, item: dict) -> bool:
+def dir_matches(path: str | int, item: dict) -> bool:
     try:
         current = dir_fingerprint(path)
     except OSError:
         return False
+    return fingerprint_matches(current, item)
+
+
+def fingerprint_matches(current: dict, item: dict) -> bool:
     return all(item.get(k) == v for k, v in current.items()) and "ino" in item
+
+
+def linked_record(common_dir: str, store: str) -> dict | None:
+    """The clone's ownership record if link has verified this sidecar."""
+    try:
+        common = load(common_dir)
+    except RecordError:
+        return None
+    return common if common.get("store") == store else None
+
+
+def worktree_record(git_dir: str, common_dir: str, common: dict) -> dict:
+    """Use the same record object when the worktree shares the clone's file."""
+    return common if git.same_path(git_dir, common_dir) else load(git_dir)

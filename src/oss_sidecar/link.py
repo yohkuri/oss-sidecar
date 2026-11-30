@@ -11,12 +11,12 @@ import sys
 from dataclasses import dataclass
 
 from . import connection as conn
-from . import git, items, locate, ownership
+from . import git, item_writes, items, locate, ownership
 from . import manifest as mf
 from .public import check_checkout
 from .report import Report
 
-STORE_KEY = "oss-sidecar.store"  # the link, in each clone's local Git config
+STORE_KEY = conn.STORE_KEY
 # The sidecar's directory name the guard skips in this clone. Only `link` sets
 # or clears it: a hook that did would let a staged leak exempt itself.
 ALLOW_KEY = "oss-sidecar.allowName"
@@ -249,11 +249,10 @@ def _replace_symlink(path: str, want: str, git_dir: str) -> None:
 
 
 def _ensure_gemini(wt: str, record: dict, git_dir: str, store: str, report: Report) -> None:
-    # Ignored first, so that a path link leaves alone needs no look at HEAD.
-    if not git.ignored(wt, conn.GEMINI):
+    found = items.inspect_writable_gemini(wt, record, store)
+    if found is None:
         report.problem("skipped", f"{os.path.join(wt, conn.GEMINI)}: tracked or not ignored here")
         return
-    found = items.inspect_gemini(wt, record, store, lambda: True)
     path, want, item = found.path, found.want, found.item
     if found.kind == items.TRACKED:
         report.problem("skipped", f"{path}: tracked or not ignored here")
@@ -286,43 +285,21 @@ def _ensure_gemini(wt: str, record: dict, git_dir: str, store: str, report: Repo
         return
     if found.kind != items.ABSENT:
         raise AssertionError(found.kind)
-    item = {"path": conn.GEMINI, "kind": "symlink", "target": want, "state": "pending"}
-    ownership.put_item(record, item)
-    ownership.save(git_dir, record)
-    os.symlink(want, path)  # fails if the path appeared meanwhile
-    item["state"] = "done"
-    ownership.save(git_dir, record)
+    item_writes.create_gemini(path, want, record, git_dir)
     report.add("created", f"{path} -> {want}")
 
 
 def _move_aside(src: str, target: Target, git_dir: str, common: dict, report: Report) -> bool:
-    if not conn.state_usable(target.store):
-        report.problem("foreign", f"{src}: cannot move it aside, since .state/ is not an ignored, untracked directory in the sidecar")
-        return False
-    parts = [conn.clone_id(target.common_dir), conn.worktree_id(git_dir, target.common_dir)]
     try:
-        dest = conn.move_aside(src, target.store, parts)
-    except OSError as e:
+        dest = item_writes.move_aside(src, target.store, target.common_dir, git_dir, common)
+    except item_writes.MoveError as e:
         report.problem("foreign", f"{src}: cannot move it aside: {e}")
         return False
-    common.setdefault("moved", []).append(dest)
-    ownership.save(target.common_dir, common)
+    if dest is None:
+        report.problem("foreign", f"{src}: cannot move it aside, since .state/ is not an ignored, untracked directory in the sidecar")
+        return False
     report.add("moved", f"{src} -> {dest}")
     return True
-
-
-def _record_codex(record: dict, git_dir: str, directory: str, content: bytes) -> None:
-    ownership.put_item(
-        record,
-        {
-            "path": conn.CODEX_DIR,
-            "kind": "codex",
-            "state": "done",
-            "sha256": ownership.sha256(content),
-            **ownership.dir_fingerprint(directory),
-        },
-    )
-    ownership.save(git_dir, record)
 
 
 def _ensure_codex(
@@ -348,13 +325,7 @@ def _ensure_codex(
         report.problem("skipped", f"{where}: not ignored here")
         return False
     if found.kind == items.ABSENT:
-        want = found.want
-        ownership.put_item(record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"})
-        ownership.save(git_dir, record)
-        os.mkdir(directory)  # fails if the path appeared meanwhile
-        with open(config, "xb") as f:
-            f.write(want)
-        _record_codex(record, git_dir, directory, want)
+        item_writes.create_codex(directory, found.want, record, git_dir)
         report.add("created", f"{where}{conn.CODEX_CONFIG}")
         return True
     if found.kind in (items.USED, items.FOREIGN):
@@ -378,17 +349,18 @@ def _ensure_codex(
     want = found.want
     if state == items.OK:
         report.add("ok", where)
-    else:
-        # Someone may have removed it since it was read; then there is nothing to clear.
-        if state == items.STALE:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(config)  # the tool's own earlier content, e.g. for a previous sidecar
-        elif state == items.CHANGED and os.path.lexists(config) and not _move_aside(config, target, git_dir, common, report):
-            return True
-        with open(config, "xb") as f:
-            f.write(want)
-        report.add("restored" if current is not None else "created", f"{where}{conn.CODEX_CONFIG}")
-    _record_codex(record, git_dir, directory, want)
+        item_writes.record_codex(record, git_dir, ownership.dir_fingerprint(directory), ownership.sha256(want))
+        return True
+    # Someone may have removed it since it was read; then there is nothing to move.
+    if state == items.CHANGED and os.path.lexists(config) and not _move_aside(config, target, git_dir, common, report):
+        return True
+    # The tool's own earlier content, e.g. for a previous sidecar, goes. The
+    # write is reported before it is recorded, so a failure to record it
+    # still shows what was done.
+    item_writes.write_codex_config(
+        directory, found.item, state, want, record, git_dir, read=current,
+        written=lambda: report.add("restored" if current is not None else "created", f"{where}{conn.CODEX_CONFIG}"),
+    )
     return True
 
 
@@ -495,7 +467,7 @@ def connect(target: Target, provisional: str | None, report: Report, *, allow_na
     # Find the worktrees and read their records first, so that an unreadable
     # record stops link before it changes anything.
     worktrees = reachable(target, report)
-    records = {gd: common if git.same_path(gd, target.common_dir) else ownership.load(gd) for _, gd in worktrees}
+    records = {gd: ownership.worktree_record(gd, target.common_dir, common) for _, gd in worktrees}
     if git.config_get(target.checkout, STORE_KEY) != target.store:
         git.config_set(target.checkout, STORE_KEY, target.store)
         report.add("set", f"oss-sidecar.store = {target.store}")

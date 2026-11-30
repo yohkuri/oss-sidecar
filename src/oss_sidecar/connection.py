@@ -23,6 +23,8 @@ from . import git
 from .ownership import sha256, write_atomic
 from .state_paths import STATE
 
+STORE_KEY = "oss-sidecar.store"  # the link, in each clone's local Git config
+
 GEMINI = "GEMINI.md"
 CODEX_DIR = ".codex"
 CODEX_CONFIG = "config.toml"

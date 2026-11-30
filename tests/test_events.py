@@ -9,10 +9,10 @@ from unittest import mock
 
 from helpers import (
     HANDOFF_MANIFEST, MANIFEST, SRC, TRANSLATIONS_SECTION, RepoTestCase,
-    call_hook, git, handoff_note, hook_context, run_cli, sh, write,
+    call_hook, git, handoff_note, hook_context, hook_payload, run_cli, sh, write,
 )
 
-from oss_sidecar import deadline, events, link, session, session_start, translation_hooks
+from oss_sidecar import deadline, events, session, session_start, translation_hooks
 from oss_sidecar import git as gitmod
 from oss_sidecar.agents import codex
 from oss_sidecar.modules import handoff
@@ -111,9 +111,6 @@ class SessionFileTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             session._lock("claude-s1.json", dir_fd)
 
-    def test_link_keys_agree(self):
-        self.assertEqual(session.LINK_KEY, link.STORE_KEY)
-
     def test_only_the_first_link_is_looked_at(self):
         links = {"/a": "/store-a", "/b": "/store-b"}
         held = {"/store-a": {}, "/store-b": {session.NEXT_CALL: ["x"]}}
@@ -157,12 +154,7 @@ class EventsTest(RepoTestCase):
 
     def call(self, event, agent="claude", sid="s1", **fields):
         cwd = self.checkout
-        if agent == "antigravity":
-            payload = {"conversationId": sid, "cwd": cwd, "workspacePaths": [cwd]}
-        else:
-            payload = {"session_id": sid, "cwd": cwd}
-        payload.update(fields)
-        return call_hook(agent, event, payload, cwd)
+        return call_hook(agent, event, hook_payload(agent, cwd, sid, **fields), cwd)
 
     def write_note(self, path=None, ref="refs/heads/main", head=None, body="## Next\n"):
         head = head or git(self.checkout, "rev-parse", "HEAD")

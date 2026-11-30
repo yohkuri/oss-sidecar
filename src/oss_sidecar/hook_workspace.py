@@ -11,7 +11,7 @@ from .hook import PREFIX
 
 def configured_links(candidates: list) -> Iterator[tuple[str, str]]:
     """The candidates with a local link, in order and without repeats."""
-    for directory in dict.fromkeys(c for c in candidates if isinstance(c, str) and c):
+    for directory in git.candidate_paths(candidates):
         if os.path.isdir(directory):
             # The link first: an unlinked directory then costs one Git command.
             store = git.config_get(directory, link.STORE_KEY)

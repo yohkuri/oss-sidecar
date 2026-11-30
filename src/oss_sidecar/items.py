@@ -58,12 +58,28 @@ def gemini_owned(item: dict | None, current: str | None, want: str) -> bool:
     return item.get("target") == current or pending and current in (want, item.get("previous"))
 
 
+def config_only(directory: str) -> bool | None:
+    """Whether only config.toml is present, or None if the directory is empty."""
+    with os.scandir(directory) as entries:
+        first = next(entries, None)
+        if first is None:
+            return None
+        return first.name == conn.CODEX_CONFIG and next(entries, None) is None
+
+
 def looks_like_ours(directory: str, want: bytes, *, allow_empty: bool) -> bool:
-    names = os.listdir(directory)
-    if not names:
+    only_config = config_only(directory)
+    if only_config is None:
         return allow_empty
-    config = os.path.join(directory, conn.CODEX_CONFIG)
-    return names == [conn.CODEX_CONFIG] and read_regular(config) == want
+    return only_config and read_regular(os.path.join(directory, conn.CODEX_CONFIG)) == want
+
+
+def config_digest(directory: str) -> str | None:
+    """Digest of a regular config.toml in a directory containing only that entry."""
+    if not config_only(directory):
+        return None
+    path = os.path.join(directory, conn.CODEX_CONFIG)
+    return ownership.sha256_file(path) if _regular(path) else None
 
 
 def codex_owned(directory: str, item: dict | None, want: bytes, previous: bytes | None) -> bool:
@@ -108,6 +124,13 @@ def inspect_gemini(wt: str, record: dict, store: str, ignored: Callable[[], bool
     else:
         kind = STALE if owned else FOREIGN
     return GeminiState(kind, item, path, want, current)
+
+
+def inspect_writable_gemini(wt: str, record: dict, store: str) -> GeminiState | None:
+    """Check whether a write is possible, consulting HEAD only for ignored paths."""
+    if not git.ignored(wt, conn.GEMINI):
+        return None
+    return inspect_gemini(wt, record, store, lambda: True)
 
 
 @dataclass(frozen=True)

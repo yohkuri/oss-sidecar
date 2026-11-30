@@ -88,6 +88,12 @@ def call_hook(agent: str, event: str, payload, cwd: str, env: dict | None = None
         return hook.run(agent, event, stdin=stdin, env=env or {}, cwd=cwd)
 
 
+def hook_payload(agent: str, default_cwd: str, sid: str, **fields) -> dict:
+    if agent == "antigravity":
+        return {"conversationId": sid, "cwd": default_cwd, "workspacePaths": [default_cwd], **fields}
+    return {"session_id": sid, "cwd": default_cwd, **fields}
+
+
 def hook_context(out: dict) -> list[str]:
     return out["hookSpecificOutput"]["additionalContext"].splitlines()
 
@@ -148,6 +154,18 @@ class RepoTestCase(unittest.TestCase):
         git(path, "add", "-A")
         git(path, "commit", "-q", "-m", "init")
         return path
+
+    def make_worktree(self, checkout: str, name: str, branch: str, *options: str) -> str:
+        path = os.path.join(self.work, name)
+        git(checkout, "worktree", "add", "-q", *options, "-b", branch, path)
+        return path
+
+    def assert_connection_items(self, worktree: str, store: str) -> None:
+        gemini = os.path.join(worktree, "GEMINI.md")
+        self.assertEqual(os.readlink(gemini), os.path.join(store, "config.md"))
+        config = read(os.path.join(worktree, ".codex", "config.toml"))
+        self.assertEqual(config, f'[sandbox_workspace_write]\nwritable_roots = ["{store}"]\n')
+        self.assertEqual(git(worktree, "status", "--porcelain"), "")
 
     def make_sidecar(self, name: str = "foo-local", manifest: str = MANIFEST, parent: str | None = None) -> str:
         path = os.path.join(parent or self.work, name)
