@@ -444,7 +444,7 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
 
 ## Implementation
 
-- **Language**: Python with the standard library only, to keep hook startup light; this also avoids the startup cost of `uv run`. Installed with `uv tool install` as `~/.local/bin/sidecar`. The hooks' prelude is shell, so an unlinked repository never starts Python.
+- **Language**: Python 3.14 or later, with the standard library only, to keep hook startup light; this also avoids the startup cost of `uv run`. Installed with `uv tool install` as `~/.local/bin/sidecar`. The hooks' prelude is shell, so an unlinked repository never starts Python.
 - **Layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against remotes
   - `link.py`, `unlink.py` and `connection.py`: git config, connection files, ignore checks
