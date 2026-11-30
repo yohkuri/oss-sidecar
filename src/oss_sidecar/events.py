@@ -3,7 +3,8 @@
 Notices about the branch's handoff note, the translations of the public
 documents the session wrote (see `translation_hooks.py`), and the sidecar's
 uncommitted changes, kept per session in `.state/sessions/` (see
-`session.py`). Stop continues a turn only for a missing translation; handoff
+`session.py`); in Claude Code, also the restore of the tool's `.codex/` (see
+`repair.py`). Stop continues a turn only for a missing translation; handoff
 checks only ever give notices. See "handoff" and "translations" under
 Modules, and "Deadlines and failures" and "Event mapping" in docs/design.md.
 """
@@ -12,9 +13,8 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Mapping
 
-from . import git, session
+from . import git, repair, session
 from . import manifest as mf
 from .connection import state_usable
 from .hook import NOT_UTF8, PREFIX, readable, utf8
@@ -193,34 +193,44 @@ def _translations_on(store: str) -> bool:
 
 
 @git.per_command
-def run(call, payload: dict, env: Mapping[str, str], cwd: str, written: list[str]) -> None:
+def run(call, payload: dict, candidates: list, cwd: str, written: list[str]) -> None:
     """Fill the call's context and notices after updating the session state."""
     agent, event = call.agent, call.event
     session_id = agent.session_id(payload)
     if session.file_name(agent.NAME, session_id) is None:
         return  # every notice here depends on the session's state
-    candidates = agent.workspaces(payload, env, cwd)
     found = find_link(configured_links(candidates))
     if found is None:
         return
     call.linked = True
     worktree, linked = found
+    watch = event in agent.CODEX_WATCH
+    # Without starting Git: Claude Code runs this after every tool call. The
+    # link names the sidecar whose content .codex/ should hold.
+    drifted = watch and repair.codex_drifted(worktree, os.path.realpath(linked) if os.path.isabs(linked) else None)
     writes = None
-    if event == "PostToolUse":
-        from . import translation_hooks
+    post_tool = event == "PostToolUse"
+    if post_tool:
+        if written:
+            from . import translation_hooks
 
-        base = next((c for c in candidates if isinstance(c, str) and c), cwd)
-        paths = dict.fromkeys(os.path.realpath(os.path.join(base, path)) for path in written)
-        root = os.path.realpath(worktree)
-        docs, set_files = translation_hooks.written_paths(paths, root, linked)
-        writes = _Writes(handoff.written_notes(paths, linked), root, docs, set_files)
-        if writes.empty():
-            return  # neither a note nor a Markdown file: no link check
-        if not writes.notes and not _translations_on(linked):
-            return  # as cheap as before for a sidecar without translations
+            root = os.path.realpath(worktree)
+            base = next((c for c in candidates if isinstance(c, str) and c), cwd)
+            paths = dict.fromkeys(os.path.realpath(os.path.join(base, path)) for path in written)
+            docs, set_files = translation_hooks.written_paths(paths, root, linked)
+            writes = _Writes(handoff.written_notes(paths, linked), root, docs, set_files)
+        if not drifted and (writes is None or writes.empty() or not (writes.notes or _translations_on(linked))):
+            return  # neither a watched write nor a possible repair: no link check
     target = verify(call, worktree, linked)
     if target is None:
         return
+    # An empty list clears earlier problems when the watched directory has settled.
+    problems: list[str] | None = [] if watch else None
+    if drifted:
+        result = repair.run(target)
+        problems = None if result is None else result.problems
+        if result is not None:
+            call.notices += result.done  # what was restored stays told, whatever follows
     store, shown = target.store, target.manifest.handoff_note
     settings = target.manifest.translations
     if writes is not None:
@@ -229,15 +239,16 @@ def run(call, payload: dict, env: Mapping[str, str], cwd: str, written: list[str
         if settings is None:
             writes.docs.clear()
             writes.set_files.clear()
-        if writes.empty():
-            return
+    if post_tool and (writes is None or writes.empty()) and (not drifted or problems is None):
+        return  # nothing to keep: a repair-only call that did not look writes no state
     if not state_usable(store):
+        call.notices += problems or []  # without state, told each time
         return
     given = len(call.notices), len(call.context)
     try:
         with session.update(store, agent.NAME, session_id, saved=call.finish) as state:
-            if writes is not None:
-                context, notices = _after_write(state, agent, payload, target, writes)
+            if post_tool:
+                context, notices = _after_write(state, agent, payload, target, writes) if writes is not None else ([], [])
             elif event == "Stop":
                 context = []
                 call.block, notices = _at_stop(state, agent, payload, target)
@@ -248,6 +259,10 @@ def run(call, payload: dict, env: Mapping[str, str], cwd: str, written: list[str
 
                     translation_hooks.advance_turn(state)
                 context, notices = _next_context(state, target, turn_start)
+            if problems is not None:
+                # Problems a repair leaves are told when they change. Stop
+                # looks every turn, so one that cleared is told again later.
+                notices = notices + repair.fresh(state, target.checkout, problems)
             # Given before the state is saved: a deadline during the save gives
             # them now and may give them again, but never loses them. It gives
             # no block, since a failure decides nothing.

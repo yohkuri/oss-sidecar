@@ -105,19 +105,25 @@ def _dispatch(call: _Call, payload: dict, env: Mapping[str, str], cwd: str) -> N
         session_start.run(call, payload, env, cwd)
     elif call.event in call.agent.EVENTS:
         paths = []
+        candidates = call.agent.workspaces(payload, env, cwd)
         if call.event == "PostToolUse":
             paths = call.agent.written(payload)
             if not paths:
-                return  # most tool calls: nothing more is loaded or run
+                if call.event not in call.agent.CODEX_WATCH:
+                    return  # most tool calls: nothing more is loaded or run
+                from . import repair
+
+                if not repair.drift_near(candidates):
+                    return  # no writes reported and no .codex/ drift
         elif call.event == "PreInvocation" and not call.agent.turn_start(call.event, payload):
             from . import session
 
             # Before every model call in Antigravity: the rest only when notices wait.
-            if not session.held_for_next_call(call.agent.NAME, call.agent.workspaces(payload, env, cwd), call.agent.session_id(payload)):
+            if not session.held_for_next_call(call.agent.NAME, candidates, call.agent.session_id(payload)):
                 return
         from . import events
 
-        events.run(call, payload, env, cwd, paths)
+        events.run(call, payload, candidates, cwd, paths)
 
 
 def _log(store: str, agent: str, event: str, failure: str) -> None:

@@ -185,6 +185,46 @@ def common_dir(cwd: str) -> str:
     return out(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
 
 
+def worktree_directories(cwd: str) -> tuple[str, str] | None:
+    """Read the common and worktree Git directories together, when unambiguous."""
+    proc = run(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], cwd, check=False)
+    lines = decode(proc.stdout).removesuffix("\n").split("\n")
+    if proc.returncode == 0 and len(lines) == 2:
+        return lines[0], lines[1]
+    return None
+
+
+def git_dir_from_marker(worktree: str) -> str | None:
+    """Read the worktree's .git marker, without running Git."""
+    dot = os.path.join(worktree, ".git")
+    if os.path.isdir(dot):
+        return dot
+    try:
+        with open(dot, "rb") as f:
+            text = decode(f.read()).rstrip("\r\n")
+    except OSError:
+        return None
+    if not text.startswith("gitdir: "):
+        return None
+    # As Git does: symlinks resolved before `..`, relative to the worktree.
+    return os.path.realpath(os.path.join(worktree, text.removeprefix("gitdir: ")))
+
+
+def nearest_dot_git(directory: str) -> str | None:
+    """The nearest enclosing directory with a .git marker, without running Git."""
+    while not os.path.lexists(os.path.join(directory, ".git")):
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return None
+        directory = parent
+    return directory
+
+
+def candidate_paths(candidates: list) -> Iterator[str]:
+    """The non-empty path candidates, in order and without repeats."""
+    return iter(dict.fromkeys(path for path in candidates if isinstance(path, str) and path))
+
+
 def config_get(cwd: str, key: str) -> str | None:
     """A value from the repository's own config only (--local)."""
     proc = run(["config", "--local", "--get", key], cwd, check=False)
@@ -489,13 +529,12 @@ def worktree_git_dir(path: str, common: str, expected_git_dir: str | None = None
     top = toplevel(path)
     if top is None or not same_path(top, path):
         return None, "the directory is not the root of a worktree"
-    proc = run(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], path, check=False)
-    lines = decode(proc.stdout).splitlines()
-    if proc.returncode != 0 or len(lines) != 2 or not same_path(lines[0], common):
+    dirs = worktree_directories(path)
+    if dirs is None or not same_path(dirs[0], common):
         return None, "the directory now belongs to another repository"
-    if expected_git_dir is not None and not same_path(lines[1], expected_git_dir):
+    if expected_git_dir is not None and not same_path(dirs[1], expected_git_dir):
         return None, "the directory now belongs to another worktree"
-    return lines[1], None
+    return dirs[1], None
 
 
 def worktree_problem(path: str, common: str, expected_git_dir: str | None = None) -> str | None:

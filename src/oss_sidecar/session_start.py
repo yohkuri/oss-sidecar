@@ -1,4 +1,5 @@
-"""SessionStart: point the session at `config.md` and the branch's handoff note.
+"""SessionStart: point the session at `config.md` and the branch's handoff
+note, and repair the worktree's connection items (see `repair.py`).
 
 See "Injected context" and "Deadlines and failures" in docs/design.md.
 """
@@ -10,7 +11,7 @@ from collections.abc import Callable
 from functools import cache
 from typing import Mapping
 
-from . import git, ownership, session
+from . import git, ownership, repair, session
 from . import manifest as mf
 from .connection import CONFIG_MD, state_usable
 from .hook import PREFIX
@@ -46,14 +47,22 @@ def note_context(
     return NOTE.format(path=path, verdict=verdict)
 
 
-def _record_start(agent, store: str, session_id: object, told: dict, checked: bool, read_head: Callable[[], str | None]) -> None:
-    """Record the note shown and keep the first SessionStart's branch and HEAD."""
+def _record_start(
+    agent, store: str, worktree: str, session_id: object, told: dict | None,
+    read_head: Callable[[], str | None] | None, problems: list[str] | None,
+) -> None:
+    """Record the note shown, keep the first SessionStart's branch and HEAD,
+    and remember the repair problems told, so that later calls in the
+    session tell only what changes. Session start itself tells them all."""
     if session.file_name(agent.NAME, session_id) is None or not state_usable(store):
         return
     with session.update(store, agent.NAME, session_id) as state:
-        if checked and handoff.start_point(state) is None and (head := read_head()) is not None:
-            state["start"] = [told["branch"], head]
-        handoff.remember_note(state, told, checked=checked)
+        if told is not None:
+            if read_head is not None and handoff.start_point(state) is None and (head := read_head()) is not None:
+                state["start"] = [told["branch"], head]
+            handoff.remember_note(state, told, checked=read_head is not None)
+        if problems is not None:
+            repair.fresh(state, worktree, problems)
 
 
 def _fill(call, worktree: str, linked: str, session_id: object) -> None:
@@ -73,28 +82,33 @@ def _fill(call, worktree: str, linked: str, session_id: object) -> None:
     shown = target.manifest.handoff_note
     checked = shown == mf.NOTE_WITH_FRESHNESS
     told = None
+    read_head = cache(lambda: handoff.head_snapshot(worktree)) if checked else None
     if shown is not None:
         ref = handoff.current_branch(worktree)
         path = handoff.note_path(store, ref) if ref is not None else None
         told = {"branch": ref, "note": path}
-        read_head = cache(lambda: handoff.head_snapshot(worktree))
         call.context.insert(note_at, note_context(path, ref, worktree, mf.NOTE_PATH_ONLY))
         if checked and path is not None:
             call.context[note_at] = note_context(path, ref, worktree, shown, read_head)
 
-    try:
-        verified = ownership.load(target.common_dir).get("store")
-    except ownership.RecordError:
-        verified = None
-    if verified != store:
+    common = ownership.linked_record(target.common_dir, store)
+    result = None
+    if common is None:
         call.notices.append(
             f"{PREFIX}this clone's link names a sidecar that `sidecar link` has not verified; run `sidecar link`."
         )
+    else:
+        # After the pointer above was chosen: a GEMINI.md made now is read
+        # only from Antigravity's next session.
+        result = repair.run(target, startup_record=common)
+        if result is not None:
+            call.notices += result.done + result.start_problems + result.problems
     changed = uncommitted(store)
     if changed:
         call.notices.append(f"{PREFIX}the sidecar has uncommitted changes to {', '.join(changed)}; review them.")
-    if told is not None:
-        _record_start(call.agent, store, session_id, told, checked, read_head)
+    problems = result.problems if result is not None else None
+    if told is not None or problems:  # no state file just to say nothing is wrong
+        _record_start(call.agent, store, target.checkout, session_id, told, read_head, problems)
 
 
 @git.per_command
