@@ -540,6 +540,11 @@ def _listing(args: list[str], cwd: str, env: dict[str, str]) -> list[str]:
         raise
 
 
+def ls_files(cwd: str, *args: str) -> list[str]:
+    """Paths listed by ls-files, with pathspecs interpreted as given."""
+    return _listing(["ls-files", "-z", *args], cwd, own_pathspecs_env())
+
+
 def tracked_among(cwd: str, paths: list[str]) -> set[str]:
     """Those of paths that are, or have anything below them, in the index or in HEAD.
 

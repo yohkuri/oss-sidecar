@@ -113,13 +113,18 @@ def _check_handoff(table: object) -> tuple[dict | None, str | None]:
     return {"sections": list(sections)}, None
 
 
+def valid_suffix(value: object) -> bool:
+    """A translation suffix: non-empty, with no path separator or control character."""
+    return isinstance(value, str) and bool(value) and not any(c in value for c in "/\\") and not _has_control(value)
+
+
 def _check_translations(table: object) -> tuple[dict | None, str | None]:
     if not isinstance(table, dict):
         return None, "must be a table"
     lang, suffix = table.get("lang"), table.get("suffix")
     if not (isinstance(lang, str) and _BCP47.fullmatch(lang)):
         return None, "lang must be a BCP 47 language tag"
-    if not (isinstance(suffix, str) and suffix) or any(c in suffix for c in "/\\") or _has_control(suffix):
+    if not valid_suffix(suffix):
         return None, "suffix must be non-empty, with no path separator or control character"
     return {"lang": lang, "suffix": suffix}, None
 

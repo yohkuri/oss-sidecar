@@ -309,10 +309,15 @@ def _ensure_real_dir(path: str) -> None:
 def state_usable(store: str) -> bool:
     """Whether the sidecar's .state/ may take what hooks log and what link
     moves aside: ignored and untracked there, and a real directory if it exists."""
-    path = os.path.join(store, STATE)
+    return private_dir_usable(store, STATE)
+
+
+def private_dir_usable(store: str, name: str) -> bool:
+    """Whether a sidecar directory is ignored, untracked and real if it exists."""
+    path = os.path.join(store, name)
     if os.path.islink(path) or os.path.lexists(path) and not os.path.isdir(path):
         return False
-    return git.ignored_untracked(store, STATE, directory=True)
+    return git.ignored_untracked(store, name, directory=True)
 
 
 def settings_path_problem(root: str) -> tuple[str, str] | None:

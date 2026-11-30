@@ -12,7 +12,7 @@ import re
 import stat
 from collections.abc import Callable, Iterable
 
-from .. import git
+from .. import git, markdown
 from ..manifest import heading_title
 from ..report import Report
 
@@ -112,10 +112,6 @@ def head_snapshot(worktree: str) -> str | None:
         return None
 
 
-def _note_line(raw: str) -> str:
-    return raw.removesuffix("\n").removesuffix("\r")
-
-
 def _header_pair(line: str) -> tuple[str, str] | None:
     key, sep, value = line.partition(":")
     if sep and key in _HEADER_KEYS:
@@ -159,7 +155,7 @@ def read_header(path: str) -> dict[str, str] | None:
                 if len(rest) == HEADER_LINE_MAX and not rest.endswith("\n"):
                     break  # too long for a header line
                 value += rest
-            header.setdefault(key, _note_line(value).strip(" \t"))
+            header.setdefault(key, markdown.line_text(value).strip(" \t"))
             if len(header) == len(_HEADER_KEYS):
                 break
     return header
@@ -264,8 +260,6 @@ def check(worktree: str, store: str, report: Report) -> None:
 # --- `sidecar handoff lint` -------------------------------------------------------
 
 SECTION_LINES = 40
-_SECTION = re.compile(r" {0,3}##(?:[ \t]+(.*))?")
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
 def notes(store: str) -> list[str]:
@@ -279,10 +273,6 @@ def notes(store: str) -> list[str]:
         return []
 
 
-def _blank(line: str) -> bool:
-    return not line.strip(" \t")
-
-
 def _sections(lines: Iterable[str], first: int) -> tuple[list[tuple[int, str, int]], int | None, int | None]:
     """(line number, title, line count) of each `## ` heading outside fenced
     code; the number of the first other non-blank line
@@ -293,31 +283,30 @@ def _sections(lines: Iterable[str], first: int) -> tuple[list[tuple[int, str, in
     section: tuple[int, str] | None = None
     last_nonblank = 0
     stray = None
-    fence: tuple[str, int] | None = None
+    fence = None
+    fence_start = None
     for n, raw in enumerate(lines, first):
-        line = _note_line(raw)
-        m = _FENCE.fullmatch(line)
-        if fence is not None:
-            marker, _ = fence
-            if m and m.group(1)[0] == marker[0] and len(m.group(1)) >= len(marker) and _blank(m.group(2)):
-                fence = None
-        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-            fence = m.group(1), n
-        elif h := _SECTION.fullmatch(line):
+        line = markdown.line_text(raw)
+        marker = markdown.fence_after(line, fence)
+        if fence is None and marker is not None:
+            fence_start = n
+        heading = markdown.heading(line) if fence is None and marker is None else None
+        fence = marker
+        if heading is not None and heading[0] == 2:
             if section is not None:
                 start, title = section
                 found.append((start, title, last_nonblank - start))
-            section = n, heading_title(h.group(1) or "")
+            section = n, heading_title(heading[1])
             last_nonblank = n
             continue
-        if not _blank(line):
+        if not markdown.blank(line):
             last_nonblank = n
             if section is None and stray is None:
                 stray = n
     if section is not None:
         start, title = section
         found.append((start, title, last_nonblank - start))
-    return found, stray, fence[1] if fence is not None else None
+    return found, stray, fence_start if fence is not None else None
 
 
 def lint(path: str, sections: list[str], report: Report) -> None:
@@ -325,7 +314,7 @@ def lint(path: str, sections: list[str], report: Report) -> None:
     against the manifest's, and each section's length."""
     try:
         with open(path, encoding="utf-8", newline="\n") as f:
-            header = [_header_pair(_note_line(f.readline())) for _ in _HEADER_KEYS]
+            header = [_header_pair(markdown.line_text(f.readline())) for _ in _HEADER_KEYS]
             found, stray, unclosed = _sections(f, len(_HEADER_KEYS) + 1)
     except UnicodeDecodeError as e:
         report.problem("invalid", f"{path}: not valid UTF-8: {e}")
@@ -382,7 +371,12 @@ def lint_all(store: str, sections: list[str], report: Report) -> None:
 # --- `sidecar doctor` -------------------------------------------------------------
 
 
-def report_unmatched(top: str, store: str, worktrees: list[git.Worktree], report: Report) -> None:
+def branch_note_names(top: str, worktrees: list[git.Worktree]) -> set[str]:
+    """The names derived from the clone's branches."""
+    return {note_name(ref) for ref in git.branch_refs(top, worktrees)}
+
+
+def report_unmatched(store: str, branch_names: Callable[[], set[str]], report: Report) -> None:
     """The notes no branch of the clone derives, each with the branch its
     header names. The tool never parses a file name back into a branch."""
     try:
@@ -393,7 +387,7 @@ def report_unmatched(top: str, store: str, worktrees: list[git.Worktree], report
     if not paths:
         return
     try:
-        names = {note_name(ref) for ref in git.branch_refs(top, worktrees)}
+        names = branch_names()
     except git.GitError as e:
         report.unchecked("unchecked", f"{os.path.join(store, DIR)}/: the clone's branches could not be listed: {e}")
         return
