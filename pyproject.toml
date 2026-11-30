@@ -2,7 +2,7 @@
 name = "oss-sidecar"
 version = "0.1.0.dev0"
 description = "Link a public open source checkout to a private sidecar repository for coding agents"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = []
 
 [project.scripts]
