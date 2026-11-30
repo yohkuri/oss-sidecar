@@ -180,6 +180,7 @@ def _clean_settings(entry: dict, root: str | None, common_dir: str, keep_deny: b
     return {**entry, "added": left} if left else None
 
 
+@git.per_command
 def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Report:
     """Unlink and return the report. Pass report to keep what was done when an
     exception stops the run partway."""
@@ -192,12 +193,12 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
     if top is None:
         raise UnlinkError(f"{cwd} is not inside a Git working tree")
     common_dir = git.common_dir(top)
-    listed = git.worktrees(top)
-    main = git.main_root(top, common_dir, listed)
     plan = Plan()
 
     lock = contextlib.nullcontext() if dry_run else ownership.lock(common_dir)
     with lock:
+        listed = git.worktrees(top)
+        main = git.main_root(top, common_dir, listed)
         # Read every record first, so that an unreadable one stops unlink
         # before it changes anything.
         common = ownership.load(common_dir)

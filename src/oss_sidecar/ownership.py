@@ -18,6 +18,8 @@ import stat
 import tempfile
 from typing import Iterator
 
+from . import git
+
 RECORD_DIR = "oss-sidecar"
 RECORD_FILE = "owned.json"
 LOCK_FILE = "lock"
@@ -149,13 +151,15 @@ def write_atomic(path: str, content: bytes) -> None:
 
 @contextlib.contextmanager
 def lock(common_dir: str) -> Iterator[None]:
-    """An flock on `oss-sidecar/lock` in the common Git directory. The file is never deleted."""
+    """An flock on `oss-sidecar/lock` in the common Git directory. The file is never deleted.
+    Git lookups under it are answered anew (`git.fresh_answers`)."""
     directory = os.path.join(common_dir, RECORD_DIR)
     os.makedirs(directory, exist_ok=True)
     fd = os.open(os.path.join(directory, LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        with git.fresh_answers():
+            yield
     finally:
         os.close(fd)
 

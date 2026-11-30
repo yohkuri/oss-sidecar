@@ -117,12 +117,11 @@ def reachable(target: Target, report: Report) -> list[tuple[str, str]]:
         if path is None:
             report.problem("skipped", "the main worktree: its root is unknown from here (separate Git directory); run the command there")
             continue
-        why = git.worktree_problem(path, target.common_dir, target.common_dir if index == 0 else None)
-        if why:
+        gd, why = git.worktree_git_dir(path, target.common_dir, target.common_dir if index == 0 else None)
+        if gd is None:
             missing = why == "its directory is missing"
             report.add("skipped", f"{path}: {why}", attention=not missing)
             continue
-        gd = git.git_dir(path)
         if index > 0 and git.same_path(gd, target.common_dir):
             report.problem("skipped", f"{path}: listed as a linked worktree but holds the main Git directory")
             continue
@@ -581,6 +580,7 @@ def connect(target: Target, provisional: str | None, report: Report, *, allow_na
         report.problem("missing", f"{os.path.join(target.store, conn.CONFIG_MD)}: GEMINI.md points at it")
 
 
+@git.per_command
 def run(
     checkout: str | None,
     cwd: str,

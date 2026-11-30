@@ -97,6 +97,7 @@ def _fill(call, worktree: str, linked: str, session_id: object) -> None:
         _record_start(call.agent, store, session_id, told, checked, read_head)
 
 
+@git.per_command
 def run(call, payload: dict, env: Mapping[str, str], cwd: str) -> None:
     """Fill the call's context and notices. `call.prepared` marks the point
     from which running out of time still returns the context."""

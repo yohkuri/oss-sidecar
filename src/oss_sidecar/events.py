@@ -162,6 +162,7 @@ def _next_note(state: dict, store: str, worktree: str, shown: str | None) -> str
     return line
 
 
+@git.per_command
 def run(call, payload: dict, env: Mapping[str, str], cwd: str, written: list[str]) -> None:
     """Fill the call's context and notices after updating the session state."""
     agent, event = call.agent, call.event

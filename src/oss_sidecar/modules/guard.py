@@ -401,8 +401,7 @@ def _additions(
     lines = list(added_lines(git.decode(diff)))
     groups = _binary_text(repo, numstat, entries, probed)
     if groups:
-        # Pathspec settings a hook may inherit; the re-read passes paths literally.
-        env = {**git.own_pathspecs_env(), "GIT_LITERAL_PATHSPECS": "1"}
+        env = git.own_pathspecs_env(literal=True)
         for batch in _batches(groups):
             again = git.run([*options, *base, "--text", *patch, "--", *batch], repo.top, env=env).stdout
             lines += added_lines(git.decode(again))
@@ -718,6 +717,7 @@ def check_push(repo: Repo, rules: Policy, remote: str, url: str, updates: list[U
 # --- the command ----------------------------------------------------------------
 
 
+@git.per_command
 def run(hook: str, args: list[str], cwd: str, stdin: bytes = b"") -> list[str]:
     """Why this Git command must stop; empty when it may go on. Raises Stop.
 
