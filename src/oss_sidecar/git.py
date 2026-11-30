@@ -184,7 +184,7 @@ def config_keys(cwd: str, pattern: str) -> list[str]:
     if proc.returncode != 0:
         return []
     # A subsection may hold spaces, so split on NUL only.
-    return sorted({name for name in decode(proc.stdout).split("\0") if name})
+    return sorted(set(_names(proc.stdout)))
 
 
 def config_unset_all(cwd: str, key: str) -> None:
@@ -457,28 +457,73 @@ def has_head(cwd: str, *, env: dict[str, str] | None = None) -> bool:
     return run(["rev-parse", "--verify", "--quiet", "HEAD"], cwd, check=False, env=env).returncode == 0
 
 
-def tracked(cwd: str, path: str) -> bool:
-    """Whether path, or anything below it, is in the index or in HEAD.
+def _at_or_below(name: str, path: str) -> bool:
+    return name == path or name.startswith(path + "/")
+
+
+def _names(data: bytes) -> list[str]:
+    return [name for name in decode(data).split("\0") if name]
+
+
+# Settings that change how Git reads pathspecs.
+PATHSPEC_ENV = ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS")
+
+
+def own_pathspecs_env(*, literal: bool = False) -> dict[str, str]:
+    """os.environ without the settings that change how Git reads pathspecs,
+    for a command that writes its own, magic included. With literal=True,
+    all pathspecs are plain paths."""
+    env = {k: v for k, v in os.environ.items() if k not in PATHSPEC_ENV}
+    if literal:
+        env["GIT_LITERAL_PATHSPECS"] = "1"
+    return env
+
+
+def _listing(args: list[str], cwd: str, env: dict[str, str]) -> list[str]:
+    """Names `git ls-files` or `git ls-tree` lists. Asking HEAD before the
+    first commit lists nothing; any other failure raises GitError."""
+    try:
+        return _names(run(args, cwd, env=env).stdout)
+    except GitError:
+        if args[0] == "ls-tree" and not has_head(cwd):
+            return []
+        raise
+
+
+def tracked_among(cwd: str, paths: list[str]) -> set[str]:
+    """Those of paths that are, or have anything below them, in the index or in HEAD.
 
     Under core.ignoreCase the comparison ignores case, since the file system
     then treats `Settings.Local.json` and `settings.local.json` as one file.
+    Git's own icase pathspec folds ASCII only, so the whole index, and HEAD
+    when the index does not answer, are compared with casefold(). Otherwise
+    only the paths asked about are read, so neither a sparse index nor a
+    partial clone missing other trees gets in the way. HEAD is read only for
+    paths the index lacks. Paths are compared as Git lists them, so pass them
+    relative to cwd and inside it, without `.` or `..` parts.
     """
-    path = path.rstrip("/")
-    if not ignore_case(cwd):
-        if out(["ls-files", "-z", "--", path], cwd):
-            return True
-        return has_head(cwd) and bool(out(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", path], cwd))
-    listings = [run(["ls-files", "-z"], cwd).stdout]
-    if has_head(cwd):
-        listings.append(run(["ls-tree", "-r", "-z", "--name-only", "HEAD"], cwd).stdout)
-    folded_path = path.casefold()
-    prefix = folded_path + "/"
-    return any(
-        name == folded_path or name.startswith(prefix)
-        for data in listings
-        for name in map(str.casefold, decode(data).split("\0"))
-        if name
-    )
+    if not paths:
+        return set()
+    wanted = {path: os.path.normpath(path) for path in paths}
+    env = own_pathspecs_env(literal=True)
+    ignoring = ignore_case(cwd)
+    fold = str.casefold if ignoring else (lambda name: name)
+    asked = {path: fold(name) for path, name in wanted.items()}
+    specs = [] if ignoring else list(wanted.values())
+    found: set[str] = set()
+    for args in (["ls-files", "-z"], ["ls-tree", "-r", "-z", "--name-only", "HEAD"]):
+        names = [fold(name) for name in _listing([*args, "--", *specs] if specs else args, cwd, env)]
+        found.update(path for path, name in asked.items() if any(_at_or_below(n, name) for n in names))
+        if len(found) == len(wanted):
+            break
+        if specs:
+            specs = [wanted[path] for path in wanted if path not in found]
+    return found
+
+
+def tracked(cwd: str, path: str) -> bool:
+    """Whether path, or anything below it, is in the index or in HEAD; see `tracked_among`."""
+    return path in tracked_among(cwd, [path])
 
 
 def _batch_input(names: list[str]) -> bytes:
@@ -614,6 +659,23 @@ def ignored(cwd: str, path: str, *, directory: bool = False) -> bool:
     return run(["check-ignore", "-q", "--", path], cwd, check=False).returncode == 0
 
 
+def _check_ignore(cwd: str, paths: list[str], *options: str) -> subprocess.CompletedProcess:
+    data = "".join(path + "\0" for path in paths).encode("utf-8", "surrogateescape")
+    return run(["check-ignore", *options, "-z", "--stdin"], cwd, check=False, input=data)
+
+
+def ignored_among(cwd: str, paths: list[str]) -> set[str]:
+    """Those of paths that `ignored` finds ignored, a path ending in `/` as
+    a directory, in one `git check-ignore`. Git stops at the first path it
+    cannot check, such as one beyond a symlink, so then each is asked alone."""
+    if len(paths) <= 1:
+        return {path for path in paths if ignored(cwd, path)}
+    proc = _check_ignore(cwd, paths)
+    if proc.returncode not in (0, 1):
+        return {path for path in paths if ignored(cwd, path)}
+    return set(_names(proc.stdout)).intersection(paths)
+
+
 def ignore_status(cwd: str, path: str, *, directory: bool = False) -> tuple[bool, tuple[str, str] | None] | None:
     """Whether path is ignored, as `ignored` decides it, and the file and
     pattern behind that, as `git check-ignore -v` names them. The file is
@@ -624,8 +686,7 @@ def ignore_status(cwd: str, path: str, *, directory: bool = False) -> tuple[bool
     in one call. None when `git check-ignore` fails, as it does for a path
     beyond a symlink."""
     names = [path.rstrip("/") + "/", path.rstrip("/")] if directory else [path]
-    data = b"".join(name.encode("utf-8", "surrogateescape") + b"\0" for name in names)
-    proc = run(["check-ignore", "-v", "-n", "-z", "--stdin"], cwd, check=False, input=data)
+    proc = _check_ignore(cwd, names, "-v", "-n")
     fields = decode(proc.stdout).split("\0")
     # Four fields per name: source, line number, pattern, path; empty without a match.
     matches = [(fields[i], fields[i + 2]) if fields[i] else None for i in range(0, 4 * len(names), 4) if i + 3 < len(fields)]
@@ -674,5 +735,5 @@ def stash_paths(cwd: str, ref: str) -> list[str]:
     ):
         proc = run(args, cwd, check=False)
         if proc.returncode == 0:
-            paths.update(p for p in decode(proc.stdout).split("\0") if p)
+            paths.update(_names(proc.stdout))
     return sorted(paths)

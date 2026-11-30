@@ -202,12 +202,20 @@ def _ensure_exclude(target: Target, worktrees: list[tuple[str, str]], common: di
     The patterns are recorded before the block is written, so a failure in
     between leaves them recognized as the tool's.
     """
-    needed = []
-    for name, pattern in conn.PATTERNS.items():
-        directory = pattern.endswith("/")
+    # Drop the anchor but keep a directory's trailing slash for check-ignore.
+    names = {pattern.removeprefix("/"): pattern for pattern in conn.PATTERNS.values()}
+    remaining = names.copy()
+    for path, _ in worktrees:
+        if not remaining:
+            break
+        ignored = git.ignored_among(path, list(remaining))
+        unignored = [name for name in remaining if name not in ignored]
         # A tracked path is never ignored, and a pattern would not hide it.
-        if any(not git.ignored(path, name, directory=directory) and not git.tracked(path, name) for path, _ in worktrees):
-            needed.append(pattern)
+        tracked = git.tracked_among(path, unignored)
+        for name in unignored:
+            if name not in tracked:
+                del remaining[name]
+    needed = [pattern for name, pattern in names.items() if name not in remaining]
     if not needed:
         return
     block = conn.read_exclude_block(target.common_dir)
