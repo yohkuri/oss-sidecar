@@ -79,6 +79,19 @@ def armed(budget: float) -> Iterator[None]:
         stop()
 
 
+@contextlib.contextmanager
+def held() -> Iterator[None]:
+    """The deadline deferred for a short block that must finish once begun;
+    if it passed meanwhile, Expired is raised when the block ends."""
+    global _held
+    _held += 1
+    try:
+        yield
+    finally:
+        _held -= 1
+    _raise_pending()
+
+
 def remaining() -> float:
     if _until is None:
         return float("inf")

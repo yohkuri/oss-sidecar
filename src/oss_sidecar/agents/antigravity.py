@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from typing import Callable, Mapping
 
+from .claude import nonempty_text
+
 NAME = "antigravity"  # its key in AGENTS, and in its state files' names
 EVENTS = ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
 GROUPED = ("PostToolUse",)  # events whose entries take a matcher
@@ -14,6 +16,8 @@ GRANT = None
 WRITE_TOOLS = ("write_file", "edit_file")
 # Context returned from PostToolUse reaches nothing; notices wait for the next PreInvocation.
 WRITE_NOTICE_NOW = False
+# No turn id: the hook counts turns, which start at `invocationNum` 0.
+turn_id = None
 
 
 def wants_pointer(worktree: str, config: str) -> bool:
@@ -44,8 +48,8 @@ def written(payload: dict) -> list[str]:
     if not isinstance(call, dict) or call.get("name") not in WRITE_TOOLS:
         return []
     args = call.get("args")
-    path = args.get("Path") if isinstance(args, dict) else None
-    return [path] if isinstance(path, str) and path else []
+    path = nonempty_text(args.get("Path")) if isinstance(args, dict) else None
+    return [path] if path is not None else []
 
 
 def turn_start(event: str, payload: dict) -> bool:
@@ -54,12 +58,26 @@ def turn_start(event: str, payload: dict) -> bool:
     return event == "PreInvocation" and type(num) is int and num == 0
 
 
-def render(event: str, context: str | None, notices: list[str]) -> dict:
-    """Context goes to the model as a `systemMessage` step. Antigravity has no
+def continued(payload: dict) -> bool | None:
+    """Whether a Stop hook already continued this turn: `executionNum` counts
+    the turn's Stops from 0, while `continuationActive` stays false. None
+    unless the turn stopped normally, with `terminationReason` NO_TOOL_CALL."""
+    if payload.get("terminationReason") != "NO_TOOL_CALL":
+        return None
+    num = payload.get("executionNum")
+    return num > 0 if type(num) is int and num >= 0 else None
+
+
+def render(event: str, context: str | None, notices: list[str], block: str | None = None) -> dict:
+    """Context goes to the model as a `systemMessage` step, and at Stop
+    `decision: continue` continues the turn with `reason`. Antigravity has no
     channel for notices to you at these events, so they are left out."""
-    if not context:
-        return {}
-    return {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
+    out: dict = {}
+    if block:
+        out.update(decision="continue", reason=block)
+    if context:
+        out["injectSteps"] = [{"systemMessage": {"systemMessage": context}}]
+    return out
 
 
 def snippet(handler: Callable[[str], dict]) -> dict:

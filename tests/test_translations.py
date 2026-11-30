@@ -3,16 +3,14 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import MANIFEST, RepoTestCase, found, git, read, run_cli, write
+from helpers import MANIFEST, TRANSLATIONS_SECTION, RepoTestCase, found, git, read, run_cli, write
+from helpers import TRANSLATION_SETTINGS as SETTINGS
 
 from oss_sidecar import markdown
 from oss_sidecar.modules import translations as tr
 from oss_sidecar.ownership import sha256
 
-SETTINGS = {"lang": "ja", "suffix": "-ja"}
-TR_MANIFEST = MANIFEST + "\n[translations]\n" + "".join(
-    f"{key} = {json.dumps(value)}\n" for key, value in SETTINGS.items()
-)
+TR_MANIFEST = MANIFEST + TRANSLATIONS_SECTION
 DOC = "# Title\n\nText.\n\n```sh\necho hi\n```\n\n## Part\n"
 DOC_JA = "# タイトル\n\n本文。\n\n```sh\necho hi\n```\n\n## 部\n"
 
@@ -301,6 +299,12 @@ class StatusTest(TranslationsTestCase):
         code, out, _ = self.main("status", "nope.md")
         self.assertEqual(code, 1)
         self.assertIn("nope.md: not a public document", out)
+
+    def test_an_unknown_document_beside_an_unreadable_record(self):
+        write(self.set_file("main", ".record.json"), "{")
+        code, out, _ = self.main("status", "nope.md")
+        self.assertEqual(code, 2)
+        self.assertIn("not JSON", out)
 
     def test_paths_from_a_subdirectory(self):
         _, out, _ = self.main("status", "guide.md", cwd=os.path.join(self.checkout, "docs"))

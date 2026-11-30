@@ -22,6 +22,10 @@ from unittest import mock
 
 MANIFEST = 'version = 1\npublic = "github.com/example/foo"\n'
 HANDOFF_MANIFEST = MANIFEST + '\n[handoff]\nsections = ["Next", "Rejected", "Done"]\n'
+TRANSLATION_SETTINGS = {"lang": "ja", "suffix": "-ja"}
+TRANSLATIONS_SECTION = "\n[translations]\n" + "".join(
+    f"{key} = {json.dumps(value)}\n" for key, value in TRANSLATION_SETTINGS.items()
+)
 ORIGIN = "https://github.com/example/foo.git"
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 SIDECAR_GITIGNORE = ".state/\ntranslations/\n"

@@ -15,8 +15,9 @@ import os
 import re
 import secrets
 import stat
-from typing import Iterator
+from typing import Callable, Iterator
 
+from . import deadline
 from .state_paths import STATE, open_dir
 
 SESSIONS = "sessions"
@@ -83,7 +84,7 @@ def _read(fd: int, size: int) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _replace(name: str, dir_fd: int, data: bytes) -> None:
+def _replace(name: str, dir_fd: int, data: bytes, saved: Callable[[], None] | None) -> None:
     tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     try:
@@ -92,7 +93,10 @@ def _replace(name: str, dir_fd: int, data: bytes) -> None:
                 f.write(data)
         finally:
             os.close(fd)
-        os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        with deadline.held():
+            os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            if saved is not None:
+                saved()
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp, dir_fd=dir_fd)
@@ -100,10 +104,12 @@ def _replace(name: str, dir_fd: int, data: bytes) -> None:
 
 
 @contextlib.contextmanager
-def update(store: str, agent: str, session_id: object) -> Iterator[dict | None]:
+def update(store: str, agent: str, session_id: object, saved: Callable[[], None] | None = None) -> Iterator[dict | None]:
     """The session's state, to change in place; saved when the block ends
     without an exception. None when the session keeps no state, for an id
-    that is no plain name. A file that is not a JSON object starts over."""
+    that is no plain name. A file that is not a JSON object starts over.
+    `saved` runs once the state is saved, with the deadline deferred across
+    the rename and callback so that a deadline never falls between the two."""
     name = file_name(agent, session_id)
     if name is None:
         yield None
@@ -117,10 +123,12 @@ def update(store: str, agent: str, session_id: object) -> Iterator[dict | None]:
             before = json.dumps(state, sort_keys=True)
             yield state
             after = json.dumps(state, sort_keys=True)
+            if len(after) > MAX_BYTES:  # JSON's ASCII encoding uses one byte per character
+                raise OSError(f"session state exceeds {MAX_BYTES} bytes")
             if after != before:
-                if len(after) > MAX_BYTES:  # JSON's ASCII encoding uses one byte per character
-                    raise OSError(f"session state exceeds {MAX_BYTES} bytes")
-                _replace(name, dir_fd, after.encode("ascii"))
+                _replace(name, dir_fd, after.encode("ascii"), saved)
+            elif saved is not None:
+                saved()
         finally:
             os.close(fd)
     finally:

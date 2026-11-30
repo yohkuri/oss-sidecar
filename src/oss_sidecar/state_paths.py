@@ -1,4 +1,4 @@
-"""Filesystem paths shared by hook state and the error log."""
+"""Sidecar filesystem paths and symlink-safe directory access."""
 
 from __future__ import annotations
 
@@ -6,7 +6,16 @@ import contextlib
 import os
 
 STATE = ".state"
+TRANSLATIONS = "translations"
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def relative_inside(path: str, root: str) -> str | None:
+    """A path below root, written with slashes, or None."""
+    rel = os.path.relpath(path, root)
+    if rel in (os.curdir, os.pardir) or rel.startswith(os.pardir + os.sep):
+        return None
+    return rel.replace(os.sep, "/")
 
 
 def open_dir(store: str, *parts: str, mode: int | None = 0o777) -> int:

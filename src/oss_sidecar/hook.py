@@ -73,9 +73,13 @@ class _Call:
         self.context: list[str] = []
         self.notices: list[str] = []
         self.prepared = False
+        self.block: str | None = None  # Stop: why the turn goes on, for the model
         # The work is done and its state saved: a deadline that fires after
         # this is no failure, and what is ready is given.
         self.done = False
+
+    def finish(self) -> None:
+        self.done = True
 
     def output(self, failure: str | None = None) -> dict:
         notices = list(self.notices)
@@ -87,7 +91,11 @@ class _Call:
             context = None
             notices.append(NOT_UTF8)
         notices = [readable(n) for n in notices]
-        return self.agent.render(self.event, context, notices)
+        # A failure decides nothing, so it never continues the turn.
+        block = None
+        if self.event == "Stop" and self.done and not failure and self.block:
+            block = readable(self.block)
+        return self.agent.render(self.event, context, notices, block)
 
 
 def _dispatch(call: _Call, payload: dict, env: Mapping[str, str], cwd: str) -> None:

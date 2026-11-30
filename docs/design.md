@@ -1,6 +1,6 @@
 # oss-sidecar design
 
-- Status: draft. Implementation has started: `link`, `unlink`, `where`, `setup`, `doctor`, `guard`, `handoff` and `tr` exist, and `hook` handles SessionStart and the handoff's notices; `new`, `adopt`, `codex` and the hooks' part of translations do not yet.
+- Status: draft. Implementation has started: `link`, `unlink`, `where`, `setup`, `doctor`, `guard`, `handoff` and `tr` exist, and `hook` handles SessionStart, the handoff's notices, and the translations' reminders and Stop's continuation; `new`, `adopt` and `codex` do not yet.
 - Measured against: Claude Code 2.1.332, codex-cli 0.172.0, Antigravity CLI (`agy`) 1.5.18 and Git 2.54.0, on 2026-11-27 and 2026-11-28.
 
 Claims about agent behavior carry their source:
@@ -455,6 +455,7 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   - `hook.py`, `deadline.py` and `session_start.py`: the dispatcher, the per-call deadline, and the SessionStart injection
   - `hook_workspace.py`: finding the linked worktree for a hook call and checking its link
   - `state_paths.py`, `session.py` and `events.py`: the sidecar's `.state/`, the state file per session, and PostToolUse, Stop and the next turn's context
+  - `translation_hooks.py`: the translations module in hooks, the reminder after a write and Stop's continuation
   - `doctor.py`: the checks behind `sidecar doctor`
   - `markdown.py`: what the tool reads of Markdown, for `handoff lint` and translations
   - `agents/{claude,codex,antigravity}.py`: payload translation, whether the pointer and a grant sentence are injected, output, the `setup` snippet
