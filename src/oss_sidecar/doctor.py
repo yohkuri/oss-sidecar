@@ -5,8 +5,9 @@ Run in a linked checkout, it checks the link, the clone's connection items
 and records, and the sidecar. Run in the sidecar, it checks the sidecar
 alone. In a clone the guard checks, it also checks the guard's Git hooks.
 `--global` adds the hook registration of each agent. The advice it
-gives follows what `link` would do, and the ownership rules are `link`'s
-own. See "doctor" under CLI in docs/design.md.
+gives follows what `link` would do, and what a connection item is, and
+whether it is the tool's, comes from `items`, as for `link`. See "doctor"
+under CLI in docs/design.md.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import Mapping
 
 from . import agents as ag
 from . import connection as conn
-from . import git, link, locate, ownership, prelude, session_start, unlink
+from . import git, items, link, locate, ownership, prelude, session_start, unlink
 from . import manifest as mf
 from .hook import ERROR_LOG, REPO_ENV, utf8
 from .modules import guard, handoff
@@ -41,7 +42,7 @@ UNREADABLE = "link and unlink stop at it"
 def _settings_name(path: str, store: str) -> bool:
     """Whether the settings file grants the sidecar."""
     try:
-        data = json.loads(link.read_regular(path) or b"{}")
+        data = json.loads(items.read_regular(path) or b"{}")
     except ValueError:
         return False
     perms = data.get("permissions") if isinstance(data, dict) else None
@@ -52,7 +53,7 @@ def _settings_name(path: str, store: str) -> bool:
 def _codex_name(path: str, store: str) -> bool:
     """Whether the Codex config gives the sidecar as a writable root."""
     try:
-        data = tomllib.loads((link.read_regular(path) or b"").decode("utf-8"))
+        data = tomllib.loads((items.read_regular(path) or b"").decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return False
     table = data.get("sandbox_workspace_write")
@@ -113,7 +114,7 @@ def check_sidecar(store: str, manifest: mf.Manifest, report: Report) -> bool:
         report.problem("uncommitted", f"{store}: uncommitted changes to {', '.join(changed)}; they steer later sessions, so review them")
 
     log = os.path.join(store, ERROR_LOG)
-    content = link.read_regular(log) if usable else None
+    content = items.read_regular(log) if usable else None
     # One failure per line: hook escapes anything else that would break one.
     lines = [line for line in (content or b"").decode("utf-8", "replace").split("\n") if line.strip()]
     if lines:
@@ -170,80 +171,71 @@ def _tracked(label: str, leaks: str | None, report: Report, project_note: str) -
 
 def _check_gemini(wt: str, record: dict, clone: _Clone, report: Report) -> None:
     path = os.path.join(wt, conn.GEMINI)
-    want = os.path.join(clone.store, conn.CONFIG_MD)
-    item = ownership.find_item(record, conn.GEMINI)
-    if git.tracked(wt, conn.GEMINI):
-        leaks = "the tool made it" if item else "it points into the sidecar" if os.path.islink(path) and conn.contains(clone.store, path) else None
+
+    def ignored() -> bool:
+        return _ignore(wt, conn.GEMINI, path, directory=False, exists=os.path.lexists(path), report=report)
+
+    found = items.inspect_gemini(wt, record, clone.store, ignored)
+    if found.kind == items.TRACKED:
+        leaks = "the tool made it" if found.item else "it points into the sidecar" if os.path.islink(path) and conn.contains(clone.store, path) else None
         _tracked(path, leaks, report, "the project tracks it; Antigravity reads that file and gets the paths by injection")
-        return
-    exists = os.path.lexists(path)
-    if not _ignore(wt, conn.GEMINI, path, directory=False, exists=exists, report=report):
-        return
-    if not exists:
-        report.problem("missing", f"{path}: {'the tool made it, and it is gone' if item else 'absent'}; sidecar link creates it")
-        return
-    current = os.readlink(path) if os.path.islink(path) else None
-    owned = link.gemini_owned(item, current, want)
-    if owned and current == want:
+    elif found.kind == items.ABSENT:
+        report.problem("missing", f"{path}: {'the tool made it, and it is gone' if found.item else 'absent'}; sidecar link creates it")
+    elif found.kind == items.OK:
         report.add("ok", path)
-    elif owned:
-        report.problem("stale", f"{path} -> {current}: the tool's link to another sidecar; sidecar link replaces it")
-    elif current == want:
+    elif found.kind == items.STALE:
+        report.problem("stale", f"{path} -> {found.current}: the tool's link to another sidecar; sidecar link replaces it")
+    elif found.kind == items.USED:
         report.add("used", f"{path}: identical to the tool's, but not created by it; unlink leaves it")
-    elif os.path.realpath(path) == os.path.realpath(want):
-        report.problem("foreign", f"{path}: not the tool's; left alone. It leads to config.md, so Antigravity reads it")
-    else:
-        report.problem("foreign", f"{path}: not the tool's; left alone, and Antigravity gets the paths by injection")
+    elif found.kind == items.FOREIGN:
+        if os.path.realpath(path) == os.path.realpath(found.want):
+            report.problem("foreign", f"{path}: not the tool's; left alone. It leads to config.md, so Antigravity reads it")
+        else:
+            report.problem("foreign", f"{path}: not the tool's; left alone, and Antigravity gets the paths by injection")
 
 
 def _check_codex(wt: str, record: dict, clone: _Clone, report: Report) -> bool:
     """Returns whether the tool owns the worktree's .codex/."""
-    where = os.path.join(wt, conn.CODEX_DIR) + "/"
     directory = os.path.join(wt, conn.CODEX_DIR)
-    config = os.path.join(directory, conn.CODEX_CONFIG)
-    item = ownership.find_item(record, conn.CODEX_DIR)
-    if git.tracked(wt, conn.CODEX_DIR):
-        leaks = "the tool made it" if item else "its config.toml names the sidecar" if _codex_name(config, clone.store) else None
+    where = directory + "/"
+
+    def ignored() -> bool:
+        return _ignore(wt, conn.CODEX_DIR, where, directory=True, exists=os.path.lexists(directory), report=report)
+
+    found = items.inspect_codex(wt, record, clone.store, clone.previous, ignored)
+    if found.kind == items.TRACKED:
+        config = found.config_path
+        leaks = "the tool made it" if found.item else "its config.toml names the sidecar" if _codex_name(config, clone.store) else None
         _tracked(where, leaks, report, "the project tracks files there; Codex loads them, and the tool writes nothing")
         return False
-    exists = os.path.lexists(directory)
-    # Before asking Git, which fails for paths beyond a symlink.
-    if exists and (os.path.islink(directory) or not os.path.isdir(directory)):
+    if found.kind == items.NOT_DIR:
         report.problem("foreign", f"{where}: not a directory the tool made; left alone")
         return False
-    if not _ignore(wt, conn.CODEX_DIR, where, directory=True, exists=exists, report=report):
+    if found.kind == items.NOT_IGNORED:
         return False
-    if not exists:
-        report.problem("missing", f"{where}: {'the tool made it, and it is gone' if item else 'absent'}; sidecar link creates it")
+    if found.kind == items.ABSENT:
+        report.problem("missing", f"{where}: {'the tool made it, and it is gone' if found.item else 'absent'}; sidecar link creates it")
         return False
-    want = conn.codex_config(clone.store)
-    earlier = conn.codex_config(clone.previous) if clone.previous and clone.previous != clone.store else None
-    if not link.codex_owned(directory, item, want, earlier):
-        if link.looks_like_ours(directory, want, allow_empty=False):
-            report.add("used", f"{where}: identical to the tool's, but not created by it; unlink leaves it")
-        else:
-            report.problem("foreign", f"{where}: holds content the tool did not write; left alone")
+    if found.kind == items.USED:
+        report.add("used", f"{where}: identical to the tool's, but not created by it; unlink leaves it")
+        return False
+    if found.kind == items.FOREIGN:
+        report.problem("foreign", f"{where}: holds content the tool did not write; left alone")
         return False
     cannot_move = "link cannot move it aside until the sidecar's .state/ is an ignored, untracked directory"
-    fine = True
-    for name in sorted(os.listdir(directory)):
-        if name != conn.CODEX_CONFIG:
-            advice = "sidecar link moves it aside" if clone.state_usable else f"{cannot_move}; move it out by hand"
-            report.problem("foreign", f"{where}{name}: not written by the tool; {advice}")
-            fine = False
-    current = link.read_regular(config)
-    if current != want:
-        fine = False
-        label = f"{where}{conn.CODEX_CONFIG}"
-        if current is None and not os.path.lexists(config):
-            report.problem("missing", f"{label}: gone; sidecar link writes it again")
-        elif current is not None and (ownership.sha256(current) == item.get("sha256") or current == earlier):
-            report.problem("stale", f"{label}: the tool's content for another sidecar; sidecar link replaces it")
-        elif clone.state_usable:
-            report.problem("changed", f"{label}: not what the tool wrote; sidecar link moves it aside and writes its own")
-        else:
-            report.problem("changed", f"{label}: not what the tool wrote; {cannot_move}, so it leaves the file")
-    if fine:
+    for name in found.extra:
+        advice = "sidecar link moves it aside" if clone.state_usable else f"{cannot_move}; move it out by hand"
+        report.problem("foreign", f"{where}{name}: not written by the tool; {advice}")
+    label = f"{where}{conn.CODEX_CONFIG}"
+    if found.config == items.MISSING:
+        report.problem("missing", f"{label}: gone; sidecar link writes it again")
+    elif found.config == items.STALE:
+        report.problem("stale", f"{label}: the tool's content for another sidecar; sidecar link replaces it")
+    elif found.config == items.CHANGED and clone.state_usable:
+        report.problem("changed", f"{label}: not what the tool wrote; sidecar link moves it aside and writes its own")
+    elif found.config == items.CHANGED:
+        report.problem("changed", f"{label}: not what the tool wrote; {cannot_move}, so it leaves the file")
+    elif not found.extra:
         report.add("ok", where)
     return True
 
@@ -387,15 +379,15 @@ def check_clone(top: str, linked: str, report: Report) -> None:
         owns_codex[path] = _check_codex(path, record, clone, report)
         link.report_legacy(path, store, report)
     for gd, root in dirs:
-        items = records[gd]["items"]
-        if items and not accounted(gd):
+        kept = records[gd]["items"]
+        if kept and not accounted(gd):
             # The main worktree's record is in the common Git directory, which prune keeps.
             remedy = (
                 "run sidecar unlink or link from the main checkout"
                 if git.same_path(gd, target.common_dir)
                 else "git worktree prune drops the record with the worktree's Git directory"
             )
-            report.problem("kept", f"{root or gd}: the worktree cannot be reached, and its record keeps {len(items)} item(s), so unlink stops short; {remedy}")
+            report.problem("kept", f"{root or gd}: the worktree cannot be reached, and its record keeps {len(kept)} item(s), so unlink stops short; {remedy}")
 
     if target.main is None:
         report.unchecked("skipped", "settings.local.json: the main worktree's root is unknown from here; run sidecar doctor in the main checkout")

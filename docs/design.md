@@ -449,6 +449,7 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   - `manifest.py` and `public.py`: the manifest, and matching `public` against remotes
   - `link.py`, `unlink.py` and `connection.py`: git config, connection files, ignore checks
   - `ownership.py`: ownership records and the clone-wide lock
+  - `items.py`: what a worktree's `GEMINI.md` and `.codex/` are, and whether they are the tool's, for both `link` and `doctor`
   - `locate.py` and `where.py`: finding the checkout from the sidecar, for `link` and `where`
   - `prelude.py`: the shell preludes of registered hook commands
   - `entry.py`: the executable, which routes `sidecar hook` before importing the rest, since Antigravity starts it for every model call
