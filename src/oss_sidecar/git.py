@@ -17,7 +17,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -36,6 +36,7 @@ OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # A path that cannot be a file: even /dev/null triggers Git's graft warning.
 _STORED_OBJECTS_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
 _stored_env: ContextVar[dict[str, str] | None] = ContextVar("stored_objects_env", default=None)
+_answers: ContextVar[dict | None] = ContextVar("answers", default=None)
 
 
 class GitError(Exception):
@@ -49,11 +50,45 @@ class LazyFetchUnavailable(GitError):
 @contextmanager
 def stored_objects() -> Iterator[None]:
     """Run Git commands without replace refs or grafts for this operation."""
-    token = _stored_env.set({**os.environ, **_STORED_OBJECTS_ENV})
-    try:
+    with _stored_env.set({**os.environ, **_STORED_OBJECTS_ENV}):
         yield
-    finally:
-        _stored_env.reset(token)
+
+
+@contextmanager
+def fresh_answers() -> Iterator[None]:
+    """Answer `_remembered` lookups anew inside the block, and remember them
+    until it ends. Taking a lock starts one, so that what a command checks
+    under the lock is read under it."""
+    with _answers.set({}):
+        yield
+
+
+def per_command[**P, R](command: Callable[P, R]) -> Callable[P, R]:
+    """Run command inside `fresh_answers`.
+
+    Each Git command costs a process start, several milliseconds on macOS,
+    and one command of the tool asks the same repositories the same things
+    many times. No command of the tool moves a worktree, changes a remote
+    or makes a commit, so what these lookups answer holds while it runs.
+    """
+
+    return fresh_answers()(command)
+
+
+def _remembered[**P, R](lookup: Callable[P, R]) -> Callable[P, R]:
+    """Inside a `per_command` command, answer each set of arguments once."""
+
+    @functools.wraps(lookup)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        answers = _answers.get()
+        if answers is None:
+            return lookup(*args, **kwargs)
+        key = (lookup, args, frozenset(kwargs.items()))
+        if key not in answers:
+            answers[key] = lookup(*args, **kwargs)
+        return answers[key]
+
+    return wrapper
 
 
 def _command_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
@@ -126,6 +161,7 @@ def require(minimum: tuple[int, ...] = MIN_VERSION) -> None:
         )
 
 
+@_remembered
 def toplevel(cwd: str) -> str | None:
     """The root of the working tree that contains cwd, or None."""
     proc = run(["rev-parse", "--show-toplevel"], cwd, check=False)
@@ -139,10 +175,12 @@ def is_bare(cwd: str) -> bool:
     return out(["rev-parse", "--is-bare-repository"], cwd, check=False) == "true"
 
 
+@_remembered
 def git_dir(cwd: str) -> str:
     return out(["rev-parse", "--path-format=absolute", "--git-dir"], cwd)
 
 
+@_remembered
 def common_dir(cwd: str) -> str:
     return out(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
 
@@ -204,13 +242,19 @@ def ignore_case(cwd: str) -> bool:
 
 
 def remotes(cwd: str) -> list[str]:
+    return list(_remote_names(cwd))
+
+
+@_remembered
+def _remote_names(cwd: str) -> tuple[str, ...]:
     text = out(["remote"], cwd, check=False)
-    return [line for line in text.split("\n") if line]  # not splitlines: a name may hold U+2028
+    return tuple(line for line in text.split("\n") if line)  # not splitlines: a name may hold U+2028
 
 
-def _remote_urls(cwd: str, name: str, *options: str) -> list[str]:
+@_remembered
+def _remote_urls(cwd: str, name: str, *options: str) -> tuple[str, ...]:
     proc = run(["remote", "get-url", *options, name], cwd, check=False)
-    return [u for u in decode(proc.stdout).split("\n") if u] if proc.returncode == 0 else []
+    return tuple(u for u in decode(proc.stdout).split("\n") if u) if proc.returncode == 0 else ()
 
 
 def remote_fetch_url(cwd: str, name: str) -> str | None:
@@ -222,7 +266,7 @@ def remote_fetch_url(cwd: str, name: str) -> str | None:
 def remote_push_urls(cwd: str, name: str) -> list[str]:
     """Every URL Git pushes to through the remote, with url.<base>.insteadOf
     and pushInsteadOf applied."""
-    return _remote_urls(cwd, name, "--push", "--all")
+    return list(_remote_urls(cwd, name, "--push", "--all"))
 
 
 def _parse_fetch_refspec(refspec: str) -> tuple[str, str, bool]:
@@ -437,20 +481,26 @@ def main_root(cwd: str, common: str, listed: list[Worktree]) -> str | None:
     return None
 
 
-def worktree_problem(path: str, common: str, expected_git_dir: str | None = None) -> str | None:
-    """Why path is not a usable worktree of the clone with this common directory, or None."""
+def worktree_git_dir(path: str, common: str, expected_git_dir: str | None = None) -> tuple[str | None, str | None]:
+    """(its Git directory, None) when path is a usable worktree of the clone
+    with this common directory, or (None, why it is not)."""
     if not os.path.isdir(path):
-        return "its directory is missing"
+        return None, "its directory is missing"
     top = toplevel(path)
     if top is None or not same_path(top, path):
-        return "the directory is not the root of a worktree"
+        return None, "the directory is not the root of a worktree"
     proc = run(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], path, check=False)
     lines = decode(proc.stdout).splitlines()
     if proc.returncode != 0 or len(lines) != 2 or not same_path(lines[0], common):
-        return "the directory now belongs to another repository"
+        return None, "the directory now belongs to another repository"
     if expected_git_dir is not None and not same_path(lines[1], expected_git_dir):
-        return "the directory now belongs to another worktree"
-    return None
+        return None, "the directory now belongs to another worktree"
+    return lines[1], None
+
+
+def worktree_problem(path: str, common: str, expected_git_dir: str | None = None) -> str | None:
+    """Why path is not a usable worktree of the clone with this common directory, or None."""
+    return worktree_git_dir(path, common, expected_git_dir)[1]
 
 
 def has_head(cwd: str, *, env: dict[str, str] | None = None) -> bool:

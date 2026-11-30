@@ -159,6 +159,7 @@ def _handoff_store(cwd: str, *, worktree: bool) -> tuple[str, list[str], str | N
     return store, manifest.handoff["sections"], top
 
 
+@git.per_command
 def run_handoff(action: str, cwd: str, report: Report) -> None:
     from .modules import handoff
 

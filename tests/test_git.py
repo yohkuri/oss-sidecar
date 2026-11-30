@@ -6,12 +6,17 @@ from helpers import RepoTestCase, git, write
 from oss_sidecar import git as g
 
 
-class TrackedTest(RepoTestCase):
+class GitRepoTest(RepoTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.repo = os.path.join(self.work, "repo")
         os.makedirs(self.repo)
         git(self.repo, "init", "-q")
+
+
+class TrackedRepoTest(GitRepoTest):
+    def setUp(self) -> None:
+        super().setUp()
         git(self.repo, "config", "core.ignoreCase", "false")
 
     def commit(self, *paths: str) -> None:
@@ -20,6 +25,12 @@ class TrackedTest(RepoTestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "c")
 
+    def remove_tree(self, ref: str) -> None:
+        tree = git(self.repo, "rev-parse", ref)
+        os.remove(os.path.join(self.repo, ".git", "objects", tree[:2], tree[2:]))
+
+
+class TrackedTest(TrackedRepoTest):
     def test_index_without_head(self):
         write(os.path.join(self.repo, ".codex", "config.toml"), "x\n")
         git(self.repo, "add", "-A")
@@ -58,49 +69,69 @@ class TrackedTest(RepoTestCase):
         git(self.repo, "rm", "-q", "--cached", "-r", ".claude")
         self.assertTrue(g.tracked(self.repo, ".claude/settings.local.json"))
 
+    def test_a_failing_index_is_an_error_even_without_head(self):
+        write(os.path.join(self.repo, ".git", "index"), "not an index\n")
+        with self.assertRaises(g.GitError):
+            g.tracked_among(self.repo, ["HEAD", "GEMINI.md"])
+
+    def test_ignore_case_is_read_for_each_check(self):
+        self.commit(".CODEX/config.toml")
+
+        @g.per_command
+        def command() -> list[bool]:
+            first = g.tracked(self.repo, ".codex")
+            git(self.repo, "config", "core.ignoreCase", "true")
+            return [first, g.tracked(self.repo, ".codex")]
+
+        self.assertEqual(command(), [False, True])
+
     def test_a_broken_head_is_an_error(self):
         self.commit("README.md")
-        tree = git(self.repo, "rev-parse", "HEAD^{tree}")
-        os.remove(os.path.join(self.repo, ".git", "objects", tree[:2], tree[2:]))
+        self.remove_tree("HEAD^{tree}")
         with self.assertRaises(g.GitError):
             g.tracked(self.repo, "GEMINI.md")
 
 
-class TrackedEdgeTest(RepoTestCase):
+class TrackedEdgeTest(TrackedRepoTest):
     def setUp(self) -> None:
         super().setUp()
-        self.repo = os.path.join(self.work, "repo")
-        os.makedirs(self.repo)
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "core.ignoreCase", "false")
-        for path in ("GEMINI.md", ".codex/config.toml", "other/deep/file"):
-            write(os.path.join(self.repo, path), "x\n")
-        git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-m", "c")
+        self.commit("GEMINI.md", ".codex/config.toml", "other/deep/file")
 
     def test_pathspec_settings_from_the_environment_are_dropped(self):
+        # Names a glob or a case-insensitive pathspec would match, the first
+        # in the index and the second in HEAD alone.
+        self.commit("aXb.md", ".CLAUDE/settings.local.json")
+        git(self.repo, "rm", "-q", "--cached", ".CLAUDE/settings.local.json")
+        asked = ["GEMINI.md", ".codex/", "a*b.md", ".claude"]
         for name in g.PATHSPEC_ENV:
             with self.subTest(name=name), mock.patch.dict(os.environ, {name: "1"}):
-                self.assertEqual(g.tracked_among(self.repo, ["GEMINI.md", ".codex/"]), {"GEMINI.md", ".codex/"})
+                self.assertEqual(g.tracked_among(self.repo, asked), {"GEMINI.md", ".codex/"})
+                self.assertFalse(g.tracked(self.repo, "a*b.md"))
+                self.assertFalse(g.tracked(self.repo, ".codex/CONFIG.toml"))
 
     def test_head_is_read_only_along_the_names(self):
         # As in a partial clone without the trees nobody asked for.
-        git(self.repo, "rm", "-q", "--cached", "GEMINI.md")
-        tree = git(self.repo, "rev-parse", "HEAD:other")
-        os.remove(os.path.join(self.repo, ".git", "objects", tree[:2], tree[2:]))
-        self.assertEqual(g.tracked_among(self.repo, ["GEMINI.md", ".claude/settings.local.json"]), {"GEMINI.md"})
+        self.commit("other/deep/settings.json", "other/more/file")
+        git(self.repo, "rm", "-q", "--cached", "GEMINI.md", "other/deep/settings.json")
+        self.remove_tree("HEAD:other/more")
+        found = g.tracked_among(self.repo, ["GEMINI.md", "other/deep/settings.json", ".claude/settings.local.json"])
+        self.assertEqual(found, {"GEMINI.md", "other/deep/settings.json"})
+
+    def test_a_sparse_index_stays_sparse(self):
+        git(self.repo, "sparse-checkout", "set", "--cone", "--sparse-index", ".codex")
+        self.remove_tree("HEAD:other")
+        # A path in the cone is answered without expanding the index; Git
+        # expands it for any other path, as it did for one asked alone.
+        self.assertTrue(g.tracked(self.repo, ".codex/config.toml"))
 
     def test_paths_as_written(self):
         self.assertEqual(g.tracked_among(self.repo, ["./GEMINI.md", ".codex//", "nothing"]), {"./GEMINI.md", ".codex//"})
         self.assertTrue(g.tracked(os.path.join(self.repo, "other"), "deep"))
 
 
-class IgnoredTest(RepoTestCase):
+class IgnoredTest(GitRepoTest):
     def setUp(self) -> None:
         super().setUp()
-        self.repo = os.path.join(self.work, "repo")
-        os.makedirs(self.repo)
-        git(self.repo, "init", "-q")
         write(os.path.join(self.repo, ".gitignore"), "/GEMINI.md\n/.codex/\n")
 
     def test_names_and_directories(self):
@@ -112,3 +143,44 @@ class IgnoredTest(RepoTestCase):
     def test_a_path_git_cannot_check_is_asked_alone(self):
         os.symlink(self.work, os.path.join(self.repo, "link"))
         self.assertEqual(g.ignored_among(self.repo, ["link/x", "GEMINI.md"]), {"GEMINI.md"})
+
+
+class PerCommandTest(GitRepoTest):
+    def test_lookups_are_answered_once_per_command(self):
+        repo = self.repo
+        git(repo, "remote", "add", "origin", "https://example.invalid/a.git")
+
+        @g.per_command
+        def command() -> list:
+            first = g.remotes(repo)
+            first.append("changed by a caller")
+            return [g.toplevel(repo), g.toplevel(repo), g.remotes(repo), g.remotes(repo)]
+
+        with mock.patch.object(g, "run", wraps=g.run) as run:
+            self.assertEqual(command(), [repo, repo, ["origin"], ["origin"]])
+            self.assertEqual(run.call_count, 2)
+            # A new command, or none, asks again.
+            command()
+            self.assertEqual(run.call_count, 4)
+            g.toplevel(repo)
+            g.toplevel(repo)
+            self.assertEqual(run.call_count, 6)
+
+
+class FreshAnswersTest(GitRepoTest):
+    def test_a_lock_asks_again(self):
+        from oss_sidecar import ownership
+
+        repo = self.repo
+
+        @g.per_command
+        def command() -> None:
+            g.remotes(repo)
+            g.remotes(repo)
+            with ownership.lock(g.common_dir(repo)):
+                g.remotes(repo)
+                g.remotes(repo)
+
+        with mock.patch.object(g, "run", wraps=g.run) as run:
+            command()
+        self.assertEqual([c.args[0][0] for c in run.call_args_list], ["remote", "rev-parse", "remote"])

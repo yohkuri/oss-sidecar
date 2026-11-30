@@ -794,6 +794,7 @@ def check_global(env: Mapping[str, str], report: Report) -> None:
 # --- the command ----------------------------------------------------------------
 
 
+@git.per_command
 def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None = None, report: Report | None = None) -> Report:
     report = report if report is not None else Report()
     env = os.environ if env is None else env
