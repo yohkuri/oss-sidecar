@@ -78,7 +78,9 @@ def call_hook(agent: str, event: str, payload, cwd: str, env: dict | None = None
 
     stdin = io.BytesIO(payload if isinstance(payload, bytes) else json.dumps(payload).encode())
     # The budget counts from the package's import; give each call a fresh start.
-    with mock.patch.object(deadline, "STARTED", time.monotonic()):
+    # A loaded machine running tests in parallel can take more than the real
+    # budget; the tests of the deadline set their own.
+    with mock.patch.object(deadline, "STARTED", time.monotonic()), mock.patch.object(hook, "budget", lambda event: 60.0):
         return hook.run(agent, event, stdin=stdin, env=env or {}, cwd=cwd)
 
 

@@ -11,13 +11,11 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import HANDOFF_MANIFEST, MANIFEST, RepoTestCase, call_hook, git, handoff_note, hook_context, read, sh, write, write_executable
+from helpers import HANDOFF_MANIFEST, MANIFEST, SRC, RepoTestCase, call_hook, git, handoff_note, hook_context, read, sh, write, write_executable, write_launcher
 
 from oss_sidecar import agents, cli, deadline, entry, hook, link, prelude, session_start
 from oss_sidecar.agents import antigravity, claude, codex
 from oss_sidecar.modules import handoff
-
-SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 
 
 class NoteNameTest(unittest.TestCase):
@@ -303,7 +301,7 @@ class HookTest(RepoTestCase):
 
     def test_logging_past_the_deadline_leaves_nothing_armed(self):
         def expire(*args):
-            deadline.STARTED -= 60  # the call's time is used up, so arming for the log raises at once
+            deadline.STARTED -= hook.budget("SessionStart")  # arming for the log now raises at once
             raise deadline.Expired()
 
         with mock.patch.object(handoff, "verdict", expire):
@@ -503,7 +501,7 @@ class EndToEndTest(RepoTestCase):
         self.store = self.make_sidecar(manifest=HANDOFF_MANIFEST)
         link.run(None, self.store, interactive=False)
         self.exe = os.path.join(self.tmp, "bin", "sidecar")
-        write_executable(self.exe, f"#!/bin/sh\nPYTHONPATH={shlex.quote(SRC)} exec python3 -m oss_sidecar.entry \"$@\"\n")
+        write_launcher(self.exe)
 
     def session_start(self, shell):
         command = prelude.agent("codex", "SessionStart", self.exe)
