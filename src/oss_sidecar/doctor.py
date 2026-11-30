@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import tomllib
 from dataclasses import dataclass
+from functools import cache
 from typing import Mapping
 
 from . import agents as ag
@@ -96,6 +97,15 @@ def check_sidecar(store: str, manifest: mf.Manifest, report: Report) -> bool:
             f"{os.path.join(store, conn.STATE)}/: not an ignored, untracked directory in the sidecar; "
             "hooks log no failure there, and link moves nothing aside into it",
         )
+    if manifest.translations is not None:
+        from .modules import translations as tr  # only where a sidecar has translations
+
+        if not tr.translations_usable(store):
+            report.problem(
+                "not-ignored",
+                f"{os.path.join(store, tr.DIR)}/: not an ignored, untracked directory in the sidecar; "
+                "sidecar tr records, promotes and prunes nothing until it is",
+            )
     changed = session_start.uncommitted(store)
     if changed is None:
         report.unchecked("unchecked", f"{store}: git status failed, so changes to config.md and the manifest are unknown")
@@ -343,8 +353,17 @@ def check_clone(top: str, linked: str, report: Report) -> None:
     _check_allowed_name(top, store, linked, report)
     check_git_hooks(top, report, repository=True)
     usable = check_sidecar(store, target.manifest, report)
+
+    @cache
+    def branch_names() -> set[str]:
+        return handoff.branch_note_names(top, target.worktrees)
+
     if target.manifest.handoff is not None:
-        handoff.report_unmatched(top, store, target.worktrees, report)
+        handoff.report_unmatched(store, branch_names, report)
+    if target.manifest.translations is not None:
+        from .modules import translations as tr
+
+        tr.report_doctor(top, store, target.manifest.translations, branch_names, report)
     if not utf8(store):
         report.unchecked("not-utf8", "the connection items were not checked, since they would hold the sidecar's path")
         return

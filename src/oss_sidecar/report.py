@@ -65,4 +65,5 @@ ACTIONS = {
     "added": "add",
     "dropped": "drop",
     "restored": "restore",
+    "copied": "copy",
 }

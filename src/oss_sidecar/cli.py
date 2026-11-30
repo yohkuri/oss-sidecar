@@ -31,8 +31,7 @@ def _parser() -> argparse.ArgumentParser:
         "--allow-name", action="store_true", help="let the guard pass the sidecar's directory name in this clone"
     )
 
-    s = sub.add_parser("unlink", help="remove the clone's link and the items the tool owns")
-    s.add_argument("--dry-run", action="store_true", help="print the actions without taking them")
+    unlink_parser = sub.add_parser("unlink", help="remove the clone's link and the items the tool owns")
 
     s = sub.add_parser("doctor", help="say what is wrong with the link, the connection and the sidecar; changes nothing")
     s.add_argument("--global", dest="include_global", action="store_true", help="also check each agent's hook registration")
@@ -48,6 +47,20 @@ def _parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("handoff", help="check the current branch's handoff note, or lint every note")
     s.add_argument("action", choices=["check", "lint"])
+
+    s = sub.add_parser("tr", help="list, record, promote or prune the translations of the public documents")
+    s.set_defaults(dry_run=False)
+    tr = s.add_subparsers(dest="action", required=True, metavar="<action>")
+    status = tr.add_parser("status", help="list each public document with the state of its translation")
+    record = tr.add_parser("record", help="record the translation of a document, made for the source with this SHA-256")
+    record.add_argument("source", metavar="src")
+    record.add_argument("--source-sha", required=True, metavar="sha", help="the SHA-256 of the source bytes translated")
+    promote = tr.add_parser("promote", help="copy matching translations from other sets into this branch's set")
+    prune = tr.add_parser("prune", help="remove translations that sets of no branch hold and other sets keep")
+    for parser in (status, promote):
+        parser.add_argument("sources", nargs="*", metavar="src", help="only these documents")
+    for parser in (unlink_parser, promote, prune):
+        parser.add_argument("--dry-run", action="store_true", help="print the actions without taking them")
 
     s = sub.add_parser("guard", help="entrypoint for the Git hooks; exits 1 to stop the Git command")
     s.add_argument("hook", metavar="<git-hook>")
@@ -135,13 +148,14 @@ def print_setup_git(exe: str | None) -> None:
         )
 
 
-def _handoff_store(cwd: str, *, worktree: bool) -> tuple[str, list[str], str | None]:
-    """The sidecar, its validated handoff section names, and the linked
-    worktree, or None in the sidecar."""
+def _module_store(cwd: str, module: str, kept: str, *, worktree: str | None) -> tuple[str, mf.Manifest, str | None]:
+    """The sidecar, its manifest with the module on, and the linked worktree,
+    or None in the sidecar. worktree names the action that needs a linked
+    worktree, if one does."""
     root, linked = where.store_or_link(cwd)
     if linked is None:
         if worktree:
-            raise locate.NotFound("handoff check compares a note with a worktree; run it in a linked checkout")
+            raise locate.NotFound(f"{worktree}; run it in a linked checkout")
         store, manifest = root, mf.load(root)
         top = None
     else:
@@ -152,11 +166,11 @@ def _handoff_store(cwd: str, *, worktree: bool) -> tuple[str, list[str], str | N
         store, manifest, top = target.store, target.manifest, root
     if manifest.newer:
         raise mf.ManifestError(f"{manifest.path}: version {manifest.version} is newer than this tool supports; upgrade oss-sidecar")
-    if "handoff" in manifest.invalid:
-        raise mf.ManifestError(f"{manifest.path}: [handoff] {manifest.invalid['handoff']}")
-    if manifest.handoff is None:
-        raise mf.ManifestError(f"{manifest.path}: no [handoff] table, so the sidecar keeps no notes")
-    return store, manifest.handoff["sections"], top
+    if module in manifest.invalid:
+        raise mf.ManifestError(f"{manifest.path}: [{module}] {manifest.invalid[module]}")
+    if getattr(manifest, module) is None:
+        raise mf.ManifestError(f"{manifest.path}: no [{module}] table, so the sidecar keeps no {kept}")
+    return store, manifest, top
 
 
 @git.per_command
@@ -164,12 +178,35 @@ def run_handoff(action: str, cwd: str, report: Report) -> None:
     from .modules import handoff
 
     git.forbid_lazy_fetch()
-    store, sections, top = _handoff_store(cwd, worktree=action == "check")
+    needs = "handoff check compares a note with a worktree" if action == "check" else None
+    store, manifest, top = _module_store(cwd, "handoff", "notes", worktree=needs)
     if action == "check":
         assert top is not None
         handoff.check(top, store, report)
     else:
-        handoff.lint_all(store, sections, report)
+        assert manifest.handoff is not None
+        handoff.lint_all(store, manifest.handoff["sections"], report)
+
+
+@git.per_command
+def run_tr(args: argparse.Namespace, cwd: str, report: Report) -> None:
+    from .modules import translations as tr
+
+    git.forbid_lazy_fetch()
+    store, manifest, top = _module_store(
+        cwd, "translations", "translations", worktree="sidecar tr reads the public documents of a worktree"
+    )
+    assert top is not None and manifest.translations is not None
+    settings = manifest.translations
+    report.dry_run = args.dry_run
+    if args.action == "status":
+        tr.status(top, cwd, store, settings, args.sources, report)
+    elif args.action == "record":
+        tr.record(top, cwd, store, settings, args.source, args.source_sha, report)
+    elif args.action == "promote":
+        tr.promote(top, cwd, store, settings, args.sources, report)
+    else:
+        tr.prune(top, store, report)
 
 
 def run_guard(hook: str, args: list[str], cwd: str) -> int:
@@ -193,6 +230,12 @@ def run_guard(hook: str, args: list[str], cwd: str) -> int:
     return 1
 
 
+def _command_failed(command: str, error: Exception, report: Report) -> int:
+    report.print(sys.stderr)  # what was done before the error
+    print(one_line(f"sidecar {command}: {error}"), file=sys.stderr)
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["hook"]:  # before argparse, so the hook always exits 0, as through entry.main
@@ -211,6 +254,13 @@ def main(argv: list[str] | None = None) -> int:
             unlink.run(cwd, dry_run=args.dry_run, report=report)
         elif args.command == "handoff":
             run_handoff(args.action, cwd, report)
+        elif args.command == "tr":
+            from .modules.translations import TranslationError
+
+            try:
+                run_tr(args, cwd, report)
+            except TranslationError as e:
+                return _command_failed(args.command, e, report)
         elif args.command == "doctor":
             from . import doctor  # not for `guard`, which runs on every commit
 
@@ -242,9 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         OSError,
         UnicodeError,
     ) as e:
-        report.print(sys.stderr)  # what was done before the error
-        print(one_line(f"sidecar {args.command}: {e}"), file=sys.stderr)
-        return 2
+        return _command_failed(args.command, e, report)
     except EOFError:
         print(f"sidecar {args.command}: no answer", file=sys.stderr)
         return 2
