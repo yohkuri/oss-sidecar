@@ -348,10 +348,6 @@ class PublishedRefs:
                 yield commit
 
 
-# Pathspec settings a hook may inherit; the re-read passes paths literally.
-_PATHSPEC_ENV = ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS")
-
-
 def _batches(groups: list[list[str]]) -> list[list[str]]:
     """The groups' paths in batches of bounded length, no group split."""
     batches: list[list[str]] = []
@@ -405,8 +401,8 @@ def _additions(
     lines = list(added_lines(git.decode(diff)))
     groups = _binary_text(repo, numstat, entries, probed)
     if groups:
-        env = {k: v for k, v in os.environ.items() if k not in _PATHSPEC_ENV}
-        env["GIT_LITERAL_PATHSPECS"] = "1"
+        # Pathspec settings a hook may inherit; the re-read passes paths literally.
+        env = {**git.own_pathspecs_env(), "GIT_LITERAL_PATHSPECS": "1"}
         for batch in _batches(groups):
             again = git.run([*options, *base, "--text", *patch, "--", *batch], repo.top, env=env).stdout
             lines += added_lines(git.decode(again))
