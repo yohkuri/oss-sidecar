@@ -463,7 +463,7 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
 - **Not supported**: a bare repository with worktrees, which has no main checkout root for `settings.local.json`.
 - **Tests**:
   - unit tests with fixtures shaped like the payloads the probes captured, filled with synthetic values. Raw captures hold absolute paths and prompts, so they are never committed
-  - an integration test that runs new, link and guard in throwaway repositories. Run the tests with `PYTHONPATH=src:tests python3 -m unittest discover -s tests`
+  - an integration test that runs new, link and guard in throwaway repositories. Run the tests with `python3 tests/run.py`, which spreads them over one worker process per CPU, since most of a test's time is spent waiting for the Git commands it starts; `PYTHONPATH=src:tests python3 -m unittest discover -s tests` runs them in one process
   - `probes/run.py` stays as the check that new sessions really load what the tool sets up. Run it whenever an agent's version changes.
 
 ## Not measured yet
