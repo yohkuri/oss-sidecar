@@ -9,7 +9,8 @@ from helpers import MANIFEST, RepoTestCase, git, git_version, read, sh, write
 
 from oss_sidecar import cli, locate
 from oss_sidecar import connection as conn
-from oss_sidecar import link, ownership, unlink
+from oss_sidecar import git as git_module
+from oss_sidecar import items, link, ownership, unlink
 
 
 def states(report):
@@ -304,6 +305,103 @@ class LinkTest(RepoTestCase):
         self.assertEqual(read(os.path.join(self.checkout, ".codex", "config.toml")), "model = 'mine'\n")
         self.assertEqual(os.readlink(os.path.join(self.checkout, "GEMINI.md")), "/elsewhere")
         self.assertEqual(ownership.load(record)["items"], [])
+
+    def test_a_symlinked_codex_dir_is_foreign_not_unignored(self):
+        # Git fails for a path beyond a symlink, so this is decided first.
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, os.path.join(self.checkout, ".codex"))
+        report = self.link_from_sidecar()
+        lines = [(state, text) for state, text in report.lines if text.startswith(os.path.join(self.checkout, ".codex"))]
+        self.assertEqual(lines, [("foreign", f"{os.path.join(self.checkout, '.codex')}/: not a directory the tool made; left alone")])
+        self.assertEqual(os.listdir(elsewhere), [])
+        self.assertEqual(os.readlink(os.path.join(self.checkout, ".codex")), elsewhere)
+        record = ownership.load(os.path.join(self.checkout, ".git"))
+        self.assertEqual([i["path"] for i in record["items"]], ["GEMINI.md"])
+        self.assertNotIn("deny", self.settings()["permissions"])
+
+    def test_an_unignored_gemini_needs_no_look_at_head(self):
+        write(os.path.join(self.checkout, ".gitignore"), "!/GEMINI.md\n")
+        real = git_module.tracked
+
+        def tracked(cwd, path):
+            if path == conn.GEMINI:
+                raise git_module.GitError("HEAD cannot be read")
+            return real(cwd, path)
+
+        with mock.patch("oss_sidecar.git.tracked", side_effect=tracked):
+            report = self.link_from_sidecar()
+        self.assertIn(("skipped", f"{os.path.join(self.checkout, 'GEMINI.md')}: tracked or not ignored here"), report.lines)
+        self.assertTrue(os.path.isfile(os.path.join(self.checkout, ".codex", "config.toml")))
+
+    def own_codex_with(self, content: bytes) -> None:
+        """Make the recorded content of the tool's .codex/config.toml another."""
+        git_dir = os.path.join(self.checkout, ".git")
+        record = ownership.load(git_dir)
+        ownership.find_item(record, ".codex")["sha256"] = ownership.sha256(content)
+        ownership.save(git_dir, record)
+
+    def test_config_toml_is_read_after_moving_other_files_out(self):
+        self.link_from_sidecar()
+        codex = os.path.join(self.checkout, ".codex")
+        config = os.path.join(codex, "config.toml")
+        old = b"[sandbox_workspace_write]\nwritable_roots = [\"/old\"]\n"
+        with open(config, "wb") as f:
+            f.write(old)
+        self.own_codex_with(old)  # so the tool's own, for another sidecar
+        write(os.path.join(codex, "a.toml"), "")
+        real = link._move_aside
+
+        def move_aside(src, *args):
+            moved = real(src, *args)
+            if src.endswith("a.toml"):
+                write(config, "edited = true\n")  # by someone else meanwhile
+            return moved
+
+        with mock.patch("oss_sidecar.link._move_aside", side_effect=move_aside):
+            report = link.run(None, self.checkout, interactive=False)
+        self.assertEqual(states(report).count("moved"), 2, report.lines)
+        self.assert_linked(self.checkout)
+        moved = ownership.load(os.path.join(self.checkout, ".git"))["moved"]
+        self.assertIn("edited = true\n", [read(p) for p in moved if os.path.isfile(p)])
+
+    def test_config_toml_removed_after_it_was_read_is_written_again(self):
+        for content in (b"[sandbox_workspace_write]\nwritable_roots = [\"/old\"]\n", b"edited = true\n"):
+            with self.subTest(content=content):
+                self.link_from_sidecar()
+                config = os.path.join(self.checkout, ".codex", "config.toml")
+                with open(config, "wb") as f:
+                    f.write(content)
+                if b"/old" in content:
+                    self.own_codex_with(content)  # stale, not changed
+                real = items.codex_config_state
+                calls = []
+
+                def config_state(*args):
+                    found = real(*args)
+                    calls.append(found)
+                    if len(calls) == 2:  # link's read, after inspect_codex's
+                        os.unlink(config)  # by someone else, right after the read
+                    return found
+
+                with mock.patch("oss_sidecar.items.codex_config_state", side_effect=config_state):
+                    report = link.run(None, self.checkout, interactive=False)
+                self.assertEqual(len(calls), 2)
+                self.assertNotIn("moved", states(report), report.lines)
+                self.assertIn(("restored", f"{os.path.dirname(config)}/config.toml"), report.lines)
+                self.assert_linked(self.checkout)
+
+    def test_config_toml_moved_out_under_another_spelling_is_written_again(self):
+        self.link_from_sidecar()
+        codex = os.path.join(self.checkout, ".codex")
+        os.rename(os.path.join(codex, "config.toml"), os.path.join(codex, "Config.toml"))
+        if not os.path.exists(os.path.join(codex, "config.toml")):
+            self.skipTest("the file system distinguishes case")
+        report = link.run(None, self.checkout, interactive=False)
+        self.assertIn("moved", states(report))
+        self.assertIn(("created", f"{codex}/config.toml"), report.lines)
+        self.assertEqual(os.listdir(codex), ["config.toml"])
+        self.assert_linked(self.checkout)
 
     def test_a_failure_after_writing_settings_still_lets_unlink_clean_up(self):
         real = conn.merge_settings
