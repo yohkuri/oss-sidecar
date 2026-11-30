@@ -1,15 +1,17 @@
 """PostToolUse, Stop and the next turn's context.
 
-Notices about the branch's handoff note and the sidecar's uncommitted
-changes, kept per session in `.state/sessions/` (see `session.py`). Stop
-never continues a turn here: handoff checks only ever give notices. See
-"handoff" under Modules, and "Deadlines and failures" and "Event mapping"
-in docs/design.md.
+Notices about the branch's handoff note, the translations of the public
+documents the session wrote (see `translation_hooks.py`), and the sidecar's
+uncommitted changes, kept per session in `.state/sessions/` (see
+`session.py`). Stop continues a turn only for a missing translation; handoff
+checks only ever give notices. See "handoff" and "translations" under
+Modules, and "Deadlines and failures" and "Event mapping" in docs/design.md.
 """
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from typing import Mapping
 
 from . import git, session
@@ -17,6 +19,7 @@ from . import manifest as mf
 from .connection import state_usable
 from .hook import NOT_UTF8, PREFIX, readable, utf8
 from .hook_workspace import configured_links, find_link, verify
+from .link import Target
 from .modules import handoff
 from .ownership import sha256
 from .session_start import note_context
@@ -162,6 +165,33 @@ def _next_note(state: dict, store: str, worktree: str, shown: str | None) -> str
     return line
 
 
+@dataclass
+class _Writes:
+    """What a PostToolUse call wrote that a module reads: handoff notes, the
+    Markdown files in the worktree, and files in translation sets."""
+
+    notes: list[str]
+    root: str
+    docs: dict[str, str]
+    set_files: list[tuple[str, str]]
+
+    def empty(self) -> bool:
+        return not (self.notes or self.docs or self.set_files)
+
+
+def _translations_on(store: str) -> bool:
+    """Whether the sidecar's manifest, read before its link is checked, has
+    `[translations]`; False when it cannot be read, as no module can then use
+    the write. The link check reads the manifest again from where the link
+    resolves, so what it checks is never this early read."""
+    if not os.path.isabs(store):
+        return False
+    try:
+        return mf.load(store).translations is not None
+    except (mf.ManifestError, OSError):
+        return False
+
+
 @git.per_command
 def run(call, payload: dict, env: Mapping[str, str], cwd: str, written: list[str]) -> None:
     """Fill the call's context and notices after updating the session state."""
@@ -170,33 +200,57 @@ def run(call, payload: dict, env: Mapping[str, str], cwd: str, written: list[str
     if session.file_name(agent.NAME, session_id) is None:
         return  # every notice here depends on the session's state
     candidates = agent.workspaces(payload, env, cwd)
-    turn_start = agent.turn_start(event, payload)
     found = find_link(configured_links(candidates))
     if found is None:
         return
     call.linked = True
     worktree, linked = found
-    notes: list[str] = []
+    writes = None
     if event == "PostToolUse":
+        from . import translation_hooks
+
         base = next((c for c in candidates if isinstance(c, str) and c), cwd)
-        notes = handoff.written_notes(written, base, linked)
-        if not notes:
-            return
+        paths = dict.fromkeys(os.path.realpath(os.path.join(base, path)) for path in written)
+        root = os.path.realpath(worktree)
+        docs, set_files = translation_hooks.written_paths(paths, root, linked)
+        writes = _Writes(handoff.written_notes(paths, linked), root, docs, set_files)
+        if writes.empty():
+            return  # neither a note nor a Markdown file: no link check
+        if not writes.notes and not _translations_on(linked):
+            return  # as cheap as before for a sidecar without translations
     target = verify(call, worktree, linked)
     if target is None:
         return
     store, shown = target.store, target.manifest.handoff_note
-    checked = shown == mf.NOTE_WITH_FRESHNESS
-    if event == "PostToolUse" and not checked:
-        return
+    settings = target.manifest.translations
+    if writes is not None:
+        if shown != mf.NOTE_WITH_FRESHNESS:
+            writes.notes = []
+        if settings is None:
+            writes.docs.clear()
+            writes.set_files.clear()
+        if writes.empty():
+            return
     if not state_usable(store):
         return
     given = len(call.notices), len(call.context)
     try:
-        with session.update(store, agent.NAME, session_id) as state:
-            context, notices = _respond(state, agent, event, store, worktree, turn_start, shown, notes)
+        with session.update(store, agent.NAME, session_id, saved=call.finish) as state:
+            if writes is not None:
+                context, notices = _after_write(state, agent, payload, target, writes)
+            elif event == "Stop":
+                context = []
+                call.block, notices = _at_stop(state, agent, payload, target)
+            else:
+                turn_start = agent.turn_start(event, payload)
+                if settings is not None and turn_start and agent.turn_id is None:
+                    from . import translation_hooks
+
+                    translation_hooks.advance_turn(state)
+                context, notices = _next_context(state, target, turn_start)
             # Given before the state is saved: a deadline during the save gives
-            # them now and may give them again, but never loses them.
+            # them now and may give them again, but never loses them. It gives
+            # no block, since a failure decides nothing.
             call.notices += notices
             call.context += context
             call.prepared = True
@@ -206,31 +260,56 @@ def run(call, payload: dict, env: Mapping[str, str], cwd: str, written: list[str
         del call.notices[given[0]:], call.context[given[1]:]
         call.prepared = False
         raise
-    call.done = True
 
 
-def _respond(state: dict, agent, event: str, store: str, worktree: str, turn_start: bool, shown: str | None, notes: list[str]) -> tuple[list[str], list[str]]:
-    """The context for the model and the notices for you, updating the state."""
-    context: list[str] = []
-    notices: list[str] = []
-    if event == "PostToolUse":
-        messages = _post_tool_use(state, store, worktree, notes)
-        if agent.WRITE_NOTICE_NOW:
-            context, notices = [readable(m) for m in messages], messages
-        else:
-            _hold(state, NEXT_CALL, messages)
-    elif event == "Stop":
-        if shown == mf.NOTE_WITH_FRESHNESS:
-            notices += _handoff_at_stop(state, store, worktree)
-        notices += _uncommitted_at_stop(state, store)
-        _hold(state, NEXT_TURN, notices)
-    else:
-        context = _take(state, NEXT_CALL)
-        if turn_start:
-            context += _take(state, NEXT_TURN)
-        if turn_start and (line := _next_note(state, store, worktree, shown)) is not None:
-            if utf8(line):
-                context.append(line)
-            else:  # a path the agent cannot decode would point it nowhere
-                notices.append(NOT_UTF8)
-    return context, notices
+def _after_write(state: dict, agent, payload: dict, target: Target, writes: _Writes) -> tuple[list[str], list[str]]:
+    notices = _post_tool_use(state, target.store, target.checkout, writes.notes) if writes.notes else []
+    context = notices.copy()
+    if writes.docs or writes.set_files:
+        from . import translation_hooks
+
+        settings = target.manifest.translations
+        assert settings is not None
+        turn = translation_hooks.turn(state, agent, payload) if writes.docs else None
+        try:
+            more_context, more_notices = translation_hooks.after_write(
+                state, target.checkout, target.store, settings, writes.root, writes.docs, writes.set_files, turn,
+            )
+        except OSError as e:
+            # The handoff's update above is still saved.
+            more_context = more_notices = [translation_hooks.unchecked(str(e))]
+        context += more_context
+        notices += more_notices
+    if not agent.WRITE_NOTICE_NOW:
+        _hold(state, NEXT_CALL, context)
+        return [], []
+    return [readable(m) for m in context], notices
+
+
+def _at_stop(state: dict, agent, payload: dict, target: Target) -> tuple[str | None, list[str]]:
+    store, worktree = target.store, target.checkout
+    notices = _handoff_at_stop(state, store, worktree) if target.manifest.handoff_note == mf.NOTE_WITH_FRESHNESS else []
+    notices += _uncommitted_at_stop(state, store)
+    block = None
+    if (settings := target.manifest.translations) is not None:
+        from . import translation_hooks
+
+        # Last, so that the documents are read as close to the decision as can be.
+        block, more = translation_hooks.at_stop(state, worktree, store, settings, agent.continued(payload))
+        notices += more
+    _hold(state, NEXT_TURN, notices)
+    return block, notices
+
+
+def _next_context(state: dict, target: Target, turn_start: bool) -> tuple[list[str], list[str]]:
+    context = _take(state, NEXT_CALL)
+    if not turn_start:
+        return context, []
+    context += _take(state, NEXT_TURN)
+    line = _next_note(state, target.store, target.checkout, target.manifest.handoff_note)
+    if line is None:
+        return context, []
+    if utf8(line):
+        context.append(line)
+        return context, []
+    return context, [NOT_UTF8]

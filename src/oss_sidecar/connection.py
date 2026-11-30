@@ -15,6 +15,7 @@ import shutil
 import stat
 import tempfile
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 
@@ -45,6 +46,10 @@ def toml_string(value: str) -> str:
 
 def codex_config(store: str) -> bytes:
     return f"[sandbox_workspace_write]\nwritable_roots = [{toml_string(store)}]\n".encode()
+
+
+def folded_name(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def contains(parent: str, child: str) -> bool:

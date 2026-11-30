@@ -33,17 +33,36 @@ def written(payload: dict) -> list[str]:
     args = payload.get("tool_input")
     if payload.get("tool_name") not in WRITE_TOOLS or not isinstance(args, dict):
         return []
-    path = args.get("file_path")
-    return [path] if isinstance(path, str) and path else []
+    path = nonempty_text(args.get("file_path"))
+    return [path] if path is not None else []
 
 
 def turn_start(event: str, payload: dict) -> bool:
     return event == "UserPromptSubmit"
 
 
-def render(event: str, context: str | None, notices: list[str]) -> dict:
-    """`additionalContext` reaches the model; `systemMessage` is shown to you."""
+def nonempty_text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def turn_id(payload: dict) -> str | None:
+    """`prompt_id`, the same across a turn's calls and through a Stop continuation."""
+    return nonempty_text(payload.get("prompt_id"))
+
+
+def continued(payload: dict) -> bool | None:
+    """Whether a Stop hook already continued this turn: `stop_hook_active`
+    stays true for the rest of the turn. None when it cannot be told."""
+    active = payload.get("stop_hook_active")
+    return active if isinstance(active, bool) else None
+
+
+def render(event: str, context: str | None, notices: list[str], block: str | None = None) -> dict:
+    """`additionalContext` reaches the model; `systemMessage` is shown to you.
+    At Stop, `decision: block` continues the turn with `reason` for the model."""
     out: dict = {}
+    if block:
+        out.update(decision="block", reason=block)
     if notices:
         out["systemMessage"] = "\n".join(notices)
     if context:

@@ -24,6 +24,14 @@ _EXIT_CODE = re.compile(r"Exit code: (\d+)")
 WRITE_NOTICE_NOW = claude.WRITE_NOTICE_NOW
 session_id = claude.session_id
 turn_start = claude.turn_start
+# `stop_hook_active` is false at the start of each turn and true once a Stop
+# hook continued it.
+continued = claude.continued
+
+
+def turn_id(payload: dict) -> str | None:
+    """`turn_id`, the same through a Stop continuation."""
+    return claude.nonempty_text(payload.get("turn_id"))
 
 
 def written(payload: dict) -> list[str]:
@@ -47,7 +55,8 @@ def workspaces(payload: dict, env: Mapping[str, str], cwd: str) -> list:
     return [cwd]
 
 
-# The output has the same shape as Claude Code's; `systemMessage` shows as a warning.
+# The output has the same shape as Claude Code's; `systemMessage` shows as a
+# warning, and the `reason` of `decision: block` arrives as a user message.
 render = claude.render
 
 

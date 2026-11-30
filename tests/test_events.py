@@ -7,12 +7,17 @@ import threading
 import unittest
 from unittest import mock
 
-from helpers import HANDOFF_MANIFEST, MANIFEST, SRC, RepoTestCase, call_hook, git, handoff_note, hook_context, sh, write
+from helpers import (
+    HANDOFF_MANIFEST, MANIFEST, SRC, TRANSLATIONS_SECTION, RepoTestCase,
+    call_hook, git, handoff_note, hook_context, run_cli, sh, write,
+)
 
-from oss_sidecar import deadline, events, link, session, session_start
+from oss_sidecar import deadline, events, link, session, session_start, translation_hooks
 from oss_sidecar import git as gitmod
 from oss_sidecar.agents import codex
 from oss_sidecar.modules import handoff
+from oss_sidecar.modules import translations as tr
+from oss_sidecar.ownership import sha256
 
 class SessionFileTest(unittest.TestCase):
     def setUp(self):
@@ -185,6 +190,9 @@ class EventsTest(RepoTestCase):
     def write_payload(self, path):
         return {"tool_name": "Write", "tool_input": {"file_path": path, "content": "x"}}
 
+    def antigravity_write_payload(self, path, text="x"):
+        return {"toolCall": {"name": "write_file", "args": {"Path": path, "Content": text}}}
+
 
 class StateTest(EventsTest):
     def test_session_start_records_what_it_told(self):
@@ -318,13 +326,21 @@ class WriteTest(EventsTest):
         self.assertEqual(out["systemMessage"], line)
 
     def test_a_path_outside_the_notes_is_left_alone(self):
-        readme = os.path.join(self.checkout, "README.md")
+        text = os.path.join(self.checkout, "notes.txt")
         nested = os.path.join(self.store, "handoff", "sub", "x.md")
         write(nested, "x\n")
         with mock.patch.object(events, "verify") as verify:
-            self.assertEqual(self.call("PostToolUse", **self.write_payload(readme)), {})
+            self.assertEqual(self.call("PostToolUse", **self.write_payload(text)), {})
             self.assertEqual(self.call("PostToolUse", **self.write_payload(nested)), {})
         verify.assert_not_called()
+
+    def test_a_public_document_without_the_translations_module(self):
+        readme = os.path.join(self.checkout, "README.md")
+        write(readme, "# foo\n\nMore.\n")
+        with mock.patch.object(events, "verify") as verify:
+            self.assertEqual(self.call("PostToolUse", **self.write_payload(readme)), {})
+        verify.assert_not_called()
+        self.assertNotIn("written", self.state() or {})
 
     def test_this_branch_note_through_a_symlinked_directory(self):
         real = os.path.join(self.store, "notes")
@@ -355,8 +371,7 @@ class WriteTest(EventsTest):
 
     def test_antigravity_gives_the_notice_at_the_next_invocation(self):
         self.write_note(self.other, ref="refs/heads/topic")
-        tool = {"name": "write_file", "args": {"Path": self.other, "Content": "x"}}
-        self.assertEqual(self.call("PostToolUse", agent="antigravity", toolCall=tool), {})
+        self.assertEqual(self.call("PostToolUse", agent="antigravity", **self.antigravity_write_payload(self.other)), {})
         out = self.call("PreInvocation", agent="antigravity", invocationNum=1)
         self.assertIn("another branch", self.antigravity_context(out))
         self.assertEqual(self.call("PreInvocation", agent="antigravity", invocationNum=2), {})
@@ -562,6 +577,468 @@ class WithoutHandoffTest(EventsTest):
         self.assertEqual(self.call("UserPromptSubmit"), {})
         write(os.path.join(self.store, "draft.md"), "x\n")
         self.assertIn("uncommitted changes: draft.md.", self.call("Stop")["systemMessage"])
+
+
+class TranslationTest(EventsTest):
+    manifest = HANDOFF_MANIFEST + TRANSLATIONS_SECTION
+
+    def setUp(self):
+        super().setUp()
+        self.readme = os.path.join(self.checkout, "README.md")
+        self.target = os.path.join(self.store, "translations", "main", "README-ja.md")
+
+    def edit(self, text="# foo\n\nMore.\n", agent="claude", turn="p1", path=None):
+        path = path or self.readme
+        write(path, text)
+        if agent == "antigravity":
+            return self.call("PostToolUse", agent=agent, **self.antigravity_write_payload(path, text))
+        if agent == "codex":
+            patch = f"*** Begin Patch\n*** Update File: {os.path.relpath(path, self.checkout)}\n*** End Patch"
+            return self.codex_patch(patch, turn=turn)
+        return self.call("PostToolUse", prompt_id=turn, **self.write_payload(path))
+
+    def stop(self, active=False, agent="claude", **fields):
+        if agent == "antigravity":
+            return self.call("Stop", agent=agent, **{"executionNum": int(active), "terminationReason": "NO_TOOL_CALL", **fields})
+        return self.call("Stop", agent=agent, stop_hook_active=active, **fields)
+
+    def translate(self, text="# foo（日本語訳）\n\nもっと。\n"):
+        write(self.target, text)
+        code, _, err = run_cli(self.checkout, "tr", "record", "--source-sha", self.digest(), "--", "README.md")
+        self.assertEqual(code, 0, err)
+
+    def digest(self):
+        with open(self.readme, "rb") as f:
+            return sha256(f.read())
+
+    def test_a_write_is_reminded_once_per_turn(self):
+        out = self.edit()
+        [line] = self.context(out)
+        self.assertIn(f"you changed the public document {self.readme}", line)
+        self.assertIn(self.target, line)
+        self.assertIn(f"sidecar tr record --source-sha {self.digest()} -- {self.readme}", line)
+        self.assertNotIn("systemMessage", out)
+        self.assertEqual(self.edit("# foo\n\nOther.\n"), {})
+        out = self.edit("# foo\n\nThird.\n", turn="p2")
+        self.assertIn(self.digest(), self.context(out)[0])
+
+    def test_without_a_turn_id_once_per_session(self):
+        write(self.readme, "# foo\n\nMore.\n")
+        self.assertTrue(self.context(self.call("PostToolUse", **self.write_payload(self.readme))))
+        self.assertEqual(self.call("PostToolUse", **self.write_payload(self.readme)), {})
+
+    def test_codex_reminds_by_turn_id(self):
+        self.assertIn(self.readme, self.context(self.edit(agent="codex", turn="t1"))[0])
+        self.assertEqual(self.edit(agent="codex", turn="t1"), {})
+        self.assertTrue(self.context(self.edit(agent="codex", turn="t2")))
+
+    def test_antigravity_hears_at_the_next_invocation_once_per_turn(self):
+        self.call("PreInvocation", agent="antigravity", invocationNum=0)
+        self.assertEqual(self.edit(agent="antigravity"), {})
+        out = self.call("PreInvocation", agent="antigravity", invocationNum=1)
+        self.assertIn(self.target, self.antigravity_context(out))
+        self.edit("# foo\n\nOther.\n", agent="antigravity")
+        self.assertEqual(self.call("PreInvocation", agent="antigravity", invocationNum=2), {})
+        self.call("PreInvocation", agent="antigravity", invocationNum=0)
+        self.edit("# foo\n\nThird.\n", agent="antigravity")
+        out = self.call("PreInvocation", agent="antigravity", invocationNum=1)
+        self.assertIn(self.digest(), self.antigravity_context(out))
+
+    def test_a_matching_translation_needs_nothing(self):
+        write(self.readme, "# foo\n\nMore.\n")
+        self.translate()
+        self.assertEqual(self.edit(), {})
+        self.assertEqual(self.stop(), {})
+
+    def test_an_excluded_document_needs_nothing(self):
+        write(os.path.join(self.store, ".untranslated"), "# kept in English\nREADME.md\n")
+        self.commit_store()
+        self.assertEqual(self.edit(), {})
+        self.assertEqual(self.stop(), {})
+
+    def test_detached_head(self):
+        git(self.checkout, "checkout", "-q", "--detach")
+        [line] = self.context(self.edit())
+        self.assertIn("HEAD is detached here: translations are recorded per branch", line)
+        self.assertNotIn("decision", self.stop())
+
+    def test_a_write_to_another_branch_set(self):
+        other = os.path.join(self.store, "translations", "topic", "README-ja.md")
+        write(other, "x\n")
+        out = self.call("PostToolUse", **self.write_payload(other))
+        [line] = self.context(out)
+        self.assertIn(f"{other} is in the translation set of another branch, topic", line)
+        self.assertIn(os.path.join(self.store, "translations", "main"), line)
+        self.assertEqual(out["systemMessage"], line)
+        write(self.target, "x\n")
+        self.assertEqual(self.call("PostToolUse", **self.write_payload(self.target)), {})
+
+    def test_stop_continues_the_turn_once(self):
+        self.edit()
+        out = self.stop()
+        self.assertEqual(out["decision"], "block")
+        self.assertIn(self.readme, out["reason"])
+        self.assertIn(f"--source-sha {self.digest()}", out["reason"])
+        out = self.stop(active=True)
+        self.assertNotIn("decision", out)
+        self.assertIn("still has no matching translation after the turn went on", out["systemMessage"])
+        self.assertIn("still has no matching translation", self.context(self.call("UserPromptSubmit"))[0])
+        self.assertEqual(self.stop(), {})
+
+    def test_a_translation_recorded_ends_it(self):
+        self.edit()
+        self.translate()
+        self.assertEqual(self.stop(), {})
+        self.assertNotIn("written", self.state())
+
+    def test_writing_again_blocks_again(self):
+        self.edit()
+        self.stop()
+        self.stop(active=True)
+        self.edit("# foo\n\nOther.\n", turn="p2")
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_after_another_hook_continued_only_a_notice(self):
+        self.edit()
+        out = self.stop(active=True)
+        self.assertNotIn("decision", out)
+        self.assertIn("which this session wrote, has no matching translation", out["systemMessage"])
+        self.assertEqual(self.stop(active=True), {})
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_missing_guard_never_blocks(self):
+        self.edit()
+        out = self.call("Stop")
+        self.assertNotIn("decision", out)
+        self.assertIn("has no matching translation", out["systemMessage"])
+
+    def test_a_document_changed_since_the_write_gets_a_notice(self):
+        self.edit()
+        write(self.readme, "# foo\n\nChanged by a shell.\n")
+        out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("changed after this session wrote it", out["systemMessage"])
+        self.assertEqual(self.stop(), {})
+
+    def codex_patch(self, patch, turn="t1"):
+        return self.call("PostToolUse", agent="codex", tool_name="apply_patch", tool_input={"command": patch}, turn_id=turn)
+
+    def test_a_deleted_document_is_dropped(self):
+        self.edit(agent="codex")
+        self.assertIn("written", self.state("codex"))
+        os.remove(self.readme)
+        self.codex_patch("*** Begin Patch\n*** Delete File: README.md\n*** End Patch")
+        self.assertNotIn("written", self.state("codex"))
+
+    def test_a_rename_destination_blocks(self):
+        moved = os.path.join(self.checkout, "GUIDE.md")
+        os.rename(self.readme, moved)
+        write(moved, "# foo\n\nMoved.\n")
+        out = self.codex_patch("*** Begin Patch\n*** Update File: README.md\n*** Move to: GUIDE.md\n*** End Patch")
+        [line] = self.context(out)
+        self.assertIn(f"public document {moved}", line)
+        out = self.stop(agent="codex")
+        self.assertEqual(out["decision"], "block")
+        self.assertIn(moved, out["reason"])
+        self.assertNotIn(self.readme + ":", out["reason"])
+
+    def test_a_new_document_blocks(self):
+        new = os.path.join(self.checkout, "docs", "new.md")
+        self.assertIn(new, self.context(self.edit("# New\n", path=new))[0])
+        self.assertIn(new, self.stop()["reason"])
+
+    def test_a_translation_lost_after_a_matching_write(self):
+        write(self.readme, "# foo\n\nMore.\n")
+        self.translate()
+        self.assertEqual(self.edit(), {})
+        os.remove(self.target)
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_spelling_that_differs_in_case(self):
+        upper = os.path.join(self.checkout, "readme.md")
+        if not os.path.exists(upper):
+            self.skipTest("the file system tells case apart")
+        out = self.edit(path=upper)
+        self.assertIn(f"public document {self.readme}", self.context(out)[0])
+        self.assertIn(self.readme, self.stop()["reason"])
+        out = self.edit("# foo\n\nOther.\n", path=os.path.join(self.checkout, "README.MD"), turn="p2")
+        self.assertIn(f"public document {self.readme}", self.context(out)[0])
+
+    def test_turn_calls_without_an_id_keep_the_turn(self):
+        self.edit()
+        write(self.readme, "# foo\n\nOther.\n")
+        self.assertEqual(self.call("PostToolUse", **self.write_payload(self.readme)), {})
+        self.assertEqual(self.edit("# foo\n\nThird.\n"), {})
+
+    def test_a_call_without_an_id_counts_for_the_turn_named_next(self):
+        self.edit(turn="p0")
+        write(self.readme, "# foo\n\nOther.\n")
+        self.call("PostToolUse", **self.write_payload(self.readme))  # p0's list: no reminder
+        guide = os.path.join(self.checkout, "guide.md")
+        write(guide, "# Guide\n")
+        self.assertTrue(self.context(self.call("PostToolUse", **self.write_payload(guide))))
+        self.assertEqual(self.edit("# Guide\n\nMore.\n", path=guide, turn="p1"), {})
+
+    def test_a_new_turn_seen_through_an_excluded_document(self):
+        write(os.path.join(self.store, ".untranslated"), "kept.md\n")
+        self.commit_store()
+        self.edit(turn="p1")
+        self.edit("# Kept\n", path=os.path.join(self.checkout, "kept.md"), turn="p2")
+        write(self.readme, "# foo\n\nOther.\n")
+        self.assertTrue(self.context(self.call("PostToolUse", **self.write_payload(self.readme))))
+
+    def test_an_unreadable_record_never_blocks(self):
+        self.edit()
+        write(os.path.join(self.store, "translations", "topic", ".record.json"), "not json\n")
+        out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("could not be checked", out["systemMessage"])
+        out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertNotIn("could not be checked", out.get("systemMessage", ""))
+        os.remove(os.path.join(self.store, "translations", "topic", ".record.json"))
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_record_that_names_another_branch_never_blocks(self):
+        record = {"version": 1, "ref": "refs/heads/other", "translations": {}}
+        write(os.path.join(self.store, "translations", "main", ".record.json"), json.dumps(record))
+        [line] = self.context(self.edit())
+        self.assertIn("names refs/heads/other, not refs/heads/main", line)
+        self.assertNotIn("tr record", line)
+        self.assertEqual(self.stop(), {})
+
+    def test_a_file_where_the_set_needs_a_directory(self):
+        guide = os.path.join(self.checkout, "docs", "guide.md")
+        write(os.path.join(self.store, "translations", "main", "docs"), "x\n")
+        [line] = self.context(self.edit("# Guide\n", path=guide))
+        self.assertIn("is no directory", line)
+        self.assertEqual(self.stop(), {})
+
+    def test_stop_reports_a_new_obstruction_once(self):
+        guide = os.path.join(self.checkout, "docs", "guide.md")
+        self.assertIn("tr record", self.context(self.edit("# Guide\n", path=guide))[0])
+        write(os.path.join(self.store, "translations", "main", "docs"), "x\n")
+        out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("is no directory", out["systemMessage"])
+        self.assertEqual(self.stop(), {})
+
+    def test_hook_checks_placement_collisions_but_skips_unrelated_sources(self):
+        guide = os.path.join(self.checkout, "x-ja.md", "guide.md")
+        write(os.path.join(self.checkout, "x.md"), "# Collision\n")
+        write(os.path.join(self.checkout, "other.md"), "# Unrelated\n")
+        with mock.patch.object(tr, "_open_file", wraps=tr._open_file) as opened:
+            [notice] = self.context(self.edit("# Guide\n", path=guide))
+        self.assertIn("needs a directory x-ja.md/ where the translation of x.md is", notice)
+        self.assertNotIn(mock.call(self.checkout, "other.md"), opened.call_args_list)
+
+    def test_a_path_that_is_not_utf8_gets_no_command(self):
+        cat = mock.Mock(own="main", store=self.store, ref="refs/heads/main")
+        cat.translation.return_value = "/x/\udcff-ja.md"
+        doc = mock.Mock(state="missing", source="\udcff.md", digest="0" * 64)
+        with mock.patch.object(tr, "record_problem", return_value=None):
+            why = translation_hooks._no_command(cat, doc, "/x/\udcff.md")
+        self.assertIn("not valid UTF-8", why)
+
+    def test_hand_edited_entries_are_skipped(self):
+        self.edit()
+        root = os.path.realpath(self.checkout)
+        bad = {
+            os.path.join(root, "a.md"): {"sha": "x", "worktree": root},
+            os.path.join(root, "b.md"): {"sha": "0" * 64, "worktree": root, "stop": "odd"},
+            os.path.join(root, "c.md"): {"sha": "0" * 64, "worktree": root, "reason": ["no"]},
+            "": {"sha": "0" * 64, "worktree": root},
+        }
+        with session.update(self.store, "claude", "s1") as state:
+            state["written"].update(bad)
+        self.assertEqual(self.stop()["decision"], "block")
+        self.assertFalse(bad.keys() & self.state()["written"].keys())
+
+    def test_an_older_or_odd_reminded_shape(self):
+        real = os.path.join(os.path.realpath(self.checkout), "README.md")
+        with session.update(self.store, "claude", "s1") as state:
+            state["reminded"] = {"turn": "p1", "docs": [real]}
+        self.assertEqual(self.edit(), {})
+        with session.update(self.store, "claude", "s1") as state:
+            state["reminded"] = {"turn": "p1", "docs": [real], "unnamed": {}}
+        self.assertEqual(self.edit("# foo\n\nOther.\n"), {})
+        with session.update(self.store, "claude", "s1") as state:
+            state["reminded"] = {"turn": True, "docs": [real]}
+        self.assertTrue(self.context(self.edit("# foo\n\nThird.\n", turn=1)))
+
+    def test_a_failed_check_keeps_one_entry_per_document(self):
+        lower = os.path.join(self.checkout, "readme.md")
+        if not os.path.exists(lower):
+            self.skipTest("the file system tells case apart")
+        self.edit()
+        with mock.patch.object(tr, "untranslated", side_effect=PermissionError("denied")):
+            self.edit("# foo\n\nOther.\n", path=lower)
+        self.assertEqual(list(self.state()["written"]), [os.path.join(os.path.realpath(self.checkout), "README.md")])
+        self.assertEqual(self.stop()["reason"].count(f"- {self.readme}:"), 1)
+
+    def test_a_failed_check_without_a_digest_drops_the_older_one(self):
+        self.edit()
+        with mock.patch.object(tr, "untranslated", side_effect=PermissionError("denied")), \
+                mock.patch.object(translation_hooks, "_digest_kept", return_value=None):
+            self.edit("# foo\n\nOther.\n")
+        self.assertNotIn("written", self.state())
+
+    def test_a_failed_check_still_sees_the_turn(self):
+        self.edit(turn="p1")
+        guide = os.path.join(self.checkout, "guide.md")
+        with mock.patch.object(tr, "untranslated", side_effect=PermissionError("denied")):
+            self.edit("# Guide\n", path=guide, turn="p2")
+        write(self.readme, "# foo\n\nOther.\n")
+        self.assertTrue(self.context(self.call("PostToolUse", **self.write_payload(self.readme))))
+
+    def test_a_document_that_cannot_be_read_again_waits(self):
+        self.edit()
+        with mock.patch.object(tr, "settled_source_digest", return_value=None):
+            out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("could not be read again", out["systemMessage"])
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_stop_with_nothing_written_forgets_what_it_could_not_check(self):
+        root = os.path.realpath(self.checkout)
+        with session.update(self.store, "claude", "s1") as state:
+            state["unchecked"] = {root: "earlier", "/elsewhere": "other"}
+        self.stop()
+        self.assertEqual(self.state()["unchecked"], {"/elsewhere": "other"})
+
+    def test_a_translation_read_error_keeps_the_handoff_update(self):
+        self.start_with_note()
+        self.write_note(body="## Next\n\n- more\n")
+        write(self.readme, "# foo\n\nMore.\n")
+        rel = os.path.relpath(self.note, self.checkout)
+        patch = f"*** Begin Patch\n*** Update File: {rel}\n*** Update File: README.md\n*** End Patch"
+        with mock.patch.object(translation_hooks, "after_write", side_effect=PermissionError("denied")):
+            out = self.codex_patch(patch)
+        self.assertIn("could not be checked (denied)", out["systemMessage"])
+        self.assertIn(self.note, self.state("codex")["seen"])
+
+    def test_a_translation_read_error_keeps_other_set_notices(self):
+        write(self.readme, "# foo\n\nMore.\n")
+        other = os.path.join(self.store, "translations", "topic", "README-ja.md")
+        write(other, "# foo\n")
+        rel = os.path.relpath(other, self.checkout)
+        patch = f"*** Begin Patch\n*** Update File: {rel}\n*** Update File: README.md\n*** End Patch"
+        with mock.patch.object(tr, "untranslated", side_effect=PermissionError("denied")):
+            out = self.codex_patch(patch)
+        self.assertIn("could not be checked (denied)", out["systemMessage"])
+        self.assertTrue(any("translation set of another branch" in line for line in self.context(out)))
+
+    def test_a_deadline_right_after_the_save_keeps_the_block(self):
+        real = os.replace
+
+        def replace_then_fire(*args, **kwargs):
+            real(*args, **kwargs)
+            deadline._fire(None, None)  # the timer's signal, deferred until the save is done
+
+        self.edit()
+        with mock.patch.object(os, "replace", replace_then_fire):
+            out = self.stop()
+        self.assertEqual(out["decision"], "block")
+        self.assertNotIn("systemMessage", out)
+        self.assertEqual(self.stop(active=True)["systemMessage"].count("still has no matching translation"), 1)
+
+    def test_documents_of_another_worktree_wait(self):
+        self.edit()
+        other = os.path.join(self.work, "wt")
+        git(self.checkout, "worktree", "add", "-q", "-b", "topic", other)
+        out = call_hook("claude", "Stop", {"session_id": "s1", "cwd": other, "stop_hook_active": False}, other)
+        self.assertNotIn("decision", out)
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_codex_blocks(self):
+        self.edit(agent="codex")
+        self.assertEqual(self.stop(agent="codex")["decision"], "block")
+        self.assertNotIn("decision", self.stop(agent="codex", active=True))
+
+    def test_antigravity_continues(self):
+        self.call("PreInvocation", agent="antigravity", invocationNum=0)
+        self.edit(agent="antigravity")
+        out = self.stop(agent="antigravity")
+        self.assertEqual(out["decision"], "continue")
+        self.assertIn(self.readme, out["reason"])
+        self.assertEqual(self.stop(agent="antigravity", active=True), {})
+        out = self.call("PreInvocation", agent="antigravity", invocationNum=0)
+        self.assertIn("still has no matching translation", self.antigravity_context(out))
+
+    def test_antigravity_continues_only_after_a_normal_stop(self):
+        self.edit(agent="antigravity")
+        self.assertNotIn("decision", self.stop(agent="antigravity", terminationReason="ERROR"))
+        self.assertNotIn("decision", self.call("Stop", agent="antigravity", executionNum=0))
+
+    def test_writing_again_after_a_block(self):
+        self.edit()
+        self.assertEqual(self.stop()["decision"], "block")
+        self.edit("# foo\n\nOther.\n")
+        out = self.stop(active=True)
+        self.assertNotIn("decision", out)
+        self.assertIn("which this session wrote, has no matching translation", out["systemMessage"])
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_save_error_never_blocks(self):
+        self.edit()
+        with mock.patch.object(session, "_replace", side_effect=OSError("disk full")):
+            out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("disk full", out["systemMessage"])
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_a_read_error_at_the_write_leaves_it_for_stop(self):
+        new = os.path.join(self.checkout, "docs", "new.md")
+        write(new, "# New\n")
+        with mock.patch.object(tr, "untranslated", side_effect=PermissionError("denied")):
+            out = self.call("PostToolUse", prompt_id="p1", **self.write_payload(new))
+        self.assertIn("could not be checked (denied)", self.context(out)[0])
+        self.assertIn(new, self.stop()["reason"])
+
+    def test_antigravity_hears_a_read_error_at_the_next_call(self):
+        with mock.patch.object(tr, "untranslated", side_effect=PermissionError("denied")):
+            self.assertEqual(self.edit(agent="antigravity"), {})
+        out = self.call("PreInvocation", agent="antigravity", invocationNum=1)
+        self.assertIn("could not be checked (denied)", self.antigravity_context(out))
+
+    def test_a_document_changed_during_the_check_does_not_block(self):
+        self.edit()
+        real = tr.catalog
+
+        def catalog_then_edit(*args, **kwargs):
+            found = real(*args, **kwargs)
+            write(self.readme, "# foo\n\nChanged meanwhile.\n")
+            return found
+
+        with mock.patch.object(tr, "catalog", catalog_then_edit):
+            out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("changed after this session wrote it", out["systemMessage"])
+
+    def test_a_set_directory_that_cannot_be_inspected(self):
+        guide = os.path.join(self.checkout, "docs", "guide.md")
+        docs = os.path.join(self.store, "translations", "main", "docs")
+        os.makedirs(docs)
+        os.chmod(docs, 0)
+        self.addCleanup(os.chmod, docs, 0o755)
+        [line] = self.context(self.edit("# Guide\n", path=guide))
+        self.assertIn("could not be inspected", line)
+        self.assertNotIn("decision", self.stop())
+
+    def test_a_failure_never_blocks(self):
+        self.edit()
+        with mock.patch.object(session, "_replace", side_effect=deadline.Expired()):
+            out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("ran out of time", out["systemMessage"])
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_unreadable_translations_give_a_notice(self):
+        self.edit()
+        with mock.patch.object(tr, "untranslated", side_effect=PermissionError("denied")):
+            out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn("could not be checked (denied)", out["systemMessage"])
 
 
 if __name__ == "__main__":

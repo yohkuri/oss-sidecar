@@ -14,6 +14,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 from typing import Iterator
@@ -24,6 +25,7 @@ RECORD_DIR = "oss-sidecar"
 RECORD_FILE = "owned.json"
 LOCK_FILE = "lock"
 RECORD_VERSION = 1
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class RecordError(Exception):
@@ -203,6 +205,10 @@ def drop_shared(data: dict, entry_id: str) -> None:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def valid_sha256(value: object) -> bool:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
 def sha256_file(path: str) -> str | None:

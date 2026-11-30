@@ -19,7 +19,6 @@ import hashlib
 import json
 import os
 import posixpath
-import re
 import secrets
 import shlex
 import stat
@@ -29,21 +28,21 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from .. import git, markdown
-from ..connection import private_dir_usable, state_usable
+from ..connection import folded_name, private_dir_usable, state_usable
 from ..manifest import valid_suffix
-from ..ownership import sha256
+from ..ownership import sha256, valid_sha256
 from ..report import Report
-from ..state_paths import DIR_FLAGS, STATE, open_dir
+from ..state_paths import DIR_FLAGS, STATE, TRANSLATIONS, open_dir, relative_inside
 from . import handoff
 
-DIR = "translations"
+DIR = TRANSLATIONS
 RECORD = ".record.json"
 RECORD_VERSION = 1
 UNTRANSLATED = ".untranslated"
 LOCK = "translations.lock"
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 _DIGEST_FIELDS = ("source_sha256", "translation_sha256")
 _FIELDS = frozenset((*_DIGEST_FIELDS, "lang", "suffix"))
 
@@ -383,11 +382,17 @@ def sources(worktree: str) -> list[str]:
     """The worktree's public Markdown documents, tracked or not yet added,
     as paths from its root: regular files reached through no symlink, left
     unread."""
+    return _public_sources(worktree, _source_names(worktree))
+
+
+def _source_names(worktree: str) -> Iterator[str]:
     names = git.ls_files(worktree, "--cached", "--others", "--exclude-standard", "--", "*.md")
+    return (name for name in dict.fromkeys(names) if valid_path(name))  # unmerged paths are listed per stage
+
+
+def _public_sources(worktree: str, names: Iterable[str]) -> list[str]:
     found = []
-    for name in dict.fromkeys(names):  # an unmerged path is listed per stage
-        if not valid_path(name):
-            continue
+    for name in names:
         try:
             fd = _open_file(worktree, *_parts(name))
         except OSError as e:
@@ -421,15 +426,11 @@ def translation_name(source: str, suffix: str) -> str:
 def name_key(store: str) -> Callable[[str], str]:
     """A path as the sidecar's file system compares names: folding case where
     Git found it case-insensitive, and Unicode normalization on macOS too."""
-    fold_case = git.ignore_case(store)
-    if not fold_case and sys.platform != "darwin":
-        return lambda path: path
-
-    def key(path: str) -> str:
-        normal = unicodedata.normalize("NFC", path)
-        return normal.casefold() if fold_case else normal
-
-    return key
+    if git.ignore_case(store):
+        return folded_name
+    if sys.platform == "darwin":
+        return lambda path: unicodedata.normalize("NFC", path)
+    return lambda path: path
 
 
 def _name_max(store: str) -> int:
@@ -534,7 +535,7 @@ def _valid_entry(source: object, entry: object) -> bool:
         and isinstance(entry, dict)
         and entry.keys() == _FIELDS
         and all(isinstance(entry[k], str) for k in _FIELDS)
-        and all(_SHA256.fullmatch(entry[k]) for k in _DIGEST_FIELDS)
+        and all(valid_sha256(entry[k]) for k in _DIGEST_FIELDS)
         and valid_suffix(entry["suffix"])
         and _encodes(entry["suffix"], "strict")  # as the manifest, which is TOML, gives it
     )
@@ -668,6 +669,17 @@ class Catalog:
     def translation(self, set_name: str, source: str) -> str:
         return set_path(self.store, set_name, translation_name(source, self.suffix))
 
+    def docs_by_source(self) -> dict[str, Doc]:
+        return {doc.source: doc for doc in self.docs}
+
+    @cached_property
+    def record_unavailable(self) -> str | None:
+        try:
+            _check_usable(self.store)
+        except TranslationError as e:
+            return str(e)
+        return _own_record_problem(self)
+
 
 def _overwrite_problem(store: str, own: str, rec: Record, target: str, digest: str, there: str | None) -> str | None:
     """Why the file at target in the own set may not become the translation
@@ -680,14 +692,18 @@ def _overwrite_problem(store: str, own: str, rec: Record, target: str, digest: s
     return f"{set_path(store, own, target)} differs from its record or has none; move it aside to promote"
 
 
-def _promotion_block(cat: Catalog, doc: Doc) -> str | None:
+def _own_record_problem(cat: Catalog) -> str | None:
     own, ref = cat.own, cat.ref
     assert own is not None and ref is not None
-    if problem := doc.reason or cat.unreadable.get(own):
+    if problem := cat.unreadable.get(own):
         return problem
     if (rec := cat.records.get(own)) is not None:
         return _ref_problem(cat.store, own, ref, rec)
     return None
+
+
+def _promotion_block(cat: Catalog, doc: Doc) -> str | None:
+    return doc.reason or _own_record_problem(cat)
 
 
 def _promotion_problem(cat: Catalog, doc: Doc) -> str | None:
@@ -724,16 +740,74 @@ def _sets_by_source(records: dict[str, Record], wanted: set[str] | None = None) 
     return sets
 
 
-def catalog(worktree: str, store: str, settings: dict, wanted: Iterable[str] | None = None) -> Catalog:
-    """Each public document's state, or only the wanted ones'. Raises
-    OSError when `translations/` or `.untranslated` cannot be read."""
+def _placement_sources(
+    names: Iterable[str], wanted: set[str], excluded: set[str], suffix: str, key: Callable[[str], str]
+) -> Iterator[str]:
+    """Keep wanted sources and those that can occupy their file or a parent."""
+    positions = set()
+    for source in wanted - excluded:
+        target = translation_name(source, suffix)
+        while target and target != "/":
+            positions.add(key(target))
+            target = posixpath.dirname(target)
+    return (
+        name for name in names
+        if name in wanted or name not in excluded and key(translation_name(name, suffix)) in positions
+    )
+
+
+def listed_names(worktree: str) -> list[str]:
+    """The Markdown paths Git lists in the worktree, tracked or not yet
+    added, before symlinks and missing files are left out."""
+    return list(_source_names(worktree))
+
+
+def as_listed(worktree: str, paths: Iterable[str], names: list[str]) -> dict[str, str]:
+    """Each path from the worktree's root, as the name Git lists for the
+    same file where only case or Unicode normalization differs, and the file
+    is the same on disk; else as given. Reads the worktree only."""
+    listed = set(names)
+    by_fold: dict[str, list[str]] = defaultdict(list)
+    for name in names:
+        by_fold[folded_name(name)].append(name)
+    spelled = {}
+    for path in paths:
+        if path in listed:
+            spelled[path] = path
+            continue
+        same = []
+        for name in by_fold.get(folded_name(path), ()):
+            try:
+                if os.path.samefile(os.path.join(worktree, name), os.path.join(worktree, path)):
+                    same.append(name)
+            except OSError:
+                continue
+        spelled[path] = same[0] if len(same) == 1 else path
+    return spelled
+
+
+def settled_source_digest(worktree: str, source: str) -> str | None:
+    """The source's SHA-256, only when the path still names the file hashed
+    and it did not change meanwhile; None when it cannot be told."""
+    return _settled_digest(worktree, *_parts(source))
+
+
+def catalog(
+    worktree: str, store: str, settings: dict, wanted: Iterable[str] | None = None, *, listed: list[str] | None = None
+) -> Catalog:
+    """Each public document's state, or only the wanted ones'. listed is
+    `listed_names(worktree)` when the caller has it. Raises OSError when
+    `translations/` or `.untranslated` cannot be read."""
     lang, suffix = settings["lang"], settings["suffix"]
     wanted = None if wanted is None else set(wanted)
     ref = handoff.current_branch(worktree)
     own = handoff.note_name(ref) if ref else None
-    docs_all = sources(worktree)
-    excluded = untranslated(store)
+    source_names: Iterable[str] = _source_names(worktree) if listed is None else listed
     key = name_key(store)
+    excluded = untranslated(store)
+    if wanted is not None:
+        source_names = _placement_sources(source_names, wanted, excluded, suffix, key)
+    docs_all = _public_sources(worktree, source_names)
     placement = _placement_problems(store, (d for d in docs_all if d not in excluded), suffix, key)
     physical_names = names = set_names(store)
     if own is not None:
@@ -797,12 +871,52 @@ def catalog(worktree: str, store: str, settings: dict, wanted: Iterable[str] | N
     return Catalog(store, suffix, own, ref, docs, records, unreadable, problems, physical_names, key)
 
 
+def record_problem(cat: Catalog, source: str) -> str | None:
+    """Why `tr record` would refuse a translation of source in the worktree's
+    own set, whatever the translation says: no set takes it, the set's
+    record is not this branch's, or something other than a directory or a
+    regular file is in the way of its path."""
+    own, ref = cat.own, cat.ref
+    if own is None or ref is None:
+        return "HEAD is detached, so no set takes a translation here"
+    if problem := cat.record_unavailable:
+        return problem
+    *parents, name = _parts(translation_name(source, cat.suffix))
+    path = os.path.join(cat.store, DIR)
+    try:
+        fd = open_dir(cat.store, DIR, mode=None)
+        try:
+            for part in (own, *parents):
+                path = os.path.join(path, part)
+                found = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(found.st_mode):
+                    return f"{path} is no directory"
+                child = os.open(part, DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            path = os.path.join(path, name)
+            found = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(found.st_mode):
+                return f"{path} is no regular file"
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        pass  # nothing in the way yet: `tr record` creates no directory, but the agent writing it does
+    except OSError as e:
+        return f"{path} could not be inspected: {e.strerror or e}"
+    return None
+
+
 def _argument(worktree: str, cwd: str, source: str) -> str:
     """The source as a command run in cwd takes it."""
     full = os.path.join(worktree, source)
     rel = os.path.relpath(full, cwd)
-    path = full if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel
-    return shlex.quote(path)
+    return full if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel
+
+
+def record_command(digest: str, path: str) -> str:
+    """A shell command to record the translation of path for this digest."""
+    return f"sidecar tr record --source-sha {digest} -- {shlex.quote(path)}"
 
 
 def describe(cat: Catalog, doc: Doc, worktree: str, cwd: str, *, show_digest: bool = False) -> str:
@@ -812,7 +926,7 @@ def describe(cat: Catalog, doc: Doc, worktree: str, cwd: str, *, show_digest: bo
     )
     record_hint = ""
     if record_here:
-        record_hint = f"sidecar tr record --source-sha {doc.digest} -- {_argument(worktree, cwd, doc.source)}"
+        record_hint = record_command(doc.digest, _argument(worktree, cwd, doc.source))
     if doc.state == MATCHING:
         detail = cat.translation(doc.found, doc.source)
     elif doc.state == EXCLUDED:
@@ -844,10 +958,10 @@ def resolve_source(worktree: str, cwd: str, path: str) -> str:
         raise TranslationError(f"{path} names no file")
     # realpath resolves each symlink before the `..` after it, as the OS does.
     full = os.path.join(os.path.realpath(parent), base)
-    rel = os.path.relpath(full, worktree)
-    if rel == os.curdir or rel.startswith(os.pardir + os.sep) or rel == os.pardir:
+    rel = relative_inside(full, worktree)
+    if rel is None:
         raise TranslationError(f"{path} is not inside the worktree {worktree}")
-    return rel.replace(os.sep, "/")
+    return rel
 
 
 def _resolve_sources(worktree: str, cwd: str, paths: list[str]) -> list[str] | None:
@@ -899,7 +1013,7 @@ def status(worktree: str, cwd: str, store: str, settings: dict, paths: list[str]
             report.problem(MODIFIED, f"{doc.source}: {doc.edited} changed after its record, {applies}")
     for doc in cat.docs:
         if doc.matches_elsewhere(cat.own) and not _promotion_problem(cat, doc):
-            hint = f"sidecar tr promote -- {_argument(worktree, cwd, doc.source)}"
+            hint = f"sidecar tr promote -- {shlex.quote(_argument(worktree, cwd, doc.source))}"
             report.add("promotable", f"{doc.source}: the translation in {doc.found} matches; {hint} copies it into {cat.own}")
 
 
@@ -908,7 +1022,7 @@ def status(worktree: str, cwd: str, store: str, settings: dict, paths: list[str]
 
 def record(worktree: str, cwd: str, store: str, settings: dict, path: str, source_sha: str, report: Report) -> None:
     """Record the translation of path, made for the source bytes whose SHA-256 is source_sha."""
-    if not _SHA256.fullmatch(source_sha):
+    if not valid_sha256(source_sha):
         raise TranslationError(f"--source-sha {source_sha}: not a SHA-256 in lowercase hex")
     source = resolve_source(worktree, cwd, path)
     suffix = settings["suffix"]

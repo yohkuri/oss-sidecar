@@ -48,12 +48,11 @@ def note_path(store: str, ref: str) -> str:
     return os.path.join(store, DIR, note_name(ref) + ".md")
 
 
-def written_notes(paths: Iterable[str], cwd: str, store: str) -> list[str]:
+def written_notes(paths: Iterable[str], store: str) -> list[str]:
     """Real paths of written Markdown notes directly under the handoff directory."""
     directory = os.path.realpath(os.path.join(store, DIR))
     notes = {}
-    for path in paths:
-        real = os.path.realpath(os.path.join(cwd, path))
+    for real in paths:
         if not real.endswith(".md") or real in notes:
             continue
         parent = os.path.dirname(real)
