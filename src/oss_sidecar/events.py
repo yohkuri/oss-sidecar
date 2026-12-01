@@ -4,7 +4,8 @@ Notices about the branch's handoff note, the translations of the public
 documents the session wrote (see `translation_hooks.py`), and the sidecar's
 uncommitted changes, kept per session in `.state/sessions/` (see
 `session.py`); in Claude Code, also the restore of the tool's `.codex/` (see
-`repair.py`). Stop continues a turn only for a missing translation; handoff
+`repair.py`); at Stop, a current branch that tracks `.codex/` where Codex
+trusts the checkout (see `codex_access.py`). Stop continues a turn only for a missing translation; handoff
 checks only ever give notices. See "handoff" and "translations" under
 Modules, and "Deadlines and failures" and "Event mapping" in docs/design.md.
 """
@@ -12,13 +13,14 @@ Modules, and "Deadlines and failures" and "Event mapping" in docs/design.md.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from . import git, repair, session
+from . import codex_access, git, repair, session
 from . import manifest as mf
 from .connection import state_usable
 from .hook import NOT_UTF8, PREFIX, readable, utf8
-from .hook_workspace import configured_links, find_link, verify
+from .hook_workspace import codex_warnings, configured_links, find_link, verify
 from .link import Target
 from .modules import handoff
 from .ownership import sha256
@@ -193,7 +195,7 @@ def _translations_on(store: str) -> bool:
 
 
 @git.per_command
-def run(call, payload: dict, candidates: list, cwd: str, written: list[str]) -> None:
+def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env: Mapping[str, str]) -> None:
     """Fill the call's context and notices after updating the session state."""
     agent, event = call.agent, call.event
     session_id = agent.session_id(payload)
@@ -241,8 +243,10 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str]) -> 
             writes.set_files.clear()
     if post_tool and (writes is None or writes.empty()) and (not drifted or problems is None):
         return  # nothing to keep: a repair-only call that did not look writes no state
+    # A branch switched within the turn shows here, whatever repair saw.
+    tracked = codex_warnings(target.checkout, env) if event == "Stop" else None
     if not state_usable(store):
-        call.notices += problems or []  # without state, told each time
+        call.notices += (problems or []) + (tracked or [])  # without state, told each time
         return
     given = len(call.notices), len(call.context)
     try:
@@ -251,7 +255,8 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str]) -> 
                 context, notices = _after_write(state, agent, payload, target, writes) if writes is not None else ([], [])
             elif event == "Stop":
                 context = []
-                call.block, notices = _at_stop(state, agent, payload, target)
+                # Among Stop's notices, so that they are also held for the next turn.
+                call.block, notices = _at_stop(state, agent, payload, target, tracked)
             else:
                 turn_start = agent.turn_start(event, payload)
                 if settings is not None and turn_start and agent.turn_id is None:
@@ -262,7 +267,7 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str]) -> 
             if problems is not None:
                 # Problems a repair leaves are told when they change. Stop
                 # looks every turn, so one that cleared is told again later.
-                notices = notices + repair.fresh(state, target.checkout, problems)
+                notices = notices + session.fresh_notices(state, repair.TOLD, target.checkout, problems)
             # Given before the state is saved: a deadline during the save gives
             # them now and may give them again, but never loses them. It gives
             # no block, since a failure decides nothing.
@@ -301,9 +306,10 @@ def _after_write(state: dict, agent, payload: dict, target: Target, writes: _Wri
     return [readable(m) for m in context], notices
 
 
-def _at_stop(state: dict, agent, payload: dict, target: Target) -> tuple[str | None, list[str]]:
+def _at_stop(state: dict, agent, payload: dict, target: Target, tracked: list[str] | None) -> tuple[str | None, list[str]]:
     store, worktree = target.store, target.checkout
-    notices = _handoff_at_stop(state, store, worktree) if target.manifest.handoff_note == mf.NOTE_WITH_FRESHNESS else []
+    notices = [] if tracked is None else session.fresh_notices(state, codex_access.TOLD, worktree, tracked)
+    notices += _handoff_at_stop(state, store, worktree) if target.manifest.handoff_note == mf.NOTE_WITH_FRESHNESS else []
     notices += _uncommitted_at_stop(state, store)
     block = None
     if (settings := target.manifest.translations) is not None:

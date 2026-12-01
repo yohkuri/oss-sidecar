@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 
 from . import connection as conn
-from . import git, item_writes, items, locate, ownership
+from . import codex_access, git, item_writes, items, locate, ownership
 from . import manifest as mf
 from .public import check_checkout
 from .report import Report
@@ -316,7 +316,7 @@ def _ensure_codex(
     directory, config = found.directory, found.config_path
     where = directory + "/"
     if found.kind == items.TRACKED:
-        report.problem("skipped", f"{where}: the project tracks files there; Codex loads them, and the tool writes nothing")
+        report.problem("skipped", f"{where}: the project tracks files there, so the tool writes nothing")
         return False
     if found.kind == items.NOT_DIR:
         report.problem("foreign", f"{where}: not a directory the tool made; left alone")
@@ -460,8 +460,9 @@ def report_legacy(wt: str, store: str, report: Report) -> None:
 # --- the command ----------------------------------------------------------------
 
 
-def connect(target: Target, provisional: str | None, report: Report, *, allow_name: bool = False) -> None:
-    """Write the link and the connection items. The caller holds the lock."""
+def connect(target: Target, provisional: str | None, report: Report, *, allow_name: bool = False) -> list[tuple[str, str]]:
+    """Write the link and connection items, and return the reached worktrees.
+    The caller holds the lock."""
     common = ownership.load(target.common_dir)
     previous = common.get("store")
     # Find the worktrees and read their records first, so that an unreadable
@@ -503,6 +504,26 @@ def connect(target: Target, provisional: str | None, report: Report, *, allow_na
                 break
     if not os.path.isfile(os.path.join(target.store, conn.CONFIG_MD)):
         report.problem("missing", f"{os.path.join(target.store, conn.CONFIG_MD)}: GEMINI.md points at it")
+    return worktrees
+
+
+def _report_trust(worktrees: list[tuple[str, str]], report: Report) -> None:
+    """Whether Codex trusts each worktree, and what that enables. The tool
+    never grants trust, nor asks for it."""
+    try:
+        config = codex_access.load_for_trust(os.environ)
+    except codex_access.InvalidHome:
+        return
+    except codex_access.ConfigError as e:
+        report.add("note", f"codex: {e}; whether Codex trusts the checkout is unknown")
+        return
+    if config is None:
+        return
+    if config.markers:
+        report.add("note", f"codex: {config.path} sets {codex_access.MARKERS_KEY}; sidecar doctor cannot tell what Codex trusts here")
+        return
+    for path, _ in worktrees:
+        report.add("note", codex_access.trust_note(path, codex_access.decide(config, path, path)))
 
 
 @git.per_command
@@ -541,5 +562,6 @@ def run(
             if store is None:
                 raise LinkError(f"{top} is not linked yet; run sidecar link from the sidecar")
         target, provisional = resolve(store, top, explicit=True)
-        connect(target, provisional, report, allow_name=allow_name)
+        worktrees = connect(target, provisional, report, allow_name=allow_name)
+    _report_trust(worktrees, report)
     return report

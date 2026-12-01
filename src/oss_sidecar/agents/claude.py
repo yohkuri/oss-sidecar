@@ -11,6 +11,8 @@ MATCHERS = {"PostToolUse": "|".join((*WRITE_TOOLS, "Bash"))}
 GRANT = None
 # PostToolUse's `additionalContext` reaches the model within the turn.
 WRITE_NOTICE_NOW = True
+# SessionStart's notices reach you.
+START_NOTICES = True
 # Events that compare the tool's .codex/ and restore its config.toml: Claude
 # Code does not protect .codex/, and edits it without a prompt in acceptEdits.
 CODEX_WATCH = ("PostToolUse", "Stop")

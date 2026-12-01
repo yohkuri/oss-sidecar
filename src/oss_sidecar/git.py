@@ -204,10 +204,16 @@ def git_dir_from_marker(worktree: str) -> str | None:
             text = decode(f.read()).rstrip("\r\n")
     except OSError:
         return None
-    if not text.startswith("gitdir: "):
-        return None
+    target = marker_target(worktree, text)
     # As Git does: symlinks resolved before `..`, relative to the worktree.
-    return os.path.realpath(os.path.join(worktree, text.removeprefix("gitdir: ")))
+    return os.path.realpath(target) if target is not None else None
+
+
+def marker_target(worktree: str, text: str) -> str | None:
+    """The path named by a Git worktree marker, before resolving it."""
+    if text.startswith("gitdir: "):
+        return os.path.join(worktree, text.removeprefix("gitdir: "))
+    return None
 
 
 def nearest_dot_git(directory: str) -> str | None:
@@ -584,6 +590,13 @@ def ls_files(cwd: str, *args: str) -> list[str]:
     return _listing(["ls-files", "-z", *args], cwd, own_pathspecs_env())
 
 
+_TRACKED_LISTINGS = (["ls-files", "-z"], ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
+
+
+def _tracked_listing(args: list[str], cwd: str, specs: list[str], env: dict[str, str]) -> list[str]:
+    return _listing([*args, "--", *specs] if specs else args, cwd, env)
+
+
 def tracked_among(cwd: str, paths: list[str]) -> set[str]:
     """Those of paths that are, or have anything below them, in the index or in HEAD.
 
@@ -605,14 +618,37 @@ def tracked_among(cwd: str, paths: list[str]) -> set[str]:
     asked = {path: fold(name) for path, name in wanted.items()}
     specs = [] if ignoring else list(wanted.values())
     found: set[str] = set()
-    for args in (["ls-files", "-z"], ["ls-tree", "-r", "-z", "--name-only", "HEAD"]):
-        names = [fold(name) for name in _listing([*args, "--", *specs] if specs else args, cwd, env)]
+    for args in _TRACKED_LISTINGS:
+        names = [fold(name) for name in _tracked_listing(args, cwd, specs, env)]
         found.update(path for path, name in asked.items() if any(_at_or_below(n, name) for n in names))
         if len(found) == len(wanted):
             break
         if specs:
             specs = [wanted[path] for path in wanted if path not in found]
     return found
+
+
+def tracked_entries(cwd: str, roots: list[str], paths: list[str]) -> set[str]:
+    """Those of paths that are exactly a name in the index or HEAD, not
+    merely above one. Git's pathspecs are the given roots, to keep the
+    argument list small. Paths use the comparison rules of tracked_among."""
+    if not paths:
+        return set()
+    ignoring = ignore_case(cwd)
+    fold: Callable[[str], str] = str.casefold if ignoring else (lambda name: name)
+    normalized = [os.path.normpath(root) for root in roots]
+    specs = [] if ignoring else normalized
+    folded_roots = list(map(fold, normalized))
+    exact = {path: fold(path) for path in paths}
+    files: set[str] = set()
+    env = own_pathspecs_env(literal=True)
+    for args in _TRACKED_LISTINGS:
+        listed = map(fold, _tracked_listing(args, cwd, specs, env))
+        names = {name for name in listed if any(_at_or_below(name, root) for root in folded_roots)}
+        files.update(path for path, name in exact.items() if name in names)
+        if len(files) == len(exact):
+            break
+    return files
 
 
 def tracked(cwd: str, path: str) -> bool:

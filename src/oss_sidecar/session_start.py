@@ -1,5 +1,7 @@
 """SessionStart: point the session at `config.md` and the branch's handoff
-note, and repair the worktree's connection items (see `repair.py`).
+note, repair the worktree's connection items (see `repair.py`), and warn of
+a current branch that tracks `.codex/` where Codex trusts the checkout (see
+`codex_access.py`).
 
 See "Injected context" and "Deadlines and failures" in docs/design.md.
 """
@@ -11,11 +13,11 @@ from collections.abc import Callable
 from functools import cache
 from typing import Mapping
 
-from . import git, ownership, repair, session
+from . import codex_access, git, ownership, repair, session
 from . import manifest as mf
 from .connection import CONFIG_MD, state_usable
 from .hook import PREFIX
-from .hook_workspace import configured_links, find_link, verify
+from .hook_workspace import codex_warnings, configured_links, find_link, verify
 from .modules import handoff
 
 POINTER = (
@@ -49,7 +51,7 @@ def note_context(
 
 def _record_start(
     agent, store: str, worktree: str, session_id: object, told: dict | None,
-    read_head: Callable[[], str | None] | None, problems: list[str] | None,
+    read_head: Callable[[], str | None] | None, problems: list[str] | None, tracked: list[str] | None,
 ) -> None:
     """Record the note shown, keep the first SessionStart's branch and HEAD,
     and remember the repair problems told, so that later calls in the
@@ -62,10 +64,19 @@ def _record_start(
                 state["start"] = [told["branch"], head]
             handoff.remember_note(state, told, checked=read_head is not None)
         if problems is not None:
-            repair.fresh(state, worktree, problems)
+            session.fresh_notices(state, repair.TOLD, worktree, problems)
+        if tracked is not None:  # what could not be told keeps what was told before
+            session.fresh_notices(state, codex_access.TOLD, worktree, tracked)
 
 
-def _fill(call, worktree: str, linked: str, session_id: object) -> None:
+def _remembered(store: str, agent, session_id: object, worktree: str) -> bool:
+    """Whether the session remembers a tracked-.codex/ warning told for the worktree."""
+    state = session.peek(store, agent.NAME, session_id)
+    told = state.get(codex_access.TOLD) if isinstance(state, dict) else None
+    return isinstance(told, dict) and worktree in told
+
+
+def _fill(call, worktree: str, linked: str, session_id: object, env: Mapping[str, str]) -> None:
     target = verify(call, worktree, linked)
     if target is None:
         return
@@ -103,12 +114,19 @@ def _fill(call, worktree: str, linked: str, session_id: object) -> None:
         result = repair.run(target, startup_record=common)
         if result is not None:
             call.notices += result.done + result.start_problems + result.problems
+    # Apart from repair, which looks no further where the tool's .codex/ is intact.
+    tracked = codex_warnings(target.checkout, env)
+    call.notices += tracked or []
+    if tracked and not call.agent.START_NOTICES:
+        tracked = None  # not told, so not remembered as told
+    # A warning that cleared is forgotten, so that it is told again if it comes back.
+    forget = tracked == [] and _remembered(store, call.agent, session_id, target.checkout)
     changed = uncommitted(store)
     if changed:
         call.notices.append(f"{PREFIX}the sidecar has uncommitted changes to {', '.join(changed)}; review them.")
     problems = result.problems if result is not None else None
-    if told is not None or problems:  # no state file just to say nothing is wrong
-        _record_start(call.agent, store, target.checkout, session_id, told, read_head, problems)
+    if told is not None or problems or tracked or forget:  # no state file just to say nothing is wrong
+        _record_start(call.agent, store, target.checkout, session_id, told, read_head, problems, tracked)
 
 
 @git.per_command
@@ -119,4 +137,4 @@ def run(call, payload: dict, env: Mapping[str, str], cwd: str) -> None:
     if found is None:
         return
     call.linked = True
-    _fill(call, *found, call.agent.session_id(payload))
+    _fill(call, *found, call.agent.session_id(payload), env)

@@ -63,6 +63,16 @@ class Manifest:
     def newer(self) -> bool:
         return self.version > SUPPORTED_VERSION
 
+    def _version_problem(self) -> str | None:
+        if self.newer:
+            return f"version {self.version} is newer than this tool supports; upgrade oss-sidecar"
+        return None
+
+    def require_supported(self) -> None:
+        """Require a manifest this command can act on."""
+        if problem := self._version_problem():
+            raise ManifestError(f"{self.path}: {problem}")
+
     @property
     def handoff_note(self) -> str | None:
         """A valid `[handoff]` shows the note with its freshness. A newer
@@ -77,8 +87,8 @@ class Manifest:
     def problems(self) -> list[str]:
         """Everything that makes `link` refuse."""
         found = [f"[{name}] {reason}" for name, reason in self.invalid.items()]
-        if self.newer:
-            found.insert(0, f"manifest version {self.version} is newer than this tool supports; upgrade oss-sidecar")
+        if problem := self._version_problem():
+            found.insert(0, f"manifest {problem}")
         return found
 
 

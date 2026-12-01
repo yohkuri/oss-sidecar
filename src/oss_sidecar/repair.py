@@ -294,21 +294,3 @@ def _restore(target, state: items.CodexState, record: dict, git_dir: str, common
                 return
     item_writes.write_codex_config(state.directory, item, kind, state.want, record, git_dir, read=state.current)
     found.done.append(f"{PREFIX}restored {config}" + (f"; the changed file is now {moved}." if moved else "."))
-
-
-def fresh(state: dict, worktree: str, problems: list[str], *, key: str = TOLD) -> list[str]:
-    """The problems not told at the session's previous look, which are then
-    remembered; told again only after they cleared."""
-    stored = state.get(key)
-    by_worktree = stored if isinstance(stored, dict) else {}
-    told = by_worktree.get(worktree)
-    previous = {p for p in told if isinstance(p, str)} if isinstance(told, list) else set()
-    if problems:
-        by_worktree[worktree] = problems
-    else:
-        by_worktree.pop(worktree, None)
-    if by_worktree:
-        state[key] = by_worktree
-    else:
-        state.pop(key, None)
-    return [p for p in problems if p not in previous]

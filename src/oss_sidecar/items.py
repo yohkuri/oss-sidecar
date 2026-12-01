@@ -47,6 +47,17 @@ def read_regular(path: str) -> bytes | None:
     return _read(path) if _regular(path) else None
 
 
+def matches_regular(path: str, content: bytes) -> bool:
+    """Whether a regular file has exactly this content. Propagates read errors."""
+    if not _regular(path):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return f.read(len(content) + 1) == content
+    except FileNotFoundError:
+        return False
+
+
 def gemini_owned(item: dict | None, current: str | None, want: str) -> bool:
     """Whether the symlink at GEMINI.md, pointing at current, is the tool's:
     its recorded target, whether done or cut off before done. A record cut

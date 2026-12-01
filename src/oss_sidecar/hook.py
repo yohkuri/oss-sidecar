@@ -123,7 +123,7 @@ def _dispatch(call: _Call, payload: dict, env: Mapping[str, str], cwd: str) -> N
                 return
         from . import events
 
-        events.run(call, payload, candidates, cwd, paths)
+        events.run(call, payload, candidates, cwd, paths, env)
 
 
 def _log(store: str, agent: str, event: str, failure: str) -> None:

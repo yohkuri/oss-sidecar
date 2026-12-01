@@ -66,6 +66,9 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("hook", metavar="<git-hook>")
     s.add_argument("args", nargs=argparse.REMAINDER)
 
+    # Listed for --help only: main routes `codex` before parsing, so Codex gets its arguments as given.
+    sub.add_parser("codex", help="check .codex/, then start Codex with --add-dir <sidecar> for a new session")
+
     s = sub.add_parser("setup", help="print the global hook snippet for an agent, or the Git config for the guard")
     s.add_argument("agent", choices=[*ag.AGENTS, "git"])
     s.add_argument("--exe", help="the sidecar executable the hooks run (default: the one on PATH)")
@@ -159,13 +162,9 @@ def _module_store(cwd: str, module: str, kept: str, *, worktree: str | None) -> 
         store, manifest = root, mf.load(root)
         top = None
     else:
-        try:
-            target = link.resolve_existing(linked, root)
-        except link.LinkError as e:
-            raise locate.NotFound(f"the link does not check out: {e}; run sidecar doctor") from None
+        target = where.checked_link(root, linked)
         store, manifest, top = target.store, target.manifest, root
-    if manifest.newer:
-        raise mf.ManifestError(f"{manifest.path}: version {manifest.version} is newer than this tool supports; upgrade oss-sidecar")
+    manifest.require_supported()
     if module in manifest.invalid:
         raise mf.ManifestError(f"{manifest.path}: [{module}] {manifest.invalid[module]}")
     if getattr(manifest, module) is None:
@@ -242,6 +241,13 @@ def main(argv: list[str] | None = None) -> int:
         from . import hook
 
         return hook.main(argv[1:])
+    if argv[:1] == ["codex"]:
+        from . import codex_launch
+
+        try:
+            return codex_launch.main(argv[1:])
+        except KeyboardInterrupt:
+            return 130
     args = _parser().parse_args(argv)
     cwd = os.getcwd()
     report = Report()

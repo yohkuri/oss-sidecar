@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 
-from . import git, link
+from . import codex_access, git, link
 from .hook import PREFIX
 
 
@@ -37,3 +37,8 @@ def verify(call, worktree: str, linked: str) -> link.Target | None:
         return None
     call.store = target.store
     return target
+
+
+def codex_warnings(worktree: str, env: Mapping[str, str]) -> list[str] | None:
+    warnings = codex_access.tracked_warning(worktree, env)
+    return None if warnings is None else [PREFIX + warning for warning in warnings]
