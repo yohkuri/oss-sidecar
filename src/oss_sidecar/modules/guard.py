@@ -44,8 +44,7 @@ BINARY_PROBE = 8000
 # `core.commentString`, before which Git reads only `core.commentChar`.
 COMMENT_STRING = (2, 45)
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-_REGULAR = ("100644", "100755")
-_TEXT_MODES = (*_REGULAR, git.SYMLINK_MODE)
+_TEXT_MODES = (*git.REGULAR_MODES, git.SYMLINK_MODE)
 
 
 class Stop(Exception):
@@ -440,7 +439,7 @@ class ChangeCheck:
         """Entries that match an item in this worktree's ownership record
         by mode and content, whatever their path."""
         targets, digests = self._owned_items
-        wanted = [e for e in entries if (e[2] == git.SYMLINK_MODE and targets) or (e[2] in _REGULAR and digests)]
+        wanted = [e for e in entries if (e[2] == git.SYMLINK_MODE and targets) or (e[2] in git.REGULAR_MODES and digests)]
         if not wanted:
             return []
         blobs = git.blobs(self.repo.top, [oid for *_, oid in wanted], max_size=ITEM_MAX)

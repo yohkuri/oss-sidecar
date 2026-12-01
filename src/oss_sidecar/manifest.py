@@ -161,6 +161,11 @@ def parse(text: str, path: str = MANIFEST_PATH) -> Manifest:
         data = tomllib.loads(text)
     except ValueError as e:  # TOMLDecodeError, or an integer too long to convert
         raise ManifestError(f"{path}: {e}") from None
+    return validate(data, path)
+
+
+def validate(data: dict, path: str) -> Manifest:
+    """Read and validate already decoded TOML data."""
     version = data.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         raise ManifestError(f"{path}: version must be a positive integer")

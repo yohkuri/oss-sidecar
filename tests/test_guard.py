@@ -786,12 +786,8 @@ class EndToEndTest(GuardTestCase):
     """Real Git commands with the hooks `sidecar setup git` prints."""
 
     def setUp(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
         super().setUp()
-        self.exe = os.path.join(self.tmp, "bin", "sidecar")
-        write_launcher(self.exe)
-        self.register_guard(self.exe)
+        self.exe = self.register_config_guard()
 
     def git(self, *args, repo=None) -> subprocess.CompletedProcess:
         return sh(["git", *args], repo or self.checkout, check=False)

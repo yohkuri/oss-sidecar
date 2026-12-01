@@ -352,7 +352,7 @@ def prepare(args: list[str], cwd: str) -> tuple[list[str], str, list[str]]:
 
 
 def main(args: list[str]) -> int:
-    from .hook import REPO_ENV
+    from .git_env import clear_repository_variables
     from .report import one_line
 
     def fail(e: Exception) -> int:
@@ -362,8 +362,7 @@ def main(args: list[str]) -> int:
     # Checked without what would point Git at another repository, then
     # started with the environment as it was, GIT_NO_LAZY_FETCH included.
     before = dict(os.environ)
-    for name in REPO_ENV:
-        os.environ.pop(name, None)
+    clear_repository_variables()
     try:
         argv, store, warnings = prepare(args, os.getcwd())
         exe = shutil.which("codex")

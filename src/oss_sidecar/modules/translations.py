@@ -35,7 +35,7 @@ from ..connection import folded_name, private_dir_usable, state_usable
 from ..manifest import valid_suffix
 from ..ownership import sha256, valid_sha256
 from ..report import Report
-from ..state_paths import DIR_FLAGS, STATE, TRANSLATIONS, open_dir, relative_inside
+from ..state_paths import DIR_FLAGS, STATE, TRANSLATIONS, open_dir, open_regular, relative_inside, temporary_file
 from . import handoff
 
 DIR = TRANSLATIONS
@@ -89,18 +89,11 @@ def _open_file(root: str, *parts: str) -> int | None:
     try:
         dir_fd = open_dir(root, *parts[:-1], mode=None)
         try:
-            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+            return open_regular(parts[-1], dir_fd=dir_fd, shown=os.path.join(root, *parts))
         finally:
             os.close(dir_fd)
     except FileNotFoundError:
         return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(f"{os.path.join(root, *parts)} is not a regular file")
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
 
 
 def _read(root: str, *parts: str) -> bytes | None:
@@ -181,16 +174,8 @@ def _temporary(store: str, set_name: str, path: str, data: bytes, mode: int | No
     dir_fd = open_dir(store, DIR, set_name, *parts[:-1])
     try:
         mode = _mode_of(dir_fd, name) if mode is None else mode
-        tmp = f".oss-sidecar-{secrets.token_hex(8)}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
-        try:
-            with open(fd, "wb") as f:
-                f.write(data)
-                os.fchmod(f.fileno(), mode)
+        with temporary_file(dir_fd, data, mode=0o600, final_mode=mode) as tmp:
             yield dir_fd, tmp, name
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=dir_fd)
     finally:
         os.close(dir_fd)
 

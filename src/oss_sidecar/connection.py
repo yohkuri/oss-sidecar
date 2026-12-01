@@ -21,7 +21,7 @@ from typing import Callable
 
 from . import git
 from .ownership import sha256, write_atomic
-from .state_paths import STATE
+from .state_paths import STATE, path_mode
 
 STORE_KEY = "oss-sidecar.store"  # the link, in each clone's local Git config
 
@@ -31,6 +31,8 @@ CODEX_CONFIG = "config.toml"
 SETTINGS = ".claude/settings.local.json"
 CODEX_DENY = "Edit(/.codex/**)"
 CONFIG_MD = "config.md"
+# Antigravity truncates rule files, including config.md through GEMINI.md.
+RULE_LIMIT = 24_000  # docs bundled with Antigravity 1.5.18
 
 PATTERNS = {GEMINI: "/GEMINI.md", CODEX_DIR: "/.codex/", SETTINGS: "/.claude/settings.local.json"}
 EXCLUDE_BEGIN = "# >>> oss-sidecar: connection files >>>"
@@ -44,6 +46,12 @@ class ConflictError(Exception):
 def toml_string(value: str) -> str:
     # A JSON string is a valid TOML basic string.
     return json.dumps(value, ensure_ascii=False)
+
+
+def rule_size_problem(path: str, size: int) -> str | None:
+    if size > RULE_LIMIT:
+        return f"{path}: {size} bytes; Antigravity reads a rule file only up to {RULE_LIMIT} bytes"
+    return None
 
 
 def codex_config(store: str) -> bytes:
@@ -321,10 +329,18 @@ def state_usable(store: str) -> bool:
 
 def private_dir_usable(store: str, name: str) -> bool:
     """Whether a sidecar directory is ignored, untracked and real if it exists."""
-    path = os.path.join(store, name)
-    if os.path.islink(path) or os.path.lexists(path) and not os.path.isdir(path):
-        return False
-    return git.ignored_untracked(store, name, directory=True)
+    return name in usable_private_dirs(store, [name])
+
+
+def usable_private_dirs(store: str, names: list[str]) -> set[str]:
+    """The ignored, untracked names that are absent or real directories."""
+    directories = []
+    for name in names:
+        mode = path_mode(os.path.join(store, name))
+        if not mode or stat.S_ISDIR(mode):
+            directories.append(name + "/")
+    ignored = [name.rstrip("/") for name in git.ignored_among(store, directories)]
+    return set(ignored) - git.tracked_among(store, ignored)
 
 
 def settings_path_problem(root: str) -> tuple[str, str] | None:

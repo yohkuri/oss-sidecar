@@ -8,12 +8,13 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from . import connection as conn
 from . import codex_access, git, item_writes, items, locate, ownership
 from . import manifest as mf
-from .public import check_checkout
+from .public import PROVISIONAL_KEY, check_checkout, matches_provisional, parse_public
 from .report import Report
 
 STORE_KEY = conn.STORE_KEY
@@ -31,32 +32,60 @@ class LinkError(Exception):
 
 
 @dataclass
-class Target:
-    store: str  # real path
+class Checkout:
     checkout: str  # root of the worktree link ran for
     common_dir: str
     worktrees: list[git.Worktree]
     main: str | None  # the main worktree's root, when known
+
+
+@dataclass
+class Target(Checkout):
+    store: str  # real path
     manifest: mf.Manifest
 
 
 # --- checks ---------------------------------------------------------------------
 
 
-def check_paths(store: str, worktree_paths: list[str]) -> str | None:
-    """Why the sidecar's location is unacceptable, or None. store is a real path."""
+def location_problem(store: str, worktree_paths: Iterable[str]) -> str | None:
+    """Why this real path overlaps home or a worktree, or None."""
     home = os.path.expanduser("~")
     if conn.contains(store, home):
         return f"the sidecar {store} is the home directory or contains it"
     for path in worktree_paths:
         if conn.contains(path, store) or conn.contains(store, path):
             return f"the sidecar {store} and the worktree {path} contain one another"
+    return None
+
+
+def check_paths(store: str, worktree_paths: Iterable[str]) -> str | None:
+    """Why the sidecar's location or owner is unacceptable, or None."""
+    if problem := location_problem(store, worktree_paths):
+        return problem
     try:
         if os.stat(store).st_uid != os.getuid():
             return f"the sidecar {store} is not owned by you"
     except OSError as e:
         return f"the sidecar {store}: {e.strerror}"
     return None
+
+
+def checkout_root(path: str) -> str:
+    if not os.path.isdir(path):
+        raise LinkError(f"{path} is not a directory")
+    top = git.toplevel(path)
+    if top is None:
+        raise LinkError(f"{path} is not inside a Git working tree")
+    return top
+
+
+def checkout_info(top: str) -> Checkout:
+    worktrees = git.worktrees(top)
+    if not worktrees or worktrees[0].bare:
+        raise LinkError("a bare repository with worktrees is not supported")
+    common = git.common_dir(top)
+    return Checkout(top, common, worktrees, git.main_root(top, common, worktrees))
 
 
 def resolve(
@@ -78,27 +107,19 @@ def resolve(
     problems = manifest.problems() if strict else []
     if problems:
         raise LinkError("; ".join(problems))
-    if not os.path.isdir(checkout):
-        raise LinkError(f"{checkout} is not a directory")
-    top = git.toplevel(checkout)
-    if top is None:
-        raise LinkError(f"{checkout} is not inside a Git working tree")
-    worktrees = git.worktrees(top)
-    if not worktrees or worktrees[0].bare:
-        raise LinkError("a bare repository with worktrees is not supported")
-    common = git.common_dir(top)
+    top = checkout_root(checkout)
+    clone = checkout_info(top)
     check = check_checkout(manifest.public, top)
     provisional = None
     if not check.ok:
         if not explicit or git.remotes(top):
             raise LinkError(f"{top}: {check.reason}")
         provisional = str(manifest.public)
-    main = git.main_root(top, common, worktrees)
-    paths = [w.path for w in worktrees[1:]] + [p for p in (main, top) if p]
+    paths = git.candidate_paths([w.path for w in clone.worktrees[1:]] + [clone.main, top])
     reason = check_paths(store, paths)
     if reason:
         raise LinkError(reason)
-    return Target(store, top, common, worktrees, main, manifest), provisional
+    return Target(top, clone.common_dir, clone.worktrees, clone.main, store, manifest), provisional
 
 
 def resolve_existing(store: str, checkout: str) -> Target:
@@ -109,7 +130,7 @@ def resolve_existing(store: str, checkout: str) -> Target:
     return target
 
 
-def reachable(target: Target, report: Report) -> list[tuple[str, str]]:
+def reachable(target: Checkout, report: Report) -> list[tuple[str, str]]:
     """(root, Git directory) of each worktree whose directory exists and is that worktree."""
     found = []
     for index, wt in enumerate(target.worktrees):
@@ -460,21 +481,28 @@ def report_legacy(wt: str, store: str, report: Report) -> None:
 # --- the command ----------------------------------------------------------------
 
 
-def connect(target: Target, provisional: str | None, report: Report, *, allow_name: bool = False) -> list[tuple[str, str]]:
+def _records(clone: Checkout, common: dict, report: Report) -> tuple[list[tuple[str, str]], dict[str, dict]]:
+    worktrees = reachable(clone, report)
+    records = {gd: ownership.worktree_record(gd, clone.common_dir, common) for _, gd in worktrees}
+    return worktrees, records
+
+
+def connect(
+    target: Target, provisional: str | None, report: Report, *, allow_name: bool, first: bool
+) -> list[tuple[str, str]]:
     """Write the link and connection items, and return the reached worktrees.
     The caller holds the lock."""
-    common = ownership.load(target.common_dir)
+    common, linked, planned = _connection_state(target, target.store, provisional, first=first)
     previous = common.get("store")
     # Find the worktrees and read their records first, so that an unreadable
     # record stops link before it changes anything.
-    worktrees = reachable(target, report)
-    records = {gd: ownership.worktree_record(gd, target.common_dir, common) for _, gd in worktrees}
-    if git.config_get(target.checkout, STORE_KEY) != target.store:
+    worktrees, records = _records(target, common, report)
+    if linked != target.store:
         git.config_set(target.checkout, STORE_KEY, target.store)
         report.add("set", f"oss-sidecar.store = {target.store}")
-    if provisional is not None and git.config_get(target.checkout, "oss-sidecar.public") != provisional:
-        git.config_set(target.checkout, "oss-sidecar.public", provisional)
-        report.add("set", f"oss-sidecar.public = {provisional} (provisional: the checkout has no remote yet)")
+    if provisional is not None and planned != provisional:
+        git.config_set(target.checkout, PROVISIONAL_KEY, provisional)
+        report.add("set", f"{PROVISIONAL_KEY} = {provisional} (provisional: the checkout has no remote yet)")
     if previous and previous != target.store:
         report.add("note", f"the link moves from {previous}")
     common["store"] = target.store
@@ -526,6 +554,55 @@ def _report_trust(worktrees: list[tuple[str, str]], report: Report) -> None:
         report.add("note", codex_access.trust_note(path, codex_access.decide(config, path, path)))
 
 
+def _connection_state(
+    clone: Checkout, store: str, provisional: str | None, *, first: bool
+) -> tuple[dict, str | None, str | None]:
+    """Read the records and config. A first link cannot replace another link."""
+    top = clone.checkout
+    linked = git.config_get(top, STORE_KEY)
+    if first and linked is not None and not git.same_path(linked, store):
+        raise LinkError(f"{top} is linked to {linked}; run sidecar unlink there first, or sidecar link to move the link")
+    common = ownership.load(clone.common_dir)
+    recorded = common.get("store")
+    if first and recorded and not git.same_path(recorded, store):
+        raise LinkError(f"the tool's records in {top} name {recorded}; run sidecar unlink there first")
+    planned = git.config_get(top, PROVISIONAL_KEY) if provisional is not None else None
+    if first and provisional is not None and planned is not None:
+        wanted = parse_public(provisional)
+        if wanted is None or not matches_provisional(wanted, planned):
+            raise LinkError(f"{top} is bound to {planned} until it has a remote; pass --public {planned}, or unset {PROVISIONAL_KEY}")
+    return common, linked, planned
+
+
+def check_first_link(clone: Checkout, store: str, provisional: str | None) -> None:
+    """Check the first link and read its records before `new` or `adopt` writes."""
+    common, _, _ = _connection_state(clone, store, provisional, first=True)
+    worktrees, _ = _records(clone, common, Report())
+    for git_dir in dict.fromkeys([clone.common_dir, *(gd for _, gd in worktrees)]):
+        records = os.path.join(git_dir, ownership.RECORD_DIR)
+        if os.path.lexists(records) and not os.path.isdir(records):
+            raise LinkError(f"{records}: not a directory, so the tool cannot keep its records there")
+
+
+def _link(store: str | None, top: str, report: Report, *, allow_name: bool = False, first: bool = False) -> None:
+    with ownership.lock(git.common_dir(top)):
+        # Read the link again under the lock: an unlink may have just finished.
+        if store is None:
+            store = git.config_get(top, STORE_KEY)
+            if store is None:
+                raise LinkError(f"{top} is not linked yet; run sidecar link from the sidecar")
+        target, provisional = resolve(store, top, explicit=True)
+        worktrees = connect(target, provisional, report, allow_name=allow_name, first=first)
+    _report_trust(worktrees, report)
+
+
+def link_first(store: str, top: str, report: Report) -> None:
+    """Link the clone at top to a sidecar `new` or `adopt` has just set up,
+    as an explicit `link` does, under the clone's lock. Raises LinkError,
+    also when another link turned up meanwhile."""
+    _link(store, top, report, first=True)
+
+
 @git.per_command
 def run(
     checkout: str | None,
@@ -554,14 +631,5 @@ def run(
     top = git.toplevel(start)
     if top is None:
         raise LinkError(f"{start} is not inside a Git working tree or a sidecar")
-    common = git.common_dir(top)
-    with ownership.lock(common):
-        # Read the link again under the lock: an unlink may have just finished.
-        if store is None:
-            store = git.config_get(top, STORE_KEY)
-            if store is None:
-                raise LinkError(f"{top} is not linked yet; run sidecar link from the sidecar")
-        target, provisional = resolve(store, top, explicit=True)
-        worktrees = connect(target, provisional, report, allow_name=allow_name)
-    _report_trust(worktrees, report)
+    _link(store, top, report, allow_name=allow_name)
     return report

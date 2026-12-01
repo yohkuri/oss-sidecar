@@ -27,13 +27,13 @@ from . import codex_access
 from . import connection as conn
 from . import git, items, link, locate, ownership, prelude, session_start, unlink
 from . import manifest as mf
-from .hook import ERROR_LOG, REPO_ENV, utf8
+from .connection import RULE_LIMIT as RULE_LIMIT
+from .git_env import REPO_ENV
+from .hook import ERROR_LOG, utf8
 from .modules import guard, handoff
+from .public import PROVISIONAL_KEY
 from .report import Report
 
-# Antigravity truncates a rule file here (docs bundled with 1.5.18).
-RULE_LIMIT = 24_000
-PROVISIONAL_KEY = "oss-sidecar.public"
 # Where Claude Code keeps the Project instructions setting, and its default.
 INSTRUCTIONS_PLUGINS = ("agents-md@builtin", "cc-plugin-agents-md@builtin")
 DEFAULT_INSTRUCTIONS = "claude-md-or-agents-md"
@@ -87,8 +87,8 @@ def check_sidecar(store: str, manifest: mf.Manifest, report: Report) -> bool:
     config = os.path.join(store, conn.CONFIG_MD)
     if not os.path.isfile(config):
         report.problem("missing", f"{config}: agents are pointed at it")
-    elif (size := os.path.getsize(config)) > RULE_LIMIT:
-        report.problem("too-long", f"{config}: {size} bytes; Antigravity reads a rule file only up to {RULE_LIMIT} bytes")
+    elif problem := conn.rule_size_problem(config, os.path.getsize(config)):
+        report.problem("too-long", problem)
     else:
         report.add("ok", config)
 

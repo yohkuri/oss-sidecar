@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from . import deadline, git
 
 DEFAULT_PORTS = {"https": 443, "ssh": 22, "git": 9418}
+PROVISIONAL_KEY = "oss-sidecar.public"
 CASE_INSENSITIVE_PATH_HOSTS = {"github.com"}
 _SCP_LIKE = re.compile(r"^(?:[^@/:]+@)?(?P<host>[^/:\[\]]+|\[[^\]]+\]):(?P<path>.+)$")
 
@@ -95,7 +96,8 @@ def parse_url(url: str) -> RepoId | None:
 def ssh_hostname(alias: str) -> tuple[str, int] | None:
     """The host name and port `ssh -G` reports for an alias, or None."""
     try:
-        proc = deadline.run(["ssh", "-G", "--", alias], timeout=5)
+        # Without the variables path_repositories strips, which a `Match exec` could read.
+        proc = deadline.run(["ssh", "-G", "--", alias], timeout=5, env=git.child_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0:
@@ -111,6 +113,23 @@ def ssh_hostname(alias: str) -> tuple[str, int] | None:
     return (found["hostname"], port) if found.get("hostname") else None
 
 
+def _resolved_alias(remote: RepoId, resolve_ssh: Callable[[str], tuple[str, int] | None]) -> RepoId | None:
+    real = resolve_ssh(remote.host)
+    if real is not None and real[1] == DEFAULT_PORTS["ssh"]:
+        return RepoId(real[0], remote.path)
+    return None
+
+
+def portable_id(url: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname) -> RepoId | None:
+    """The public ID a fetch URL names, preferring the resolved SSH host."""
+    remote = parse_url(url)
+    if remote is None:
+        return None
+    if remote.ssh:
+        remote = _resolved_alias(remote, resolve_ssh) or remote
+    return parse_public(str(remote))
+
+
 def matches(public: RepoId, url: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname) -> bool:
     remote = parse_url(url)
     if remote is None:
@@ -123,9 +142,8 @@ def matches(public: RepoId, url: str, *, resolve_ssh: Callable[[str], tuple[str,
         and remote.host.lower() != public.host.lower()
         and RepoId(public.host, remote.path).key() == public.key()
     ):
-        real = resolve_ssh(remote.host)
-        if real and real[1] == DEFAULT_PORTS["ssh"] and RepoId(real[0], remote.path).key() == public.key():
-            return True
+        real = _resolved_alias(remote, resolve_ssh)
+        return real is not None and real.key() == public.key()
     return False
 
 
@@ -137,21 +155,34 @@ class Check:
     provisional: bool = False
 
 
+def matching_remote(
+    public: RepoId, checkout: str, names: list[str], *,
+    resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname,
+) -> str | None:
+    for name in names:
+        url = git.remote_fetch_url(checkout, name)
+        if url is not None and matches(public, url, resolve_ssh=resolve_ssh):
+            return name
+    return None
+
+
+def matches_provisional(public: RepoId, recorded: str) -> bool:
+    planned = parse_public(recorded)
+    return planned is not None and planned.key() == public.key()
+
+
 def check_checkout(
     public: RepoId, checkout: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname
 ) -> Check:
     """Whether the checkout's remotes, or its provisional binding, match `public`."""
     names = git.remotes(checkout)
     if not names:
-        recorded = git.config_get(checkout, "oss-sidecar.public")
+        recorded = git.config_get(checkout, PROVISIONAL_KEY)
         if recorded is None:
             return Check(False, "the checkout has no remote")
-        planned = parse_public(recorded)
-        if planned is not None and planned.key() == public.key():
+        if matches_provisional(public, recorded):
             return Check(True, f"no remote yet; provisional binding to {recorded}", provisional=True)
         return Check(False, f"the provisional binding {recorded} does not match {public}")
-    for name in names:
-        url = git.remote_fetch_url(checkout, name)
-        if url is not None and matches(public, url, resolve_ssh=resolve_ssh):
-            return Check(True, f"remote {name} matches {public}", matched_remote=name)
+    if (name := matching_remote(public, checkout, names, resolve_ssh=resolve_ssh)) is not None:
+        return Check(True, f"remote {name} matches {public}", matched_remote=name)
     return Check(False, f"no remote matches {public}")
