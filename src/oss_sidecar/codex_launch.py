@@ -9,7 +9,10 @@ access" in docs/design.md.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -20,9 +23,10 @@ from itertools import takewhile
 from . import connection as conn
 from . import codex_access, git, items, locate, ownership, where
 from .manifest import ManifestError
-from .state_paths import relative_inside
+from .state_paths import STATE, open_dir, relative_inside
 
 KNOWN_VERSION = "0.172.0"
+VERSION_TOLD = "codex-version-told"  # in the sidecar's .state/: the other Codex version last warned of
 
 _SHORT_VALUE = {
     "c": "config", "m": "model", "p": "profile", "s": "sandbox", "a": "ask-for-approval",
@@ -237,19 +241,74 @@ def check(top: str, relative: str, store: str) -> Check:
 # --- the command ----------------------------------------------------------------
 
 
-def _version(exe: str) -> str | None:
+_VERSION = re.compile(r"\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.+-]*)?")
+
+
+def _version(exe: str, env: dict[str, str]) -> str | None:
+    """Codex's version, from `codex --version` run with the environment Codex will get."""
     try:
-        proc = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10, check=False)
+        proc = subprocess.run([exe, "--version"], capture_output=True, env=env, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    words = proc.stdout.split()
-    return words[-1] if proc.returncode == 0 and words else None
+    words = proc.stdout.decode("utf-8", "replace").split()
+    return words[-1] if proc.returncode == 0 and words and _VERSION.fullmatch(words[-1]) else None
+
+
+def _first_told(store: str, version: str) -> bool:
+    """Record in the sidecar's .state/ that this version was warned of, and
+    whether it had not been before; True whenever that cannot be told."""
+    try:
+        if not conn.state_usable(store):
+            return True
+        dir_fd = open_dir(store, STATE)
+        try:
+            try:
+                fd = os.open(VERSION_TOLD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+            except FileNotFoundError:
+                told = None
+            else:
+                with os.fdopen(fd, "rb") as f:
+                    told = f.read(256) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+            if told == version.encode():
+                return False
+            # A new file renamed over the record, so that a hard link there is replaced, not written through.
+            tmp = f".{VERSION_TOLD}.{secrets.token_hex(8)}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(version.encode())
+                os.replace(tmp, VERSION_TOLD, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp, dir_fd=dir_fd)
+                raise
+        finally:
+            os.close(dir_fd)
+    except (OSError, git.GitError, UnicodeError):
+        pass
+    return True
+
+
+def version_warning(store: str, version: str | None) -> str | None:
+    """The warning for a Codex other than the version the arguments are read
+    by: once per version, and every time for one it cannot read."""
+    if version == KNOWN_VERSION:
+        return None
+    if version is None:
+        return f"sidecar codex reads Codex's arguments as codex-cli {KNOWN_VERSION} does, and cannot tell this Codex's version"
+    if not _first_told(store, version):
+        return None
+    return (
+        f"sidecar codex reads Codex's arguments as codex-cli {KNOWN_VERSION} does, and this is {version}: "
+        "it refuses an option it does not know unless given as --name=value, "
+        "but may misread a new subcommand that continues a session, or a known option whose number of values changed"
+    )
 
 
 @git.per_command
-def prepare(args: list[str], cwd: str) -> tuple[list[str], list[str]]:
-    """Codex's arguments with the grant, and the warnings to show first.
-    Raises Refused, or what finding the link raises."""
+def prepare(args: list[str], cwd: str) -> tuple[list[str], str, list[str]]:
+    """Codex's arguments with the grant, the sidecar, and the warnings to
+    show first. Raises Refused, or what finding the link raises."""
     launch = parse(args)
     git.forbid_lazy_fetch()
     top, linked = where.store_or_link(cwd)
@@ -289,7 +348,7 @@ def prepare(args: list[str], cwd: str) -> tuple[list[str], list[str]]:
             + ", ".join(found.tracked)
             + "; Codex loads it where it trusts the checkout, and the tool never overwrites it"
         )
-    return launch.argv(args, store), warnings
+    return launch.argv(args, store), store, warnings
 
 
 def main(args: list[str]) -> int:
@@ -306,20 +365,17 @@ def main(args: list[str]) -> int:
     for name in REPO_ENV:
         os.environ.pop(name, None)
     try:
-        argv, warnings = prepare(args, os.getcwd())
+        argv, store, warnings = prepare(args, os.getcwd())
         exe = shutil.which("codex")
         if exe is None:
             raise Refused("codex is not on PATH")
+        if warning := version_warning(store, _version(exe, before)):
+            warnings.append(warning)
     except (Refused, locate.NotFound, git.GitError, OSError, UnicodeError) as e:
         return fail(e)
     finally:
         os.environ.clear()
         os.environ.update(before)
-    version = _version(exe)
-    if version != KNOWN_VERSION:
-        warnings.append(
-            f"sidecar codex reads Codex's arguments as codex-cli {KNOWN_VERSION} does; this is {version or 'an unknown version'}"
-        )
     for warning in warnings:
         print(one_line(f"sidecar codex: {warning}"), file=sys.stderr)
     sys.stderr.flush()

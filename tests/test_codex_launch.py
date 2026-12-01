@@ -1,4 +1,5 @@
 import os
+import shutil
 import unittest
 from unittest import mock
 
@@ -291,8 +292,54 @@ class MainTest(RepoTestCase):
         self.assertEqual(code, 2)
         self.assertIn("bad interpreter", err)
 
-    def test_another_version_is_warned(self):
-        write_executable(os.path.join(self.bin, "codex"), '#!/bin/sh\necho "codex-cli 9.9.9"\n')
+    def set_version(self, script):
+        write_executable(os.path.join(self.bin, "codex"), f"#!/bin/sh\n{script}\n")
+
+    def test_another_version_is_warned_once(self):
+        self.set_version('echo "codex-cli 9.9.9"')
         _, argv, _, err = self.launch()
         self.assertIsNotNone(argv)
         self.assertIn("this is 9.9.9", err)
+        self.assertEqual(self.launch()[3], "")
+        self.set_version('echo "codex-cli 9.9.10"')
+        self.assertIn("this is 9.9.10", self.launch()[3])
+        self.set_version('echo "codex-cli 9.9.9"')
+        self.assertIn("this is 9.9.9", self.launch()[3])  # only the version last warned of is kept
+
+    def test_an_unreadable_version_is_warned_every_time(self):
+        for script in ("exit 1", 'echo "Codex unavailable"', r"printf 'codex-cli \377\n'"):
+            self.set_version(script)
+            for _ in range(2):
+                _, argv, _, err = self.launch()
+                self.assertIsNotNone(argv, script)
+                self.assertIn("cannot tell this Codex's version", err)
+        self.assertFalse(os.path.lexists(os.path.join(self.store, ".state", codex_launch.VERSION_TOLD)))
+
+    def test_a_hard_linked_record_is_replaced_not_written_through(self):
+        self.set_version('echo "codex-cli 9.9.9"')
+        outside = os.path.join(self.tmp, "outside")
+        write(outside, "keep")
+        os.makedirs(os.path.join(self.store, ".state"), exist_ok=True)
+        os.link(outside, os.path.join(self.store, ".state", codex_launch.VERSION_TOLD))
+        self.assertIn("this is 9.9.9", self.launch()[3])
+        self.assertEqual(read(outside), "keep")
+        self.assertEqual(read(os.path.join(self.store, ".state", codex_launch.VERSION_TOLD)), "9.9.9")
+        self.assertEqual(sorted(os.listdir(os.path.join(self.store, ".state"))), [codex_launch.VERSION_TOLD])
+
+    def test_the_version_is_read_with_the_environment_codex_gets(self):
+        self.set_version('echo "codex-cli ${GIT_DIR:-9.9.9}"')
+        with mock.patch.dict(os.environ, {"GIT_DIR": "1.2.3"}):
+            self.assertIn("this is 1.2.3", self.launch()[3])  # and the checks ran without it
+
+    def test_without_a_usable_state_directory_it_warns_every_time(self):
+        self.set_version('echo "codex-cli 9.9.9"')
+        state = os.path.join(self.store, ".state")
+        shutil.rmtree(state, ignore_errors=True)
+        os.symlink(self.tmp, state)
+        for _ in range(2):
+            self.assertIn("this is 9.9.9", self.launch()[3])
+        self.assertFalse(os.path.lexists(os.path.join(self.tmp, codex_launch.VERSION_TOLD)))
+
+    def test_the_known_version_records_nothing(self):
+        self.assertEqual(self.launch()[3], "")
+        self.assertFalse(os.path.lexists(os.path.join(self.store, ".state", codex_launch.VERSION_TOLD)))
