@@ -53,6 +53,22 @@ def write(path: str, text: str) -> None:
         f.write(text)
 
 
+def write_codex_trust(home: str, entries: dict[str, str], extra: str = "") -> None:
+    """Write the user's Codex config with these saved trust levels."""
+    lines = [extra] if extra else []
+    for key, level in entries.items():
+        lines.append(f'[projects.{json.dumps(key, ensure_ascii=False)}]\ntrust_level = "{level}"\n')
+    write(os.path.join(home, ".codex", "config.toml"), "\n".join(lines))
+
+
+def stage_codex_rule(worktree: str) -> str:
+    name = ".codex/rules/a.rules"
+    path = os.path.join(worktree, name)
+    write(path, "")
+    git(worktree, "add", "-f", name)
+    return path
+
+
 def write_executable(path: str, text: str) -> None:
     write(path, text)
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
@@ -126,7 +142,7 @@ class RepoTestCase(unittest.TestCase):
             "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
         }
         self.enterContext(mock.patch.dict(os.environ, env))
-        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_PROJECT_DIR"):
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_PROJECT_DIR", "CODEX_HOME"):
             os.environ.pop(key, None)
         # No ghq unless a test provides one.
         real_which = shutil.which

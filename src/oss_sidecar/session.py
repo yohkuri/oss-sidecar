@@ -28,6 +28,23 @@ NEXT_CALL = "soon"
 _CREATE_TRIES = 100
 
 
+def fresh_notices(state: dict, key: str, worktree: str, notices: list[str]) -> list[str]:
+    """Remember the current notices for a worktree and return the newly seen ones."""
+    stored = state.get(key)
+    by_worktree = stored if isinstance(stored, dict) else {}
+    told = by_worktree.get(worktree)
+    previous = {p for p in told if isinstance(p, str)} if isinstance(told, list) else set()
+    if notices:
+        by_worktree[worktree] = notices
+    else:
+        by_worktree.pop(worktree, None)
+    if by_worktree:
+        state[key] = by_worktree
+    else:
+        state.pop(key, None)
+    return [notice for notice in notices if notice not in previous]
+
+
 def file_name(agent: str, session_id: object) -> str | None:
     """The state file's name, or None for an id that is no plain name."""
     if not isinstance(session_id, str) or not _ID.fullmatch(session_id):

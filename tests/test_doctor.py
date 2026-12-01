@@ -5,7 +5,7 @@ import os
 import shutil
 from unittest import mock
 
-from helpers import MANIFEST, RepoTestCase, found, git, read, run_cli, write, write_executable
+from helpers import MANIFEST, RepoTestCase, found, git, read, run_cli, stage_codex_rule, write, write_codex_trust, write_executable
 
 from oss_sidecar import cli, doctor, link, ownership, prelude
 from oss_sidecar import agents as ag
@@ -78,7 +78,7 @@ class DoctorTest(LinkedTestCase):
         write(os.path.join(self.checkout, ".codex", "config.toml"), "model = 'x'\n")
         report = self.doctor()
         self.assertEqual(len(found(report, "used")), 1)
-        self.assertEqual(found(report, "foreign"), [f"{os.path.join(self.checkout, '.codex')}/: holds content the tool did not write; left alone"])
+        self.assertEqual(found(report, "foreign"), [f"{os.path.join(self.checkout, '.codex')}/: holds content the tool did not write; left alone, and sidecar codex refuses until it is gone"])
 
     def test_lost_settings_entry(self):
         path = os.path.join(self.checkout, conn.SETTINGS)
@@ -524,3 +524,129 @@ class GlobalDoctorTest(RepoTestCase):
 
     def test_failing_shell(self):
         self.assertIn("exited 1", found(self.check({"SHELL": "/usr/bin/false"}), "shell")[0])
+
+
+class CodexAccessTest(LinkedTestCase):
+    def setUp(self):
+        super().setUp()
+        self.codex_home = os.path.join(self.home, ".codex")
+
+    def trust(self, level="trusted", extra=""):
+        write_codex_trust(self.home, {self.checkout: level}, extra)
+
+    def codex_notes(self, report):
+        return [n for n in found(report, "note") if n.startswith("codex:")]
+
+    def test_nothing_without_codex(self):
+        self.assertEqual(self.codex_notes(self.doctor()), [])
+
+    def test_untrusted(self):
+        os.makedirs(self.codex_home)
+        notes = self.codex_notes(self.doctor())
+        self.assertEqual(notes[0], f"codex: {self.checkout} is not trusted, so Codex loads none of its .codex/; sidecar codex grants the sidecar without trust")
+        self.assertIn("grants nothing, since the checkout is not trusted", notes[1])
+        self.trust("untrusted")
+        self.assertIn("marked untrusted", self.codex_notes(self.doctor())[0])
+
+    def test_trusted_with_the_tools_file(self):
+        self.trust(extra='[sandbox_workspace_write]\nwritable_roots = ["/cache"]\n')
+        report = self.doctor()
+        self.assertFalse(report.attention, report.lines)
+        notes = self.codex_notes(report)
+        self.assertIn("is trusted", notes[0])
+        self.assertIn(".codex/rules/", notes[0])
+        self.assertEqual(notes[1], f"codex: in {self.checkout}, .codex/config.toml sets {self.store} as a workspace-write root, also without sidecar codex")
+        self.assertIn("do not get /cache as writable roots", notes[2])
+
+    def test_a_changed_file_grants_nothing(self):
+        self.trust()
+        write(os.path.join(self.checkout, ".codex", "config.toml"), "model = 'x'\n")
+        self.assertIn("is not the tool's for this sidecar", self.codex_notes(self.doctor())[1])
+
+    def test_the_tools_file_grants_beside_other_files(self):
+        self.trust()
+        write(os.path.join(self.checkout, ".codex", "README.md"), "")
+        self.assertIn(f"sets {self.store} as a workspace-write root", self.codex_notes(self.doctor())[1])
+
+    def test_an_unreadable_grant_file_is_unchecked(self):
+        self.trust()
+        stage_codex_rule(self.checkout)
+        with mock.patch("oss_sidecar.items.matches_regular", side_effect=PermissionError(13, "Permission denied")):
+            report = self.doctor()
+        self.assertTrue(report.incomplete)
+        self.assertTrue(any("whether it grants" in n for n in found(report, "unchecked")))
+
+    def test_an_invalid_codex_home_still_finds_nested_codex(self):
+        write(os.path.join(self.checkout, "pkg", ".codex", "config.toml"), "")
+        report = self.doctor(env={"CODEX_HOME": os.path.join(self.tmp, "nowhere")})
+        self.assertTrue(any(n.startswith(os.path.join(self.checkout, "pkg", ".codex")) for n in found(report, "note")))
+
+    def test_a_dangling_head_does_not_make_a_project_root(self):
+        os.makedirs(os.path.join(self.checkout, "pkg", ".git"))
+        os.symlink(os.path.join(self.tmp, "missing"), os.path.join(self.checkout, "pkg", ".git", "HEAD"))
+        write(os.path.join(self.checkout, "pkg", ".codex", "config.toml"), "")
+        os.makedirs(self.codex_home)
+        self.assertTrue(any(n.startswith(os.path.join(self.checkout, "pkg", ".codex")) for n in found(self.doctor(), "note")))
+
+    def test_a_missing_codex_home(self):
+        report = self.doctor(env={"CODEX_HOME": os.path.join(self.tmp, "nowhere")})
+        self.assertTrue(report.incomplete)
+        self.assertIn("is not a directory", found(report, "unchecked")[0])
+
+    def test_nested_codex_is_found_when_trust_is_unknown(self):
+        write(os.path.join(self.checkout, "pkg", ".codex", "config.toml"), "")
+        os.makedirs(os.path.join(self.checkout, "empty-git", ".git"))  # no HEAD: not a project root for Codex
+        write(os.path.join(self.checkout, "empty-git", ".codex", "config.toml"), "")
+        write(os.path.join(self.codex_home, "config.toml"), "projects = [\n")
+        notes = [n for n in found(self.doctor(), "note") if "Codex loads it" in n]
+        self.assertEqual(len(notes), 2, notes)
+
+    def test_a_user_level_root_covering_the_sidecar(self):
+        write(os.path.join(self.codex_home, "config.toml"), f'[sandbox_workspace_write]\nwritable_roots = ["{os.path.dirname(self.store)}"]\n')
+        self.assertIn("cover", self.codex_notes(self.doctor())[1])
+
+    def test_a_tracked_codex_in_a_trusted_checkout(self):
+        wt = self.make_worktree(self.checkout, "foo-wt", "foo-wt")
+        stage_codex_rule(wt)
+        git(wt, "commit", "-q", "-m", "track")
+        self.assertEqual(found(self.doctor(), "loaded"), [])
+        self.trust()
+        loaded = found(self.doctor(), "loaded")
+        self.assertEqual(len(loaded), 1)
+        self.assertTrue(loaded[0].startswith(os.path.join(wt, ".codex") + "/: the current branch tracks it"))
+
+    def test_the_tools_file_beside_a_tracked_sibling_still_grants(self):
+        self.trust()
+        stage_codex_rule(self.checkout)
+        report = self.doctor()
+        self.assertEqual(len(found(report, "loaded")), 1)
+        self.assertIn(f"sets {self.store} as a workspace-write root", self.codex_notes(report)[1])
+
+    def test_without_a_grant_resumed_sessions_are_named(self):
+        os.makedirs(self.codex_home)
+        self.assertIn("except ones resumed from a session that could", self.codex_notes(self.doctor())[1])
+
+    def test_nested_codex_directories(self):
+        nested = os.path.join(self.checkout, "pkg", ".codex")
+        write(os.path.join(nested, "config.toml"), "")
+        write(os.path.join(self.checkout, "node_modules", "x", ".codex", "config.toml"), "")  # ignored or not
+        write(os.path.join(self.checkout, "vendor", "repo", ".git", "HEAD"), "")  # another project root
+        write(os.path.join(self.checkout, "vendor", "repo", ".codex", "config.toml"), "")
+        os.makedirs(self.codex_home)
+        notes = [n for n in found(self.doctor(), "note") if "Codex would load it" in n]
+        self.assertEqual([n.split("/: ")[0] for n in notes], [os.path.join(self.checkout, "node_modules", "x", ".codex"), nested])
+        self.trust()
+        self.assertEqual(len(found(self.doctor(), "nested")), 2)
+
+    def test_markers_and_a_malformed_config_are_unchecked(self):
+        self.trust(extra='project_root_markers = [".hg"]\n')
+        report = self.doctor()
+        self.assertTrue(report.incomplete)
+        self.assertIn("project_root_markers", found(report, "unchecked")[0])
+        write(os.path.join(self.codex_home, "config.toml"), "projects = [\n")
+        self.assertTrue(self.doctor().incomplete)
+
+    def test_link_reports_trust(self):
+        self.trust()
+        report = link.run(self.checkout, self.checkout, interactive=False)
+        self.assertTrue(any(n.startswith(f"codex: {self.checkout} is trusted") for n in found(report, "note")))

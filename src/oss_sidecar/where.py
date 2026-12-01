@@ -29,6 +29,14 @@ def store_or_link(cwd: str) -> tuple[str, str | None]:
     raise locate.NotFound(f"{cwd} is neither a sidecar nor a linked checkout")
 
 
+def checked_link(top: str, linked: str) -> link.Target:
+    """A checked existing link, with advice for commands that need it."""
+    try:
+        return link.resolve_existing(linked, top)
+    except link.LinkError as e:
+        raise locate.NotFound(f"the link does not check out: {e}; run sidecar doctor") from None
+
+
 def store(cwd: str) -> str:
     """The sidecar's root, from the sidecar or from a linked checkout whose link checks out."""
     top, linked = store_or_link(cwd)

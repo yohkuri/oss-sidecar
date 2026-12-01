@@ -22,6 +22,7 @@ _PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to):
 # How `tool_response` starts (codex-hooks saw "Exit code: 0" for a patch applied).
 _EXIT_CODE = re.compile(r"Exit code: (\d+)")
 WRITE_NOTICE_NOW = claude.WRITE_NOTICE_NOW
+START_NOTICES = claude.START_NOTICES
 CODEX_WATCH = ()  # Codex keeps .codex/ read-only inside its writable roots
 session_id = claude.session_id
 turn_start = claude.turn_start

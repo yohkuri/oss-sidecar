@@ -16,6 +16,8 @@ GRANT = None
 WRITE_TOOLS = ("write_file", "edit_file")
 # Context returned from PostToolUse reaches nothing; notices wait for the next PreInvocation.
 WRITE_NOTICE_NOW = False
+# Nothing at SessionStart reaches you, so a warning waits for Stop, which holds it for the next turn.
+START_NOTICES = False
 CODEX_WATCH = ()  # restored at session start only
 # No turn id: the hook counts turns, which start at `invocationNum` 0.
 turn_id = None

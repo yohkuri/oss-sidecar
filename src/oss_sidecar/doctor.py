@@ -23,6 +23,7 @@ from functools import cache
 from typing import Mapping
 
 from . import agents as ag
+from . import codex_access
 from . import connection as conn
 from . import git, items, link, locate, ownership, prelude, session_start, unlink
 from . import manifest as mf
@@ -194,8 +195,9 @@ def _check_gemini(wt: str, record: dict, clone: _Clone, report: Report) -> None:
             report.problem("foreign", f"{path}: not the tool's; left alone, and Antigravity gets the paths by injection")
 
 
-def _check_codex(wt: str, record: dict, clone: _Clone, report: Report) -> bool:
-    """Returns whether the tool owns the worktree's .codex/."""
+def _check_codex(wt: str, record: dict, clone: _Clone, trust: codex_access.Decision | None, report: Report) -> items.CodexState:
+    """What the worktree's .codex/ is; the tool owns it when OWNED. trust is
+    Codex's decision for the checkout, if known."""
     directory = os.path.join(wt, conn.CODEX_DIR)
     where = directory + "/"
 
@@ -206,38 +208,138 @@ def _check_codex(wt: str, record: dict, clone: _Clone, report: Report) -> bool:
     if found.kind == items.TRACKED:
         config = found.config_path
         leaks = "the tool made it" if found.item else "its config.toml names the sidecar" if _codex_name(config, clone.store) else None
-        _tracked(where, leaks, report, "the project tracks files there; Codex loads them, and the tool writes nothing")
-        return False
-    if found.kind == items.NOT_DIR:
+        _tracked(where, leaks, report, "the project tracks files there, so the tool writes nothing")
+        if trust is not None and trust.trusted:
+            report.problem(
+                "loaded",
+                f"{where}: the current branch tracks it, and {codex_access.tracked_loads(trust)}; review it",
+            )
+    elif found.kind == items.NOT_DIR:
         report.problem("foreign", f"{where}: not a directory the tool made; left alone")
-        return False
-    if found.kind == items.NOT_IGNORED:
-        return False
-    if found.kind == items.ABSENT:
+    elif found.kind == items.ABSENT:
         report.problem("missing", f"{where}: {'the tool made it, and it is gone' if found.item else 'absent'}; sidecar link creates it")
-        return False
-    if found.kind == items.USED:
+    elif found.kind == items.USED:
         report.add("used", f"{where}: identical to the tool's, but not created by it; unlink leaves it")
+    elif found.kind == items.FOREIGN:
+        report.problem("foreign", f"{where}: holds content the tool did not write; left alone, and sidecar codex refuses until it is gone")
+    elif found.kind == items.OWNED:
+        cannot_move = "link cannot move it aside until the sidecar's .state/ is an ignored, untracked directory"
+        for name in found.extra:
+            advice = "sidecar link moves it aside" if clone.state_usable else f"{cannot_move}; move it out by hand"
+            report.problem("foreign", f"{where}{name}: not written by the tool; {advice}")
+        label = f"{where}{conn.CODEX_CONFIG}"
+        if found.config == items.MISSING:
+            report.problem("missing", f"{label}: gone; sidecar link writes it again")
+        elif found.config == items.STALE:
+            report.problem("stale", f"{label}: the tool's content for another sidecar; sidecar link replaces it")
+        elif found.config == items.CHANGED and clone.state_usable:
+            report.problem("changed", f"{label}: not what the tool wrote; sidecar link moves it aside and writes its own")
+        elif found.config == items.CHANGED:
+            report.problem("changed", f"{label}: not what the tool wrote; {cannot_move}, so it leaves the file")
+        elif not found.extra:
+            report.add("ok", where)
+    return found
+
+
+# --- Codex write access ---------------------------------------------------------
+
+
+def _codex_config(env: Mapping[str, str], report: Report) -> tuple[bool, codex_access.UserConfig | None]:
+    """Whether Codex is set up here, and its user configuration when doctor
+    can tell from it what Codex trusts; a reason it cannot is said once."""
+    try:
+        config = codex_access.load_for_trust(env)
+    except codex_access.InvalidHome as e:
+        report.unchecked("unchecked", f"{e}; Codex refuses it, and what Codex trusts here is unknown")
+        return True, None
+    except codex_access.ConfigError as e:
+        report.unchecked("unchecked", f"{e}; whether Codex trusts the checkout is unknown")
+        return True, None
+    if config is None:
+        return False, None
+    if config.markers:
+        report.unchecked(
+            "unchecked",
+            f"{config.path} sets {codex_access.MARKERS_KEY}, so which .codex/ directories Codex loads, "
+            "and how it decides trust, is not checked",
+        )
+        return True, None
+    return True, config
+
+
+def _check_codex_grant(wt: str, found: items.CodexState, trust: codex_access.Decision, config: codex_access.UserConfig, store: str, report: Report) -> None:
+    """Report the tool's project-layer writable root and the user-level roots."""
+    tool_file = False
+    if trust.trusted:  # a tracked .codex/ too: Codex loads the tool's file there while it is beside the branch's
+        if found.kind in (items.OWNED, items.USED):
+            tool_file = found.kind == items.USED or found.config == items.OK
+        else:
+            try:
+                tool_file = items.matches_regular(found.config_path, found.want)
+            except OSError as e:
+                report.unchecked("unchecked", f"{found.config_path}: {e.strerror or e}; whether it grants {store} is unknown")
+                return
+    if tool_file:
+        report.add("note", f"codex: in {wt}, .codex/config.toml sets {store} as a workspace-write root, also without sidecar codex")
+        replaced = codex_access.replaced_roots(config, store)
+        if replaced:
+            report.add(
+                "note",
+                f"codex: in {wt}, .codex/config.toml takes the place of the user-level [sandbox_workspace_write] "
+                f"writable_roots of {config.path}, so sessions there do not get {', '.join(replaced)} as writable roots",
+            )
+        return
+    why = "the checkout is not trusted" if not trust.trusted else "its .codex/config.toml is not the tool's for this sidecar"
+    message = f"codex: in {wt}, the tool's .codex/config.toml grants nothing, since {why}"
+    if codex_access.covers(config, store):
+        detail = f"the user-level writable_roots of {config.path} cover {store}"
+    else:
+        detail = f"sessions started without sidecar codex cannot write {store}, except ones resumed from a session that could"
+    report.add("note", f"{message}; {detail}")
+
+
+def _project_root(parent: str, dirs: list[str], files: list[str]) -> bool:
+    """Whether Codex takes the directory as a project root of its own: a
+    `.git` file, or a `.git` directory with a HEAD, symlinks followed (source)."""
+    if ".git" not in dirs and ".git" not in files:
         return False
-    if found.kind == items.FOREIGN:
-        report.problem("foreign", f"{where}: holds content the tool did not write; left alone")
-        return False
-    cannot_move = "link cannot move it aside until the sidecar's .state/ is an ignored, untracked directory"
-    for name in found.extra:
-        advice = "sidecar link moves it aside" if clone.state_usable else f"{cannot_move}; move it out by hand"
-        report.problem("foreign", f"{where}{name}: not written by the tool; {advice}")
-    label = f"{where}{conn.CODEX_CONFIG}"
-    if found.config == items.MISSING:
-        report.problem("missing", f"{label}: gone; sidecar link writes it again")
-    elif found.config == items.STALE:
-        report.problem("stale", f"{label}: the tool's content for another sidecar; sidecar link replaces it")
-    elif found.config == items.CHANGED and clone.state_usable:
-        report.problem("changed", f"{label}: not what the tool wrote; sidecar link moves it aside and writes its own")
-    elif found.config == items.CHANGED:
-        report.problem("changed", f"{label}: not what the tool wrote; {cannot_move}, so it leaves the file")
-    elif not found.extra:
-        report.add("ok", where)
-    return True
+    marker = os.path.join(parent, ".git")
+    if os.path.isdir(marker):
+        return os.path.exists(os.path.join(marker, "HEAD"))
+    return os.path.exists(marker)
+
+
+def nested_codex(root: str) -> tuple[list[str], list[str]]:
+    """The `.codex` directories below root, symlinks to one included, and the
+    directories that could not be read. It enters ignored directories, since
+    Codex loads a `.codex/` regardless of ignore rules, but no `.git`, nested
+    repository or worktree, and no `.codex/`."""
+    found: list[str] = []
+    errors: list[str] = []
+    for parent, dirs, files in os.walk(root, onerror=lambda e: errors.append(f"{e.filename}: {e.strerror or e}")):
+        if parent != root and _project_root(parent, dirs, files):
+            dirs[:] = []  # another project root for Codex
+            continue
+        if parent != root and conn.CODEX_DIR in dirs:
+            found.append(os.path.join(parent, conn.CODEX_DIR))
+        dirs[:] = [name for name in dirs if name not in (".git", conn.CODEX_DIR)]
+    return sorted(found), errors
+
+
+def _check_nested_codex(wt: str, config: codex_access.UserConfig | None, inherited: codex_access.Decision | None, report: Report) -> None:
+    found, errors = nested_codex(wt)
+    for error in errors:
+        report.unchecked("unchecked", f"{error}; a .codex/ below it that Codex loads would go unseen")
+    for path in found:
+        parent = os.path.dirname(path)
+        trust = codex_access.decide(config, parent, wt, inherited=inherited) if config is not None else None
+        scope = f"in sessions started in {parent} or below"
+        if trust is not None and trust.trusted:
+            report.problem("nested", f"{path}/: Codex loads it {scope}, since it trusts {trust.key}")
+        elif trust is None:
+            report.add("note", f"{path}/: Codex loads it {scope}, where it trusts the checkout")
+        else:
+            report.add("note", f"{path}/: Codex would load it {scope}, where it trusted the checkout")
 
 
 def _check_settings(root: str, root_git_dir: str, deny: bool, common: dict, clone: _Clone, report: Report) -> None:
@@ -308,7 +410,7 @@ def check_unlinked(top: str, report: Report) -> bool:
     return bool(held)
 
 
-def check_clone(top: str, linked: str, report: Report) -> None:
+def check_clone(top: str, linked: str, report: Report, env: Mapping[str, str]) -> None:
     """The guard runs in a linked clone whatever else is wrong, so its hooks
     are checked on every path."""
     stop = "hooks inject nothing and repair nothing until it does"
@@ -360,6 +462,7 @@ def check_clone(top: str, linked: str, report: Report) -> None:
         report.unchecked("not-utf8", "the connection items were not checked, since they would hold the sidecar's path")
         return
     clone = _Clone(store, verified, usable)
+    codex_on, codex = _codex_config(env, report)
 
     worktrees = link.reachable(target, report)
     reached = [gd for _, gd in worktrees]
@@ -376,7 +479,14 @@ def check_clone(top: str, linked: str, report: Report) -> None:
     for path, gd in worktrees:
         record = next((r for d, r in records.items() if git.same_path(d, gd)), ownership.empty())
         _check_gemini(path, record, clone, report)
-        owns_codex[path] = _check_codex(path, record, clone, report)
+        trust = codex_access.decide(codex, path, path) if codex is not None else None
+        found = _check_codex(path, record, clone, trust, report)
+        owns_codex[path] = found.kind == items.OWNED
+        if codex is not None and trust is not None:
+            report.add("note", codex_access.trust_note(path, trust))
+            _check_codex_grant(path, found, trust, codex, store, report)
+        if codex_on:
+            _check_nested_codex(path, codex, trust, report)
         link.report_legacy(path, store, report)
     for gd, root in dirs:
         kept = records[gd]["items"]
@@ -538,7 +648,7 @@ def _config_dirs(env: Mapping[str, str]) -> dict[str, tuple[str, str]]:
     """Each agent's user configuration directory and the file holding its hooks."""
     home = os.path.expanduser("~")
     claude = env.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
-    codex = env.get("CODEX_HOME") or os.path.join(home, ".codex")
+    codex = codex_access.home(env)
     gemini = os.path.join(home, ".gemini", "config")
     return {
         "claude": (claude, os.path.join(claude, "settings.json")),
@@ -606,17 +716,6 @@ def _load_json(path: str) -> dict:
     return data
 
 
-def _load_toml(path: str) -> dict:
-    """{} when the file is missing. Raises ValueError when it cannot be read."""
-    try:
-        with open(path, "rb") as f:
-            return tomllib.load(f)
-    except FileNotFoundError:
-        return {}
-    except (OSError, tomllib.TOMLDecodeError) as e:
-        raise ValueError(str(e)) from None
-
-
 def _snake(event: str) -> str:
     return "".join(f"_{c.lower()}" if c.isupper() else c for c in event).lstrip("_")
 
@@ -679,9 +778,9 @@ def _sources(agent: str, directory: str, hooks_file: str, report: Report) -> tup
     if agent == "codex":
         path = os.path.join(directory, "config.toml")
         try:
-            config = _load_toml(path)
-        except ValueError as e:
-            report.unchecked("invalid", f"{path}: {e}")
+            config = codex_access.read_config(path) or {}
+        except codex_access.ConfigError as e:
+            report.unchecked("invalid", str(e))
             return None
         inline = config.get("hooks")
         if isinstance(inline, dict):
@@ -822,7 +921,7 @@ def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None
             check_sidecar(top, manifest, report)
         report.add("note", "this is the sidecar; run sidecar doctor in a linked checkout to check its connection")
     elif top is not None and (linked := git.config_get(top, link.STORE_KEY)) is not None:
-        check_clone(top, linked, report)
+        check_clone(top, linked, report, env)
         guarded = True
     elif top is not None and check_unlinked(top, report):
         guarded = True
