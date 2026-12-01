@@ -21,32 +21,13 @@ from typing import BinaryIO, Mapping
 # every repository. Each event's work imports what it needs.
 from . import deadline
 from .agents import AGENTS, budget
+from .git_env import clear_repository_variables
 from .state_paths import STATE, open_dir
 
 LOG_NAME = "hook-errors.log"
 ERROR_LOG = os.path.join(STATE, LOG_NAME)
 PREFIX = "oss-sidecar: "
 NOT_UTF8 = f"{PREFIX}a sidecar path is not valid UTF-8, so this session was not pointed at the sidecar; run `sidecar doctor`."
-# What `git rev-parse --local-env-vars` lists: variables that choose the
-# repository or its config. Inherited from the agent's environment, they
-# would make Git read some other repository than the workspace.
-REPO_ENV = (
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-)
 
 
 def readable(text: str) -> str:
@@ -163,8 +144,7 @@ def run(
     agent = AGENTS.get(agent_name)
     if agent is None:
         return {}
-    for name in REPO_ENV:
-        os.environ.pop(name, None)  # Git children inherit os.environ
+    clear_repository_variables()
     os.environ["GIT_NO_LAZY_FETCH"] = "1"  # git.forbid_lazy_fetch, without importing git here
     call = _Call(agent, event)
     failure = None

@@ -25,6 +25,18 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"oss-sidecar {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="<command>")
 
+    s = sub.add_parser("new", help="create a sidecar from a template beside the checkout, and link it")
+    adopt = sub.add_parser("adopt", help="add a manifest to an existing sidecar, and link it")
+    adopt.add_argument("store", help="the sidecar")
+    for parser, template_help in (
+        (s, "a template in ~/.config/oss-sidecar/templates/"),
+        (adopt, "take the manifest's modules from this template"),
+    ):
+        parser.add_argument("checkout", help="the public checkout")
+        parser.add_argument("--public", metavar="<id>", help="the public repository as host/owner/name")
+        parser.add_argument("--template", metavar="<name>", help=template_help)
+    s.add_argument("--name", help="the sidecar's directory name (default: the checkout's, with -local)")
+
     s = sub.add_parser("link", help="create or repair the connection (idempotent)")
     s.add_argument("checkout", nargs="?", help="the checkout, when run from the sidecar")
     s.add_argument(
@@ -229,6 +241,20 @@ def run_guard(hook: str, args: list[str], cwd: str) -> int:
     return 1
 
 
+def run_create(args: argparse.Namespace, report: Report) -> int | None:
+    from . import create
+    from . import template as tpl
+
+    try:
+        if args.command == "new":
+            create.new(args.checkout, name=args.name, public=args.public, template=args.template, report=report)
+        else:
+            create.adopt(args.store, args.checkout, public=args.public, template=args.template, report=report)
+    except (create.CreateError, tpl.TemplateError) as e:
+        return _command_failed(args.command, e, report)
+    return None
+
+
 def _command_failed(command: str, error: Exception, report: Report) -> int:
     report.print(sys.stderr)  # what was done before the error
     print(one_line(f"sidecar {command}: {error}"), file=sys.stderr)
@@ -254,7 +280,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "guard":
             return run_guard(args.hook, args.args, cwd)
-        if args.command == "link":
+        if args.command in ("new", "adopt"):
+            if (status := run_create(args, report)) is not None:
+                return status
+        elif args.command == "link":
             link.run(args.checkout, cwd, report=report, allow_name=args.allow_name)
         elif args.command == "unlink":
             unlink.run(cwd, dry_run=args.dry_run, report=report)

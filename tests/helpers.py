@@ -158,6 +158,25 @@ class RepoTestCase(unittest.TestCase):
         with open(config or self.global_config, "a", encoding="utf-8") as f:
             f.write(cli.setup_git(exe) + "\n")
 
+    def register_config_guard(self) -> str:
+        from oss_sidecar.modules import guard
+
+        if git_version() < guard.CONFIG_HOOKS:
+            self.skipTest("config-based hooks need Git 2.54")
+        exe = os.path.join(self.tmp, "bin", "sidecar")
+        write_launcher(exe)
+        self.register_guard(exe)
+        return exe
+
+    def init_repo(self, path: str, files: dict[str, str], message: str) -> str:
+        os.makedirs(path)
+        git(path, "init", "-q")
+        for name, text in files.items():
+            write(os.path.join(path, name), text)
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", message)
+        return path
+
     def make_checkout(self, name: str = "foo", remote: str | None = ORIGIN, gitignore: str | None = None) -> str:
         path = os.path.join(self.work, name)
         os.makedirs(path)
@@ -184,15 +203,12 @@ class RepoTestCase(unittest.TestCase):
         self.assertEqual(git(worktree, "status", "--porcelain"), "")
 
     def make_sidecar(self, name: str = "foo-local", manifest: str = MANIFEST, parent: str | None = None) -> str:
-        path = os.path.join(parent or self.work, name)
-        os.makedirs(path)
-        git(path, "init", "-q")
-        write(os.path.join(path, ".sidecar", "manifest.toml"), manifest)
-        write(os.path.join(path, ".gitignore"), SIDECAR_GITIGNORE)
-        write(os.path.join(path, "config.md"), "# instructions\n")
-        git(path, "add", "-A")
-        git(path, "commit", "-q", "-m", "init")
-        return path
+        return self.init_repo(os.path.join(parent or self.work, name), {
+            ".sidecar/manifest.toml": manifest,
+            ".gitignore": SIDECAR_GITIGNORE,
+            "config.md": "# instructions\n",
+        }, "init")
+
 
     def make_linked(self, manifest: str = MANIFEST) -> tuple[str, str]:
         """A checkout and its linked sidecar."""

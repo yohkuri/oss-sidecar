@@ -11,7 +11,7 @@ import os
 import re
 import shlex
 
-from .hook import REPO_ENV
+from .git_env import REPO_ENV
 from .link import STORE_KEY
 from .ownership import record_path
 

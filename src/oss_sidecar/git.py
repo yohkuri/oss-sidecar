@@ -23,11 +23,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from . import deadline
+from .git_env import REPO_ENV
 
 # `git worktree list --porcelain -z` needs 2.36.
 MIN_VERSION = (2, 36)
 # `--attr-source`, which reads attributes from a tree instead of the worktree.
 ATTR_SOURCE = (2, 40)
+REGULAR_MODES = ("100644", "100755")
 SYMLINK_MODE = "120000"
 # Keep variable argument lists well below the system limit.
 ARGS_MAX = 64 * 1024
@@ -37,6 +39,7 @@ OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _STORED_OBJECTS_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
 _stored_env: ContextVar[dict[str, str] | None] = ContextVar("stored_objects_env", default=None)
 _answers: ContextVar[dict | None] = ContextVar("answers", default=None)
+_path_repositories = ContextVar("path_repositories", default=False)
 
 
 class GitError(Exception):
@@ -91,8 +94,24 @@ def _remembered[**P, R](lookup: Callable[P, R]) -> Callable[P, R]:
     return wrapper
 
 
+@contextmanager
+def path_repositories() -> Iterator[None]:
+    """Let explicit working directories select the repositories Git works on."""
+    with _path_repositories.set(True):
+        yield
+
+
+def child_env() -> dict[str, str] | None:
+    """The environment for a child that is not Git but may start it or read
+    its variables, such as `ssh -G`; None to inherit this process's."""
+    return _command_env(None)
+
+
 def _command_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
     stored_env = _stored_env.get()
+    if _path_repositories.get():
+        source = os.environ if env is None else env
+        env = {key: value for key, value in source.items() if key not in REPO_ENV}
     if env is None:
         return stored_env
     return {**env, **_STORED_OBJECTS_ENV} if stored_env is not None else env
@@ -287,13 +306,13 @@ def ignore_case(cwd: str) -> bool:
     return config_bool(cwd, "core.ignorecase")
 
 
-def remotes(cwd: str) -> list[str]:
-    return list(_remote_names(cwd))
+def remotes(cwd: str, *, check: bool = False) -> list[str]:
+    return list(_remote_names(cwd, check))
 
 
 @_remembered
-def _remote_names(cwd: str) -> tuple[str, ...]:
-    text = out(["remote"], cwd, check=False)
+def _remote_names(cwd: str, check: bool) -> tuple[str, ...]:
+    text = out(["remote"], cwd, check=check)
     return tuple(line for line in text.split("\n") if line)  # not splitlines: a name may hold U+2028
 
 
@@ -806,7 +825,27 @@ def ignored_among(cwd: str, paths: list[str]) -> set[str]:
     return set(_names(proc.stdout)).intersection(paths)
 
 
-def ignore_status(cwd: str, path: str, *, directory: bool = False) -> tuple[bool, tuple[str, str] | None] | None:
+type IgnoreStatus = tuple[bool, tuple[str, str] | None]
+
+
+def _ignore_matches(cwd: str, names: list[str]) -> list[tuple[str, str] | None] | None:
+    proc = _check_ignore(cwd, names, "-v", "-n")
+    fields = decode(proc.stdout).split("\0")
+    if proc.returncode not in (0, 1) or len(fields) != 4 * len(names) + 1:
+        return None
+    # Each answer contains source, line number, pattern and path.
+    return [(fields[i], fields[i + 2]) if fields[i] else None for i in range(0, 4 * len(names), 4)]
+
+
+def _ignore_result(matches: list[tuple[str, str] | None]) -> IgnoreStatus:
+    first = matches[0]
+    if first is not None and not first[1].startswith("!"):
+        return True, first
+    negation = next((m for m in matches if m is not None and m[1].startswith("!")), None)
+    return False, negation or first
+
+
+def ignore_status(cwd: str, path: str, *, directory: bool = False) -> IgnoreStatus | None:
     """Whether path is ignored, as `ignored` decides it, and the file and
     pattern behind that, as `git check-ignore -v` names them. The file is
     relative to the worktree for its own `.gitignore` files, and absolute or
@@ -816,17 +855,17 @@ def ignore_status(cwd: str, path: str, *, directory: bool = False) -> tuple[bool
     in one call. None when `git check-ignore` fails, as it does for a path
     beyond a symlink."""
     names = [path.rstrip("/") + "/", path.rstrip("/")] if directory else [path]
-    proc = _check_ignore(cwd, names, "-v", "-n")
-    fields = decode(proc.stdout).split("\0")
-    # Four fields per name: source, line number, pattern, path; empty without a match.
-    matches = [(fields[i], fields[i + 2]) if fields[i] else None for i in range(0, 4 * len(names), 4) if i + 3 < len(fields)]
-    if proc.returncode not in (0, 1) or len(matches) != len(names):
-        return None
-    first = matches[0]
-    if first is not None and not first[1].startswith("!"):
-        return True, first
-    negation = next((m for m in matches if m is not None and m[1].startswith("!")), None)
-    return False, negation or first
+    matches = _ignore_matches(cwd, names)
+    return _ignore_result(matches) if matches is not None else None
+
+
+def directory_ignore_statuses(cwd: str, paths: list[str]) -> list[IgnoreStatus | None]:
+    """Each directory's ignore status, batching both spellings per directory."""
+    names = [name for path in paths for name in (path.rstrip("/") + "/", path.rstrip("/"))]
+    matches = _ignore_matches(cwd, names)
+    if matches is None:
+        return [ignore_status(cwd, path, directory=True) for path in paths]
+    return [_ignore_result(matches[i : i + 2]) for i in range(0, len(matches), 2)]
 
 
 def would_ignore(cwd: str, path: str, pattern: str, *, directory: bool = False) -> bool:
