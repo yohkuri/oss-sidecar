@@ -6,7 +6,7 @@ from helpers import MANIFEST, RepoTestCase, found, git, run_cli, sh, write, writ
 from helpers import handoff_note as note
 
 from oss_sidecar import link
-from oss_sidecar.manifest import heading_title
+from oss_sidecar.manifest import MANIFEST_PATH, heading_title
 from oss_sidecar import git as gitmod
 from oss_sidecar.modules import handoff
 from oss_sidecar.report import Report
@@ -131,9 +131,9 @@ class LintTest(NoteTestCase):
         super().setUp()
         self.store = self.tmp
 
-    def lint(self, text: str, ref: str = "refs/heads/main") -> Report:
+    def lint(self, text: str, ref: str = "refs/heads/main", max_lines: int | None = None) -> Report:
         report = Report()
-        handoff.lint(self.write_note(ref, text), SECTIONS, report)
+        handoff.lint(self.write_note(ref, text), SECTIONS, report, max_lines)
         return report
 
     def test_a_clean_note(self):
@@ -171,11 +171,16 @@ class LintTest(NoteTestCase):
         self.assertEqual([m.split(": ", 1)[1] for m in found(report, "outside")], ["line 4: text before the first section"])
 
     def test_section_length(self):
-        fits = "## Next\n" + "- x\n" * handoff.SECTION_LINES + "\n\n## Done\n"
-        self.assertEqual(found(self.lint(note("refs/heads/main", self.head, fits)), "too-long"), [])
-        over = "## Next\n" + "- x\n" * (handoff.SECTION_LINES + 1)
-        messages = found(self.lint(note("refs/heads/main", self.head, over)), "too-long")
-        self.assertEqual([m.split(": ", 1)[1] for m in messages], [f"line 4: section 'Next' has 41 lines; at most {handoff.SECTION_LINES}"])
+        fits = note("refs/heads/main", self.head, "## Next\n" + "- x\n" * 3 + "\n\n## Done\n")
+        self.assertEqual(found(self.lint(fits, max_lines=3), "too-long"), [])
+        over = note("refs/heads/main", self.head, "## Next\n" + "- x\n" * 4)
+        messages = found(self.lint(over, max_lines=3), "too-long")
+        self.assertEqual([m.split(": ", 1)[1] for m in messages], ["line 4: section 'Next' has 4 lines; at most 3"])
+
+    def test_no_section_length_without_a_limit(self):
+        report = self.lint(note("refs/heads/main", self.head, "## Next\n" + "- x\n" * 1000))
+        self.assertEqual(found(report, "too-long"), [])
+        self.assertEqual(len(found(report, "ok")), 1)
 
     def test_a_nul_in_the_branch(self):
         report = self.lint(note("refs/heads/main\0", self.head))
@@ -200,8 +205,8 @@ class LintTest(NoteTestCase):
         self.assertEqual(found(report, "section"), [])
 
     def test_only_spaces_and_tabs_are_blank(self):
-        over = "## Next\n" + "- x\n" * handoff.SECTION_LINES + "\u00a0\n"
-        self.assertEqual(len(found(self.lint(note("refs/heads/main", self.head, over)), "too-long")), 1)
+        over = "## Next\n" + "- x\n" * 3 + "\u00a0\n"
+        self.assertEqual(len(found(self.lint(note("refs/heads/main", self.head, over), max_lines=3), "too-long")), 1)
 
     def test_not_utf8(self):
         path = handoff.note_path(self.store, "refs/heads/main")
@@ -223,6 +228,31 @@ class LintCliTest(HandoffTestCase):
         self.assertEqual([line.split()[0] for line in out.splitlines()], ["ok", "section"])
         self.assertIn(bad, out)
         self.assertEqual(self.main("handoff", "lint")[0], 1)  # from the checkout too
+
+    def test_the_limit_comes_from_the_manifest(self):
+        body = "## Next\n" + "- x\n" * 3 + "\n## Later\n"
+        path = self.write_note("refs/heads/main", note("refs/heads/main", self.head, body))
+        manifest = os.path.join(self.store, MANIFEST_PATH)
+        for limit, kinds in ((None, ["section"]), (3, ["section"]), (2, ["too-long", "section"])):
+            with self.subTest(limit=limit):
+                write(manifest, HANDOFF_MANIFEST + (f"max_section_lines = {limit}\n" if limit else ""))
+                code, out, _ = self.main("handoff", "lint", cwd=self.store)
+                self.assertEqual(code, 1)
+                self.assertEqual([line.split()[0] for line in out.splitlines()], kinds)
+                self.assertIn(path, out)
+                if "too-long" in kinds:
+                    self.assertEqual(self.main("handoff", "lint")[:2], (code, out))
+
+    def test_no_limit_by_default(self):
+        self.write_note("refs/heads/main", note("refs/heads/main", self.head, "## Next\n" + "- x\n" * 41))
+        code, out, _ = self.main("handoff", "lint", cwd=self.store)
+        self.assertEqual((code, [line.split()[0] for line in out.splitlines()]), (0, ["ok"]))
+
+    def test_an_invalid_limit_turns_handoff_off(self):
+        write(os.path.join(self.store, MANIFEST_PATH), HANDOFF_MANIFEST + "max_section_lines = 0\n")
+        code, _, err = self.main("handoff", "lint", cwd=self.store)
+        self.assertNotEqual(code, 0)
+        self.assertIn("max_section_lines must be a positive integer", err)
 
     def test_no_notes(self):
         code, out, _ = self.main("handoff", "lint", cwd=self.store)

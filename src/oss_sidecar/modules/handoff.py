@@ -258,8 +258,6 @@ def check(worktree: str, store: str, report: Report) -> None:
 
 # --- `sidecar handoff lint` -------------------------------------------------------
 
-SECTION_LINES = 40
-
 
 def notes(store: str) -> list[str]:
     """Every `handoff/*.md` file, sorted. Raises OSError when the directory
@@ -308,9 +306,9 @@ def _sections(lines: Iterable[str], first: int) -> tuple[list[tuple[int, str, in
     return found, stray, fence_start if fence is not None else None
 
 
-def lint(path: str, sections: list[str], report: Report) -> None:
+def lint(path: str, sections: list[str], report: Report, max_lines: int | None = None) -> None:
     """The header's form, the file's name against `branch:`, the sections
-    against the manifest's, and each section's length."""
+    against the manifest's, and, given `max_lines`, each section's length."""
     try:
         with open(path, encoding="utf-8", newline="\n") as f:
             header = [_header_pair(markdown.line_text(f.readline())) for _ in _HEADER_KEYS]
@@ -349,13 +347,13 @@ def lint(path: str, sections: list[str], report: Report) -> None:
         elif title in seen:
             report.problem("section", f"{path}: line {n}: section {title!r} again")
         seen.add(title)
-        if count > SECTION_LINES:
-            report.problem("too-long", f"{path}: line {n}: section {title!r} has {count} lines; at most {SECTION_LINES}")
+        if max_lines is not None and count > max_lines:
+            report.problem("too-long", f"{path}: line {n}: section {title!r} has {count} lines; at most {max_lines}")
     if len(report.lines) == before:
         report.add("ok", path)
 
 
-def lint_all(store: str, sections: list[str], report: Report) -> None:
+def lint_all(store: str, settings: dict, report: Report) -> None:
     try:
         paths = notes(store)
     except OSError as e:
@@ -363,8 +361,9 @@ def lint_all(store: str, sections: list[str], report: Report) -> None:
         return
     if not paths:
         report.add("none", f"{os.path.join(store, DIR)}/: no notes")
+    sections, max_lines = settings["sections"], settings["max_section_lines"]
     for path in paths:
-        lint(path, sections, report)
+        lint(path, sections, report, max_lines)
 
 
 # --- `sidecar doctor` -------------------------------------------------------------

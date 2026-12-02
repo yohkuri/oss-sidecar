@@ -1,6 +1,8 @@
 import unittest
 
-from oss_sidecar.manifest import ManifestError, parse
+from helpers import MANIFEST
+
+from oss_sidecar.manifest import NOTE_PATH_ONLY, ManifestError, parse
 
 FULL = """\
 version = 1
@@ -22,7 +24,7 @@ class ManifestTest(unittest.TestCase):
     def test_full(self):
         m = parse(FULL)
         self.assertEqual(str(m.public), "github.com/example/foo")
-        self.assertEqual(m.handoff, {"sections": ["Next", "Considered and dropped", "Done"]})
+        self.assertEqual(m.handoff, {"sections": ["Next", "Considered and dropped", "Done"], "max_section_lines": None})
         self.assertEqual(m.translations, {"lang": "ja", "suffix": "-ja"})
         self.assertEqual(m.guard_forbid, ["handoff/"])
         self.assertEqual(m.problems(), [])
@@ -48,6 +50,17 @@ class ManifestTest(unittest.TestCase):
         for good in ("C#", "Issue#1", "次にやること"):
             with self.subTest(name=good):
                 self.assertNotIn("handoff", parse(base + f'["{good}", "b", "c"]\n').invalid)
+
+    def test_max_section_lines(self):
+        base = MANIFEST + '[handoff]\nsections = ["a", "b", "c"]\n'
+        parsed = parse(base + "max_section_lines = 1\n")
+        self.assertEqual(parsed.handoff["max_section_lines"], 1)
+        self.assertEqual(parsed.unknown_keys, [])
+        for bad in ("0", "-1", "true", "1.5", '"40"', "[40]"):
+            with self.subTest(value=bad):
+                m = parse(base + f"max_section_lines = {bad}\n")
+                self.assertIsNone(m.handoff)
+                self.assertEqual(m.invalid["handoff"], "max_section_lines must be a positive integer")
 
     def test_a_manifest_number_too_long(self):
         with self.assertRaises(ManifestError):
@@ -83,9 +96,10 @@ class ManifestTest(unittest.TestCase):
                 self.assertNotIn("translations", parse(base + f'"{tag}"\n').invalid)
 
     def test_newer_version(self):
-        m = parse('version = 2\npublic = "github.com/example/foo"\n[handoff]\nsections = 3\n[guard]\nforbid = ["handoff/"]\n')
+        m = parse('version = 2\npublic = "github.com/example/foo"\n[handoff]\nsections = 3\nmax_section_lines = 0\n[guard]\nforbid = ["handoff/"]\n')
         self.assertTrue(m.newer)
         self.assertNotIn("handoff", m.invalid)  # the other modules are not read
+        self.assertEqual(m.handoff_note, NOTE_PATH_ONLY)
         self.assertEqual(m.guard_forbid, ["handoff/"])  # forbid stays fixed across versions
         self.assertIn("upgrade", m.problems()[0])
 
