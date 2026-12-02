@@ -38,6 +38,7 @@ from .report import Report
 INSTRUCTIONS_PLUGINS = ("agents-md@builtin", "cc-plugin-agents-md@builtin")
 DEFAULT_INSTRUCTIONS = "claude-md-or-agents-md"
 UNREADABLE = "link and unlink stop at it"
+_CODEX_RETRUST = "restart Codex and trust the hooks in /hooks"
 
 
 def _settings_name(path: str, store: str) -> bool:
@@ -695,6 +696,10 @@ class _Hit:
     entry: int
     index: int | None  # the handler's index in its entry, when entries hold handlers
 
+    def codex_position(self) -> str:
+        """The event and indexes Codex appends to the file path in a trust key."""
+        return f"{_snake(self.event)}:{self.entry}:{self.index}"
+
 
 def _hits(source: str, entries: object, agent: str, event: str) -> list[_Hit]:
     """Each handler in an event's list that runs this hook."""
@@ -734,15 +739,20 @@ def _snake(event: str) -> str:
     return "".join(f"_{c.lower()}" if c.isupper() else c for c in event).lstrip("_")
 
 
-def codex_hooks_feature(config: dict, env: Mapping[str, str]) -> bool | None:
-    """The effective `features.hooks`: from `codex features list` when Codex is
-    installed, otherwise from config.toml (`hooks`, or its alias
-    `codex_hooks`), or None when neither tells."""
-    exe = shutil.which("codex")
+def _codex_exe(env: Mapping[str, str]) -> str | None:
+    """The codex the given environment's PATH finds."""
+    return shutil.which("codex", path=env.get("PATH"))
+
+
+def _codex_hooks_feature(config: dict, env: Mapping[str, str], exe: str | None, cwd: str | None = None) -> bool | None:
+    """The effective `features.hooks`: from `codex features list`, run in
+    `cwd` when given, when Codex is installed, otherwise from config.toml
+    (`hooks`, or its alias `codex_hooks`), or None when neither tells."""
     if exe is not None:
         try:
             proc = subprocess.run(
-                [exe, "features", "list"], capture_output=True, stdin=subprocess.DEVNULL, timeout=20, env=dict(env)
+                [exe, "features", "list"], capture_output=True, stdin=subprocess.DEVNULL, timeout=20,
+                env=dict(env), cwd=cwd,
             )
         except (OSError, subprocess.TimeoutExpired):
             proc = None
@@ -802,31 +812,107 @@ def _sources(agent: str, directory: str, hooks_file: str, report: Report) -> tup
     return sources, data, config, set()
 
 
-def _check_codex_hooks(hits: list[_Hit], config: dict, env: Mapping[str, str], report: Report) -> None:
-    feature = codex_hooks_feature(config, env)
+def _codex_key_path(env: Mapping[str, str], source: str) -> str:
+    """The file's path as Codex writes it in trust keys and warnings: under
+    its home, CODEX_HOME canonicalized or else ~/.codex as written; the file's
+    own symlink is not resolved (Codex's hook_key)."""
+    return os.path.join(os.path.normpath(codex_access.runtime_home(env)), os.path.basename(source))
+
+
+def _report_codex_feature(feature: bool | None, report: Report) -> None:
     if feature is False:
         report.problem("disabled", "codex: features.hooks is off, so no hook runs")
     elif feature is None:
         report.add("note", "codex: could not tell whether features.hooks is on")
+
+
+def _check_codex_hooks(hits: list[_Hit], config: dict, env: Mapping[str, str], report: Report, live: bool) -> None:
+    exe = _codex_exe(env)
+    if live:
+        _ask_codex(hits, config, exe, env, report)
+        return
+    _report_codex_feature(_codex_hooks_feature(config, env, exe), report)
     hooks = config.get("hooks")
     state = hooks.get("state") if isinstance(hooks, dict) else None
     state = state if isinstance(state, dict) else {}
     untrusted = []
-    checked = 0
+    recorded = False
     for hit in hits:
-        # Codex keys trust by the file's real path, the event, and the indexes.
-        entry = state.get(f"{os.path.realpath(hit.source)}:{_snake(hit.event)}:{hit.entry}:{hit.index}")
+        if hit.index is None:
+            report.problem("outdated", f"codex {hit.event}: not inside a matcher group, so Codex does not load it; replace it with what sidecar setup codex prints")
+            continue
+        entry = state.get(f"{_codex_key_path(env, hit.source)}:{hit.codex_position()}")
         entry = entry if isinstance(entry, dict) else {}
         if entry.get("enabled") is False:
             report.problem("disabled", f"codex {hit.event}: turned off in /hooks")
-            continue
-        checked += 1
-        if not entry.get("trusted_hash"):
+        elif isinstance(entry.get("trusted_hash"), str):
+            recorded = True
+        else:
             untrusted.append(hit.event)
     if untrusted:
-        report.problem("untrusted", f"codex {', '.join(untrusted)}: no trust record; restart Codex and trust the hooks in /hooks")
-    elif checked:
-        report.add("note", "codex: each hook has a trust record; whether it covers the current definition is not checked")
+        report.problem("untrusted", f"codex {', '.join(untrusted)}: no trust record; {_CODEX_RETRUST}")
+    if recorded:
+        report.add(
+            "note",
+            "codex: a trust record may be for another definition of the hook, which Codex does not run; "
+            "sidecar doctor --global --codex-live asks Codex itself",
+        )
+
+
+def _ask_codex(hits: list[_Hit], config: dict, exe: str | None, env: Mapping[str, str], report: Report) -> None:
+    """Each hook's trust as Codex reports it through `codex app-server`, with
+    features.hooks, both read in a new directory from codex_live.probe_dir."""
+    from . import codex_live
+
+    try:
+        with codex_live.probe_dir() as cwd:
+            # Both run in the probe directory, so relative paths are anchored to this one first.
+            child_exe, child_env = exe and codex_live.anchored(exe), codex_live.child_env(env)
+            _report_codex_feature(_codex_hooks_feature(config, child_env, child_exe, cwd), report)
+            if child_exe is None:
+                report.unchecked("unchecked", "codex: no codex on PATH to ask whether it runs the hooks")
+                return
+            listed = codex_live.list_hooks(child_exe, child_env, cwd)
+    except codex_live.LiveError as e:
+        report.unchecked("unchecked", f"codex: could not ask {exe} whether it runs the hooks: {e}")
+        return
+    if errors := listed.errors:
+        for error in errors:
+            report.unchecked("unchecked", f"codex: {error}")
+        return
+
+    @cache
+    def realpath(path: str) -> str | None:
+        """The path as Codex canonicalizes it, so that case differences on macOS match."""
+        try:
+            return codex_access.canonical(path)
+        except ValueError:  # a NUL in a path Codex gave
+            return None
+
+    for hit in hits:
+        real = realpath(hit.source)
+        found = [hook for hook in listed.at(hit.event, hit.codex_position()) if realpath(hook.source_path) == real]
+        if not found:
+            names = {hit.source, real, _codex_key_path(env, hit.source)}
+            why = [w for w in listed.warnings if any(name and name in w for name in names)]
+            report.problem("undiscovered", f"codex {hit.event}: Codex does not load this hook, so it does not run" + "".join(f"; {w}" for w in why))
+            continue
+        if len(found) > 1:
+            report.unchecked("unchecked", f"codex {hit.event}: Codex lists {len(found)} hooks at its place in {hit.source}")
+            continue
+        hook = found[0]
+        if hook.enabled is None or hook.trust is None:
+            report.unchecked("unchecked", f"codex {hit.event}: Codex listed it without a usable enabled flag or trust status")
+        elif not hook.enabled:
+            report.problem("disabled", f"codex {hit.event}: turned off in /hooks")
+        elif hook.trust in ("trusted", "managed"):
+            report.add("ok", f"codex {hit.event}: Codex runs it")
+        elif hook.trust == "modified":
+            report.problem("modified", f"codex {hit.event}: Codex holds a trust record for another definition, so it does not run it; {_CODEX_RETRUST}")
+        elif hook.trust == "untrusted":
+            report.problem("untrusted", f"codex {hit.event}: not trusted, so Codex does not run it; {_CODEX_RETRUST}")
+        else:
+            report.unchecked("unchecked", f"codex {hit.event}: Codex gave the trust status {hook.trust!r}")
 
 
 def _instructions(data: dict) -> list[str]:
@@ -842,7 +928,7 @@ def _instructions(data: dict) -> list[str]:
     return found
 
 
-def _check_agent(agent: str, directory: str, hooks_file: str, env: Mapping[str, str], report: Report) -> None:
+def _check_agent(agent: str, directory: str, hooks_file: str, report: Report) -> tuple[dict[str, list[_Hit]], dict] | None:
     if not os.path.isdir(directory):
         report.add("note", f"{agent}: {directory} does not exist; skipped")
         return
@@ -878,8 +964,7 @@ def _check_agent(agent: str, directory: str, hooks_file: str, env: Mapping[str, 
                 report.problem("outdated", f"{agent} {event}: differs from what sidecar setup {agent} prints now; replace it")
             else:
                 report.add("ok", f"{agent} {event}")
-    if agent == "codex":
-        _check_codex_hooks([hit for hits in found.values() for hit in hits], config, env, report)
+    return found, config
 
 
 def check_shell(env: Mapping[str, str], report: Report) -> None:
@@ -909,9 +994,15 @@ def check_shell(env: Mapping[str, str], report: Report) -> None:
         report.add("ok", f"{shell} -c true prints nothing")
 
 
-def check_global(env: Mapping[str, str], report: Report) -> None:
+def check_global(env: Mapping[str, str], report: Report, codex_live: bool = False) -> None:
     for agent, (directory, hooks_file) in _config_dirs(env).items():
-        _check_agent(agent, directory, hooks_file, env, report)
+        if agent == "codex" and (problem := codex_access.home_problem(env)):
+            report.problem("invalid", f"codex: {problem}; Codex refuses to start with it")
+            continue
+        checked = _check_agent(agent, directory, hooks_file, report)
+        if agent == "codex" and checked is not None:
+            found, config = checked
+            _check_codex_hooks([hit for hits in found.values() for hit in hits], config, env, report, codex_live)
     check_shell(env, report)
 
 
@@ -919,7 +1010,14 @@ def check_global(env: Mapping[str, str], report: Report) -> None:
 
 
 @git.per_command
-def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None = None, report: Report | None = None) -> Report:
+def run(
+    cwd: str,
+    *,
+    include_global: bool = False,
+    codex_live: bool = False,
+    env: Mapping[str, str] | None = None,
+    report: Report | None = None,
+) -> Report:
     report = report if report is not None else Report()
     env = os.environ if env is None else env
     git.require()
@@ -943,7 +1041,7 @@ def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None
     elif not include_global:
         raise locate.NotFound(f"{cwd} is neither a sidecar nor a linked checkout; --global checks only the hook registration")
     if include_global:
-        check_global(env, report)
+        check_global(env, report, codex_live)
         if not guarded:
             check_git_hooks("/", report, repository=False)
     return report

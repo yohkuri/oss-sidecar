@@ -48,6 +48,10 @@ def _parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("doctor", help="say what is wrong with the link, the connection and the sidecar; changes nothing")
     s.add_argument("--global", dest="include_global", action="store_true", help="also check each agent's hook registration")
+    s.add_argument(
+        "--codex-live", action="store_true",
+        help="with --global, ask Codex (codex app-server) whether it runs the hooks; Codex writes its own logs and databases",
+    )
 
     s = sub.add_parser("where", help="print the sidecar's or the checkout's root, for scripts in the sidecar")
     s.add_argument("what", choices=["store", "public"])
@@ -278,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
             return codex_launch.main(argv[1:])
         except KeyboardInterrupt:
             return 130
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
     cwd = os.getcwd()
     report = Report()
     try:
@@ -301,9 +306,11 @@ def main(argv: list[str] | None = None) -> int:
             except TranslationError as e:
                 return _command_failed(args.command, e, report)
         elif args.command == "doctor":
+            if args.codex_live and not args.include_global:
+                parser.error("--codex-live needs --global")
             from . import doctor  # not for `guard`, which runs on every commit
 
-            doctor.run(cwd, include_global=args.include_global, report=report)
+            doctor.run(cwd, include_global=args.include_global, codex_live=args.codex_live, report=report)
         elif args.command == "where":
             if args.what == "store":
                 if args.checkout is not None:

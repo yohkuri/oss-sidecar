@@ -401,7 +401,7 @@ class DeadlineTest(unittest.TestCase):
         self.assertIsNotNone(spawned[0].poll())
 
     def test_deadline_during_the_grace_still_sends_sigkill(self):
-        # The child ignores SIGTERM; the deadline passes while _kill_group waits out the grace.
+        # The child ignores SIGTERM; the deadline passes while kill_group waits out the grace.
         deadline.start(time.monotonic() - deadline.STARTED + 0.3)
         spawned = []
         real = subprocess.Popen

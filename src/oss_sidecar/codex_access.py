@@ -51,6 +51,12 @@ def home(env: Mapping[str, str]) -> str:
     return env.get("CODEX_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".codex")
 
 
+def runtime_home(env: Mapping[str, str]) -> str:
+    """Codex canonicalizes an explicit CODEX_HOME and leaves its default path as written."""
+    path = home(env)
+    return canonical(path) if env.get("CODEX_HOME") else path
+
+
 def home_problem(env: Mapping[str, str]) -> str | None:
     """Why a CODEX_HOME that is set cannot be used; Codex refuses it too."""
     path = env.get("CODEX_HOME")
@@ -106,8 +112,7 @@ def _resolve_root(root: str, env: Mapping[str, str]) -> str:
     if root == "~" or root.startswith("~/"):
         user_home = env.get("HOME") or os.path.expanduser("~")
         root = os.path.join(user_home, root[1:].lstrip("/"))
-    base = os.path.realpath(home(env)) if env.get("CODEX_HOME") else home(env)
-    return os.path.normpath(os.path.join(base, root))
+    return os.path.normpath(os.path.join(runtime_home(env), root))
 
 
 def load_for_trust(env: Mapping[str, str]) -> UserConfig | None:

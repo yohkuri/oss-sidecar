@@ -3,14 +3,23 @@ import io
 import json
 import os
 import shutil
+import sys
 from unittest import mock
 
 from helpers import MANIFEST, RepoTestCase, found, git, read, run_cli, stage_codex_rule, write, write_codex_trust, write_executable
 
-from oss_sidecar import cli, doctor, link, ownership, prelude
+from oss_sidecar import cli, codex_access, codex_live, doctor, link, ownership, prelude
 from oss_sidecar import agents as ag
 from oss_sidecar import connection as conn
 from oss_sidecar.report import Report
+
+
+CODEX_EVENT_NAMES = {
+    "SessionStart": ("sessionStart", "session_start"),
+    "UserPromptSubmit": ("userPromptSubmit", "user_prompt_submit"),
+    "PostToolUse": ("postToolUse", "post_tool_use"),
+    "Stop": ("stop", "stop"),
+}
 
 
 class LinkedTestCase(RepoTestCase):
@@ -372,7 +381,7 @@ class GlobalDoctorTest(RepoTestCase):
         write_executable(self.exe, "#!/bin/sh\n")
         self.shell = os.path.join(self.tmp, "quiet-sh")
         write_executable(self.shell, "#!/bin/sh\nexit 0\n")
-        self.enterContext(mock.patch.object(doctor.shutil, "which", return_value=None))
+        self.codex_bin = os.path.join(self.tmp, "codex-bin")
 
     def register(self, agent, edit=None):
         snippet = cli.setup(agent, self.exe)
@@ -382,9 +391,9 @@ class GlobalDoctorTest(RepoTestCase):
         write(path, json.dumps(snippet))
         return path
 
-    def check(self, env=None):
+    def check(self, env=None, *, codex_live=False):
         report = Report()
-        doctor.check_global({"SHELL": self.shell, **(env or {})}, report)
+        doctor.check_global({"SHELL": self.shell, "PATH": self.codex_bin, **(env or {})}, report, codex_live=codex_live)
         return report
 
     def test_registered_hooks_are_ok(self):
@@ -396,11 +405,9 @@ class GlobalDoctorTest(RepoTestCase):
         self.assertIn("claude: Project instructions is claude-md-or-agents-md (the default)", found(report, "note"))
 
     def trust(self, source, extra="", entry='trusted_hash = "sha256:x"'):
-        """Trust records as Codex writes them, keyed by the source's real path."""
-        real = os.path.realpath(source)
-        events = ("session_start", "user_prompt_submit", "post_tool_use", "stop")
+        """Trust records as Codex writes them, keyed by `source` as Codex names it."""
         write(os.path.join(self.home, ".codex", "config.toml"), "[features]\nhooks = true\n" + extra + "".join(
-            f'[hooks.state."{real}:{e}:0:0"]\n{entry}\n' for e in events
+            f'[hooks.state."{source}:{key_event}:0:0"]\n{entry}\n' for _, key_event in CODEX_EVENT_NAMES.values()
         ))
 
     def test_missing_agent_directory_is_skipped(self):
@@ -432,10 +439,9 @@ class GlobalDoctorTest(RepoTestCase):
 
     def test_codex_feature_from_codex_itself(self):
         self.register("codex")
-        codex = os.path.join(self.tmp, "codex")
+        codex = os.path.join(self.codex_bin, "codex")
         write_executable(codex, "#!/bin/sh\necho 'hooks    stable    false'\n")
-        with mock.patch.object(doctor.shutil, "which", return_value=codex):
-            self.assertEqual(found(self.check(), "disabled"), ["codex: features.hooks is off, so no hook runs"])
+        self.assertEqual(found(self.check(), "disabled"), ["codex: features.hooks is off, so no hook runs"])
 
     def test_registered_exe_reads_the_prelude(self):
         command = prelude.agent("codex", "Stop", self.exe)
@@ -465,8 +471,7 @@ class GlobalDoctorTest(RepoTestCase):
             inline += f"[[hooks.{event}]]\n[[hooks.{event}.hooks]]\n"
             inline += "".join(f"{k} = {json.dumps(v)}\n" for k, v in handler.items())
         self.trust(os.path.join(self.home, ".codex", "config.toml"), extra=inline)
-        report = Report()
-        doctor._check_agent("codex", *doctor._config_dirs({})["codex"], {}, report)
+        report = self.check()
         self.assertFalse(report.attention, report.lines)
 
     def test_codex_trust_keys_use_the_real_path(self):
@@ -474,9 +479,249 @@ class GlobalDoctorTest(RepoTestCase):
         os.makedirs(real)
         os.symlink(real, os.path.join(self.home, ".codex"))
         self.register("codex")
-        self.trust(os.path.join(real, "hooks.json"))
+        self.trust(os.path.join(os.path.realpath(real), "hooks.json"))
         report = self.check({"CODEX_HOME": os.path.join(self.home, ".codex")})
         self.assertEqual(found(report, "untrusted"), [])
+
+    def fake_app_server(self, hooks=None, *, warnings=(), errors=(), behaviour="", source=None):
+        """A codex on the test PATH that answers app-server's initialize
+        and hooks/list as Codex does, but only after `initialized`; `hooks`
+        maps an event to the fields that differ from a trusted, enabled hook
+        at the event's first place in hooks.json, where "position" replaces
+        the indexes. A hook from another file sits at the same place. Before
+        its reply it sends a request that shares the reply's id. Its
+        `features list` says hooks are on only in doctor's probe directory,
+        and it stops unless CODEX_HOME, when set, is absolute. `behaviour` is
+        "hang", "exit" or "garbage"."""
+        source = source or os.path.join(self.home, ".codex", "hooks.json")
+        decoy = os.path.join(self.tmp, "elsewhere", "hooks.json")
+        listed = []
+        if hooks is None:
+            hooks = {event: {} for event in CODEX_EVENT_NAMES}
+        for event, fields in hooks.items():
+            wire_event, key_event = CODEX_EVENT_NAMES[event]
+            fields = dict(fields)
+            position = fields.pop("position", "0:0")
+            for path in (decoy, source):
+                listed.append({
+                    "key": f"{path}:{key_event}:{position}", "sourcePath": path, "source": "user",
+                    "eventName": wire_event, "enabled": True, "trustStatus": "trusted",
+                    "currentHash": "sha256:x", "displayOrder": 0, "isManaged": False, "timeoutSec": 7,
+                    **(fields if path == source else {"trustStatus": "untrusted"}),
+                })
+        reply = {"hooks": listed, "warnings": list(warnings), "errors": list(errors)}
+        script = os.path.join(self.codex_bin, "codex")
+        write_executable(script, f"""#!{sys.executable}
+import json, os, sys, time
+home = os.environ.get("CODEX_HOME")
+if home is not None and not os.path.isabs(home):
+    sys.exit(3)
+log = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "cwd.log")
+with open(log, "a") as f:
+    f.write(sys.argv[1] + " " + os.getcwd() + "\\n")
+if sys.argv[1:3] == ["features", "list"]:
+    probe = os.path.basename(os.getcwd()).startswith("oss-sidecar-codex-")
+    print("hooks    stable    " + ("true" if probe else "false"))
+    sys.exit(0)
+if sys.argv[1:4] != ["app-server", "--disable", "plugins"]:
+    sys.exit(1)
+behaviour = {behaviour!r}
+reply = {reply!r}
+ready = False
+for line in sys.stdin:
+    message = json.loads(line)
+    if behaviour == "hang":
+        time.sleep(60)
+    if behaviour == "exit":
+        sys.exit(0)
+    if behaviour == "garbage":
+        print("not json", flush=True)
+    if message["method"] == "initialize":
+        print(json.dumps({{"id": message["id"], "result": {{}}}}), flush=True)
+        print(json.dumps({{"method": "remoteControl/status/changed", "params": {{}}}}), flush=True)
+    elif message["method"] == "initialized":
+        ready = True
+    elif message["method"] == "hooks/list":
+        if not ready:
+            print(json.dumps({{"id": message["id"], "error": {{"message": "not initialized"}}}}), flush=True)
+            continue
+        print(json.dumps({{"id": message["id"], "method": "item/tool/requestUserInput", "params": {{}}}}), flush=True)
+        print("\\n" * 1500, end="")
+        print(json.dumps({{"id": message["id"], "result": {{"data": [{{"cwd": message["params"]["cwds"][0], **reply}}]}}}}), flush=True)
+""")
+
+    def test_codex_live_runs_the_hooks(self):
+        source = self.register("codex")
+        self.fake_app_server()
+        report = self.check(codex_live=True)
+        self.assertFalse(report.attention, report.lines)
+        self.assertEqual(len([m for m in found(report, "ok") if m.endswith(": Codex runs it")]), len(ag.codex.EVENTS))
+        self.assertFalse(any("--codex-live" in n for n in found(report, "note")))
+        self.assertTrue(os.path.isfile(source))
+
+    def test_codex_live_reports_what_codex_says(self):
+        self.register("codex")
+        self.fake_app_server({
+            "SessionStart": {"trustStatus": "modified"},
+            "UserPromptSubmit": {"trustStatus": "untrusted"},
+            "PostToolUse": {"enabled": False},
+        })
+        report = self.check(codex_live=True)
+        self.assertEqual(found(report, "modified"), ["codex SessionStart: Codex holds a trust record for another definition, so it does not run it; restart Codex and trust the hooks in /hooks"])
+        self.assertEqual(len(found(report, "untrusted")), 1)
+        self.assertEqual(found(report, "disabled"), ["codex PostToolUse: turned off in /hooks"])
+        self.assertEqual(found(report, "undiscovered"), ["codex Stop: Codex does not load this hook, so it does not run"])
+        self.assertFalse(report.incomplete)
+
+    def test_codex_live_names_the_warning_about_the_file(self):
+        def insert(snippet):  # the sidecar's Stop hook moves to the second place
+            snippet["hooks"]["Stop"].insert(0, {"hooks": [{"type": "command", "command": "other"}]})
+
+        source = self.register("codex", insert)
+        warning = f"invalid matcher \"[\" in {source}: unclosed character class"
+        self.fake_app_server(warnings=[warning, "x" * 70_000])
+        report = self.check(codex_live=True)
+        self.assertEqual(found(report, "undiscovered"), [f"codex Stop: Codex does not load this hook, so it does not run; {warning}"])
+
+    def test_codex_live_config_errors_are_unchecked(self):
+        self.register("codex")
+        self.fake_app_server(errors=[{"path": "config.toml", "message": "bad hooks"}])
+        report = self.check(codex_live=True)
+        self.assertTrue(report.incomplete)
+        self.assertEqual(found(report, "unchecked"), ["codex: bad hooks"])
+
+    def test_codex_live_failures_are_unchecked(self):
+        self.register("codex")
+        for behaviour in ("hang", "exit", "garbage"):
+            with self.subTest(behaviour), mock.patch.object(codex_live, "TIMEOUT", 1.0):
+                self.fake_app_server(behaviour=behaviour)
+                report = self.check(codex_live=True)
+                self.assertTrue(report.incomplete)
+                self.assertEqual(len(found(report, "unchecked")), 1, report.lines)
+                self.assertNotIn("Codex runs it", " ".join(found(report, "ok")))
+
+    def test_codex_live_without_codex(self):
+        self.register("codex")
+        report = self.check(codex_live=True)
+        self.assertEqual(found(report, "unchecked"), ["codex: no codex on PATH to ask whether it runs the hooks"])
+
+    def test_codex_live_needs_global(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+            cli.main(["doctor", "--codex-live"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--codex-live needs --global", err.getvalue())
+
+    def test_codex_live_at_a_later_index(self):
+        def insert(snippet):  # the sidecar's Stop handler moves to the second place in its group
+            snippet["hooks"]["Stop"][0]["hooks"].insert(0, {"type": "command", "command": "other"})
+
+        self.register("codex", insert)
+        self.fake_app_server({**{e: {} for e in CODEX_EVENT_NAMES}, "Stop": {"position": "0:1"}})
+        report = self.check(codex_live=True)
+        self.assertIn("codex Stop: Codex runs it", found(report, "ok"))
+        self.assertEqual(found(report, "undiscovered"), [])
+
+    def test_codex_live_odd_fields_are_unchecked(self):
+        self.register("codex")
+        self.fake_app_server({**{e: {} for e in CODEX_EVENT_NAMES}, "Stop": {"enabled": "false"}})
+        report = self.check(codex_live=True)
+        self.assertEqual(found(report, "unchecked"), ["codex Stop: Codex listed it without a usable enabled flag or trust status"])
+        self.assertNotIn("codex Stop: Codex runs it", found(report, "ok"))
+
+    def test_codex_live_reads_features_where_it_asks(self):
+        self.register("codex")
+        self.fake_app_server()
+        self.assertEqual(found(self.check(codex_live=True), "disabled"), [])
+        with open(os.path.join(self.codex_bin, "cwd.log")) as f:
+            runs = [line.split(" ", 1) for line in f.read().splitlines()]
+        self.assertEqual([command for command, _ in runs], ["features", "app-server"])
+        self.assertEqual(runs[0][1], runs[1][1])
+        self.assertIn("codex: features.hooks is off, so no hook runs", found(self.check(), "disabled"))
+
+    def test_codex_live_with_relative_paths(self):
+        source = os.path.join(os.path.realpath(self.tmp), "codex-home", "hooks.json")
+        write(source, json.dumps(cli.setup("codex", self.exe)))
+        self.fake_app_server(source=source)
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+        report = self.check({"PATH": "codex-bin", "CODEX_HOME": "codex-home"}, codex_live=True)
+        self.assertFalse(report.attention, report.lines)
+        self.assertEqual(len([m for m in found(report, "ok") if m.endswith(": Codex runs it")]), len(ag.codex.EVENTS))
+
+    def test_codex_live_with_a_missing_codex_home(self):
+        self.register("codex")
+        self.fake_app_server()
+        missing = os.path.join(self.tmp, "missing")
+        report = self.check({"CODEX_HOME": missing}, codex_live=True)
+        self.assertEqual(found(report, "invalid"), [f"codex: CODEX_HOME={missing} is not a directory; Codex refuses to start with it"])
+
+    def test_codex_live_without_a_probe_directory(self):
+        self.register("codex")
+        self.fake_app_server()
+        with mock.patch.object(codex_live.tempfile, "mkdtemp", side_effect=PermissionError("denied")):
+            report = self.check(codex_live=True)
+        self.assertEqual(found(report, "unchecked"), [f"codex: could not ask {os.path.join(self.codex_bin, 'codex')} whether it runs the hooks: could not make a directory to ask Codex in: denied"])
+
+    def test_codex_live_drops_rows_whose_key_names_another_file(self):
+        source = self.register("codex")
+        other = source.replace("hooks.json", "HOOKS.json")  # the same length, so only the prefix check tells them apart
+        self.fake_app_server({**{e: {} for e in CODEX_EVENT_NAMES}, "Stop": {"key": f"{other}:stop:0:0"}})
+        report = self.check(codex_live=True)
+        self.assertEqual(found(report, "undiscovered"), ["codex Stop: Codex does not load this hook, so it does not run"])
+
+    def test_codex_live_survives_a_nul_in_a_path(self):
+        self.register("codex")
+        odd = "/x\0y/hooks.json"
+        self.fake_app_server({**{e: {} for e in CODEX_EVENT_NAMES}, "Stop": {"sourcePath": odd, "key": f"{odd}:stop:0:0"}})
+        report = self.check(codex_live=True)
+        self.assertEqual(len(found(report, "undiscovered")), 1)
+
+    def test_codex_live_matches_codex_spelling_of_the_file(self):
+        real_home = os.path.join(self.tmp, "real-home")
+        target = os.path.join(self.tmp, "dotfiles", "hooks.json")
+        write(target, json.dumps(cli.setup("codex", self.exe)))
+        os.makedirs(real_home)
+        os.symlink(target, os.path.join(real_home, "hooks.json"))
+        os.symlink(real_home, os.path.join(self.tmp, "link-home"))
+        spelled = os.path.join(codex_access.canonical(real_home), "hooks.json")
+        warning = f"invalid matcher in {spelled}"
+        self.fake_app_server({}, warnings=[warning], source=spelled)
+        report = self.check({"CODEX_HOME": os.path.join(self.tmp, "link-home")}, codex_live=True)
+        self.assertIn(f"codex Stop: Codex does not load this hook, so it does not run; {warning}", found(report, "undiscovered"))
+
+    def test_codex_paths_in_the_file_systems_case(self):
+        spelled = os.path.join(self.tmp, "CodexHome")
+        os.makedirs(spelled)
+        typed = os.path.join(self.tmp, "codexhome")
+        if not os.path.exists(typed):
+            self.skipTest("a case-sensitive file system")
+        source = os.path.join(codex_access.canonical(spelled), "hooks.json")
+        write(source, json.dumps(cli.setup("codex", self.exe)))
+        self.fake_app_server(source=source)
+        report = self.check({"CODEX_HOME": typed}, codex_live=True)
+        self.assertEqual(len([m for m in found(report, "ok") if m.endswith(": Codex runs it")]), len(ag.codex.EVENTS))
+        self.trust(source)
+        os.replace(os.path.join(self.home, ".codex", "config.toml"), os.path.join(spelled, "config.toml"))
+        self.assertEqual(found(self.check({"CODEX_HOME": typed}), "untrusted"), [])
+
+    def test_codex_flat_entry_is_not_loaded(self):
+        def flatten(snippet):
+            snippet["hooks"]["Stop"] = [snippet["hooks"]["Stop"][0]["hooks"][0]]
+
+        source = self.register("codex", flatten)
+        self.trust(source)
+        self.assertIn("codex Stop: not inside a matcher group, so Codex does not load it; replace it with what sidecar setup codex prints", found(self.check(), "outdated"))
+
+    def test_codex_trust_keys_keep_the_files_own_symlink(self):
+        elsewhere = os.path.join(self.tmp, "dotfiles", "hooks.json")
+        write(elsewhere, json.dumps(cli.setup("codex", self.exe)))
+        os.makedirs(os.path.join(self.home, ".codex"))
+        os.symlink(elsewhere, os.path.join(self.home, ".codex", "hooks.json"))
+        self.trust(os.path.join(self.home, ".codex", "hooks.json"))
+        report = self.check()
+        self.assertEqual(found(report, "untrusted"), [])
+        self.assertTrue(any("--codex-live asks Codex itself" in n for n in found(report, "note")))
 
     def test_codex_unreadable_config(self):
         self.register("codex")
