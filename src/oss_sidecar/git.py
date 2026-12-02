@@ -34,6 +34,8 @@ SYMLINK_MODE = "120000"
 # Keep variable argument lists well below the system limit.
 ARGS_MAX = 64 * 1024
 OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+SSH_PORT = 22
+SSH_TIMEOUT = 5.0
 
 # A path that cannot be a file: even /dev/null triggers Git's graft warning.
 _STORED_OBJECTS_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
@@ -71,8 +73,8 @@ def per_command[**P, R](command: Callable[P, R]) -> Callable[P, R]:
 
     Each Git command costs a process start, several milliseconds on macOS,
     and one command of the tool asks the same repositories the same things
-    many times. No command of the tool moves a worktree, changes a remote
-    or makes a commit, so what these lookups answer holds while it runs.
+    many times. Use this for commands that do not move worktrees, change
+    remotes or make commits, so the answers hold while the command runs.
     """
 
     return fresh_answers()(command)
@@ -107,6 +109,36 @@ def child_env() -> dict[str, str] | None:
     return _command_env(None)
 
 
+def ssh_hostname(
+    alias: str, user: str | None = None, port: int | None = None, *, timeout: float = SSH_TIMEOUT
+) -> tuple[str, int] | None:
+    """The hostname and port ssh would use for the remote, if it resolves."""
+    args = ["ssh", "-G"]
+    if user is not None:
+        args.extend(("-l", user))
+    if port is not None:
+        args.extend(("-p", str(port)))
+    try:
+        # A Match exec must not see the variables path_repositories strips.
+        proc = deadline.run([*args, "--", alias], timeout=timeout, env=child_env())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    found: dict[str, str] = {}
+    for line in proc.stdout.decode(errors="replace").splitlines():
+        key, _, value = line.partition(" ")
+        if key in ("hostname", "port"):
+            found.setdefault(key, value.strip())
+            if len(found) == 2:
+                break
+    try:
+        resolved_port = int(found["port"]) if "port" in found else SSH_PORT
+    except ValueError:
+        return None
+    return (found["hostname"], resolved_port) if found.get("hostname") else None
+
+
 def _command_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
     stored_env = _stored_env.get()
     if _path_repositories.get():
@@ -117,11 +149,23 @@ def _command_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
     return {**env, **_STORED_OBJECTS_ENV} if stored_env is not None else env
 
 
+def invoke(
+    args: list[str], cwd: str, *, input: bytes | None = None, env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess:
+    """Run Git, leaving process startup errors and the exit status to the caller."""
+    return deadline.run(
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+        cwd=cwd, input=input, env=_command_env(env), timeout=timeout,
+    )
+
+
 def run(
-    args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None, env: dict[str, str] | None = None
+    args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None,
+    env: dict[str, str] | None = None, timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     try:
-        proc = deadline.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, input=input, env=_command_env(env))
+        proc = invoke(args, cwd, input=input, env=env, timeout=timeout)
     except (OSError, ValueError) as e:  # also E2BIG, for an argument list too long, and a NUL in an argument
         if not check:
             return subprocess.CompletedProcess(args, 128, b"", str(e).encode())
@@ -282,8 +326,12 @@ def config_set(cwd: str, key: str, value: str) -> None:
     run(["config", "--local", key, value], cwd)
 
 
-def config_keys(cwd: str, pattern: str) -> list[str]:
-    proc = run(["config", "--local", "-z", "--name-only", "--get-regexp", pattern], cwd, check=False)
+def config_keys(
+    cwd: str, pattern: str | None = None, *, env: dict[str, str] | None = None, timeout: float | None = None
+) -> list[str]:
+    """List local config keys. A full listing must succeed."""
+    options = ["--list"] if pattern is None else ["--get-regexp", pattern]
+    proc = run(["config", "--local", "-z", "--name-only", *options], cwd, check=pattern is None, env=env, timeout=timeout)
     if proc.returncode != 0:
         return []
     # A subsection may hold spaces, so split on NUL only.
@@ -306,20 +354,24 @@ def ignore_case(cwd: str) -> bool:
     return config_bool(cwd, "core.ignorecase")
 
 
-def remotes(cwd: str, *, check: bool = False) -> list[str]:
-    return list(_remote_names(cwd, check))
+def remotes(cwd: str, *, check: bool = False, timeout: float | None = None) -> list[str]:
+    return list(_remote_names(cwd, check, timeout))
 
 
 @_remembered
-def _remote_names(cwd: str, check: bool) -> tuple[str, ...]:
-    text = out(["remote"], cwd, check=check)
-    return tuple(line for line in text.split("\n") if line)  # not splitlines: a name may hold U+2028
+def _remote_names(cwd: str, check: bool, timeout: float | None) -> tuple[str, ...]:
+    proc = run(["remote"], cwd, check=check, timeout=timeout)
+    return _remote_lines(proc.stdout)
+
+
+def _remote_lines(data: bytes) -> tuple[str, ...]:
+    return tuple(line for line in decode(data).split("\n") if line)  # a name may hold U+2028
 
 
 @_remembered
-def _remote_urls(cwd: str, name: str, *options: str) -> tuple[str, ...]:
-    proc = run(["remote", "get-url", *options, name], cwd, check=False)
-    return tuple(u for u in decode(proc.stdout).split("\n") if u) if proc.returncode == 0 else ()
+def _remote_urls(cwd: str, name: str, *options: str, timeout: float | None = None) -> tuple[str, ...] | None:
+    proc = run(["remote", "get-url", *options, "--", name], cwd, check=False, timeout=timeout)  # a name may start with -
+    return _remote_lines(proc.stdout) if proc.returncode == 0 else None
 
 
 def remote_fetch_url(cwd: str, name: str) -> str | None:
@@ -331,7 +383,14 @@ def remote_fetch_url(cwd: str, name: str) -> str | None:
 def remote_push_urls(cwd: str, name: str) -> list[str]:
     """Every URL Git pushes to through the remote, with url.<base>.insteadOf
     and pushInsteadOf applied."""
-    return list(_remote_urls(cwd, name, "--push", "--all"))
+    return list(push_urls_checked(cwd, name) or ())
+
+
+def push_urls_checked(cwd: str, name: str, *, timeout: float | None = None) -> list[str] | None:
+    """remote_push_urls, or None when Git could not list them, as for a
+    remote that only a global config names, without a URL."""
+    urls = _remote_urls(cwd, name, "--push", "--all", timeout=timeout)
+    return list(urls) if urls is not None else None
 
 
 def _parse_fetch_refspec(refspec: str) -> tuple[str, str, bool]:

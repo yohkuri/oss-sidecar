@@ -6,14 +6,14 @@ See "Matching `public`" in docs/design.md.
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlsplit
 
-from . import deadline, git
+from . import git
+from .git import ssh_hostname as ssh_hostname
 
-DEFAULT_PORTS = {"https": 443, "ssh": 22, "git": 9418}
+DEFAULT_PORTS = {"https": 443, "ssh": git.SSH_PORT, "git": 9418}
 PROVISIONAL_KEY = "oss-sidecar.public"
 CASE_INSENSITIVE_PATH_HOSTS = {"github.com"}
 _SCP_LIKE = re.compile(r"^(?:[^@/:]+@)?(?P<host>[^/:\[\]]+|\[[^\]]+\]):(?P<path>.+)$")
@@ -35,7 +35,7 @@ class RepoId:
         return "/".join((self.host, *self.path))
 
 
-def _valid_components(parts: list[str]) -> bool:
+def valid_components(parts: list[str]) -> bool:
     return all(p and p not in (".", "..") and not any(c.isspace() or ord(c) < 0x20 for c in p) for p in parts)
 
 
@@ -44,14 +44,14 @@ def parse_public(value: str) -> RepoId | None:
     if not isinstance(value, str) or "://" in value or value.startswith("/") or value.endswith("/"):
         return None
     parts = value.split("/")
-    if len(parts) < 3 or not _valid_components(parts) or ":" in parts[0]:
+    if len(parts) < 3 or not valid_components(parts) or ":" in parts[0]:
         return None
     return RepoId(parts[0], tuple(parts[1:]))
 
 
 def _strip_path(path: str) -> tuple[str, ...] | None:
     parts = path.lstrip("/").removesuffix("/").removesuffix(".git").split("/")
-    if not _valid_components(parts):
+    if not valid_components(parts):
         return None
     return tuple(parts)
 
@@ -91,26 +91,6 @@ def parse_url(url: str) -> RepoId | None:
     if path is None:
         return None
     return RepoId(host.strip("[]"), path, ssh=True)
-
-
-def ssh_hostname(alias: str) -> tuple[str, int] | None:
-    """The host name and port `ssh -G` reports for an alias, or None."""
-    try:
-        # Without the variables path_repositories strips, which a `Match exec` could read.
-        proc = deadline.run(["ssh", "-G", "--", alias], timeout=5, env=git.child_env())
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    found: dict[str, str] = {}
-    for line in proc.stdout.decode(errors="replace").splitlines():
-        key, _, value = line.partition(" ")
-        found.setdefault(key, value.strip())
-    try:
-        port = int(found["port"]) if "port" in found else DEFAULT_PORTS["ssh"]
-    except ValueError:
-        return None
-    return (found["hostname"], port) if found.get("hostname") else None
 
 
 def _resolved_alias(remote: RepoId, resolve_ssh: Callable[[str], tuple[str, int] | None]) -> RepoId | None:

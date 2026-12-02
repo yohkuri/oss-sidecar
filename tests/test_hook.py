@@ -423,6 +423,17 @@ class DeadlineTest(unittest.TestCase):
         self.assertEqual(deadline.run(["sh", "-c", "echo hi"]).stdout, b"hi\n")
         self.assertEqual(deadline.remaining(), float("inf"))
 
+    def test_an_unarmed_timeout_kills_the_whole_group(self):
+        pidfile = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "pid")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            deadline.run(["sh", "-c", 'sleep 30 & echo $! > "$1"; wait', "sh", pidfile], timeout=0.5)
+        with open(pidfile) as f:
+            grandchild = int(f.read())
+        time.sleep(0.1)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(grandchild, 0)
+        self.assertEqual(deadline.run(["sh", "-c", "echo hi"], timeout=5).stdout, b"hi\n")
+
 
 class SetupTest(RepoTestCase):
     def setUp(self):

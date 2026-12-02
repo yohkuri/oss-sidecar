@@ -250,6 +250,7 @@ def new(
     name: str | None = None,
     public: str | None = None,
     template: str | None = None,
+    remote: bool = False,
     interactive: bool | None = None,
     env: Mapping[str, str] | None = None,
     report: Report,
@@ -257,6 +258,13 @@ def new(
     """Create a sidecar beside the main checkout and link it. Returns its path."""
     env = os.environ if env is None else env
     interactive = sys.stdin.isatty() if interactive is None else interactive
+    if remote:
+        from . import remote as rm
+
+        try:
+            rm.require_terminal(interactive)
+        except rm.RemoteError as e:
+            raise CreateError(str(e)) from None
     git.require()
     clone = _checkout(checkout)
     top, main = clone.checkout, clone.main
@@ -277,6 +285,11 @@ def new(
     _check_first_link(clone, real, provisional)
     chosen = tpl.load(template, env)
     manifest = chosen.manifest(repo)
+    if remote:
+        try:
+            plan = rm.prepare_confirmed(store_name, env, interactive)
+        except rm.RemoteError as e:
+            raise CreateError(str(e)) from None
 
     os.mkdir(real)
     made = os.lstat(real)
@@ -286,11 +299,24 @@ def new(
         _remove_made(real, made)
         raise
     report.add("created", f"{real}, from the {chosen.name} template, with its first commit")
+    if remote:
+        rm.publish(real, plan, report)  # a failure needs attention, and the link still follows
     _link(real, top, report)
     return real
 
 
 # --- adopt -------------------------------------------------------------------------
+
+
+def _check_visibility(store: str, report: Report) -> None:
+    """Refuse a push target that is not private; say so when one cannot be checked."""
+    from . import visibility
+
+    findings = visibility.check(store)
+    if not_private := [f.message for f in findings if f.state == "not-private"]:
+        raise CreateError("; ".join(not_private) + "; adopt links only a private sidecar")
+    for finding in findings:
+        report.add("ok" if finding.state == "private" else "note", finding.message)
 
 
 def _adoptable(store: str) -> str:
@@ -347,6 +373,7 @@ def adopt(
     _check_first_link(clone, store, provisional)
     chosen = tpl.load(template, env, copy_files=False) if template is not None else None
     manifest = tpl.manifest_text(repo) if chosen is None else chosen.manifest(repo)
+    _check_visibility(store, report)
 
     to_commit = []
     if rules := _missing_rules(store):

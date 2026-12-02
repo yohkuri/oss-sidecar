@@ -46,11 +46,6 @@ class CreateTestCase(RepoTestCase):
 
 
 class NewTest(CreateTestCase):
-    def install_hook(self, checkout: str, event: str, script: str) -> None:
-        hooks = os.path.join(self.tmp, "hooks")
-        write_executable(os.path.join(hooks, event), script)
-        git(checkout, "config", "--global", "core.hooksPath", hooks)
-
     def test_creates_commits_and_links(self):
         checkout = self.make_checkout()
         store = self.new(checkout)
@@ -311,9 +306,6 @@ class NewTest(CreateTestCase):
 
 
 class AdoptTest(CreateTestCase):
-    def hand_built(self, files: dict[str, str] | None = None, *, name: str = "foo-local") -> str:
-        return self.init_repo(os.path.join(self.work, name), files or {"config.md": "# mine\n"}, "hand-built")
-
     def test_a_gitignore_that_appears_meanwhile_is_not_replaced(self):
         checkout = self.make_checkout()
         store = self.hand_built()

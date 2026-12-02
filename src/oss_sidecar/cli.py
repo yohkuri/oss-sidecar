@@ -36,6 +36,7 @@ def _parser() -> argparse.ArgumentParser:
         parser.add_argument("--public", metavar="<id>", help="the public repository as host/owner/name")
         parser.add_argument("--template", metavar="<name>", help=template_help)
     s.add_argument("--name", help="the sidecar's directory name (default: the checkout's, with -local)")
+    s.add_argument("--remote", action="store_true", help="also create its GitHub repository, private, and push to it")
 
     s = sub.add_parser("link", help="create or repair the connection (idempotent)")
     s.add_argument("checkout", nargs="?", help="the checkout, when run from the sidecar")
@@ -247,7 +248,10 @@ def run_create(args: argparse.Namespace, report: Report) -> int | None:
 
     try:
         if args.command == "new":
-            create.new(args.checkout, name=args.name, public=args.public, template=args.template, report=report)
+            create.new(
+                args.checkout, name=args.name, public=args.public,
+                template=args.template, remote=args.remote, report=report,
+            )
         else:
             create.adopt(args.store, args.checkout, public=args.public, template=args.template, report=report)
     except (create.CreateError, tpl.TemplateError) as e:

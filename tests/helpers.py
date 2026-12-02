@@ -79,6 +79,58 @@ def write_launcher(path: str) -> None:
     write_executable(path, f'#!/bin/sh\nPYTHONPATH={shlex.quote(SRC)} exec {shlex.quote(sys.executable)} -m oss_sidecar.entry "$@"\n')
 
 
+_FAKE_GH = """\
+import json, os, sys, time
+args = sys.argv[1:]
+stdin = sys.stdin.read() if args[:2] == ["auth", "git-credential"] else ""
+keys = ("GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_PROMPT_DISABLED")
+with open({log!r}, "a") as f:
+    f.write(json.dumps({{"args": args, "env": {{k: k in os.environ for k in keys}}, "stdin": stdin}}) + "\\n")
+with open({spec!r}) as f:
+    spec = json.load(f)
+answer = spec.get(json.dumps(args), {{"rc": 1, "err": "gh: Not Found (HTTP 404)"}})
+if (delay := answer.get("sleep", 0)) > 0:
+    time.sleep(delay)
+out = answer.get("out", "")
+sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
+if answer.get("err"):
+    sys.stderr.write(answer["err"] + "\\n")
+sys.exit(answer.get("rc", 0))
+"""
+
+
+class FakeGh:
+    """A `gh` that answers each argument list from a table and logs every call."""
+
+    def __init__(self, directory: str, initial: dict[tuple[str, ...], object] | None = None) -> None:
+        self.path = os.path.join(directory, "gh")
+        self.spec = os.path.join(directory, "gh-spec.json")
+        self.log = os.path.join(directory, "gh-log.jsonl")
+        self.answers = {json.dumps(args): {"out": out} for args, out in (initial or {}).items()}
+        self._save()
+        write_executable(self.path, f"#!{sys.executable}\n" + _FAKE_GH.format(log=self.log, spec=self.spec))
+
+    def answer(self, args: tuple[str, ...], out="", *, rc: int = 0, err: str = "", sleep: float = 0) -> None:
+        self.answers[json.dumps(args)] = {"out": out, "rc": rc, "err": err, "sleep": sleep}
+        self._save()
+
+    def _save(self) -> None:
+        write(self.spec, json.dumps(self.answers))
+
+    def calls(self) -> list[dict]:
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def called(self, args: tuple[str, ...]) -> list[dict]:
+        return [call for call in self.calls() if tuple(call["args"]) == args]
+
+
+def repo_json(full_name: str, visibility: str = "private") -> dict:
+    return {"full_name": full_name, "visibility": visibility}
+
+
 def found(report, state: str) -> list[str]:
     """The messages of a report's findings in one state."""
     return [message for s, message in report.lines if s == state]
@@ -142,7 +194,9 @@ class RepoTestCase(unittest.TestCase):
             "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
         }
         self.enterContext(mock.patch.dict(os.environ, env))
-        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_PROJECT_DIR", "CODEX_HOME"):
+        # gh's token variables too, so that no real token reaches a fake gh's log.
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAUDE_PROJECT_DIR", "CODEX_HOME",
+                    "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
             os.environ.pop(key, None)
         # No ghq unless a test provides one.
         real_which = shutil.which
@@ -150,6 +204,10 @@ class RepoTestCase(unittest.TestCase):
         self.enterContext(which)
         self.work = os.path.join(self.tmp, "work")
         os.makedirs(self.work)
+        # No real gh: a test that needs one writes its own over this stub.
+        self.gh_bin = os.path.join(self.tmp, "gh-bin")
+        write_executable(os.path.join(self.gh_bin, "gh"), "#!/bin/sh\necho 'gh: not in tests' >&2\nexit 4\n")
+        os.environ["PATH"] = f"{self.gh_bin}{os.pathsep}{os.environ['PATH']}"
 
     def register_guard(self, exe: str, config: str | None = None) -> None:
         """Add what `sidecar setup git` prints for exe to a Git config file, the global one by default."""
@@ -176,6 +234,14 @@ class RepoTestCase(unittest.TestCase):
         git(path, "add", "-A")
         git(path, "commit", "-q", "-m", message)
         return path
+
+    def hand_built(self, files: dict[str, str] | None = None, *, name: str = "foo-local") -> str:
+        return self.init_repo(os.path.join(self.work, name), files or {"config.md": "# mine\n"}, "hand-built")
+
+    def install_hook(self, checkout: str, event: str, script: str) -> None:
+        hooks = os.path.join(self.tmp, "hooks")
+        write_executable(os.path.join(hooks, event), script)
+        git(checkout, "config", "--global", "core.hooksPath", hooks)
 
     def make_checkout(self, name: str = "foo", remote: str | None = ORIGIN, gitignore: str | None = None) -> str:
         path = os.path.join(self.work, name)
