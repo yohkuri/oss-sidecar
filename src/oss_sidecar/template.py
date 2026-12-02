@@ -15,7 +15,6 @@ from dataclasses import dataclass
 
 from . import manifest as mf
 from .connection import CONFIG_MD, RULE_LIMIT, rule_size_problem, toml_string
-from .modules.handoff import SECTION_LINES
 from .public import RepoId
 from .state_paths import DIR_FLAGS, PRIVATE_DIRS, open_regular, single_component
 
@@ -63,8 +62,8 @@ by every agent.
 - Keep its header: `branch:` with the full ref on the first line, and `head:`
   with the full commit id, or `unborn`, on the second.
 - Use exactly the three sections `## {_BUILTIN_SECTIONS[0]}`, `## {_BUILTIN_SECTIONS[1]}` and
-  `## {_BUILTIN_SECTIONS[2]}`, each at most {SECTION_LINES} lines. Start each item with its claim in bold,
-  and give the evidence below it.
+  `## {_BUILTIN_SECTIONS[2]}`. Start each item with its claim in bold, and give
+  the evidence below it.
 - Leave out what `git status`, `git log` or the tests tell. Write rejected
   approaches and why, hypotheses not yet tested, and the next steps.
 """

@@ -197,7 +197,7 @@ def run_handoff(action: str, cwd: str, report: Report) -> None:
         handoff.check(top, store, report)
     else:
         assert manifest.handoff is not None
-        handoff.lint_all(store, manifest.handoff["sections"], report)
+        handoff.lint_all(store, manifest.handoff, report)
 
 
 @git.per_command

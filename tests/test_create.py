@@ -20,7 +20,9 @@ from oss_sidecar import create, link
 from oss_sidecar import template as tpl
 from oss_sidecar.report import Report
 
-JA_MANIFEST = '[handoff]\nsections = ["次にやること", "検討して見送ったこと", "済んだこと"]\n\n[translations]\nlang = "ja"\nsuffix = "-ja"\n'
+JA_HANDOFF = '[handoff]\nsections = ["次にやること", "検討して見送ったこと", "済んだこと"]\n'
+JA_TRANSLATIONS = '\n[translations]\nlang = "ja"\nsuffix = "-ja"\n'
+JA_MANIFEST = JA_HANDOFF + JA_TRANSLATIONS
 
 
 def read_manifest(store: str) -> str:
@@ -50,11 +52,12 @@ class NewTest(CreateTestCase):
         checkout = self.make_checkout()
         store = self.new(checkout)
         self.assertEqual(store, os.path.join(self.work, "foo-local"))
-        self.assertEqual(
-            read_manifest(store),
-            MANIFEST + "\n" + tpl.BUILTIN_MANIFEST,
-        )
-        self.assertEqual(read(os.path.join(store, "config.md")), tpl.BUILTIN_CONFIG)
+        manifest = read_manifest(store)
+        self.assertEqual(manifest, MANIFEST + "\n" + tpl.BUILTIN_MANIFEST)
+        self.assertNotIn("max_section_lines", manifest)
+        config = read(os.path.join(store, "config.md"))
+        self.assertEqual(config, tpl.BUILTIN_CONFIG)
+        self.assertNotIn("at most", config)
         self.assertEqual(read(os.path.join(store, ".gitignore")), "/.state/\n/translations/\n__pycache__/\n")
         self.assertEqual(git(store, "log", "--format=%s"), "chore: initialize sidecar")
         self.assertEqual(git(store, "status", "--porcelain"), "")
@@ -145,6 +148,7 @@ class NewTest(CreateTestCase):
             "version": {**good, ".sidecar/manifest.toml": "version = 1\n"},
             "unknown": {**good, ".sidecar/manifest.toml": "[translations]\nlang = \"ja\"\nsufix = \"-ja\"\n"},
             "invalid": {**good, ".sidecar/manifest.toml": '[handoff]\nsections = ["A", "A", "B"]\n'},
+            "limit": {**good, ".sidecar/manifest.toml": JA_HANDOFF + "max_section_lines = 0\n" + JA_TRANSLATIONS},
             "toml": {**good, ".sidecar/manifest.toml": "[handoff\n"},
             "big": {**good, "config.md": "x" * (tpl.RULE_LIMIT + 1)},
             "state": {**good, ".state/x": ""},
@@ -332,11 +336,12 @@ class AdoptTest(CreateTestCase):
         self.assert_connection_items(checkout, store)
 
     def test_a_template_gives_the_modules_only(self):
-        self.template("ja", {".sidecar/manifest.toml": JA_MANIFEST, "config.md": "# 雛形\n", "extra.md": "x\n"})
+        fragment = JA_HANDOFF + "max_section_lines = 40\n" + JA_TRANSLATIONS
+        self.template("ja", {".sidecar/manifest.toml": fragment, "config.md": "# 雛形\n", "extra.md": "x\n"})
         checkout = self.make_checkout()
         store = self.hand_built({"config.md": "# mine\n", ".gitignore": ".state/\ntranslations/\n__pycache__/\n"})
         self.adopt(store, checkout, template="ja")
-        self.assertEqual(read_manifest(store), MANIFEST + "\n" + JA_MANIFEST)
+        self.assertEqual(read_manifest(store), MANIFEST + "\n" + fragment)
         self.assertEqual(read(os.path.join(store, "config.md")), "# mine\n")
         self.assertFalse(os.path.exists(os.path.join(store, "extra.md")))
         self.assertEqual(read(os.path.join(store, ".gitignore")), ".state/\ntranslations/\n__pycache__/\n")

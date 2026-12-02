@@ -96,6 +96,10 @@ def _one_line(value: object) -> bool:
     return isinstance(value, str) and value.splitlines() == [value]
 
 
+def _positive_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _has_control(value: str) -> bool:
     return any(unicodedata.category(c) == "Cc" for c in value)
 
@@ -120,7 +124,10 @@ def _check_handoff(table: object) -> tuple[dict | None, str | None]:
         return None, "sections must be distinct"
     if any(heading_title(s) != s for s in sections):
         return None, "sections must read the same as `## ` headings: no surrounding space or tab, and no closing #s"
-    return {"sections": list(sections)}, None
+    limit = table.get("max_section_lines")
+    if limit is not None and not _positive_integer(limit):
+        return None, "max_section_lines must be a positive integer"
+    return {"sections": list(sections), "max_section_lines": limit}, None
 
 
 def valid_suffix(value: object) -> bool:
@@ -150,7 +157,7 @@ def _check_guard(table: object) -> tuple[list[str] | None, str | None]:
 
 _KNOWN = {
     "": {"version", "public", *MODULES},
-    "handoff": {"sections"},
+    "handoff": {"sections", "max_section_lines"},
     "translations": {"lang", "suffix"},
     "guard": {"forbid"},
 }
@@ -167,7 +174,7 @@ def parse(text: str, path: str = MANIFEST_PATH) -> Manifest:
 def validate(data: dict, path: str) -> Manifest:
     """Read and validate already decoded TOML data."""
     version = data.get("version")
-    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+    if not _positive_integer(version):
         raise ManifestError(f"{path}: version must be a positive integer")
     public = parse_public(data.get("public"))
     if public is None:
