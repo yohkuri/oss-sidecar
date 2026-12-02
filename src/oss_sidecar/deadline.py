@@ -100,7 +100,7 @@ def remaining() -> float:
     return _until - time.monotonic()
 
 
-def _kill_group(proc: subprocess.Popen) -> None:
+def kill_group(proc: subprocess.Popen) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, signal.SIGTERM)
     with contextlib.suppress(subprocess.TimeoutExpired):
@@ -145,7 +145,7 @@ def run(
         try:
             stdout, stderr = proc.communicate(input, timeout)
         except BaseException:  # the timeout, or an interrupt the child's own group does not get
-            _kill_group(proc)
+            kill_group(proc)
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 if pipe:
                     pipe.close()
@@ -173,7 +173,7 @@ def run(
             finally:
                 _held += 1
         except BaseException:
-            _kill_group(proc)
+            kill_group(proc)
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 if pipe:
                     pipe.close()
