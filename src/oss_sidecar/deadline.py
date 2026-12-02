@@ -6,8 +6,10 @@ thread, wherever the work is. A child started through `run` gets its own
 process group, so at the deadline the group, descendants included, gets
 SIGTERM and then SIGKILL after a short grace. While `run` holds a child it
 has no handle for yet, or is cleaning one up, the deadline waits and fires
-when that is done. Outside a hook call nothing is armed and `run` waits as
-long as the child takes. See "Deadlines and failures" in docs/design.md.
+when that is done. Outside a hook call nothing is armed: `run` waits as
+long as the child takes, or, given a timeout, runs the child in its own
+process group and kills the group when the timeout passes or anything else
+interrupts the wait. See "Deadlines and failures" in docs/design.md.
 """
 
 from __future__ import annotations
@@ -117,15 +119,38 @@ def run(
     input: bytes | None = None,
     timeout: float | None = None,
     env: dict[str, str] | None = None,
+    discard_stdout: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run a child with captured output and no terminal input. Under an armed
     deadline it runs in its own process group, which is killed if the
-    deadline passes while it runs. `timeout` raises TimeoutExpired. env, when
-    given, replaces the environment."""
+    deadline passes while it runs. `timeout` raises TimeoutExpired, after the
+    child's process group is killed, so no descendant outlives it. env, when
+    given, replaces the environment. Discard stdout when only the exit
+    status or stderr is needed."""
     global _held
-    if _until is None:
+    output = subprocess.DEVNULL if discard_stdout else subprocess.PIPE
+    if _until is None and timeout is None:
         feed = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
-        return subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout, env=env, **feed)
+        return subprocess.run(argv, cwd=cwd, stdout=output, stderr=subprocess.PIPE, env=env, **feed)
+    if _until is None:
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(input, timeout)
+        except BaseException:  # the timeout, or an interrupt the child's own group does not get
+            _kill_group(proc)
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe:
+                    pipe.close()
+            raise
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
     # Deferred from before the child exists until it is cleaned up, except
     # while waiting for it: a deadline inside Popen or the grace wait would
     # otherwise leave the child running.
@@ -136,7 +161,7 @@ def run(
             cwd=cwd,
             env=env,
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
+            stdout=output,
             stderr=subprocess.PIPE,
             start_new_session=True,
         )

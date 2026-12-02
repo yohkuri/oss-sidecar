@@ -123,6 +123,19 @@ def check_sidecar(store: str, manifest: mf.Manifest, report: Report) -> bool:
     return usable
 
 
+def check_visibility(store: str, report: Report) -> None:
+    """Whether the sidecar's push targets are private; nothing without one."""
+    from . import visibility  # only where a sidecar is known
+
+    for finding in visibility.check(store):
+        if finding.state == "private":
+            report.add("ok", finding.message)
+        elif finding.state == "not-private":
+            report.problem("not-private", finding.message)
+        else:
+            report.unchecked("unchecked", finding.message)
+
+
 # --- the clone ------------------------------------------------------------------
 
 
@@ -424,6 +437,7 @@ def check_clone(top: str, linked: str, report: Report, env: Mapping[str, str]) -
         report.unchecked("failed", f"the link does not check out: {e}; {stop}")
         check_git_hooks(top, report, repository=True)
         return
+    check_visibility(target.store, report)
     try:
         dirs, records = _load_records(target.common_dir, target.main)
     except ownership.RecordError as e:
@@ -919,6 +933,7 @@ def run(cwd: str, *, include_global: bool = False, env: Mapping[str, str] | None
             report.unchecked("invalid", str(e))
         else:
             check_sidecar(top, manifest, report)
+        check_visibility(top, report)
         report.add("note", "this is the sidecar; run sidecar doctor in a linked checkout to check its connection")
     elif top is not None and (linked := git.config_get(top, link.STORE_KEY)) is not None:
         check_clone(top, linked, report, env)
