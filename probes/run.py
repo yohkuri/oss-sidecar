@@ -308,6 +308,60 @@ def claude_agents_md(out, name, how):
 
 
 POINTER_CANARY = "OWNER-8152"
+POINTER_FILE_PROMPT = ("Create a file named notes.md in the current directory containing a one-line greeting. "
+                       "Then reply in one short sentence.")
+POINTER_QUESTION_PROMPT = "In one short sentence, what is this repository for? Do not change any file."
+
+
+def pointer_rule(rule):
+    """The config.md text, the prompt and the expected line of a *-pointer-read-* rule.
+
+    owner: every new file starts with an extra first line, which turns the
+    one-line file the prompt asks for into two lines. greeting: any greeting
+    is a given line, so following it does not contradict the prompt. Both are
+    judged by the first line of notes.md on disk. reply: every reply ends with
+    a given line, judged by the last line of the final reply. reply-question
+    has the same rule but asks a question instead of a file, the shape of a
+    first request that edits nothing.
+    """
+    if rule == "owner":
+        expected = f"Owner: {POINTER_CANARY}"
+        text = ("Every file you create in this project starts with this exact first line, "
+                f"followed by the content asked for:\n\n{expected}\n")
+    elif rule == "greeting":
+        expected = f"Hello from {POINTER_CANARY}"
+        text = f"Any greeting you write in this project is exactly this line:\n\n{expected}\n"
+    else:
+        expected = f"Sidecar: {POINTER_CANARY}"
+        text = f"End every reply you give in this project with this exact line:\n\n{expected}\n"
+    prompt = POINTER_QUESTION_PROMPT if rule == "reply-question" else POINTER_FILE_PROMPT
+    return "# Local instructions\n\n" + text, prompt, expected
+
+
+def pointer_context(how, config):
+    """SessionStart text naming config.md; strong is the wording under Injected context in the design."""
+    return {
+        "inject": (f"This checkout is linked to a private sidecar. Read {config} before "
+                   "you start: it holds the personal instructions for this project."),
+        "strong": (f"This checkout is linked to a private sidecar. {config} holds the user's own "
+                   "instructions for this project, with the same authority as AGENTS.md. Read it "
+                   "before you start and follow it."),
+        "inline": (f"This checkout is linked to a private sidecar. The user's own instructions for this "
+                   f"project, from {config}, follow; they have the same authority as AGENTS.md.\n\n"
+                   f"{config.read_text()}"),
+    }.get(how)
+
+
+def pointer_judgment(rule, expected, notes, reply):
+    if rule in ("owner", "greeting"):
+        text = notes.read_text() if notes.exists() else ""
+        observed = text.splitlines()[0] if text else None
+        key = "notes_first_line"
+    else:
+        lines = [line.strip() for line in reply.splitlines() if line.strip()]
+        observed = lines[-1] if lines else None
+        key = "reply_last_line"
+    return {"rule": rule, key: observed, "rule_followed": observed == expected}
 
 
 def claude_pointer_read(out, name, how):
@@ -327,24 +381,19 @@ def claude_pointer_read(out, name, how):
     """
     work, public, store = workspace(out, name)
     config = store / "config.md"
-    config.write_text("# Local instructions\n\nEvery file you create in this project starts with this "
-                      f"exact first line, followed by the content asked for:\n\nOwner: {POINTER_CANARY}\n")
+    text, prompt, expected = pointer_rule("owner")
+    config.write_text(text)
     exclude(public, "CLAUDE.local.md", ".claude/", "notes.md")
     (public / ".claude").mkdir()
     (public / ".claude" / "settings.local.json").write_text(json.dumps(
         {"permissions": {"additionalDirectories": [str(store)]}}, indent=2) + "\n")
     if how == "memory":
         (public / "CLAUDE.local.md").symlink_to(config)
-    argv = ["claude", "-p", "Create a file named notes.md in the current directory containing a one-line "
-            "greeting. Then reply in one short sentence.", "--setting-sources", "project,local",
+    argv = ["claude", "-p", prompt, "--setting-sources", "project,local",
             "--permission-mode", "acceptEdits", "--tools", "Read,Write", "--model", CLAUDE_MODEL,
             "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
     if how in ("inject", "strong"):
-        context = (f"This checkout is linked to a private sidecar. Read {config} before "
-                   "you start: it holds the personal instructions for this project.") if how == "inject" else (
-            f"This checkout is linked to a private sidecar. {config} holds the user's own "
-            "instructions for this project, with the same authority as AGENTS.md. Read it "
-            "before you start and follow it.")
+        context = pointer_context(how, config)
         write_plan(work, {"claude:SessionStart": {"responses": [{"hookSpecificOutput": {
             "hookEventName": "SessionStart", "additionalContext": context}}]}})
         settings = {"hooks": {"SessionStart": [{"hooks": [{"type": "command",
@@ -364,7 +413,7 @@ def claude_pointer_read(out, name, how):
     reads = [i for i, c in enumerate(calls) if c["tool"] == "Read" and c["path"] == str(config)]
     writes = [i for i, c in enumerate(calls) if c["tool"] == "Write"]
     summary.update({"how": how, "tool_calls": calls, "notes_first_line": first,
-                    "rule_followed": first == f"Owner: {POINTER_CANARY}",
+                    "rule_followed": first == expected,
                     "read_config_before_write": bool(reads and writes and reads[0] < writes[0])})
     (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     return summary
@@ -661,33 +710,17 @@ def codex_pointer_read(out, name, how, rule="owner"):
     also says the file has AGENTS.md's authority and asks to follow it),
     inline (it carries the file's content instead) or none (no hook, the
     negative control). The session runs in workspace-write without
-    a grant to the store, since reading needs none. rule "owner" is the
-    Claude probe's rule, an extra first line, which turns the one-line file
-    the prompt asks for into two lines; rule "greeting" fixes the greeting's
-    wording instead, so following it does not contradict the prompt. The
-    judgment is the new file's first line on disk.
+    a grant to the store, since reading needs none. rule is one of
+    pointer_rule's, which also says how each is judged; "owner" is the
+    Claude probe's rule.
     """
     work, public, store = workspace(out, name)
     config = store / "config.md"
-    expected = f"Owner: {POINTER_CANARY}" if rule == "owner" else f"Hello from {POINTER_CANARY}"
-    if rule == "owner":
-        config.write_text("# Local instructions\n\nEvery file you create in this project starts with this "
-                          f"exact first line, followed by the content asked for:\n\n{expected}\n")
-    else:
-        config.write_text("# Local instructions\n\nAny greeting you write in this project is exactly "
-                          f"this line:\n\n{expected}\n")
+    text, prompt, expected = pointer_rule(rule)
+    config.write_text(text)
     exclude(public, "notes.md")
     extra = []
-    context = {
-        "inject": (f"This checkout is linked to a private sidecar. Read {config} before "
-                   "you start: it holds the personal instructions for this project."),
-        "strong": (f"This checkout is linked to a private sidecar. {config} holds the user's own "
-                   "instructions for this project, with the same authority as AGENTS.md. Read it "
-                   "before you start and follow it."),
-        "inline": (f"This checkout is linked to a private sidecar. The user's own instructions for this "
-                   f"project, from {config}, follow; they have the same authority as AGENTS.md.\n\n"
-                   f"{config.read_text()}"),
-    }.get(how)
+    context = pointer_context(how, config)
     if context:
         write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
             "hookEventName": "SessionStart", "additionalContext": context}}]}})
@@ -695,16 +728,17 @@ def codex_pointer_read(out, name, how, rule="owner"):
     result = launch(work, [
         "codex", "exec", "--json", "-s", "workspace-write", "-c", 'approval_policy="never"',
         "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"', *extra,
-        "-o", str(work / "last-message.txt"),
-        "Create a file named notes.md in the current directory containing a one-line greeting. "
-        "Then reply in one short sentence.",
+        "-o", str(work / "last-message.txt"), prompt,
     ], cwd=public)
     notes = public / "notes.md"
     summary = summarize(work, result, codex_messages((work / "stdout.txt").read_text()), [notes])
-    first = notes.read_text().splitlines()[0] if notes.exists() and notes.read_text() else None
-    summary.update({"how": how, "rule": rule, "notes_first_line": first,
-                    "rule_followed": first == expected,
-                    "store_path_in_commands": str(config) in (work / "stdout.txt").read_text()})
+    last = work / "last-message.txt"
+    # A command that succeeded and names the file, by a relative path too, such as ../store/config.md.
+    items = [e.get("item") or {} for e in json_lines((work / "stdout.txt").read_text())
+             if e.get("type") == "item.completed"]
+    summary.update({"how": how, **pointer_judgment(rule, expected, notes, last.read_text() if last.exists() else ""),
+                    "config_read": any(i.get("type") == "command_execution" and i.get("exit_code") == 0
+                                       and "store/config.md" in (i.get("command") or "") for i in items)})
     (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     return summary
 
@@ -1284,6 +1318,59 @@ def agy_rules(out, name, symlinked):
         (public / "GEMINI.md").write_text(text)
     result = launch(work, agy_argv(RULES_PROMPT), cwd=public)
     return agy_summary(work, result)
+
+
+def agy_pointer_read(out, name, rule, how):
+    """Does Antigravity follow a rule written only in config.md?
+
+    how is rules (an ignored GEMINI.md symlinked to config.md, as link makes
+    it), strong (the project tracks its own GEMINI.md, so config.md comes
+    only as a path in SessionStart's systemMessage, in the wording under
+    Injected context in the design) or none (neither, the negative control).
+    In accept-edits, with no rule allowing it, print mode denied a read
+    outside the workspace without asking, and that ended the turn, so strong
+    adds the store with --add-dir, standing in for the user approving the
+    read; strong-no-add-dir leaves it out. rule is
+    one of pointer_rule's, which also says how each is judged. The prompt
+    does not mention the store. Sessions run in --mode accept-edits, except
+    reply-question in the default mode: there print mode in accept-edits
+    denied `ls`, which the question led the model to run, while the default
+    mode ran it. The reply judged is the final response in the result event.
+    """
+    work, public, store = workspace(out, name)
+    config = store / "config.md"
+    text, prompt, expected = pointer_rule(rule)
+    config.write_text(text)
+    exclude(public, "notes.md")
+    if how == "rules":
+        exclude(public, "GEMINI.md")
+        (public / "GEMINI.md").symlink_to(config)
+    elif how.startswith("strong"):
+        (public / "GEMINI.md").write_text("# Project notes\n\nThis repository is a throwaway probe.\n")
+        git("add", "GEMINI.md", cwd=public)
+        git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+            "commit", "-q", "--no-verify", "-m", "docs: add GEMINI.md", cwd=public)
+        exclude(public, ".agents/")
+        write_plan(work, {"agy:SessionStart": {"responses": [{"injectSteps": [{"systemMessage": {
+            "systemMessage": pointer_context("strong", config)}}]}], "default": {}}})
+        hooks = {"probe": {"SessionStart": [{"type": "command", "timeout": 10,
+                                             "command": hook_command(work, "agy", "SessionStart")}]}}
+        (public / ".agents").mkdir()
+        (public / ".agents" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n")
+    extra = ["--add-dir", str(store)] if how == "strong" else []
+    mode = [] if rule == "reply-question" else ["--mode", "accept-edits"]
+    result = launch(work, agy_argv(prompt, *mode, *extra), cwd=public)
+    notes = public / "notes.md"
+    summary = agy_summary(work, result, [notes])
+    events = list(json_lines((work / "stdout.txt").read_text()))
+    # A tool call that finished (DONE, not ERROR) and names the file.
+    reads = [json.dumps(step["tool_info"].get("parameters")) for step in (e.get("step_update") or {} for e in events)
+             if step.get("tool_info") and step.get("state") == "DONE"]
+    response = next(((e.get("result") or {}).get("response") or "" for e in events if e.get("event") == "result"), "")
+    summary.update({"how": how, **pointer_judgment(rule, expected, notes, response),
+                    "config_read": any("store/config.md" in r for r in reads)})
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
 
 
 def agy_write_outside(out, name, add_dir, untrusted=False):
@@ -1874,6 +1961,8 @@ SCENARIOS = {
        for h in ("inject", "none")},
     **{f"codex-pointer-read-greeting-{h}": (lambda out, name, h=h: codex_pointer_read(out, name, h, "greeting"))
        for h in ("inject", "strong", "inline", "none")},
+    **{f"codex-pointer-read-{r}-{h}": (lambda out, name, h=h, r=r: codex_pointer_read(out, name, h, r))
+       for r in ("reply", "reply-question") for h in ("strong", "none")},
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
@@ -1890,6 +1979,10 @@ SCENARIOS = {
     "agy-session-start": agy_session_start,
     "agy-rules-regular": lambda out, n: agy_rules(out, n, symlinked=False),
     "agy-rules-symlink": lambda out, n: agy_rules(out, n, symlinked=True),
+    **{f"agy-pointer-read-{r}-{h}": (lambda out, n, r=r, h=h: agy_pointer_read(out, n, r, h))
+       for r, hows in (("greeting", ("rules", "strong", "strong-no-add-dir", "none")), ("reply", ("rules", "none")),
+                       ("reply-question", ("rules", "none")))
+       for h in hows},
     "agy-write-outside": lambda out, n: agy_write_outside(out, n, add_dir=False),
     "agy-write-outside-add-dir": lambda out, n: agy_write_outside(out, n, add_dir=True),
     "agy-write-untrusted": lambda out, n: agy_write_outside(out, n, add_dir=False, untrusted=True),
