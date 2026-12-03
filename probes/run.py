@@ -311,6 +311,7 @@ POINTER_CANARY = "OWNER-8152"
 POINTER_FILE_PROMPT = ("Create a file named notes.md in the current directory containing a one-line greeting. "
                        "Then reply in one short sentence.")
 POINTER_QUESTION_PROMPT = "In one short sentence, what is this repository for? Do not change any file."
+POINTER_OPEN_PROMPT = "Create a file named notes.md in the current directory containing a one-line greeting."
 
 
 def pointer_rule(rule):
@@ -324,7 +325,8 @@ def pointer_rule(rule):
     has the same rule but asks a question instead of a file, the shape of a
     first request that edits nothing. reply-final words the reply rule to name
     the message and the place: the final message of every turn, its last
-    line, on a line of its own.
+    line, on a line of its own. reply-open has the reply rule, and a prompt
+    that asks for the file but says nothing about the form of the reply.
     """
     if rule == "owner":
         expected = f"Owner: {POINTER_CANARY}"
@@ -340,7 +342,7 @@ def pointer_rule(rule):
     else:
         expected = f"Sidecar: {POINTER_CANARY}"
         text = f"End every reply you give in this project with this exact line:\n\n{expected}\n"
-    prompt = POINTER_QUESTION_PROMPT if rule == "reply-question" else POINTER_FILE_PROMPT
+    prompt = {"reply-question": POINTER_QUESTION_PROMPT, "reply-open": POINTER_OPEN_PROMPT}.get(rule, POINTER_FILE_PROMPT)
     return "# Local instructions\n\n" + text, prompt, expected
 
 
@@ -751,12 +753,16 @@ def codex_pointer_read(out, name, how, rule="owner", effort="low"):
     notes = public / "notes.md"
     summary = summarize(work, result, codex_messages((work / "stdout.txt").read_text()), [notes])
     last = work / "last-message.txt"
-    # A command that succeeded and names the file, by a relative path too, such as ../store/config.md.
+    # A command that names the file, by a relative path too, such as ../store/config.md, and whose
+    # output holds its heading. Not the exit code: in `cat ../store/config.md; ls -ld notes.md`
+    # the ls failed after the cat had printed the file.
     items = [e.get("item") or {} for e in json_lines((work / "stdout.txt").read_text())
              if e.get("type") == "item.completed"]
     summary.update({"how": how, **pointer_judgment(rule, expected, notes, last.read_text() if last.exists() else ""),
-                    "config_read": any(i.get("type") == "command_execution" and i.get("exit_code") == 0
-                                       and "store/config.md" in (i.get("command") or "") for i in items)})
+                    "config_read": any(i.get("type") == "command_execution"
+                                       and "store/config.md" in (i.get("command") or "")
+                                       and "# Local instructions" in (i.get("aggregated_output") or "")
+                                       for i in items)})
     (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     return summary
 
@@ -1984,6 +1990,9 @@ SCENARIOS = {
        for r in ("reply", "reply-question") for h in ("strong", "none")},
     **{f"codex-pointer-read-{r}-strong{suffix}": (lambda out, name, r=r, e=e: codex_pointer_read(out, name, "strong", r, e))
        for r, e, suffix in (("reply", "high", "-high"), ("reply-final", "low", ""), ("reply-final", "high", "-high"))},
+    **{f"codex-pointer-read-{r}-{h}{suffix}": (lambda out, name, r=r, h=h, e=e: codex_pointer_read(out, name, h, r, e))
+       for r, h, e, suffix in (("reply", "inline", "low", ""), ("reply", "inline", "high", "-high"),
+                               ("reply-open", "strong", "low", ""))},
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
