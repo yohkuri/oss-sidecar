@@ -20,6 +20,8 @@ GRANT = (
 # The file lines of an `apply_patch` patch, which `tool_input.command` holds.
 _PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.*)$", re.MULTILINE)
 # How `tool_response` starts (codex-hooks saw "Exit code: 0" for a patch applied).
+# codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification,
+# only PreToolUse (measured); the check below is for a version that does.
 _EXIT_CODE = re.compile(r"Exit code: (\d+)")
 WRITE_NOTICE_NOW = claude.WRITE_NOTICE_NOW
 START_NOTICES = claude.START_NOTICES
