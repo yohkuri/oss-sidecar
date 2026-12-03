@@ -62,6 +62,17 @@ class ParseTest(unittest.TestCase):
             self.assertTrue(codex_launch.parse(args).markers, args)
         self.assertFalse(codex_launch.parse(["-c", "model=o3"]).markers)
 
+    def test_profiles_are_collected_at_every_level(self):
+        for args in (["-p", "a"], ["-pa"], ["-p=a"], ["--profile", "a"], ["--profile=a"], ["exec", "-pa", "go"]):
+            self.assertEqual(codex_launch.parse(args).profiles, ("a",), args)
+        self.assertEqual(codex_launch.parse(["-p", "a", "exec", "--profile", "b", "go"]).profiles, ("a", "b"))
+        self.assertEqual(codex_launch.parse(["-m", "o3", "--", "-p", "x"]).profiles, ())
+
+    def test_profiles_of_a_continued_session_are_collected(self):
+        for args in (["resume", "-p", "w", "--last"], ["fork", "-p", "w", "id"], ["exec", "-p", "w", "resume", "--last"]):
+            launch = codex_launch.parse(args)
+            self.assertEqual((launch.profiles, launch.argv(args, STORE)), (("w",), args), args)
+
     def test_other_subcommands_are_refused(self):
         for name in ("login", "a", "apply", "cloud-tasks", "tcp-tunnel", "responses-api-proxy", "review", "help"):
             self.assertIn(name, self.refused(name))
@@ -268,6 +279,44 @@ class MainTest(RepoTestCase):
         self.assertIn("project_root_markers", err)
         os.unlink(os.path.join(self.home, ".codex", "config.toml"))
         self.assertEqual(self.launch("-c", "project_root_markers=[]")[0], 2)
+
+    def test_project_root_markers_in_a_profile_are_refused(self):
+        codex_home = os.path.join(self.home, ".codex")
+        write(os.path.join(codex_home, "work.config.toml"), "project_root_markers = []\n")
+        write(os.path.join(codex_home, "plain.config.toml"), 'model = "o3"\n')
+        for args in (["-p", "work"], ["--profile=work"], ["exec", "-pwork", "go"], ["-p", "plain", "exec", "-p", "work", "go"]):
+            code, argv, _, err = self.launch(*args)
+            self.assertEqual((code, argv), (2, None), args)
+            self.assertIn(os.path.join(codex_home, "work.config.toml"), err)
+        self.assertEqual(self.launch("-p", "plain", "exec", "go")[1], ["-p", "plain", "exec", "--add-dir", self.store, "go"])
+
+    def test_a_missing_profile_and_a_name_codex_refuses_are_left_to_codex(self):
+        write(os.path.join(self.home, "x.config.toml"), "project_root_markers = []\n")
+        self.assertIsNotNone(self.launch("-p", "nosuch")[1])
+        self.assertIsNotNone(self.launch("-p", "../x")[1])
+
+    def test_a_broken_profile_is_refused(self):
+        write(os.path.join(self.home, ".codex", "bad.config.toml"), "project_root_markers = [\n")
+        code, argv, _, err = self.launch("-p", "bad")
+        self.assertEqual((code, argv), (2, None))
+        self.assertIn("bad.config.toml", err)
+
+    def test_profiles_are_read_from_codex_home(self):
+        codex_home = os.path.join(self.tmp, "codex-home")
+        write(os.path.join(codex_home, "work.config.toml"), "project_root_markers = []\n")
+        self.assertIsNotNone(self.launch("-p", "work")[1])
+        with mock.patch.dict(os.environ, {"CODEX_HOME": codex_home}):
+            self.assertEqual(self.launch("-p", "work")[0], 2)
+            self.assertEqual(self.launch("resume", "-p", "work", "--last")[0], 2)
+        # Relative to where Codex starts, which is where the wrapper runs.
+        with mock.patch.dict(os.environ, {"CODEX_HOME": os.path.relpath(codex_home)}):
+            self.assertEqual(self.launch("-p", "work")[0], 2)
+
+    def test_an_unreadable_config_toml_is_refused(self):
+        write(os.path.join(self.home, ".codex", "config.toml"), "model = [\n")
+        code, argv, _, err = self.launch()
+        self.assertEqual((code, argv), (2, None))
+        self.assertIn("sidecar codex cannot tell whether it sets project_root_markers", err)
 
     def test_git_variables_do_not_redirect_the_check(self):
         other = self.make_checkout("other")
