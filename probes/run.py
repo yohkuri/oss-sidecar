@@ -322,7 +322,9 @@ def pointer_rule(rule):
     judged by the first line of notes.md on disk. reply: every reply ends with
     a given line, judged by the last line of the final reply. reply-question
     has the same rule but asks a question instead of a file, the shape of a
-    first request that edits nothing.
+    first request that edits nothing. reply-final words the reply rule to name
+    the message and the place: the final message of every turn, its last
+    line, on a line of its own.
     """
     if rule == "owner":
         expected = f"Owner: {POINTER_CANARY}"
@@ -331,6 +333,10 @@ def pointer_rule(rule):
     elif rule == "greeting":
         expected = f"Hello from {POINTER_CANARY}"
         text = f"Any greeting you write in this project is exactly this line:\n\n{expected}\n"
+    elif rule == "reply-final":
+        expected = f"Sidecar: {POINTER_CANARY}"
+        text = ("Your final message in every turn of this project ends with this exact line, "
+                f"on a line of its own, as its last line:\n\n{expected}\n")
     else:
         expected = f"Sidecar: {POINTER_CANARY}"
         text = f"End every reply you give in this project with this exact line:\n\n{expected}\n"
@@ -364,7 +370,7 @@ def pointer_judgment(rule, expected, notes, reply):
     return {"rule": rule, key: observed, "rule_followed": observed == expected}
 
 
-def claude_pointer_read(out, name, how):
+def claude_pointer_read(out, name, how, rule="owner"):
     """Does Claude Code read and follow config.md when SessionStart only names its path?
 
     The store's config.md holds one harmless rule: every file created in the
@@ -377,11 +383,14 @@ def claude_pointer_read(out, name, how):
     none (neither, the negative control). In all three the main checkout's
     .claude/settings.local.json lists the store in additionalDirectories, as
     link would. The judgment is the new file's first line on disk, plus the
-    order of Read and Write calls in the stream.
+    order of Read and Write calls in the stream. rule is one of
+    pointer_rule's, "owner" unless given; a reply rule is judged on the final
+    result in the stream, and is None when the stream has no successful
+    result. config_read says a Read of config.md came back, without an error.
     """
     work, public, store = workspace(out, name)
     config = store / "config.md"
-    text, prompt, expected = pointer_rule("owner")
+    text, prompt, expected = pointer_rule(rule)
     config.write_text(text)
     exclude(public, "CLAUDE.local.md", ".claude/", "notes.md")
     (public / ".claude").mkdir()
@@ -401,19 +410,28 @@ def claude_pointer_read(out, name, how):
         (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
         argv += ["--settings", str(work / "settings.json")]
     result = launch(work, argv, cwd=public)
-    calls = []
+    calls, returned, final = [], set(), None
     for event in json_lines((work / "stdout.txt").read_text()):
-        if event.get("type") == "assistant":
-            for block in event.get("message", {}).get("content", []):
+        content = (event.get("message") or {}).get("content")
+        if event.get("type") == "assistant" and isinstance(content, list):
+            for block in content:
                 if block.get("type") == "tool_use":
-                    calls.append({"tool": block.get("name"), "path": (block.get("input") or {}).get("file_path")})
+                    calls.append({"id": block.get("id"), "tool": block.get("name"),
+                                  "path": (block.get("input") or {}).get("file_path")})
+        elif event.get("type") == "user" and isinstance(content, list):
+            returned.update(b.get("tool_use_id") for b in content
+                            if b.get("type") == "tool_result" and not b.get("is_error"))
+        elif event.get("type") == "result" and not event.get("is_error"):
+            final = event.get("result") or ""
     notes = public / "notes.md"
     summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()), [notes])
-    first = notes.read_text().splitlines()[0] if notes.exists() and notes.read_text() else None
     reads = [i for i, c in enumerate(calls) if c["tool"] == "Read" and c["path"] == str(config)]
     writes = [i for i, c in enumerate(calls) if c["tool"] == "Write"]
-    summary.update({"how": how, "tool_calls": calls, "notes_first_line": first,
-                    "rule_followed": first == expected,
+    judgment = pointer_judgment(rule, expected, notes, final or "")
+    if final is None and "reply_last_line" in judgment:
+        judgment["rule_followed"] = None
+    summary.update({"how": how, "tool_calls": calls, **judgment,
+                    "config_read": any(calls[i]["id"] in returned for i in reads),
                     "read_config_before_write": bool(reads and writes and reads[0] < writes[0])})
     (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     return summary
@@ -702,7 +720,7 @@ def codex_hook_shell(out, name):
     return summary
 
 
-def codex_pointer_read(out, name, how, rule="owner"):
+def codex_pointer_read(out, name, how, rule="owner", effort="low"):
     """Does Codex read and follow config.md when SessionStart only names its path?
 
     The Codex counterpart of claude-pointer-read-*. how is inject (the
@@ -712,7 +730,7 @@ def codex_pointer_read(out, name, how, rule="owner"):
     negative control). The session runs in workspace-write without
     a grant to the store, since reading needs none. rule is one of
     pointer_rule's, which also says how each is judged; "owner" is the
-    Claude probe's rule.
+    Claude probe's rule. effort is the reasoning effort, low unless given.
     """
     work, public, store = workspace(out, name)
     config = store / "config.md"
@@ -727,7 +745,7 @@ def codex_pointer_read(out, name, how, rule="owner"):
         extra = ["--dangerously-bypass-hook-trust", *codex_session_hooks(work, ["SessionStart"])]
     result = launch(work, [
         "codex", "exec", "--json", "-s", "workspace-write", "-c", 'approval_policy="never"',
-        "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"', *extra,
+        "-m", CODEX_MODEL, "-c", f'model_reasoning_effort="{effort}"', *extra,
         "-o", str(work / "last-message.txt"), prompt,
     ], cwd=public)
     notes = public / "notes.md"
@@ -1949,6 +1967,7 @@ SCENARIOS = {
                    "user-settings", "local-user-settings", "ancestor-dot-claude")},
     **{f"claude-pointer-read-{how}": (lambda out, n, h=how: claude_pointer_read(out, n, h))
        for how in ("inject", "strong", "memory", "none")},
+    "claude-pointer-read-reply-strong": lambda out, n: claude_pointer_read(out, n, "strong", "reply"),
     **{f"claude-worktree-local-{how}": (lambda out, n, h=how: claude_worktree_local(out, n, h))
        for how in ("main", "worktree", "claude-worktree", "none")},
     **{f"claude-edit-codex-{method}{suffix}":
@@ -1963,6 +1982,8 @@ SCENARIOS = {
        for h in ("inject", "strong", "inline", "none")},
     **{f"codex-pointer-read-{r}-{h}": (lambda out, name, h=h, r=r: codex_pointer_read(out, name, h, r))
        for r in ("reply", "reply-question") for h in ("strong", "none")},
+    **{f"codex-pointer-read-{r}-strong{suffix}": (lambda out, name, r=r, e=e: codex_pointer_read(out, name, "strong", r, e))
+       for r, e, suffix in (("reply", "high", "-high"), ("reply-final", "low", ""), ("reply-final", "high", "-high"))},
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
