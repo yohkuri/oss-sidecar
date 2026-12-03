@@ -1,6 +1,8 @@
 import os
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from helpers import RepoTestCase, call_hook, git, hook_payload, read, stage_codex_rule, write, write_codex_trust as trust
 
@@ -30,6 +32,40 @@ class DecideTest(RepoTestCase):
         write(os.path.join(other, "config.toml"), f'[projects."{self.checkout}"]\ntrust_level = "trusted"\n')
         config = codex_access.load({"CODEX_HOME": other})
         self.assertEqual(config.projects, {self.checkout: "trusted"})
+
+    def test_codex_home_as_codex_takes_it(self):
+        default = os.path.join(self.home, ".codex")
+        not_utf8 = os.fsdecode(os.path.join(os.fsencode(self.tmp), b"\xff"))
+        for value in ("", not_utf8):  # Codex counts either as unset
+            env = {"HOME": self.home, "CODEX_HOME": value}
+            self.assertEqual((codex_access.home(env), codex_access.runtime_home(env)), (default, default), repr(value))
+            self.assertIsNone(codex_access.home_problem(env))
+            self.assertIsNone(codex_access.load_for_trust(env))  # no ~/.codex yet: not an error
+
+    def test_an_empty_home_falls_back_to_the_account(self):
+        account = os.path.join(self.tmp, "account")
+        trust(account, {self.checkout: "trusted"})
+        with mock.patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=account)):
+            env = {"HOME": ""}
+            self.assertEqual(codex_access.home(env), os.path.join(account, ".codex"))
+            self.assertEqual(codex_access.load_for_trust(env).projects, {self.checkout: "trusted"})
+
+    def test_no_home_at_all(self):
+        lookups = ({"side_effect": KeyError("uid")}, {"return_value": SimpleNamespace(pw_dir="")})
+        for lookup, env in [(lookup, env) for lookup in lookups for env in ({"HOME": ""}, {})]:
+            with mock.patch("pwd.getpwuid", **lookup), mock.patch.dict(os.environ, clear=False) as environ:
+                environ.pop("HOME", None)
+                self.assertIn("finds no home directory", codex_access.home_problem(env))
+                with self.assertRaises(codex_access.InvalidHome):
+                    codex_access.home(env)
+                with self.assertRaises(codex_access.InvalidHome):
+                    codex_access.load_for_trust(env)
+                other = os.path.join(self.tmp, "codex-home")
+                os.makedirs(other, exist_ok=True)
+                self.assertIsNone(codex_access.home_problem({"HOME": "", "CODEX_HOME": other}))
+
+    def test_a_relative_home_is_made_absolute_from_here(self):
+        self.assertEqual(codex_access.home({"HOME": "rel/../me"}), os.path.join(os.getcwd(), "me", ".codex"))
 
     def test_a_malformed_config_is_an_error(self):
         write(os.path.join(self.home, ".codex", "config.toml"), "projects = [\n")
@@ -136,6 +172,20 @@ class DecideTest(RepoTestCase):
         os.symlink(real, alias)
         roots = codex_access.load({"HOME": self.home, "CODEX_HOME": alias}).writable_roots
         self.assertEqual(roots, (os.path.join(self.tmp, "real", "b"),))
+
+    def test_a_tilde_root_with_a_relative_home_resolves_against_codex_home(self):
+        # Codex expands `~` with HOME as written, then resolves the result
+        # against the directory of the config file (source).
+        other = os.path.join(self.tmp, "codex-home")
+        write(os.path.join(other, "config.toml"), '[sandbox_workspace_write]\nwritable_roots = ["~/a"]\n')
+        roots = codex_access.load({"HOME": "me", "CODEX_HOME": other}).writable_roots
+        self.assertEqual(roots, (os.path.join(other, "me", "a"),))
+
+    def test_roots_from_the_accounts_home_when_home_is_empty(self):
+        account = os.path.join(self.tmp, "account")
+        write(os.path.join(account, ".codex", "config.toml"), '[sandbox_workspace_write]\nwritable_roots = ["~/a"]\n')
+        with mock.patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=account)):
+            self.assertEqual(codex_access.load({"HOME": ""}).writable_roots, (os.path.join(account, "a"),))
 
     def test_writable_roots_and_markers(self):
         write(

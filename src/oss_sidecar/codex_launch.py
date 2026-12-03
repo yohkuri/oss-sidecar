@@ -319,9 +319,11 @@ def _refuse_markers(launch: Launch) -> None:
     config.toml, or the file of any profile given, which Codex merges before
     it looks for the project root. A profile name Codex refuses is left to
     Codex, and so is a profile file that does not exist, which it ignores."""
+    if problem := codex_access.home_problem(os.environ):
+        raise Refused(f"{problem}; Codex refuses to start with it")
     sources = ["a -c option"] if launch.markers else []
-    base = codex_access.config_path(os.environ)
     try:
+        base = codex_access.config_path(os.environ)
         if codex_access.MARKERS_KEY in (codex_access.read_config(base) or {}):
             sources.append(base)
     except codex_access.ConfigError as e:
