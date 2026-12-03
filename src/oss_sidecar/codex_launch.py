@@ -1,7 +1,7 @@
 """`sidecar codex [args...]`: check `.codex/`, then start Codex with
 `--add-dir <sidecar>` for a new session.
 
-The arguments are read by the options and subcommands of codex-cli 0.172.0
+The arguments are read by the options and subcommands of codex-cli 0.173.0
 (`--help` and source, hidden aliases included), as clap reads them. See
 "Keeping `.codex/` the tool's own" and "Operation" under "Codex write
 access" in docs/design.md.
@@ -25,7 +25,7 @@ from . import codex_access, git, items, locate, ownership, where
 from .manifest import ManifestError
 from .state_paths import STATE, open_dir, relative_inside
 
-KNOWN_VERSION = "0.172.0"
+KNOWN_VERSION = "0.173.0"
 VERSION_TOLD = "codex-version-told"  # in the sidecar's .state/: the other Codex version last warned of
 
 _SHORT_VALUE = {
