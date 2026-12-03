@@ -50,6 +50,9 @@ _ELSEWHERE = {
     "worktree": "--worktree starts Codex in a checkout sidecar codex has not checked; run it in that checkout instead",
     "remote": "--remote runs Codex on an app server whose files sidecar codex cannot check",
 }
+# A name Codex takes for -p/--profile (`ProfileV2Name`); it refuses any other.
+_PROFILE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_PROFILE_SUFFIX = ".config.toml"
 
 # The other top-level subcommands and aliases, hidden ones included.
 _OTHER_TOP = {
@@ -71,6 +74,7 @@ class Refused(Exception):
 class Launch:
     grant_at: int | None  # where `--add-dir <sidecar>` goes, or None to pass the arguments through
     markers: bool = False  # a -c option sets project_root_markers
+    profiles: tuple[str, ...] = ()  # every -p/--profile value, at any level
 
     def argv(self, args: list[str], store: str) -> list[str]:
         if self.grant_at is None:
@@ -97,6 +101,7 @@ def parse(args: list[str]) -> Launch:
     grant_at: int | None = 0
     greedy = False  # the values of -i/--image go on until the next option
     markers = False
+    profiles: list[str] = []
     values = iter(enumerate(args, start=1))
     for i, arg in values:
         if arg == "--":
@@ -113,6 +118,8 @@ def parse(args: list[str]) -> Launch:
                     f"give it as {arg}=<value> if it takes one"
                 )
             markers = markers or name == "config" and _sets_markers(value)
+            if name == "profile" and value is not None:
+                profiles.append(value)
             continue
         if arg.startswith("-") and arg != "-":
             greedy = False
@@ -127,6 +134,8 @@ def parse(args: list[str]) -> Launch:
                     # As clap does: `-i x` and `-ix` take more values, `-i=x` takes one.
                     greedy = name == "image" and not rest.startswith("=")
                     markers = markers or name == "config" and _sets_markers(value)
+                    if name == "profile" and value is not None:
+                        profiles.append(value)
                     break  # the rest of the argument is the value
                 raise Refused(f"sidecar codex does not know -{letter} in {arg}")
             continue
@@ -145,7 +154,7 @@ def parse(args: list[str]) -> Launch:
             level = "done"
     if any(arg in _CONTINUING for arg in takewhile(lambda arg: arg != "--", args)):
         grant_at = None
-    return Launch(grant_at, markers)
+    return Launch(grant_at, markers, tuple(profiles))
 
 
 # --- the .codex/ directories ----------------------------------------------------
@@ -305,6 +314,35 @@ def version_warning(store: str, version: str | None) -> str | None:
     )
 
 
+def _refuse_markers(launch: Launch) -> None:
+    """Refused where project_root_markers is set: in a -c option, the user's
+    config.toml, or the file of any profile given, which Codex merges before
+    it looks for the project root. A profile name Codex refuses is left to
+    Codex, and so is a profile file that does not exist, which it ignores."""
+    sources = ["a -c option"] if launch.markers else []
+    base = codex_access.config_path(os.environ)
+    try:
+        if codex_access.MARKERS_KEY in (codex_access.read_config(base) or {}):
+            sources.append(base)
+    except codex_access.ConfigError as e:
+        raise Refused(f"{e}; sidecar codex cannot tell whether it sets {codex_access.MARKERS_KEY}") from None
+    home = os.path.dirname(base)
+    for name in dict.fromkeys(launch.profiles):
+        if not _PROFILE_NAME.fullmatch(name):
+            continue
+        path = os.path.join(home, name + _PROFILE_SUFFIX)
+        try:
+            if codex_access.MARKERS_KEY in (codex_access.read_config(path) or {}):
+                sources.append(path)
+        except codex_access.ConfigError as e:
+            raise Refused(f"{e}; sidecar codex cannot tell whether --profile {name} sets {codex_access.MARKERS_KEY}") from None
+    if sources:
+        raise Refused(
+            f"{codex_access.MARKERS_KEY} is set in {', '.join(sources)}, "
+            "so Codex may load .codex/ directories other than the ones sidecar codex checks"
+        )
+
+
 @git.per_command
 def prepare(args: list[str], cwd: str) -> tuple[list[str], str, list[str]]:
     """Codex's arguments with the grant, the sidecar, and the warnings to
@@ -326,14 +364,7 @@ def prepare(args: list[str], cwd: str) -> tuple[list[str], str, list[str]]:
     store = target.store
     if ownership.linked_record(target.common_dir, store) is None:
         raise Refused(f"sidecar link has not verified {store}; run sidecar link")
-    try:
-        config = codex_access.read_config(codex_access.config_path(os.environ)) or {}
-    except codex_access.ConfigError as e:
-        raise Refused(f"{e}; Codex cannot start with it either") from None
-    if launch.markers or codex_access.MARKERS_KEY in config:
-        raise Refused(
-            f"{codex_access.MARKERS_KEY} is set, so Codex may load .codex/ directories other than the ones sidecar codex checks"
-        )
+    _refuse_markers(launch)
     found = check(top, relative, store)
     if found.foreign:
         raise Refused(
