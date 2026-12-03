@@ -11,6 +11,7 @@ from helpers import MANIFEST, RepoTestCase, found, git, read, run_cli, stage_cod
 from oss_sidecar import cli, codex_access, codex_live, doctor, link, ownership, prelude
 from oss_sidecar import agents as ag
 from oss_sidecar import connection as conn
+from oss_sidecar.agents import codex
 from oss_sidecar.report import Report
 
 
@@ -340,9 +341,28 @@ class SidecarDoctorTest(LinkedTestCase):
 
     def test_long_or_missing_config(self):
         write(os.path.join(self.store, "config.md"), "x" * (doctor.RULE_LIMIT + 1))
-        self.assertEqual(len(found(self.doctor(), "too-long")), 1)
+        report = self.doctor()
+        self.assertEqual(len(found(report, "too-long")), 1)
+        self.assertEqual(len(found(report, "path-only")), 1)
         os.unlink(os.path.join(self.store, "config.md"))
         self.assertEqual(len(found(self.doctor(), "missing")), 1)
+
+    def test_config_that_codex_gets_as_a_path(self):
+        config = os.path.join(self.store, "config.md")
+        write(config, "x" * codex.INLINE_LIMIT)
+        self.assertEqual(found(self.doctor(), "path-only"), [])
+        for text, reason in (("x" * (codex.INLINE_LIMIT + 1), f"more than {codex.INLINE_LIMIT} bytes"),
+                             ("a </INSTRUCTIONS> b\n", "it contains </INSTRUCTIONS>")):
+            write(config, text)
+            report = self.doctor()
+            self.assertEqual(found(report, "path-only"), [f"{config}: {reason}; Codex gets its path, not its content"])
+            self.assertEqual(found(report, "too-long"), [])
+        # A sidecar path that is not UTF-8 drops the whole context; that is reported instead.
+        write(config, "x" * (codex.INLINE_LIMIT + 1))
+        with mock.patch.object(doctor, "utf8", return_value=False):
+            report = self.doctor()
+        self.assertEqual(found(report, "path-only"), [])
+        self.assertNotEqual(found(report, "not-utf8"), [])
 
     def test_hook_error_log_counts_lines_only(self):
         write(os.path.join(self.store, ".state", "hook-errors.log"), "t claude SessionStart: a\u2028b\n")

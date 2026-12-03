@@ -16,6 +16,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from . import codex_access
 from . import connection as conn
 from . import git, items, link, locate, ownership, prelude, session_start, unlink
 from . import manifest as mf
+from .agents import codex
 from .connection import RULE_LIMIT as RULE_LIMIT
 from .git_env import REPO_ENV
 from .hook import ERROR_LOG, utf8
@@ -86,12 +88,22 @@ def check_sidecar(store: str, manifest: mf.Manifest, report: Report) -> bool:
         report.add("ok", path)
 
     config = os.path.join(store, conn.CONFIG_MD)
-    if not os.path.isfile(config):
+    try:
+        info = os.stat(config)
+    except (OSError, ValueError):
+        info = None
+    if info is None or not stat.S_ISREG(info.st_mode):
         report.problem("missing", f"{config}: agents are pointed at it")
-    elif problem := conn.rule_size_problem(config, os.path.getsize(config)):
-        report.problem("too-long", problem)
     else:
-        report.add("ok", config)
+        size_problem = conn.rule_size_problem(config, info.st_size)
+        if size_problem:
+            report.problem("too-long", size_problem)
+        # A sidecar path that is not UTF-8 drops the whole context, reported above.
+        reason = codex.read_inline(config)[1] if utf8(store) else None
+        if reason:
+            report.problem("path-only", f"{config}: {reason}; Codex gets its path, not its content")
+        if not (size_problem or reason):
+            report.add("ok", config)
 
     usable = conn.state_usable(store)
     if not usable:

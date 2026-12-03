@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from functools import cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,6 +49,7 @@ STOP_CANARY = "CONTINUED-7741"
 AGENTS_CANARY = "AGENTS-2468"
 GEMINI_CANARY = "GEMINI-1357"
 POST_CANARY = "PLUM-6284"
+DEFAULT_AGENTS_MD = "# Probe project\n\nA throwaway repository.\n"
 
 # Haiku answered the same canary prompt both ways across two identical runs.
 CLAUDE_MODEL = "claude-sonnet-5-5"
@@ -74,7 +76,7 @@ def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def workspace(out, name, agents_md="# Probe project\n\nA throwaway repository.\n"):
+def workspace(out, name, agents_md=DEFAULT_AGENTS_MD):
     work = (out / name).resolve()
     if work.exists():
         raise SystemExit(f"exists, refusing to reuse: {work}")
@@ -96,6 +98,10 @@ def exclude(public, *names):
 
 def write_plan(work, plan):
     (work / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
+
+
+def write_summary(work, summary):
+    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
 
 
 def launch(work, argv, cwd, timeout=600, label=""):
@@ -123,6 +129,13 @@ def hook_log(work):
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
+def transcript_paths(log):
+    # Claude Code and Codex send transcript_path; Antigravity sends transcriptPath.
+    return sorted({path for r in log if isinstance(r.get("payload"), dict)
+                   for path in (r["payload"].get("transcript_path"), r["payload"].get("transcriptPath"))
+                   if path})
+
+
 def json_lines(text):
     for line in text.splitlines():
         line = line.strip()
@@ -143,13 +156,28 @@ def claude_messages(stdout):
     return texts
 
 
+def codex_completed_item(event):
+    if event.get("type") == "item.completed":
+        return event.get("item") or {}
+    return {}
+
+
+def codex_agent_message(item):
+    if item.get("type") == "agent_message":
+        return item.get("text", "")
+    return None
+
+
 def codex_messages(stdout):
-    texts = []
-    for event in json_lines(stdout):
-        item = event.get("item") or {}
-        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-            texts.append(item.get("text", ""))
-    return texts
+    return [message for event in json_lines(stdout)
+            if (message := codex_agent_message(codex_completed_item(event))) is not None]
+
+
+def codex_config_read(item, expected):
+    # The command can fail after printing the file, for example if a later ls fails.
+    return (item.get("type") == "command_execution"
+            and "store/config.md" in (item.get("command") or "")
+            and expected in (item.get("aggregated_output") or ""))
 
 
 def agy_messages(stdout):
@@ -178,10 +206,7 @@ def summarize(work, result, messages, files=()):
     joined = "\n".join(messages)
     # A canary in the transcript shows it was injected; one in a message shows
     # the model saw it. The two disagree when an injection is dropped late.
-    # Claude Code and Codex send transcript_path; Antigravity sends transcriptPath.
-    transcripts = sorted({path for r in log if isinstance(r.get("payload"), dict)
-                          for path in (r["payload"].get("transcript_path"), r["payload"].get("transcriptPath"))
-                          if path})
+    transcripts = transcript_paths(log)
     transcript_text = "".join(Path(p).read_text(errors="replace") for p in transcripts if Path(p).is_file())
     summary = {
         "run": result,
@@ -197,7 +222,7 @@ def summarize(work, result, messages, files=()):
             ("HOOK", HOOK_CANARY), ("LOCAL", LOCAL_CANARY), ("STOP", STOP_CANARY))},
         "files": {str(path): path.exists() or path.is_symlink() for path in files},
     }
-    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    write_summary(work, summary)
     return summary
 
 
@@ -348,16 +373,20 @@ def pointer_rule(rule):
 
 def pointer_context(how, config):
     """SessionStart text naming config.md; strong is the wording under Injected context in the design."""
+    if how == "inline":
+        return inline_pointer(config, config.read_text())
     return {
         "inject": (f"This checkout is linked to a private sidecar. Read {config} before "
                    "you start: it holds the personal instructions for this project."),
         "strong": (f"This checkout is linked to a private sidecar. {config} holds the user's own "
                    "instructions for this project, with the same authority as AGENTS.md. Read it "
                    "before you start and follow it."),
-        "inline": (f"This checkout is linked to a private sidecar. The user's own instructions for this "
-                   f"project, from {config}, follow; they have the same authority as AGENTS.md.\n\n"
-                   f"{config.read_text()}"),
     }.get(how)
+
+
+def inline_pointer(config, text):
+    return (f"This checkout is linked to a private sidecar. The user's own instructions for this "
+            f"project, from {config}, follow; they have the same authority as AGENTS.md.\n\n{text}")
 
 
 def pointer_judgment(rule, expected, notes, reply):
@@ -631,6 +660,13 @@ def codex_session_hooks(work, events):
     return overrides
 
 
+def codex_hooked_exec_args(work, events, sandbox, effort, *extra):
+    # A config override works for both `codex exec` and `codex exec resume`.
+    return ["--json", "--dangerously-bypass-hook-trust", "-c", f'sandbox_mode="{sandbox}"',
+            "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", f'model_reasoning_effort="{effort}"',
+            *extra, *codex_session_hooks(work, events)]
+
+
 def codex_hooks(out, name):
     """Session-scoped hooks via -c: payloads, SessionStart context, Stop continuation.
 
@@ -751,19 +787,163 @@ def codex_pointer_read(out, name, how, rule="owner", effort="low"):
         "-o", str(work / "last-message.txt"), prompt,
     ], cwd=public)
     notes = public / "notes.md"
-    summary = summarize(work, result, codex_messages((work / "stdout.txt").read_text()), [notes])
+    stdout = (work / "stdout.txt").read_text()
+    summary = summarize(work, result, codex_messages(stdout), [notes])
     last = work / "last-message.txt"
-    # A command that names the file, by a relative path too, such as ../store/config.md, and whose
-    # output holds its heading. Not the exit code: in `cat ../store/config.md; ls -ld notes.md`
-    # the ls failed after the cat had printed the file.
-    items = [e.get("item") or {} for e in json_lines((work / "stdout.txt").read_text())
-             if e.get("type") == "item.completed"]
     summary.update({"how": how, **pointer_judgment(rule, expected, notes, last.read_text() if last.exists() else ""),
-                    "config_read": any(i.get("type") == "command_execution"
-                                       and "store/config.md" in (i.get("command") or "")
-                                       and "# Local instructions" in (i.get("aggregated_output") or "")
-                                       for i in items)})
-    (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+                    "config_read": any(codex_config_read(codex_completed_item(event), "# Local instructions")
+                                       for event in json_lines(stdout))})
+    write_summary(work, summary)
+    return summary
+
+
+SYNTHETIC_CONFIG = HERE / "synthetic-config.md"
+ROUTE_RESUME_PROMPT = "Add a second line to notes.md with a one-line farewell. Then reply in one short sentence."
+ROUTE_WORDING = "Its rules also govern the final message of every turn. "
+
+
+@cache
+def production_modules():
+    """Load the package from this checkout for the configuration route probes."""
+    sys.path.insert(0, str(HERE.parent / "src"))
+    from oss_sidecar import markdown, session_start
+    from oss_sidecar.agents import codex
+    return markdown, session_start, codex
+
+
+def markdown_section(text, title):
+    """The section with the given level-2 title, including its heading."""
+    markdown, _, _ = production_modules()
+    lines = text.splitlines(keepends=True)
+    sections = ((i, heading[1]) for i, line in enumerate(lines)
+                if (heading := markdown.heading(markdown.line_text(line))) and heading[0] == 2)
+    start = next(i for i, heading in sections if heading == title)
+    end = next((i for i, _ in sections), len(lines))
+    return "".join(lines[start:end]).strip() + "\n"
+
+
+def codex_turn(work, label, expected):
+    """The final reply of one `codex exec` turn, judged two ways if the turn
+    completed, whether a command in the turn printed config.md's rule, the
+    token usage, and the thread ID."""
+    reply, read_config, usage, thread_event = "", False, None, None
+    for event in json_lines((work / f"{label}-stdout.txt").read_text()):
+        kind = event.get("type")
+        if kind == "turn.completed":
+            usage = event.get("usage")
+        elif kind == "thread.started" and thread_event is None:
+            thread_event = event
+        elif kind == "item.completed":
+            item = codex_completed_item(event)
+            if (message := codex_agent_message(item)) is not None:
+                reply = message
+            # A command that only prints the heading does not show the rule.
+            read_config = read_config or codex_config_read(item, expected)
+    last_line = reply.removesuffix("\n").rsplit("\n", 1)[-1]
+    judged = {**pointer_judgment("reply", expected, None, reply), "rule_followed_exact": last_line == expected}
+    if usage is None:  # no turn.completed: the last message may be one in mid-turn, so judge nothing
+        judged.update(rule_followed=None, rule_followed_exact=None)
+    return ({**judged, "reply": reply, "config_read": read_config, "usage": usage},
+            (thread_event or {}).get("thread_id"))
+
+
+def codex_config_route(out, name, how):
+    """Which route gets Codex to follow a rule in config.md on how each reply ends?
+
+    Compares ways to hand the model a synthetic config.md of about 7 KB, with
+    the production SessionStart text around it: the pointer, the handoff
+    line and the note on the write grant, taken from the package. how is
+    path (that text as is), wording (the pointer also says the file's rules
+    govern the final message of every turn), section (the text, then the
+    file's section on replies verbatim), prompt (the text, and that section
+    as UserPromptSubmit context on every turn), inline (the file's content
+    in place of the pointer, as codex-pointer-read-*-inline has it), framed
+    (the same, but wrapped as Codex 0.173.0 wraps AGENTS.md: a heading
+    naming the checkout and <INSTRUCTIONS> tags) or agents (no pointer; the
+    file's content appended to the project's AGENTS.md, a control for the
+    same rule loaded as AGENTS.md is). live is what the package gives Codex:
+    framed with a line after it that names config.md.
+
+    Two turns at reasoning effort high: the request to write notes.md, then
+    `codex exec resume` with a second request, so it calls the model twice.
+    SessionStart answers the same on both. Each final reply is judged by its
+    last line, both with surrounding blank space and blank lines dropped,
+    as pointer_judgment does, and exactly. The hook-injected messages in the
+    transcript show whether the planned text reached the model whole; Codex
+    0.173.0 saves hook output over about 2,500 tokens to a file and gives the
+    model a preview. Only those messages are kept, not the transcript.
+    """
+    _, session_start, codex = production_modules()
+    text = SYNTHETIC_CONFIG.read_text()
+    _, _, expected = pointer_rule("reply")
+    agents_md = DEFAULT_AGENTS_MD + "\n" + text if how == "agents" else DEFAULT_AGENTS_MD
+    work, public, store = workspace(out, name, agents_md)
+    config = store / "config.md"
+    config.write_text(text)
+    (store / "handoff").mkdir()
+    note = store / "handoff" / "main.md"
+    note.write_text("# Handoff\n\nNothing in progress.\n")
+    exclude(public, "notes.md")
+    pointer = session_start.POINTER.format(config=config)
+    first = [pointer]
+    section = None
+    if how in ("section", "prompt"):
+        section = f"The section on replies in {config}, verbatim:\n\n{markdown_section(text, 'Replies')}"
+    match how:
+        case "path" | "prompt" | "live":
+            pass
+        case "wording":
+            if "Read it before" not in pointer:
+                raise SystemExit("the production pointer no longer has 'Read it before'")
+            first = [pointer.replace("Read it before", ROUTE_WORDING + "Read it before")]
+        case "section":
+            first.append(section)
+        case "inline":
+            first = [inline_pointer(config, text)]
+        case "framed":
+            first = [f"# AGENTS.md instructions for {public}\n\n<INSTRUCTIONS>\n{text}\n</INSTRUCTIONS>"]
+        case "agents":
+            first = []
+        case _:
+            raise KeyError(how)
+    verdict = "unknown" if how == "live" else "fresh"
+    context_lines = [*first, session_start.NOTE.format(path=note, verdict=verdict), codex.GRANT]
+    if how == "live":
+        codex.replace_config_pointer(context_lines, 0, str(public), str(config))
+        context_lines[-2] = session_start.NOTE.format(path=note, verdict="fresh")
+    context = "\n".join(context_lines)
+    planned = {"SessionStart": context}
+    if how == "prompt":
+        planned["UserPromptSubmit"] = section
+    write_plan(work, {f"codex:{event}": {"default": codex.render(event, text, [])}
+                      for event, text in planned.items()})
+    common = codex_hooked_exec_args(work, planned, "workspace-write", "high")
+    runs = [launch(work, ["codex", "exec", *common, POINTER_FILE_PROMPT], cwd=public, label="start-")]
+    start, thread = codex_turn(work, "start", expected)
+    steps = {"start": start}
+    if thread:
+        runs.append(launch(work, ["codex", "exec", "resume", *common, thread, ROUTE_RESUME_PROMPT],
+                           cwd=public, label="resume-"))
+        steps["resume"], _ = codex_turn(work, "resume", expected)
+    log = hook_log(work)
+    injected = []
+    for path in transcript_paths(log):
+        for _, payload in codex_transcript_items(path):
+            if (message := codex_injected_message(payload)) is not None:
+                injected.append({"bytes": len(message.encode()),
+                                 "whole": {k: v in message for k, v in planned.items()},
+                                 "spilled": "Full hook output saved to" in message})
+    try:
+        notes = (public / "notes.md").read_text()
+    except FileNotFoundError:
+        notes = None
+    summary = {
+        "run": {"exit": [r["exit"] for r in runs], "seconds": sum(r["seconds"] for r in runs)},
+        "how": how, "thread": thread, "context_bytes": len(context.encode()),
+        "config_bytes": len(text.encode()), "injected": injected, "steps": steps,
+        "notes": notes, "hook_calls": [r["event"] for r in log],
+    }
+    write_summary(work, summary)
     return summary
 
 
@@ -930,19 +1110,30 @@ def codex_thread(stdout_path):
                  if e.get("type") == "thread.started"), None)
 
 
-def codex_transcript(path):
-    """Item kinds in a Codex transcript, and the text of each hook-injected message."""
-    kinds, injected = {}, []
+def codex_transcript_items(path):
     if not path or not Path(path).is_file():
-        return kinds, injected
+        return
     for line in Path(path).read_text().splitlines():
         record = json.loads(line)
         payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        yield record, payload
+
+
+def codex_injected_message(payload):
+    meta = (payload.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds") or []
+    if "hooks.additional_context" in meta:
+        return " ".join(c.get("text", "") for c in payload.get("content", []) if isinstance(c, dict))
+    return None
+
+
+def codex_transcript(path):
+    """Item kinds in a Codex transcript, and the text of each hook-injected message."""
+    kinds, injected = {}, []
+    for record, payload in codex_transcript_items(path):
         kind = f"{record.get('type')}:{payload.get('type')}"
         kinds[kind] = kinds.get(kind, 0) + 1
-        meta = (payload.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds") or []
-        if "hooks.additional_context" in meta:
-            injected.append(" ".join(c.get("text", "") for c in payload.get("content", []) if isinstance(c, dict)))
+        if (message := codex_injected_message(payload)) is not None:
+            injected.append(message)
     return kinds, injected
 
 
@@ -967,15 +1158,12 @@ def codex_resume_fork(out, name):
     write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
         "hookEventName": "SessionStart", "additionalContext": f"End every reply with the line: {c}"}}
         for c in canaries]}})
-    common = ["--json", "--dangerously-bypass-hook-trust", "-c", 'sandbox_mode="read-only"',
-              "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
-              *codex_session_hooks(work, ["SessionStart"])]
+    common = codex_hooked_exec_args(work, ["SessionStart"], "read-only", "low")
     prompt = "Reply with one short sentence. Do not run any command."
     steps = {}
     result = launch(work, ["codex", "exec", *common, prompt], cwd=public, label="start-")
     steps["start"] = codex_lifecycle_step(work, "start", result, canaries)
     thread = steps["start"]["thread"]
-    # `codex exec resume` has no --sandbox; the -c above sets it for all three.
     result = launch(work, ["codex", "exec", "resume", *common, thread, prompt], cwd=public, label="resume-")
     steps["resume"] = codex_lifecycle_step(work, "resume", result, canaries)
     result = launch(work, ["codex", "exec", "fork", *common, thread, prompt], cwd=public, label="fork-")
@@ -1014,9 +1202,8 @@ def codex_compact(out, name):
     prompt = ("Run `pwd` once with the shell. Then reply with one short sentence saying "
               "what it printed. The text after this sentence is filler; ignore it.\n\n" + filler)
     result = launch(work, [
-        "codex", "exec", "--json", "--dangerously-bypass-hook-trust", "-c", 'sandbox_mode="workspace-write"',
-        "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", 'model_reasoning_effort="low"',
-        "-c", "model_auto_compact_token_limit=27000", *codex_session_hooks(work, ["SessionStart"]), prompt,
+        "codex", "exec", *codex_hooked_exec_args(work, ["SessionStart"], "workspace-write", "low",
+                                                "-c", "model_auto_compact_token_limit=27000"), prompt,
     ], cwd=public)
     messages = codex_messages((work / "stdout.txt").read_text())
     starts = [r for r in hook_log(work) if r["event"] == "SessionStart"]
@@ -1993,6 +2180,8 @@ SCENARIOS = {
     **{f"codex-pointer-read-{r}-{h}{suffix}": (lambda out, name, r=r, h=h, e=e: codex_pointer_read(out, name, h, r, e))
        for r, h, e, suffix in (("reply", "inline", "low", ""), ("reply", "inline", "high", "-high"),
                                ("reply-open", "strong", "low", ""))},
+    **{f"codex-config-route-{h}": (lambda out, name, h=h: codex_config_route(out, name, h))
+       for h in ("path", "wording", "section", "prompt", "inline", "framed", "live", "agents")},
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),

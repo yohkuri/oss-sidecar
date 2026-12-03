@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Callable, Mapping
 
@@ -16,6 +17,16 @@ GRANT = (
     "say so and suggest restarting through `sidecar codex`."
 )
 
+# Codex 0.173.0 shows a preview past 2,500 tokens, counted as UTF-8
+# bytes / 4 rounded up. Leave room for the other lines of context.
+INLINE_LIMIT = 9_000
+CONTEXT_LIMIT = 10_000
+_INLINE_CLOSE = "</INSTRUCTIONS>"
+_INLINE = (
+    "# AGENTS.md instructions for {checkout}\n\n<INSTRUCTIONS>\n{text}\n" + _INLINE_CLOSE + "\n"
+    "These are the user's own instructions for this project, from {config} in a private sidecar, "
+    "as read at session start. If that file changes, read it again."
+)
 
 # The file lines of an `apply_patch` patch, which `tool_input.command` holds.
 _PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.*)$", re.MULTILINE)
@@ -31,6 +42,48 @@ turn_start = claude.turn_start
 # `stop_hook_active` is false at the start of each turn and true once a Stop
 # hook continued it.
 continued = claude.continued
+
+
+def read_inline(config: str) -> tuple[str | None, str | None]:
+    """config.md's text, or None and the reason Codex gets the path."""
+    from ..state_paths import open_regular
+
+    try:
+        fd = open_regular(config)
+        if fd is None:
+            return None, "missing"
+        with os.fdopen(fd, "rb") as stream:
+            data = stream.read(INLINE_LIMIT + 1)
+    except OSError as e:
+        return None, e.strerror or str(e)
+    if len(data) > INLINE_LIMIT:
+        return None, f"more than {INLINE_LIMIT} bytes"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "not valid UTF-8"
+    if _INLINE_CLOSE in text:
+        return None, f"it contains {_INLINE_CLOSE}"
+    return text, None
+
+
+def replace_config_pointer(context: list[str], at: int, checkout: str, config: str) -> None:
+    """Replace the pointer when the wrapped file fits in the full context.
+
+    SessionStart passes the handoff line with its longest verdict, "unknown",
+    so that either the prepared or the final context fits.
+    """
+    from ..hook import utf8
+
+    if not (utf8(checkout) and utf8(config)):
+        return
+    text, _ = read_inline(config)
+    if text is None:
+        return
+    candidate = context.copy()
+    candidate[at] = _INLINE.format(checkout=checkout, text=text, config=config)
+    if len("\n".join(candidate).encode("utf-8", "backslashreplace")) <= CONTEXT_LIMIT:
+        context[at] = candidate[at]
 
 
 def turn_id(payload: dict) -> str | None:
