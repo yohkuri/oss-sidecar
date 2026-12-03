@@ -7,9 +7,13 @@ Codex decides, for each `.codex/` it finds between the project root and the
 session's working directory, whether to load it: the first saved decision
 for the layer's directory, then for the project root, then for the main
 checkout's root, trying the canonical spelling of each before the one given
-(source, codex-cli 0.172.0). The project root is the nearest directory with
-a `.git` marker unless `project_root_markers` says otherwise, which the tool
-does not follow.
+(measured, codex-cli 0.173.0). The project root is the nearest directory with
+a `.git` file or a `.git` directory holding `HEAD`, unless
+`project_root_markers` says otherwise, which the tool does not follow.
+`decide` takes the worktree it is given as the project root; its callers
+pass the checkout root Git reports. That differs from Codex's root under a
+`.git` directory that holds `HEAD` but that Git does not accept, and where a
+profile sets `project_root_markers`.
 """
 
 from __future__ import annotations
