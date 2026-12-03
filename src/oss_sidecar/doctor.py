@@ -663,7 +663,10 @@ def _config_dirs(env: Mapping[str, str]) -> dict[str, tuple[str, str]]:
     """Each agent's user configuration directory and the file holding its hooks."""
     home = os.path.expanduser("~")
     claude = env.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
-    codex = codex_access.home(env)
+    try:
+        codex = codex_access.home(env)
+    except codex_access.InvalidHome:
+        codex = ""  # check_global reports it before it looks here
     gemini = os.path.join(home, ".gemini", "config")
     return {
         "claude": (claude, os.path.join(claude, "settings.json")),

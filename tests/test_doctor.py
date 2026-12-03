@@ -656,6 +656,13 @@ for line in sys.stdin:
         report = self.check({"CODEX_HOME": missing}, codex_live=True)
         self.assertEqual(found(report, "invalid"), [f"codex: CODEX_HOME={missing} is not a directory; Codex refuses to start with it"])
 
+    def test_codex_without_any_home(self):
+        with mock.patch("pwd.getpwuid", side_effect=KeyError("uid")):
+            report = self.check({"HOME": ""})
+        self.assertEqual([m for m in found(report, "invalid") if m.startswith("codex:")], [
+            "codex: Codex finds no home directory: HOME is empty or unset, and the account has none; Codex refuses to start with it"
+        ])
+
     def test_codex_live_without_a_probe_directory(self):
         self.register("codex")
         self.fake_app_server()

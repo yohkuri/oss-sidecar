@@ -312,6 +312,12 @@ class MainTest(RepoTestCase):
         with mock.patch.dict(os.environ, {"CODEX_HOME": os.path.relpath(codex_home)}):
             self.assertEqual(self.launch("-p", "work")[0], 2)
 
+    def test_without_a_home_for_codex_it_is_refused(self):
+        with mock.patch.dict(os.environ, {"HOME": ""}), mock.patch("pwd.getpwuid", side_effect=KeyError("uid")):
+            code, argv, _, err = self.launch()
+        self.assertEqual((code, argv), (2, None))
+        self.assertIn("finds no home directory", err)
+
     def test_an_unreadable_config_toml_is_refused(self):
         write(os.path.join(self.home, ".codex", "config.toml"), "model = [\n")
         code, argv, _, err = self.launch()

@@ -40,7 +40,8 @@ class ConfigError(Exception):
 
 
 class InvalidHome(ConfigError):
-    """An explicit CODEX_HOME is not a directory."""
+    """An explicit CODEX_HOME is not a directory, or Codex finds no home at
+    all; Codex refuses to start either way."""
 
 
 @dataclass(frozen=True)
@@ -51,22 +52,70 @@ class UserConfig:
     markers: bool  # project_root_markers is set, so the project root may differ
 
 
+_NO_HOME = "Codex finds no home directory: HOME is empty or unset, and the account has none"
+
+
+def explicit_home(env: Mapping[str, str]) -> str | None:
+    """CODEX_HOME as Codex takes it: Codex reads it with `std::env::var`, so
+    an empty value, or one that is not UTF-8, counts as unset (source,
+    codex-cli 0.173.0)."""
+    value = env.get("CODEX_HOME")
+    if not value:
+        return None
+    try:
+        os.fsencode(value).decode("utf-8")
+    except UnicodeError:
+        return None
+    return value
+
+
+def _raw_user_home(env: Mapping[str, str]) -> str | None:
+    """The user's home as Codex's `dirs::home_dir` gives it (source): HOME
+    as written unless it is empty or unset, else the account's passwd entry;
+    None when there is none. An env without HOME, as tests pass, reads this
+    process's."""
+    value = env["HOME"] if "HOME" in env else os.environ.get("HOME")
+    if value:
+        return value
+    try:
+        import pwd
+    except ImportError:  # no passwd database: as Python finds the home
+        value = os.path.expanduser("~")
+        return None if value == "~" else value
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir or None
+    except KeyError:
+        return None
+
+
+def user_home(env: Mapping[str, str]) -> str | None:
+    """The user's home made absolute from this directory and normalized
+    lexically, as Codex makes its default home; None when there is none."""
+    raw = _raw_user_home(env)
+    return None if raw is None else os.path.abspath(raw)
+
+
 def home(env: Mapping[str, str]) -> str:
-    return env.get("CODEX_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".codex")
+    """Codex's home. Raises InvalidHome when Codex finds none."""
+    if explicit := explicit_home(env):
+        return explicit
+    user = user_home(env)
+    if user is None:
+        raise InvalidHome(_NO_HOME)
+    return os.path.join(user, ".codex")
 
 
 def runtime_home(env: Mapping[str, str]) -> str:
     """Codex canonicalizes an explicit CODEX_HOME and leaves its default path as written."""
     path = home(env)
-    return canonical(path) if env.get("CODEX_HOME") else path
+    return canonical(path) if explicit_home(env) else path
 
 
 def home_problem(env: Mapping[str, str]) -> str | None:
-    """Why a CODEX_HOME that is set cannot be used; Codex refuses it too."""
-    path = env.get("CODEX_HOME")
-    if path and not os.path.isdir(path):
-        return f"CODEX_HOME={path} is not a directory"
-    return None
+    """Why Codex cannot use a home here; Codex refuses to start too."""
+    if explicit := explicit_home(env):
+        return None if os.path.isdir(explicit) else f"CODEX_HOME={explicit} is not a directory"
+    return _NO_HOME if user_home(env) is None else None
 
 
 def config_path(env: Mapping[str, str]) -> str:
@@ -111,19 +160,19 @@ def load(env: Mapping[str, str]) -> UserConfig | None:
 
 
 def _resolve_root(root: str, env: Mapping[str, str]) -> str:
-    """A writable root as Codex resolves it: `~` from the user's home, and a
-    relative path against Codex's home, canonical when CODEX_HOME names it."""
-    if root == "~" or root.startswith("~/"):
-        user_home = env.get("HOME") or os.path.expanduser("~")
-        root = os.path.join(user_home, root[1:].lstrip("/"))
+    """A writable root as Codex resolves it: `~` from the user's home as
+    written, then a relative path against Codex's home, canonical when
+    CODEX_HOME names it."""
+    if (root == "~" or root.startswith("~/")) and (user := _raw_user_home(env)) is not None:
+        root = os.path.join(user, root[1:].lstrip("/"))
     return os.path.normpath(os.path.join(runtime_home(env), root))
 
 
 def load_for_trust(env: Mapping[str, str]) -> UserConfig | None:
     """The saved settings or Codex's defaults. None when Codex has no home."""
+    if problem := home_problem(env):
+        raise InvalidHome(problem)
     if not os.path.isdir(home(env)):
-        if path := env.get("CODEX_HOME"):
-            raise InvalidHome(f"CODEX_HOME={path} is not a directory")
         return None
     return load(env) or UserConfig(config_path(env), {}, (), False)
 

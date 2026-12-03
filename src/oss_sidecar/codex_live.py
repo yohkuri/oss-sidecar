@@ -74,11 +74,13 @@ def anchored(path: str) -> str:
 
 
 def child_env(env: Mapping[str, str]) -> dict[str, str]:
-    """The environment for a Codex started in another directory: CODEX_HOME
-    and each PATH entry, an empty one included, anchored to this one."""
+    """The environment for a Codex started in another directory: CODEX_HOME,
+    HOME, which Codex makes absolute from where it starts (source), and each
+    PATH entry, an empty one included, anchored to this one."""
     child = dict(env)
-    if child.get("CODEX_HOME"):
-        child["CODEX_HOME"] = anchored(child["CODEX_HOME"])
+    for name in ("CODEX_HOME", "HOME"):
+        if child.get(name):
+            child[name] = anchored(child[name])
     if "PATH" in child:
         child["PATH"] = os.pathsep.join(anchored(entry or ".") for entry in child["PATH"].split(os.pathsep))
     return child
