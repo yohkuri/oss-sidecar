@@ -1,7 +1,7 @@
-"""SessionStart: point the session at `config.md` and the branch's handoff
-note, repair the worktree's connection items (see `repair.py`), and warn of
-a current branch that tracks `.codex/` where Codex trusts the checkout (see
-`codex_access.py`).
+"""SessionStart: point the session at `config.md`, or give Codex its content,
+and at the branch's handoff note, repair the worktree's connection items
+(see `repair.py`), and warn of a current branch that tracks `.codex/` where
+Codex trusts the checkout (see `codex_access.py`).
 
 See "Injected context" and "Deadlines and failures" in docs/design.md.
 """
@@ -82,7 +82,9 @@ def _fill(call, worktree: str, linked: str, session_id: object, env: Mapping[str
         return
     store = target.store
     config = os.path.join(store, CONFIG_MD)
+    pointer_at = None
     if call.agent.wants_pointer(worktree, config):
+        pointer_at = len(call.context)
         call.context.append(POINTER.format(config=config))
     note_at = len(call.context)  # the handoff line goes before the grant
     if call.agent.GRANT:
@@ -91,16 +93,17 @@ def _fill(call, worktree: str, linked: str, session_id: object, env: Mapping[str
     call.prepared = True
 
     shown = target.manifest.handoff_note
-    checked = shown == mf.NOTE_WITH_FRESHNESS
     told = None
-    read_head = cache(lambda: handoff.head_snapshot(worktree)) if checked else None
+    read_head = cache(lambda: handoff.head_snapshot(worktree)) if shown == mf.NOTE_WITH_FRESHNESS else None
     if shown is not None:
         ref = handoff.current_branch(worktree)
         path = handoff.note_path(store, ref) if ref is not None else None
         told = {"branch": ref, "note": path}
         call.context.insert(note_at, note_context(path, ref, worktree, mf.NOTE_PATH_ONLY))
-        if checked and path is not None:
-            call.context[note_at] = note_context(path, ref, worktree, shown, read_head)
+    if pointer_at is not None and (replace_pointer := getattr(call.agent, "replace_config_pointer", None)):
+        replace_pointer(call.context, pointer_at, target.checkout, config)
+    if read_head is not None and path is not None:
+        call.context[note_at] = note_context(path, ref, worktree, shown, read_head)
 
     common = ownership.linked_record(target.common_dir, store)
     result = None

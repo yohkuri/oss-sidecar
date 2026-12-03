@@ -9,6 +9,8 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
 from helpers import HANDOFF_MANIFEST, MANIFEST, SRC, RepoTestCase, call_hook, git, handoff_note, hook_context, read, sh, write, write_executable, write_launcher
@@ -161,10 +163,92 @@ class HookTest(RepoTestCase):
         self.assertEqual(len(self.context(out)), 1)
         self.assertIn("manifest.toml; review them", out["systemMessage"])
 
-    def test_codex_also_gets_the_grant_sentence(self):
-        lines = self.context(self.call("codex"))
-        self.assertEqual(lines[-1], codex.GRANT)
-        self.assertEqual(len(lines), 3)
+    def inlined(self):
+        config = os.path.join(self.store, "config.md")
+        return (
+            f"# AGENTS.md instructions for {self.checkout}\n\n<INSTRUCTIONS>\n{read(config)}\n</INSTRUCTIONS>\n"
+            f"These are the user's own instructions for this project, from {config} in a private sidecar, "
+            "as read at session start. If that file changes, read it again."
+        )
+
+    def codex_context(self):
+        return self.call("codex")["hookSpecificOutput"]["additionalContext"]
+
+    def test_codex_gets_config_content_wrapped_and_the_grant(self):
+        self.assertEqual(
+            self.codex_context(),
+            "\n".join([self.inlined(), f"The handoff note for this branch is {self.note} (missing).", codex.GRANT]),
+        )
+
+    def test_codex_gets_the_pointer_when_config_bytes_cannot_go_inline(self):
+        config = Path(self.store) / "config.md"
+        pointer = session_start.POINTER.format(config=config)
+        cases = {
+            "too long": b"x" * (codex.INLINE_LIMIT + 1),
+            "not UTF-8": b"# \xff\n",
+            "closing tag": b"a </INSTRUCTIONS> b\n",
+        }
+        for name, data in cases.items():
+            with self.subTest(name):
+                config.write_bytes(data)
+                self.assertEqual(self.codex_context().splitlines()[0], pointer)
+        config.write_bytes(b"x" * codex.INLINE_LIMIT)
+        self.assertTrue(self.codex_context().startswith("# AGENTS.md instructions for "))
+        # The limit counts bytes, not characters: each of these takes three.
+        wide = "\u3042" * (codex.INLINE_LIMIT // 3)
+        config.write_text(wide, encoding="utf-8")
+        self.assertTrue(self.codex_context().startswith("# AGENTS.md instructions for "))
+        config.write_text(wide + "x", encoding="utf-8")
+        self.assertEqual(self.codex_context().splitlines()[0], pointer)
+
+    def test_codex_gets_the_pointer_without_a_regular_config_file(self):
+        config = Path(self.store) / "config.md"
+        pointer = session_start.POINTER.format(config=config)
+        config.unlink()
+        self.assertEqual(self.codex_context().splitlines()[0], pointer)
+        other = Path(self.work) / "other.md"
+        other.write_text("# elsewhere\n")
+        config.symlink_to(other)
+        self.assertEqual(self.codex_context().splitlines()[0], pointer)
+        config.unlink()
+        config.mkdir()
+        self.assertEqual(self.codex_context().splitlines()[0], pointer)
+
+    def test_codex_context_stays_within_the_limit(self):
+        unknown = "\n".join([self.inlined(), f"The handoff note for this branch is {self.note} (unknown).", codex.GRANT])
+        limit = len(unknown.encode())
+        with mock.patch.object(codex, "CONTEXT_LIMIT", limit):
+            self.assertTrue(self.codex_context().startswith("# AGENTS.md instructions for "))
+            # Out of time while reading the note's freshness: the line still says unknown.
+            with mock.patch.object(handoff, "verdict", side_effect=deadline.Expired()):
+                out = self.call("codex")
+            self.assertEqual(out["hookSpecificOutput"]["additionalContext"], unknown)
+        with mock.patch.object(codex, "CONTEXT_LIMIT", limit - 1):
+            lines = self.codex_context().splitlines()
+        self.assertEqual(lines[0], session_start.POINTER.format(config=os.path.join(self.store, "config.md")))
+        self.assertEqual(lines[1:], [f"The handoff note for this branch is {self.note} (missing).", codex.GRANT])
+
+    def test_codex_keeps_the_pointer_when_reading_config_runs_out_of_time(self):
+        with mock.patch.object(codex, "read_inline", side_effect=deadline.Expired()):
+            out = self.call("codex")
+        self.assertEqual(self.context(out), [
+            session_start.POINTER.format(config=os.path.join(self.store, "config.md")),
+            f"The handoff note for this branch is {self.note} (unknown).",
+            codex.GRANT,
+        ])
+
+    def test_codex_keeps_the_pointer_for_a_checkout_path_that_is_not_utf8(self):
+        config = os.path.join(self.store, "config.md")
+        target = link.resolve_existing(self.store, self.checkout)
+        with mock.patch.object(link, "resolve_existing", return_value=replace(target, checkout=target.checkout + "\udcff")):
+            self.assertEqual(self.codex_context().splitlines()[0], session_start.POINTER.format(config=config))
+
+    def test_codex_warns_for_a_sidecar_path_that_is_not_utf8(self):
+        target = link.resolve_existing(self.store, self.checkout)
+        with mock.patch.object(link, "resolve_existing", return_value=replace(target, store=target.store + "\udcff")):
+            out = self.call("codex")
+        self.assertNotIn("hookSpecificOutput", out)
+        self.assertIn(hook.NOT_UTF8, out["systemMessage"])
 
     def test_antigravity_gets_the_pointer_only_without_its_gemini(self):
         out = self.call("antigravity")
