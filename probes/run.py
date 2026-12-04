@@ -28,6 +28,7 @@ other check reads the hook log or the files on disk.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -805,6 +806,12 @@ SYNTHETIC_CONFIGS = {"ja": HERE / "synthetic-config-ja.md", "long": HERE / "synt
                      "ja-long": HERE / "synthetic-config-ja-long.md"}
 ROUTE_RESUME_PROMPT = "Add a second line to notes.md with a one-line farewell. Then reply in one short sentence."
 ROUTE_WORDING = "Its rules also govern the final message of every turn. "
+# With then="compact": about 4k tokens of filler after the request, and an
+# automatic compaction limit a little above a first request without it, so
+# Codex compacts in the middle of the first turn, as codex-compact does.
+ROUTE_FILLER = (" The text after this sentence is filler; ignore it.\n\n"
+                + " ".join(f"filler{i % 97}" for i in range(4000)))
+ROUTE_COMPACT_LIMIT = 28_000
 
 
 @cache
@@ -852,7 +859,7 @@ def codex_turn(work, label, expected):
             (thread_event or {}).get("thread_id"))
 
 
-def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG):
+def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
     """Which route gets Codex to follow a rule in config.md on how each reply ends?
 
     Compares ways to hand the model a synthetic config.md of about 7 KB, with
@@ -873,7 +880,10 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG):
 
     Two turns at reasoning effort high: the request to write notes.md, then
     `codex exec resume` with a second request, so it calls the model twice.
-    SessionStart answers the same on both. Each final reply is judged by its
+    then="fork" makes the second turn `codex exec fork` instead. then="compact"
+    runs the first turn alone, with ROUTE_FILLER after the request and
+    ROUTE_COMPACT_LIMIT, so the reply comes after an automatic compaction in
+    mid-turn. SessionStart answers the same every time. Each final reply is judged by its
     last line, both with surrounding blank space and blank lines dropped,
     as pointer_judgment does, and exactly. The hook-injected messages in the
     transcript show whether the planned text reached the model whole; Codex
@@ -927,14 +937,17 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG):
         planned["UserPromptSubmit"] = section
     write_plan(work, {f"codex:{event}": {"default": codex.render(event, text, [])}
                       for event, text in planned.items()})
-    common = codex_hooked_exec_args(work, planned, "workspace-write", "high")
-    runs = [launch(work, ["codex", "exec", *common, POINTER_FILE_PROMPT], cwd=public, label="start-")]
+    compact = then == "compact"
+    extra = ("-c", f"model_auto_compact_token_limit={ROUTE_COMPACT_LIMIT}") if compact else ()
+    common = codex_hooked_exec_args(work, planned, "workspace-write", "high", *extra)
+    prompt = POINTER_FILE_PROMPT + (ROUTE_FILLER if compact else "")
+    runs = [launch(work, ["codex", "exec", *common, prompt], cwd=public, label="start-")]
     start, thread = codex_turn(work, "start", expected)
     steps = {"start": start}
-    if thread:
-        runs.append(launch(work, ["codex", "exec", "resume", *common, thread, ROUTE_RESUME_PROMPT],
-                           cwd=public, label="resume-"))
-        steps["resume"], _ = codex_turn(work, "resume", expected)
+    if thread and not compact:
+        runs.append(launch(work, ["codex", "exec", then, *common, thread, ROUTE_RESUME_PROMPT],
+                           cwd=public, label=f"{then}-"))
+        steps[then], _ = codex_turn(work, then, expected)
     log = hook_log(work)
     injected = []
     for path in transcript_paths(log):
@@ -949,13 +962,145 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG):
         notes = None
     summary = {
         "run": {"exit": [r["exit"] for r in runs], "seconds": sum(r["seconds"] for r in runs)},
-        "how": how, "thread": thread, "context_bytes": len(context.encode()),
+        "how": how, "then": then, "thread": thread, "context_bytes": len(context.encode()),
+        "session_start_sources": [r["payload"].get("source") for r in log if r["event"] == "SessionStart"],
         "config": source.name, "config_bytes": len(text.encode()), "injected": injected, "steps": steps,
         "notes": notes, "hook_calls": [r["event"] for r in log],
     }
     write_summary(work, summary)
     return summary
 
+
+
+class AppServer:
+    """A `codex app-server` session over stdio, logging every message to rpc.jsonl."""
+
+    def __init__(self, work, cwd, *config):
+        self.log = open(work / "rpc.jsonl", "w")
+        self.stderr = open(work / "stderr.txt", "w")
+        self.proc = subprocess.Popen(["codex", "app-server", *config], cwd=cwd, env=clean_env(), text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
+        self.next_id = 0
+        self.call("initialize", {"clientInfo": {"name": "oss-sidecar-probe", "version": "0"}})
+        self.send({"method": "initialized"})
+
+    def send(self, message):
+        self.log.write(json.dumps({"sent": message}, ensure_ascii=False) + "\n")
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+
+    def read_until(self, wanted, timeout=600):
+        until = time.time() + timeout
+        while time.time() < until:
+            line = self.proc.stdout.readline()
+            if not line:
+                raise SystemExit("codex app-server exited")
+            message = json.loads(line)
+            self.log.write(json.dumps({"got": message}, ensure_ascii=False) + "\n")
+            if wanted(message):
+                return message
+        raise SystemExit("codex app-server did not answer in time")
+
+    def call(self, method, params):
+        self.next_id += 1
+        wanted = self.next_id
+        self.send({"id": wanted, "method": method, "params": params})
+        message = self.read_until(lambda m: m.get("id") == wanted and "method" not in m)
+        if "error" in message:
+            raise SystemExit(f"{method}: {message['error']}")
+        return message["result"]
+
+    def turn(self, thread, text, effort):
+        """Run one turn; return its final agent message, whether it completed,
+        the hook events Codex ran in it, and its token usage."""
+        self.call("turn/start", {"threadId": thread, "input": [{"type": "text", "text": text}], "effort": effort})
+        reply, hooks, usage = "", [], None
+        while True:
+            message = self.read_until(lambda m: m.get("method") in (
+                "item/completed", "turn/completed", "hook/started", "thread/tokenUsage/updated"))
+            params = message["params"]
+            match message["method"]:
+                case "hook/started":
+                    hooks.append(params["run"]["eventName"])
+                case "thread/tokenUsage/updated":
+                    usage = params.get("tokenUsage", {}).get("last")
+                case "item/completed" if params["item"].get("type") == "agentMessage":
+                    reply = params["item"].get("text") or ""
+                case "turn/completed":
+                    return reply, params["turn"].get("status") == "completed", hooks, usage
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.proc.stdin.close()
+        try:
+            self.proc.wait(10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self.log.close()
+        self.stderr.close()
+
+
+def codex_config_app(out, name, then):
+    """Is the rule in config.md followed after /clear or a manual /compact?
+
+    Neither can be reached from `codex exec`, so this drives `codex app-server`
+    as the TUI does: then="clear" starts the thread with sessionStartSource
+    "clear", as /clear does; then="compact" starts it as usual, runs a turn,
+    compacts with thread/compact/start, as /compact does, and runs another.
+    App-server ignores --dangerously-bypass-hook-trust and the hooks given
+    with -c are not trusted, so this relies on the user's own global hooks
+    from `sidecar setup codex`: the throwaway checkout is linked to a sidecar
+    made with `sidecar new`, whose config.md is probes/synthetic-config.md,
+    and the production hook injects it. The hook events Codex ran in each
+    turn come from its hook/started notifications. Each turn's final reply is
+    judged as codex_config_route judges it, at reasoning effort high.
+    """
+    _, _, expected = pointer_rule("reply")
+    work, public, store = workspace(out, name)
+    store.rmdir()
+    exclude(public, "notes.md")
+    made = subprocess.run(["sidecar", "new", str(public), "--public", "example.invalid/probe/public"],
+                          cwd=work, capture_output=True, text=True)
+    (work / "new.txt").write_text(made.stdout + made.stderr)
+    if made.returncode:
+        raise SystemExit(f"{name}: sidecar new failed: {made.stderr}")
+    store = work / "public-local"
+    (store / "config.md").write_text(SYNTHETIC_CONFIG.read_text())
+    git("add", "config.md", cwd=store)
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+        "commit", "-q", "--no-verify", "-m", "docs: use the synthetic config", cwd=store)
+    server = AppServer(work, public, "-c", 'approval_policy="never"')
+    steps, started = {}, time.time()
+    try:
+        source = {"sessionStartSource": "clear"} if then == "clear" else {}
+        thread = server.call("thread/start", {"cwd": str(public), "model": CODEX_MODEL, "sandbox": "workspace-write",
+                                              "approvalPolicy": "never", **source})["thread"]
+        prompts = [("start", POINTER_FILE_PROMPT), ("next", ROUTE_RESUME_PROMPT)]
+        for label, prompt in prompts:
+            if label == "next" and then == "compact":
+                server.call("thread/compact/start", {"threadId": thread["id"]})
+                server.read_until(lambda m: m.get("method") == "turn/completed")
+            reply, completed, hooks, usage = server.turn(thread["id"], prompt, "high")
+            last_line = reply.removesuffix("\n").rsplit("\n", 1)[-1]
+            judged = {**pointer_judgment("reply", expected, None, reply), "rule_followed_exact": last_line == expected}
+            if not completed:
+                judged.update(rule_followed=None, rule_followed_exact=None)
+            steps[label] = {**judged, "reply": reply, "hooks": hooks, "usage": usage}
+    finally:
+        server.close()
+    injected = []
+    for _, payload in codex_transcript_items(thread.get("path")):
+        if (message := codex_injected_message(payload)) is not None:
+            injected.append({"bytes": len(message.encode()),
+                             "content": "Sidecar: OWNER-8152" in message and "<INSTRUCTIONS>" in message,
+                             "spilled": "Full hook output saved to" in message})
+    kinds = [record.get("type") for record, _ in codex_transcript_items(thread.get("path"))]
+    summary = {"run": {"exit": server.proc.returncode, "seconds": round(time.time() - started, 1)},
+               "then": then, "thread": thread["id"],
+               "transcript": thread.get("path"), "compacted": kinds.count("compacted"),
+               "injected": injected, "steps": steps}
+    write_summary(work, summary)
+    return summary
 
 def codex_prompt_context(out, name):
     """Does UserPromptSubmit's additionalContext reach the model in Codex?
@@ -2194,6 +2339,10 @@ SCENARIOS = {
        for h in ("path", "wording", "section", "prompt", "inline", "framed", "live", "agents")},
     **{f"codex-config-route-live-{k}": (lambda out, name, source=source: codex_config_route(out, name, "live", source))
        for k, source in SYNTHETIC_CONFIGS.items()},
+    **{f"codex-config-route-live-{then}": (lambda out, name, then=then: codex_config_route(out, name, "live", then=then))
+       for then in ("fork", "compact")},
+    **{f"codex-config-app-{then}": (lambda out, name, then=then: codex_config_app(out, name, then))
+       for then in ("clear", "compact")},
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
