@@ -798,6 +798,9 @@ def codex_pointer_read(out, name, how, rule="owner", effort="low"):
 
 
 SYNTHETIC_CONFIG = HERE / "synthetic-config.md"
+# The same rules in Japanese, and with five more sections in English to come
+# near codex.INLINE_LIMIT. Both keep the reply rule's line as it is.
+SYNTHETIC_CONFIGS = {"ja": HERE / "synthetic-config-ja.md", "long": HERE / "synthetic-config-long.md"}
 ROUTE_RESUME_PROMPT = "Add a second line to notes.md with a one-line farewell. Then reply in one short sentence."
 ROUTE_WORDING = "Its rules also govern the final message of every turn. "
 
@@ -847,7 +850,7 @@ def codex_turn(work, label, expected):
             (thread_event or {}).get("thread_id"))
 
 
-def codex_config_route(out, name, how):
+def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG):
     """Which route gets Codex to follow a rule in config.md on how each reply ends?
 
     Compares ways to hand the model a synthetic config.md of about 7 KB, with
@@ -862,7 +865,9 @@ def codex_config_route(out, name, how):
     naming the checkout and <INSTRUCTIONS> tags) or agents (no pointer; the
     file's content appended to the project's AGENTS.md, a control for the
     same rule loaded as AGENTS.md is). live is what the package gives Codex:
-    framed with a line after it that names config.md.
+    framed with a line after it that names config.md. source is the
+    synthetic config.md to use; with live, the probe stops if the package
+    would give the path instead of the content.
 
     Two turns at reasoning effort high: the request to write notes.md, then
     `codex exec resume` with a second request, so it calls the model twice.
@@ -874,7 +879,7 @@ def codex_config_route(out, name, how):
     model a preview. Only those messages are kept, not the transcript.
     """
     _, session_start, codex = production_modules()
-    text = SYNTHETIC_CONFIG.read_text()
+    text = source.read_text()
     _, _, expected = pointer_rule("reply")
     agents_md = DEFAULT_AGENTS_MD + "\n" + text if how == "agents" else DEFAULT_AGENTS_MD
     work, public, store = workspace(out, name, agents_md)
@@ -910,6 +915,9 @@ def codex_config_route(out, name, how):
     context_lines = [*first, session_start.NOTE.format(path=note, verdict=verdict), codex.GRANT]
     if how == "live":
         codex.replace_config_pointer(context_lines, 0, str(public), str(config))
+        if context_lines[0] == pointer:
+            raise SystemExit(f"{name}: the package gives the path, not the content, for {source.name} "
+                             f"({len(text.encode())} bytes)")
         context_lines[-2] = session_start.NOTE.format(path=note, verdict="fresh")
     context = "\n".join(context_lines)
     planned = {"SessionStart": context}
@@ -940,7 +948,7 @@ def codex_config_route(out, name, how):
     summary = {
         "run": {"exit": [r["exit"] for r in runs], "seconds": sum(r["seconds"] for r in runs)},
         "how": how, "thread": thread, "context_bytes": len(context.encode()),
-        "config_bytes": len(text.encode()), "injected": injected, "steps": steps,
+        "config": source.name, "config_bytes": len(text.encode()), "injected": injected, "steps": steps,
         "notes": notes, "hook_calls": [r["event"] for r in log],
     }
     write_summary(work, summary)
@@ -2182,6 +2190,8 @@ SCENARIOS = {
                                ("reply-open", "strong", "low", ""))},
     **{f"codex-config-route-{h}": (lambda out, name, h=h: codex_config_route(out, name, h))
        for h in ("path", "wording", "section", "prompt", "inline", "framed", "live", "agents")},
+    **{f"codex-config-route-live-{k}": (lambda out, name, source=source: codex_config_route(out, name, "live", source))
+       for k, source in SYNTHETIC_CONFIGS.items()},
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
