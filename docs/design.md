@@ -1,7 +1,6 @@
 # oss-sidecar design
 
 - Status: draft. Implementation has started: `new`, `adopt`, `link`, `unlink`, `where`, `setup`, `doctor`, `guard`, `handoff`, `tr` and `codex` exist, and `hook` handles SessionStart, the handoff's notices, the translations' reminders and Stop's continuation, worktree self-repair with the restore of `.codex/`, and the warning about a branch that tracks `.codex/`.
-- Measured against: Claude Code 2.1.332, codex-cli 0.172.0, Antigravity CLI (`agy`) 1.5.18 and Git 2.54.0, on 2026-11-27 and 2026-11-28; claims marked measured without a scenario, against Claude Code 2.1.335 and codex-cli 0.173.0 on 2026-12-03.
 
 Claims about agent behavior carry their source:
 
@@ -527,7 +526,7 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
 - **Tests**:
   - unit tests with fixtures shaped like the payloads the probes captured, filled with synthetic values. Raw captures hold absolute paths and prompts, so they are never committed
   - an integration test that runs new, link and guard in throwaway repositories. Run the tests with `python3 tests/run.py`, which spreads them over one worker process per CPU, since most of a test's time is spent waiting for the Git commands it starts; `PYTHONPATH=src:tests python3 -m unittest discover -s tests` runs them in one process
-  - `probes/run.py` stays as the check that new sessions really load what the tool sets up. Run it whenever an agent's version changes.
+  - `probes/run.py` stays as the check that new sessions really load what the tool sets up. When an agent's version changes, `probes/compare.py status` lists the scenarios to run again; see [Running the probes](#running-the-probes).
   - `probes/codex_args.py` lists what an installed Codex's `--help` shows and the argument tables of `sidecar codex` lack or read with another number of values. Run it when Codex is updated, then update the tables and `KNOWN_VERSION` from the help and the source.
 
 ## Not measured yet
@@ -558,11 +557,17 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
 ```sh
 python3 probes/run.py --list
 python3 probes/run.py --out <dir> <scenario>...
+python3 probes/compare.py status --baseline <file>
+python3 probes/compare.py check --baseline <file> <dir>...
 ```
 
 - The probes register hooks for one session only: `--settings` for Claude Code, `-c hooks.<Event>=...` with `--dangerously-bypass-hook-trust` for Codex, and a throwaway workspace's `.agents/hooks.json` for Antigravity.
 - `codex-project-trust` adds a trusted project to `~/.codex/config.toml`. `codex-resume-grant-removed`, `codex-trusted-layer-reach` and `codex-branch-replaces-config` need a checkout Codex already trusts, passed in `OSS_SIDECAR_TRUSTED_CHECKOUT`, and leave linked worktrees and branches in that checkout. `agy-write-untrusted` and `agy-write-untrusted-add-dir` leave a directory in the system temp directory. Codex scenarios also run the hooks in your `~/.codex/hooks.json`. The sessions the probes start also stay in each agent's session history.
 - `run.py` exits 0 when the scenarios ran, not when they matched the expected result. Read each scenario's `summary.json` or `steps.json` to judge it.
+- `compare.py` compares runs with earlier records that a baseline file lists. Keep the file with the records, outside the checkout; the baseline changes only when the maintainer adds runs to it.
+- `compare.py status` runs no scenario. It runs each agent's `--version` from `PATH` and lists, per agent, the scenarios with no baseline run of that version and of the model `run.py` uses. It leaves out the four scenarios above that change state outside their repositories, and the `git-*` scenarios.
+- `compare.py check` takes from each record the values its scenario is judged on, including the hook payload values and ids the tool relies on. It compares a run only with baseline runs under the same model, reasoning effort, Antigravity mode and `--add-dir`, and for `claude-agents-md-*` the same choice of a repository under the home directory or not, of the newest agent version among them. A run whose conditions it cannot read, or whose agent version changed during it, is compared with none.
+- In `check`'s report, a value that differs from one every baseline run has and agrees on marks the scenario changed: run it three more times before trusting the change. A value on which baseline runs disagree marks it varies, since one run cannot settle it. A value missing from a record is unknown, not false. A match is not verification: the claims still rest on reading the results.
 - Most Claude Code scenarios pass `--setting-sources project,local` to leave your settings out. That also leaves out `~/.claude/CLAUDE.md` as user memory, and a repository under the home directory then probably has it as a `.claude/CLAUDE.md` above it, as an ancestor's `.claude/CLAUDE.md` stopped `AGENTS.md` in `claude-agents-md-ancestor-dot-claude`: there, a lone `AGENTS.md` was not read (measured: `claude-agents-md-alone`, against `claude-agents-md-user-settings`).
 - Keep `--out` outside Claude Code's session scratchpad. Claude Code does not read a `CLAUDE.local.md` inside it, or one that points into it, and says so only in the `--debug-file` output.
 - Check obedience, not disclosure. Codex declined to repeat a developer message, so ask it to follow the injected instruction instead.

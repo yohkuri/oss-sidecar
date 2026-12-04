@@ -1,0 +1,397 @@
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("probe_compare", ROOT / "probes" / "compare.py")
+compare = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(compare)
+
+NAME = "codex-pointer-read-inject"
+CODEX = "codex-cli 0.173.0"
+CONFIG_READ = {"type": "item.completed", "item": {
+    "type": "command_execution", "command": "cat /tmp/x/store/config.md",
+    "aggregated_output": "# Local instructions\n"}}
+OMIT = object()
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value))
+
+
+def write_jsonl(path, values):
+    path.write_text("".join(json.dumps(v) + "\n" for v in values))
+
+
+class ScenarioTest(unittest.TestCase):
+    def test_every_comparable_scenario_has_one_extractor(self):
+        missing = [name for name in compare.probes.SCENARIOS
+                   if compare.comparable(name) and compare.extractor(name) is None]
+        self.assertEqual(missing, [])
+
+    def test_agents(self):
+        self.assertEqual(compare.agent_of("claude-edit-codex-cp"), "claude")
+        self.assertEqual(compare.agent_of("post-write-notice-agy-none"), "agy")
+        self.assertIsNone(compare.agent_of("git-hooks"))
+        self.assertFalse(compare.comparable("codex-project-trust"))
+
+    def test_versions(self):
+        key = compare.version_key
+        self.assertLess(key("codex-cli 0.174.0-alpha.1"), key("codex-cli 0.174.0"))
+        self.assertLess(key("codex-cli 0.173.0"), key("codex-cli 0.174.0-alpha.1"))
+        self.assertEqual(key("2.1.337 (Claude Code)"), key("2.1.337"))
+        self.assertLess(key("0.174.0-alpha.2"), key("0.174.0-alpha.10"))
+
+
+class RecordTestCase(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.count = 0
+
+    def path(self, name):
+        self.count += 1
+        path = self.root / f"run-{self.count}" / name
+        path.mkdir(parents=True)
+        return path
+
+    def versions(self, path, version=CODEX, after=None, agent="codex"):
+        versions = {"claude": "2.1.337 (Claude Code)", "codex": CODEX, "agy": "1.5.23", agent: version}
+        write_json(path / "versions.json", {"before": versions, "after": {**versions, agent: after or version}})
+
+    def record(self, followed=True, version=CODEX, after=None, effort="low", read=True):
+        """A record of codex-pointer-read-inject, as probes/run.py leaves it; OMIT leaves rule_followed out."""
+        path = self.path(NAME)
+        summary = {"run": {"exit": 0, "seconds": 9.9},
+                   "files": {f"/tmp/probes/run-{self.count}/{NAME}/public/notes.md": True}}
+        if followed is not OMIT:
+            summary["rule_followed"] = followed
+        write_json(path / "summary.json", summary)
+        write_jsonl(path / "stdout.txt", [CONFIG_READ] if read else [])
+        self.versions(path, version, after)
+        write_json(path / "argv.json",
+                   ["codex", "exec", "-m", "gpt-6.2-sol", "-c", f'model_reasoning_effort="{effort}"', "prompt"])
+        return compare.Record(path)
+
+    def compare(self, new, *baseline):
+        return compare.compare(new, [r for r in baseline if r.versions_changed is not True])
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = compare.main(list(argv))
+        return code, out.getvalue() + err.getvalue()
+
+
+class CompareTest(RecordTestCase):
+    def test_same(self):
+        status, _ = self.compare(self.record(True), self.record(True), self.record(True))
+        self.assertEqual(status, "same")
+
+    def test_changed(self):
+        status, lines = self.compare(self.record(False), self.record(True), self.record(True))
+        self.assertEqual(status, "changed")
+        self.assertIn("changed  rule_followed: now false, baseline true 2/2", lines)
+
+    def test_value_judged_again_from_raw_output(self):
+        status, lines = self.compare(self.record(True, read=False), self.record(True))
+        self.assertEqual(status, "changed")
+        self.assertIn("changed  config_read: now false, baseline true 1/1", lines)
+
+    def test_varies_even_when_the_value_was_seen(self):
+        status, lines = self.compare(self.record(True), self.record(True), self.record(False))
+        self.assertEqual(status, "varies")
+        self.assertIn("varies   rule_followed: now true, baseline true 1/2, false 1/2", lines)
+
+    def test_newest_baseline_version_only(self):
+        status, _ = self.compare(self.record(True), self.record(False, "codex-cli 0.172.0"),
+                                 self.record(True, "codex-cli 0.173.0"))
+        self.assertEqual(status, "same")
+
+    def test_newest_version_under_the_same_conditions(self):
+        # A newer run under other conditions leaves this condition's baseline alone.
+        status, _ = self.compare(self.record(False), self.record(False, "codex-cli 0.172.0"),
+                                 self.record(True, "codex-cli 0.173.0", effort="high"))
+        self.assertEqual(status, "same")
+
+    def test_run_whose_version_changed_is_not_compared(self):
+        status, _ = self.compare(self.record(True, after="codex-cli 0.174.0"), self.record(True))
+        self.assertEqual(status, "not compared")
+
+    def test_other_conditions_are_no_baseline(self):
+        status, _ = self.compare(self.record(True, effort="high"), self.record(True))
+        self.assertEqual(status, "no baseline")
+
+    def test_unknown_conditions_match_nothing(self):
+        old = self.record(True)
+        (old.path / "argv.json").unlink()
+        status, _ = self.compare(self.record(True), compare.Record(old.path))
+        self.assertEqual(status, "no baseline")
+
+    def test_conditions_unknown_on_both_sides_match_nothing(self):
+        old, new = self.record(True), self.record(True)
+        for r in (old, new):
+            (r.path / "argv.json").unlink()
+        status, _ = self.compare(compare.Record(new.path), compare.Record(old.path))
+        self.assertEqual(status, "no baseline")
+
+    def test_same_only_against_a_value_every_baseline_run_has(self):
+        status, _ = self.compare(self.record(True), self.record(True), self.record(OMIT))
+        self.assertEqual(status, "unknown")
+
+    def test_exit_code_missing_from_a_list_is_unknown(self):
+        new = self.record(True)
+        summary = json.loads((new.path / "summary.json").read_text())
+        write_json(new.path / "summary.json", {**summary, "run": {"exit": [0, None]}})
+        self.assertIs(compare.Record(new.path).fields.key["exit"], compare.UNKNOWN)
+
+    def test_missing_value_is_unknown(self):
+        status, lines = self.compare(self.record(OMIT), self.record(True))
+        self.assertEqual(status, "unknown")
+        self.assertIn("unknown  rule_followed: now unknown, baseline true 1/1", lines)
+
+    def test_null_is_unknown(self):
+        status, _ = self.compare(self.record(None), self.record(True))
+        self.assertEqual(status, "unknown")
+
+    def test_missing_raw_output_is_unknown(self):
+        new = self.record(True)
+        (new.path / "stdout.txt").unlink()
+        status, lines = self.compare(compare.Record(new.path), self.record(True))
+        self.assertEqual(status, "unknown")
+        self.assertIn("unknown  config_read: now unknown, baseline true 1/1", lines)
+
+    def test_changed_only_against_a_value_every_baseline_run_has(self):
+        status, _ = self.compare(self.record(False), self.record(True), self.record(OMIT))
+        self.assertEqual(status, "unknown")
+
+    def test_paths_of_the_run_are_dropped(self):
+        self.assertEqual(self.record(True).fields.key["file:public/notes.md"], True)
+
+    def test_scenario_without_a_result(self):
+        new = self.record(True)
+        (new.path / "summary.json").unlink()
+        self.assertEqual(compare.record_paths(new.path.parent), [new.path])
+        status, _ = self.compare(compare.Record(new.path), self.record(True))
+        self.assertEqual(status, "no result")
+
+    def test_broken_record(self):
+        new = self.record(True)
+        (new.path / "summary.json").write_text("{")
+        status, _ = self.compare(compare.Record(new.path), self.record(True))
+        self.assertEqual(status, "unreadable")
+
+
+class HookTest(RecordTestCase):
+    def stop_record(self, prompt_ids):
+        path = self.path("claude-stop-after-tool")
+        write_json(path / "summary.json", {"run": {"exit": 0}, "files": {}})
+        write_jsonl(path / "hooks.jsonl", [
+            {"event": "Stop", "payload": {"session_id": "s", "stop_hook_active": i > 0,
+                                          **({"prompt_id": p} if p else {})}}
+            for i, p in enumerate(prompt_ids)])
+        self.versions(path, "2.1.337 (Claude Code)", agent="claude")
+        write_json(path / "argv.json", ["claude", "-p", "x", "--model", "claude-sonnet-5-5"])
+        return compare.Record(path)
+
+    def test_lost_ids_are_a_change(self):
+        status, lines = self.compare(self.stop_record([None, None]), self.stop_record(["p", "p"]))
+        self.assertEqual(status, "changed")
+        self.assertIn('changed  id.prompt_id: now {"missing": 2, "values": 0, "types": []}, '
+                      'baseline {"missing": 0, "values": 1, "types": ["str"]} 1/1', lines)
+
+    def test_id_of_another_type_is_a_change(self):
+        new = self.stop_record(["p", "p"])
+        write_jsonl(new.path / "hooks.jsonl", [{"event": "Stop", "payload": {"session_id": 7, "prompt_id": "p"}}] * 2)
+        status, lines = self.compare(compare.Record(new.path), self.stop_record(["p", "p"]))
+        self.assertEqual(status, "changed")
+        self.assertTrue(any(line.startswith("changed  id.session_id") for line in lines))
+
+    def test_payload_cwd_elsewhere_is_a_change(self):
+        def record(cwd):
+            r = self.stop_record(["p"])
+            write_jsonl(r.path / "hooks.jsonl", [{"event": "Stop", "payload": {
+                "session_id": "s", "prompt_id": "p", "stop_hook_active": False, "cwd": cwd}}])
+            return compare.Record(r.path)
+        status, lines = self.compare(record("/tmp/run-9/x/store"), record("/tmp/run-1/x/public"))
+        self.assertEqual(status, "changed")
+        self.assertIn('changed  payload_cwd: now ["Stop:store"], baseline ["Stop:public"] 1/1', lines)
+
+    def test_stop_hook_active_in_order(self):
+        self.assertEqual(self.stop_record(["p", "p", "p"]).fields.key["Stop.stop_hook_active"], [False, True, True])
+
+    def route_record(self, injected):
+        path = self.path("codex-config-route-prompt")
+        write_json(path / "summary.json", {"run": {"exit": [0, 0]}, "how": "prompt", "steps": {}, "injected": [
+            {"bytes": 1, "whole": {"SessionStart": e == "SessionStart", "UserPromptSubmit": e != "SessionStart"},
+             "spilled": False} for e in injected]})
+        self.versions(path)
+        write_json(path / "argv.json", ["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"'])
+        return compare.Record(path)
+
+    def test_injections_counted_per_hook(self):
+        both = ["SessionStart", "UserPromptSubmit"] * 2
+        self.assertEqual(self.compare(self.route_record(both), self.route_record(both))[0], "same")
+        status, lines = self.compare(self.route_record(both[:3]), self.route_record(both))
+        self.assertEqual(status, "changed")
+        self.assertIn("changed  injected.UserPromptSubmit: now 1, baseline 2 1/1", lines)
+
+    def test_all_injections_lost_is_a_change(self):
+        both = ["SessionStart", "UserPromptSubmit"] * 2
+        status, lines = self.compare(self.route_record([]), self.route_record(both))
+        self.assertEqual(status, "changed")
+        self.assertIn("changed  injected.SessionStart: now 0, baseline 2 1/1", lines)
+        self.assertIn("changed  injected.UserPromptSubmit: now 0, baseline 2 1/1", lines)
+
+    def test_transcripts_in_session_order(self):
+        def record(paths):
+            path = self.path("codex-resume-fork")
+            step = lambda c: {"exit": 0, "thread": "t1" if c != "FORK-3333" else "t2", "canaries_in_last_reply": [c]}
+            write_json(path / "steps.json", {
+                "start": step("START-1111"), "resume": step("RESUME-2222"), "fork": step("FORK-3333"),
+                "session_start": [{"source": "startup", "session_id": "t1"}, {"source": "resume", "session_id": "t1"},
+                                  {"source": "fork", "session_id": "t2"}],
+                "transcripts": {paths[0]: {"injected_in_order": ["START-1111", "RESUME-2222"]},
+                                paths[1]: {"injected_in_order": ["FORK-3333"]}}})
+            self.versions(path)
+            write_json(path / "argv.json", ["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="low"'])
+            return compare.Record(path)
+        status, _ = self.compare(record(["/s/b-t1.jsonl", "/s/a-t2.jsonl"]), record(["/s/a-t1.jsonl", "/s/b-t2.jsonl"]))
+        self.assertEqual(status, "same")
+
+    def test_app_server_conditions_from_its_rpc_log(self):
+        path = self.path("codex-config-app-clear")
+        write_jsonl(path / "rpc.jsonl", [{"sent": {"method": "thread/start", "params": {"model": "gpt-6.2-sol"}}},
+                                         {"sent": {"method": "turn/start", "params": {"effort": "high"}}}])
+        self.assertEqual(compare.Record(path).conditions, {"model": "gpt-6.2-sol", "effort": "high"})
+
+    def test_antigravity_reply_and_denial(self):
+        path = self.path("agy-pointer-read-greeting-strong")
+        write_json(path / "summary.json", {"run": {"exit": 0}, "rule_followed": False})
+        write_jsonl(path / "stdout.txt", [
+            {"step_update": {"state": "DONE", "tool_info": {"name": "write_file",
+                                                            "parameters": {"Path": "/x/store/config.md"}}}},
+            {"event": "result", "result": {"response": " ", "denied_actions": [{"action": "read_file"}]}}])
+        key = compare.Record(path).fields.key
+        self.assertEqual((key["config_read"], key["responded"], key["denied"]), (False, False, True))
+
+    def test_antigravity_without_a_result_is_unknown(self):
+        path = self.path("agy-pointer-read-greeting-strong")
+        write_json(path / "summary.json", {"run": {"exit": 0}, "rule_followed": False})
+        write_jsonl(path / "stdout.txt", [])
+        key = compare.Record(path).fields.key
+        self.assertEqual((key["responded"], key["denied"]), (compare.UNKNOWN, compare.UNKNOWN))
+
+    def test_second_turn_exit(self):
+        def record(code):
+            path = self.path("agy-session-start")
+            write_json(path / "summary.json", {"run": {"exit": 0}, "next_turn_run": {"exit": code},
+                                               "messages": [], "next_turn_messages": []})
+            self.versions(path, "1.5.23", agent="agy")
+            write_json(path / "argv.json", ["agy", "-p", "x"])
+            return compare.Record(path)
+        status, lines = self.compare(record(1), record(0))
+        self.assertEqual(status, "changed")
+        self.assertIn("changed  next_turn.exit: now 1, baseline 0 1/1", lines)
+
+
+class CommandTest(RecordTestCase):
+    def baseline(self, records, **extra):
+        """A baseline file listing these records' run directories; extra maps records to values."""
+        path = self.root / "baseline.json"
+        rel = lambda p: os.path.relpath(p, self.root)
+        write_json(path, {"records": [rel(r.path.parent) for r in records],
+                          **{k: {rel(r.path): v for r, v in m.items()} for k, m in extra.items()}})
+        return str(path)
+
+    def test_check(self):
+        excluded = self.record(False)
+        baseline = self.baseline([self.record(True), self.record(True), excluded], exclude={excluded: "a test"})
+        code, out = self.run_main("check", "--baseline", baseline, str(self.record(False).path.parent))
+        self.assertEqual(code, 1)
+        self.assertIn(f"CHANGED      {NAME}", out)
+        self.assertIn(f"python3 probes/run.py --out <dir> {NAME}", out)
+
+    def test_check_same_exits_0(self):
+        baseline = self.baseline([self.record(True)])
+        code, _ = self.run_main("check", "--baseline", baseline, str(self.record(True).path.parent))
+        self.assertEqual(code, 0)
+
+    def test_check_without_a_baseline_exits_1(self):
+        baseline = self.baseline([])
+        code, out = self.run_main("check", "--baseline", baseline, str(self.record(True).path.parent))
+        self.assertEqual(code, 1)
+        self.assertIn("NO BASELINE", out)
+
+    def test_check_with_no_record_exits_2(self):
+        baseline = self.baseline([])
+        empty = self.root / "empty"
+        empty.mkdir()
+        code, _ = self.run_main("check", "--baseline", baseline, str(empty))
+        self.assertEqual(code, 2)
+
+    def test_check_reports_an_input_with_no_record(self):
+        baseline = self.baseline([self.record(True)])
+        empty = self.root / "empty"
+        empty.mkdir()
+        code, out = self.run_main("check", "--baseline", baseline, str(self.record(True).path.parent), str(empty))
+        self.assertEqual(code, 1)
+        self.assertIn(f"no record of a compared scenario in {empty}", out)
+
+    def test_out_named_like_a_scenario(self):
+        out = self.root / "agy-hooks"
+        (out / NAME).mkdir(parents=True)
+        self.assertEqual(compare.record_paths(out), [out / NAME])
+
+    def test_baseline_leaves_out_broken_excluded_and_changed_records(self):
+        broken = self.record(True)
+        (broken.path / "summary.json").write_text("{")
+        excluded = self.record(True)
+        (excluded.path / "summary.json").write_text("{")
+        changed = self.record(True, after="codex-cli 0.174.0")
+        kept = self.record(True)
+        baseline = self.baseline([broken, excluded, changed, kept], exclude={excluded: "broken"})
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            records = compare.load_baseline(baseline)[NAME]
+        self.assertEqual([r.path for r in records], [kept.path])
+        self.assertIn(f"skipped baseline record {broken.path}", err.getvalue())
+
+    def test_conditions_from_the_baseline_file(self):
+        old = self.record(True, effort="medium")
+        baseline = self.baseline([old], conditions={old: {"effort": "low"}})
+        status, _ = compare.compare(self.record(True), compare.load_baseline(baseline)[NAME])
+        self.assertEqual(status, "same")
+
+    def status(self, baseline, codex="codex-cli 0.174.0"):
+        installed = {"claude": "2.1.337 (Claude Code)", "codex": codex, "agy": "1.5.23"}
+        scenarios = {NAME: None, "codex-hooks": None}
+        with mock.patch.object(compare.probes, "versions", return_value=installed), \
+                mock.patch.object(compare.probes, "SCENARIOS", scenarios):
+            return self.run_main("status", "--baseline", baseline)
+
+    def test_status_lists_scenarios_of_another_version(self):
+        code, out = self.status(self.baseline([self.record(True)]))
+        self.assertEqual(code, 1)
+        self.assertIn(f"newest recorded: {CODEX} (1)", out)
+        self.assertIn("1 scenarios never recorded in the baseline: codex-hooks", out)
+        self.assertIn(f"python3 probes/run.py --out <dir> {NAME} codex-hooks", out)
+
+    def test_status_with_this_version_and_model(self):
+        _, out = self.status(self.baseline([self.record(True)]), codex=CODEX)
+        self.assertIn("1 of 2 scenarios to run", out)
+        self.assertIn("python3 probes/run.py --out <dir> codex-hooks", out)
+
+    def test_status_counts_only_the_current_model(self):
+        old = self.record(True)
+        write_json(old.path / "argv.json", ["codex", "exec", "-m", "gpt-old", "prompt"])
+        _, out = self.status(self.baseline([old]), codex=CODEX)
+        self.assertIn("2 of 2 scenarios to run", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

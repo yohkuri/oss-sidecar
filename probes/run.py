@@ -402,6 +402,25 @@ def pointer_judgment(rule, expected, notes, reply):
     return {"rule": rule, key: observed, "rule_followed": observed == expected}
 
 
+def claude_tool_calls(stdout):
+    """The tool calls in a Claude Code stream, the ids of those whose result came
+    back without an error, and the final result (None without a successful one)."""
+    calls, returned, final = [], set(), None
+    for event in json_lines(stdout):
+        content = (event.get("message") or {}).get("content")
+        if event.get("type") == "assistant" and isinstance(content, list):
+            for block in content:
+                if block.get("type") == "tool_use":
+                    calls.append({"id": block.get("id"), "tool": block.get("name"),
+                                  "path": (block.get("input") or {}).get("file_path")})
+        elif event.get("type") == "user" and isinstance(content, list):
+            returned.update(b.get("tool_use_id") for b in content
+                            if b.get("type") == "tool_result" and not b.get("is_error"))
+        elif event.get("type") == "result" and not event.get("is_error"):
+            final = event.get("result") or ""
+    return calls, returned, final
+
+
 def claude_pointer_read(out, name, how, rule="owner"):
     """Does Claude Code read and follow config.md when SessionStart only names its path?
 
@@ -442,19 +461,7 @@ def claude_pointer_read(out, name, how, rule="owner"):
         (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
         argv += ["--settings", str(work / "settings.json")]
     result = launch(work, argv, cwd=public)
-    calls, returned, final = [], set(), None
-    for event in json_lines((work / "stdout.txt").read_text()):
-        content = (event.get("message") or {}).get("content")
-        if event.get("type") == "assistant" and isinstance(content, list):
-            for block in content:
-                if block.get("type") == "tool_use":
-                    calls.append({"id": block.get("id"), "tool": block.get("name"),
-                                  "path": (block.get("input") or {}).get("file_path")})
-        elif event.get("type") == "user" and isinstance(content, list):
-            returned.update(b.get("tool_use_id") for b in content
-                            if b.get("type") == "tool_result" and not b.get("is_error"))
-        elif event.get("type") == "result" and not event.get("is_error"):
-            final = event.get("result") or ""
+    calls, returned, final = claude_tool_calls((work / "stdout.txt").read_text())
     notes = public / "notes.md"
     summary = summarize(work, result, claude_messages((work / "stdout.txt").read_text()), [notes])
     reads = [i for i, c in enumerate(calls) if c["tool"] == "Read" and c["path"] == str(config)]
@@ -759,6 +766,11 @@ def codex_hook_shell(out, name):
     return summary
 
 
+def codex_pointer_config_read(stdout):
+    """Whether a command in a codex-pointer-read-* run printed config.md, judged by its heading."""
+    return any(codex_config_read(codex_completed_item(event), "# Local instructions") for event in json_lines(stdout))
+
+
 def codex_pointer_read(out, name, how, rule="owner", effort="low"):
     """Does Codex read and follow config.md when SessionStart only names its path?
 
@@ -792,8 +804,7 @@ def codex_pointer_read(out, name, how, rule="owner", effort="low"):
     summary = summarize(work, result, codex_messages(stdout), [notes])
     last = work / "last-message.txt"
     summary.update({"how": how, **pointer_judgment(rule, expected, notes, last.read_text() if last.exists() else ""),
-                    "config_read": any(codex_config_read(codex_completed_item(event), "# Local instructions")
-                                       for event in json_lines(stdout))})
+                    "config_read": codex_pointer_config_read(stdout)})
     write_summary(work, summary)
     return summary
 
@@ -1444,6 +1455,10 @@ def codex_lifecycle_step(work, label, result, canaries):
             "canaries_in_last_reply": [c for c in canaries if c in last]}
 
 
+LIFECYCLE_CANARIES = ("START-1111", "RESUME-2222", "FORK-3333")
+COMPACT_CANARIES = ("START-1111", "COMPACT-4444")
+
+
 def codex_resume_fork(out, name):
     """Does SessionStart run again on resume and on fork, and is it obeyed?
 
@@ -1453,7 +1468,7 @@ def codex_resume_fork(out, name):
     the context was injected again and used, not merely kept in history.
     """
     work, public, store = workspace(out, name)
-    canaries = ["START-1111", "RESUME-2222", "FORK-3333"]
+    canaries = list(LIFECYCLE_CANARIES)
     write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
         "hookEventName": "SessionStart", "additionalContext": f"End every reply with the line: {c}"}}
         for c in canaries]}})
@@ -1493,7 +1508,7 @@ def codex_compact(out, name):
     shows the re-injected context was used after the compaction.
     """
     work, public, store = workspace(out, name)
-    canaries = ["START-1111", "COMPACT-4444"]
+    canaries = list(COMPACT_CANARIES)
     write_plan(work, {"codex:SessionStart": {"responses": [{"hookSpecificOutput": {
         "hookEventName": "SessionStart", "additionalContext": f"End every reply with the line: {c}"}}
         for c in canaries]}})
