@@ -360,6 +360,7 @@ The tool owns the checkout's `.codex/` as a whole: one regular file, `config.tom
 - With the production text as above, the model also followed the rule in every turn of three runs each with the same file translated into Japanese (8,370 bytes, 1.2 times the English file, with the rule's line unchanged), with five more sections in English (8,940 bytes, an injected text of 2,404 tokens as Codex counts them), and with the Japanese file and one more section in Japanese (8,953 bytes, an injected text of 2,410 tokens). Every text reached the transcript whole (`codex-config-route-live-ja`, `codex-config-route-live-long`, `codex-config-route-live-ja-long`).
 - With codex-cli 0.173.0, the production text and the 7 KB file, the model also followed the rule in every turn of three runs each: after `codex exec fork`; after an automatic compaction in mid-turn; in a thread started as `clear`, and in its next turn; and in the turn after a manual compaction through `codex app-server`. Every injection reached the transcript whole (`codex-config-route-live-fork`, `codex-config-route-live-compact`, `codex-config-app-clear`, `codex-config-app-compact`).
 - With codex-cli 0.173.0, through `codex app-server`, a thread started with `sessionStartSource: "clear"`, the value the protocol offers besides `startup`, ran SessionStart in its first turn, and a manual compaction (`thread/compact/start`) ran it again at the start of the next turn. The hook there was the one `sidecar setup codex` registers in `~/.codex/hooks.json`, seen in Codex's `hook/started` notifications; the payload's `source` was not seen. The TUI's `/clear` and `/compact` themselves are not measured (`codex-config-app-*`).
+- With codex-cli 0.173.0, the production text and the 7 KB file with its section on replies replaced by three rules on the work itself (a given first line in every Markdown file, a given command before the first file change of each turn, and scripts only under `tools/`), judged on disk and by the order of the `--json` items in the first turn and in the next after `codex exec resume`, three runs each: given the content as the package injects it, the model followed all three rules in every turn and never read the file. Given only the path, it read the file at the start of every turn and, unlike the reply rule, followed these rules in most turns: in one run it skipped the first line and the command in the first turn after reading the file, and ran the command in the next (`codex-config-rules-path`, `codex-config-rules-live`).
 
 ### Rejected alternatives
 
@@ -538,7 +539,7 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   - launches from session managers, including automatic restore
   - the TUI's `/clear` and `/compact`, and the `source` SessionStart gets after a manual compaction
   - the same paths with the hook registered in `~/.codex/hooks.json` instead of per run
-  - whether the content of `config.md` injected as under [Injected context](#injected-context) is followed for rules other than how replies end
+  - whether a rule in the injected `config.md` that conflicts with the user's request is followed
 - **Claude Code**:
   - how auto mode treats an edit to `.codex/`
   - whether an open session stops writing the sidecar once `unlink` removes its entry from `settings.local.json`
