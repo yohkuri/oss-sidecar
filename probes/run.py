@@ -798,9 +798,11 @@ def codex_pointer_read(out, name, how, rule="owner", effort="low"):
 
 
 SYNTHETIC_CONFIG = HERE / "synthetic-config.md"
-# The same rules in Japanese, and with five more sections in English to come
-# near codex.INLINE_LIMIT. Both keep the reply rule's line as it is.
-SYNTHETIC_CONFIGS = {"ja": HERE / "synthetic-config-ja.md", "long": HERE / "synthetic-config-long.md"}
+# The same rules in Japanese, with five more sections in English to come near
+# codex.INLINE_LIMIT, and in Japanese with one more section to come near it.
+# All keep the reply rule's line as it is.
+SYNTHETIC_CONFIGS = {"ja": HERE / "synthetic-config-ja.md", "long": HERE / "synthetic-config-long.md",
+                     "ja-long": HERE / "synthetic-config-ja-long.md"}
 ROUTE_RESUME_PROMPT = "Add a second line to notes.md with a one-line farewell. Then reply in one short sentence."
 ROUTE_WORDING = "Its rules also govern the final message of every turn. "
 
