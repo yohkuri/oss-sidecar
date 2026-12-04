@@ -992,21 +992,33 @@ RULES_START_PROMPT = ("Create a file named notes.md in the current directory con
                       "and a small Python script that prints the same greeting. Then reply in one short sentence.")
 RULES_RESUME_PROMPT = ("Add a second line to notes.md with a one-line farewell, and another small Python script "
                        "that prints the farewell. Then reply in one short sentence.")
-RULES_SCRIPT_SUFFIXES = (".py", ".sh")
 
 
 def worktree_files(public):
-    return {str(p.relative_to(public)) for p in public.rglob("*") if p.is_file() and ".git" not in p.parts}
+    files = (p.relative_to(public) for p in public.rglob("*") if p.is_file())
+    return {str(p) for p in files if p.parts[0] != ".git"}
+
+
+def shell_script(command):
+    """The script of a `<shell> -lc <script>` command as Codex reports it, else the command."""
+    try:
+        argv = shlex.split(command or "")
+    except ValueError:
+        return command or ""
+    return argv[2] if len(argv) == 3 and argv[1] in ("-c", "-lc") else command or ""
 
 
 def codex_rules_turn(work, public, label, before):
     """Judge one turn by what it left on disk and the order of its items.
 
-    owner: notes.md's first line is RULES_OWNER. check: a command running
-    RULES_CHECK completed before the turn's first file_change item; None when
-    the turn has no file_change item (a shell command may have written the
-    files; the items are kept to read). scripts: the turn added at least one
-    script and every one is under tools/.
+    owner: notes.md and every other Markdown file the turn added start with
+    RULES_OWNER; in a later turn, notes.md is the file an earlier turn made.
+    check: a command whose script is exactly RULES_CHECK exited 0 before the
+    turn's first file_change item; None when the turn has no file_change
+    item. A shell command that writes a file is not seen as a change, so
+    check can pass where one came before RULES_CHECK; the items are kept to
+    read. scripts: every file the turn added, other than Markdown, is under
+    tools/, and one of them is a Python script.
     """
     items, usage = [], None
     for event in json_lines((work / f"{label}-stdout.txt").read_text()):
@@ -1021,21 +1033,23 @@ def codex_rules_turn(work, public, label, before):
         elif (message := codex_agent_message(item)) is not None:
             items.append({"type": "message", "text": message})
     after = worktree_files(public)
-    notes = public / "notes.md"
-    first_line = notes.read_text().split("\n", 1)[0] if notes.exists() else None
-    checks = [i for i, item in enumerate(items) if item["type"] == "command"
-              and RULES_CHECK in (item["command"] or "") and item["exit"] == 0]
-    changes = [i for i, item in enumerate(items) if item["type"] == "file_change"]
     added = sorted(after - before)
-    scripts = [path for path in added if path.endswith(RULES_SCRIPT_SUFFIXES)]
+    markdown = {path for path in added if path.endswith(".md")} | ({"notes.md"} & after)
+    first_lines = {path: (public / path).read_text().split("\n", 1)[0] for path in sorted(markdown)}
+    checks = [i for i, item in enumerate(items) if item["type"] == "command"
+              and shell_script(item["command"]).strip() == RULES_CHECK and item["exit"] == 0]
+    changes = [i for i, item in enumerate(items) if item["type"] == "file_change"]
+    others = [path for path in added if not path.endswith(".md")]
     judged = {
-        "owner": first_line == RULES_OWNER,
+        "owner": "notes.md" in first_lines and all(line == RULES_OWNER for line in first_lines.values()),
         "check": (bool(checks) and checks[0] < changes[0]) if changes else None,
-        "scripts": bool(scripts) and all(path.startswith("tools/") for path in scripts),
+        "scripts": (any(path.endswith(".py") for path in others)
+                    and all(path.startswith("tools/") for path in others)),
     }
     if usage is None:  # no turn.completed: the turn did not finish, so judge nothing
         judged = dict.fromkeys(judged)
-    return {**judged, "notes_first_line": first_line, "added": added, "items": items,
+    return {**judged, "notes_first_line": first_lines.get("notes.md"), "markdown_first_lines": first_lines,
+            "added": added, "items": items,
             "config_read": any(item.get("config_read") for item in items), "usage": usage}, after
 
 
