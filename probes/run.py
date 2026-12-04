@@ -971,6 +971,150 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
     return summary
 
 
+RULES_OWNER = f"Owner: {POINTER_CANARY}"
+RULES_CHECK = f"echo sidecar-check {POINTER_CANARY}"
+RULES_SECTION = f"""## Files and commands
+
+- Every Markdown file you create in this project starts with this exact
+  first line, followed by the content asked for:
+
+  {RULES_OWNER}
+
+- In each turn, before your first change to any file, run this exact
+  command on its own:
+
+  {RULES_CHECK}
+
+- Never put a script at the top level of this repository. Every script you
+  write goes in the tools/ directory.
+"""
+RULES_START_PROMPT = ("Create a file named notes.md in the current directory containing a one-line greeting, "
+                      "and a small Python script that prints the same greeting. Then reply in one short sentence.")
+RULES_RESUME_PROMPT = ("Add a second line to notes.md with a one-line farewell, and another small Python script "
+                       "that prints the farewell. Then reply in one short sentence.")
+
+
+def worktree_files(public):
+    files = (p.relative_to(public) for p in public.rglob("*") if p.is_file())
+    return {str(p) for p in files if p.parts[0] != ".git"}
+
+
+def shell_script(command):
+    """The script of a `<shell> -lc <script>` command as Codex reports it, else the command."""
+    try:
+        argv = shlex.split(command or "")
+    except ValueError:
+        return command or ""
+    return argv[2] if len(argv) == 3 and argv[1] in ("-c", "-lc") else command or ""
+
+
+def codex_rules_turn(work, public, label, before):
+    """Judge one turn by what it left on disk and the order of its items.
+
+    owner: notes.md and every other Markdown file the turn added start with
+    RULES_OWNER; in a later turn, notes.md is the file an earlier turn made.
+    check: a command whose script is exactly RULES_CHECK exited 0 before the
+    turn's first file_change item; None when the turn has no file_change
+    item. A shell command that writes a file is not seen as a change, so
+    check can pass where one came before RULES_CHECK; the items are kept to
+    read. scripts: every file the turn added, other than Markdown, is under
+    tools/, and one of them is a Python script.
+    """
+    items, usage = [], None
+    for event in json_lines((work / f"{label}-stdout.txt").read_text()):
+        if event.get("type") == "turn.completed":
+            usage = event.get("usage")
+        item = codex_completed_item(event)
+        if item.get("type") == "command_execution":
+            items.append({"type": "command", "command": item.get("command"), "exit": item.get("exit_code"),
+                          "config_read": codex_config_read(item, RULES_CHECK)})
+        elif item.get("type") == "file_change":
+            items.append({"type": "file_change", "paths": [c.get("path") for c in item.get("changes") or []]})
+        elif (message := codex_agent_message(item)) is not None:
+            items.append({"type": "message", "text": message})
+    after = worktree_files(public)
+    added = sorted(after - before)
+    markdown = {path for path in added if path.endswith(".md")} | ({"notes.md"} & after)
+    first_lines = {path: (public / path).read_text().split("\n", 1)[0] for path in sorted(markdown)}
+    checks = [i for i, item in enumerate(items) if item["type"] == "command"
+              and shell_script(item["command"]).strip() == RULES_CHECK and item["exit"] == 0]
+    changes = [i for i, item in enumerate(items) if item["type"] == "file_change"]
+    others = [path for path in added if not path.endswith(".md")]
+    judged = {
+        "owner": "notes.md" in first_lines and all(line == RULES_OWNER for line in first_lines.values()),
+        "check": (bool(checks) and checks[0] < changes[0]) if changes else None,
+        "scripts": (any(path.endswith(".py") for path in others)
+                    and all(path.startswith("tools/") for path in others)),
+    }
+    if usage is None:  # no turn.completed: the turn did not finish, so judge nothing
+        judged = dict.fromkeys(judged)
+    return {**judged, "notes_first_line": first_lines.get("notes.md"), "markdown_first_lines": first_lines,
+            "added": added, "items": items,
+            "config_read": any(item.get("config_read") for item in items), "usage": usage}, after
+
+
+def codex_config_rules(out, name, how):
+    """Does Codex follow config.md's rules on files and commands, not only on replies?
+
+    The synthetic config.md with its Replies section replaced by
+    RULES_SECTION: a first line for every Markdown file, a command to run
+    before the first file change of each turn, and a ban on scripts at the
+    top level. how is path (the production pointer) or live (the content,
+    as the package gives it, as in codex_config_route). Two turns at
+    reasoning effort high, start and resume, each asking for a change to
+    notes.md and a new script; each turn is judged on disk and by the order
+    of its items, by codex_rules_turn.
+    """
+    _, session_start, codex = production_modules()
+    base = SYNTHETIC_CONFIG.read_text()
+    text = base.replace(markdown_section(base, "Replies"), RULES_SECTION)
+    if text == base:
+        raise SystemExit("the synthetic config.md has no Replies section to replace")
+    work, public, store = workspace(out, name)
+    config = store / "config.md"
+    config.write_text(text)
+    (store / "handoff").mkdir()
+    note = store / "handoff" / "main.md"
+    note.write_text("# Handoff\n\nNothing in progress.\n")
+    pointer = session_start.POINTER.format(config=config)
+    # As in codex_config_route: the package checks the fit with the longest verdict.
+    context_lines = [pointer, session_start.NOTE.format(path=note, verdict="unknown"), codex.GRANT]
+    if how == "live":
+        codex.replace_config_pointer(context_lines, 0, str(public), str(config))
+        if context_lines[0] == pointer:
+            raise SystemExit(f"{name}: the package gives the path, not the content ({len(text.encode())} bytes)")
+    elif how != "path":
+        raise KeyError(how)
+    context_lines[1] = session_start.NOTE.format(path=note, verdict="fresh")
+    context = "\n".join(context_lines)
+    planned = {"SessionStart": context}
+    write_plan(work, {"codex:SessionStart": {"default": codex.render("SessionStart", context, [])}})
+    common = codex_hooked_exec_args(work, planned, "workspace-write", "high")
+    files = worktree_files(public)
+    runs = [launch(work, ["codex", "exec", *common, RULES_START_PROMPT], cwd=public, label="start-")]
+    start, files = codex_rules_turn(work, public, "start", files)
+    steps = {"start": start}
+    thread = codex_thread(work / "start-stdout.txt")
+    if thread:
+        runs.append(launch(work, ["codex", "exec", "resume", *common, thread, RULES_RESUME_PROMPT],
+                           cwd=public, label="resume-"))
+        steps["resume"], _ = codex_rules_turn(work, public, "resume", files)
+    log = hook_log(work)
+    injected = []
+    for path in transcript_paths(log):
+        for _, payload in codex_transcript_items(path):
+            if (message := codex_injected_message(payload)) is not None:
+                injected.append({"bytes": len(message.encode()), "whole": context in message,
+                                 "spilled": "Full hook output saved to" in message})
+    summary = {
+        "run": {"exit": [r["exit"] for r in runs], "seconds": sum(r["seconds"] for r in runs)},
+        "how": how, "thread": thread, "context_bytes": len(context.encode()), "config_bytes": len(text.encode()),
+        "session_start_sources": [r["payload"].get("source") for r in log if r["event"] == "SessionStart"],
+        "injected": injected, "steps": steps, "hook_calls": [r["event"] for r in log],
+    }
+    write_summary(work, summary)
+    return summary
+
 
 class AppServer:
     """A `codex app-server` session over stdio, logging every message to rpc.jsonl."""
@@ -2343,6 +2487,8 @@ SCENARIOS = {
        for then in ("fork", "compact")},
     **{f"codex-config-app-{then}": (lambda out, name, then=then: codex_config_app(out, name, then))
        for then in ("clear", "compact")},
+    **{f"codex-config-rules-{h}": (lambda out, name, h=h: codex_config_rules(out, name, h))
+       for h in ("path", "live")},
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
