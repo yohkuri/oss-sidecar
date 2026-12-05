@@ -27,9 +27,9 @@ this checkout.
 
 The conditions of a run are the model, the reasoning effort, Antigravity's
 mode and --add-dir, and for claude-agents-md-* whether the repository was
-under the home directory. A run is compared only with baseline runs whose
-conditions are all known and the same, and among those only with the runs
-of the newest agent version. Baseline runs whose agent version changed
+under the home directory; a scenario in NO_MODEL has none of them. A run
+is compared only with baseline runs whose conditions are all known and the
+same, and among those only with the runs of the newest agent version. Baseline runs whose agent version changed
 during the run are left out; such a new run is not compared.
 
 For each scenario a function of its own takes from the record the values
@@ -83,6 +83,8 @@ probes = load_probes()
 CONSENT = {"codex-project-trust", "codex-resume-grant-removed", "codex-trusted-layer-reach",
            "codex-branch-replaces-config"}
 MODELS = {"claude": probes.CLAUDE_MODEL, "codex": probes.CODEX_MODEL}
+# Scenarios that call no model, so that no model or effort is a condition.
+NO_MODEL = {"codex-trust-order"}
 
 # Scenarios not run on every agent update, by reason. A scenario added to
 # probes/run.py is run on every update until it is listed here.
@@ -212,12 +214,19 @@ def option(argv, flag):
         return None
 
 
-# The conditions every run of an agent records; one it lacks is unknown, so
+# The conditions a model-driven run of an agent records; one it lacks is unknown, so
 # that two runs that both lack it do not count as under the same conditions.
 REQUIRED = {"claude": ("model",), "codex": ("model", "effort"), "agy": ("mode", "add_dir")}
 
 
+def required_conditions(name):
+    return () if name in NO_MODEL else REQUIRED[agent_of(name)]
+
+
 def conditions(r):
+    required = required_conditions(r.name)
+    if not required:
+        return dict(r.overrides)
     found = {}
     argv_path = min(r.path.glob("*argv.json"), key=lambda p: (p.name != "argv.json", p.name), default=None)
     if argv_path:
@@ -247,7 +256,7 @@ def conditions(r):
         init = next((e for e in r.events("stdout.txt") or [] if e.get("subtype") == "init"), {})
         found["under_home"] = str(init["cwd"]).startswith(str(Path.home()) + "/") if "cwd" in init else UNKNOWN
     found.update(r.overrides)
-    for key in REQUIRED[agent_of(r.name)]:
+    for key in required:
         if found.get(key) is None:
             found[key] = UNKNOWN
     return found
@@ -663,6 +672,19 @@ def x_post_write_notice(r, f, s):
     hooks(f, r, agent_of(r.name), values=False)
 
 
+@summary_extractor
+def x_codex_trust_order(r, f, s):
+    """What Codex loaded and what the tool decided, case by case. A case the
+    file system could not set up (null) gives no value; a null the case
+    measured, such as no saved decision or no main checkout, is "none"."""
+    for case, judged in (s.get("cases") or {}).items():
+        if not isinstance(judged, dict):
+            continue
+        for key in ("codex_loaded", "codex_hook_sources", "tool", "tool_main_root"):
+            if (value := judged.get(key, UNKNOWN)) is not UNKNOWN:
+                f.key[f"{case}.{key}"] = "none" if value is None else value
+
+
 EXTRACTORS = [
     (r"claude-local-.*", x_claude_local),
     (r"claude-agents-md-.*", x_claude_agents_md),
@@ -684,6 +706,7 @@ EXTRACTORS = [
     (r"codex-resume-fork", x_codex_resume_fork),
     (r"codex-compact", x_codex_compact),
     (r"codex-resume-add-dir", x_codex_resume_add_dir),
+    (r"codex-trust-order", x_codex_trust_order),
     (r"agy-session-start", x_agy_session_start),
     (r"agy-rules-.*", x_agy_rules),
     (r"agy-pointer-read-.*", x_agy_pointer_read),
@@ -877,7 +900,9 @@ def status(args):
                 never.append(name)
                 continue
             recorded[newest(records)[0].version] += 1
-            if not any(r.version_key == current and (agent not in MODELS or r.conditions.get("model") == MODELS[agent])
+            expected_model = MODELS.get(agent) if "model" in required_conditions(name) else None
+            if not any(r.version_key == current
+                       and (expected_model is None or r.conditions.get("model") == expected_model)
                        for r in records):
                 rerun.append(name)
         print(f"{agent}: {installed[agent]} on PATH")
