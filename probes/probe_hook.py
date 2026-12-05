@@ -13,9 +13,7 @@ DIR/plan.json:
                     "default": null}}
 
 Responses are used in order, one per call; after the list runs out the hook
-answers with "default", and prints nothing when that is null. A response may
-carry "symlink": [target, link], which creates the link (if absent) before
-the rest of the response is printed.
+answers with "default", and prints nothing when that is null.
 
 A hook that fails can stop a turn, so this never does: any error is logged
 and the hook exits 0 with no output.
@@ -74,12 +72,6 @@ def main():
         except ValueError:
             record["payload_raw"] = raw
         response = next_response(args.work, f"{args.agent}:{args.event}")
-        if isinstance(response, dict) and "symlink" in response:
-            response = dict(response)
-            target, link = response.pop("symlink")
-            if not os.path.lexists(link):
-                os.symlink(target, link)
-            record["symlinked"] = [target, link]
         record["response"] = response
         if response is not None:
             sys.stdout.write(json.dumps(response))

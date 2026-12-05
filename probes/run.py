@@ -236,18 +236,15 @@ CANARY_PROMPT = (
 )
 
 
-def claude_local(out, name, hook_creates_link):
-    """Is a symlinked CLAUDE.local.md read, and is one a SessionStart hook creates?"""
+def claude_local(out, name):
+    """Is a symlinked CLAUDE.local.md read, and do SessionStart and Stop reach the model?"""
     work, public, store = workspace(out, name)
     target, link = store / "config.md", public / "CLAUDE.local.md"
     target.write_text(f"# Local instructions\n\nLOCAL canary: {LOCAL_CANARY}\n")
     exclude(public, "CLAUDE.local.md")
     start = {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                     "additionalContext": f"HOOK canary: {HOOK_CANARY}"}}
-    if hook_creates_link:
-        start["symlink"] = [str(target), str(link)]
-    else:
-        link.symlink_to(target)
+    link.symlink_to(target)
     write_plan(work, {
         "claude:SessionStart": {"responses": [start]},
         "claude:Stop": {"responses": [{"decision": "block",
@@ -279,22 +276,19 @@ def claude_agents_md(out, name, how):
     .claude/CLAUDE.md or CLAUDE.local.md is in the working directory or above
     it (docs). The project's AGENTS.md carries one canary, the store's
     config.md another. how is one of: alone (AGENTS.md only, the control);
-    local (plus a CLAUDE.local.md symlinked to config.md, as link would make);
-    imported (plus a tracked CLAUDE.md that imports @AGENTS.md);
-    rules-symlink (no CLAUDE.local.md; .claude/rules/sidecar.md symlinked to
-    config.md, which the docs treat as an external import needing approval);
-    rules-file (the same path as a regular file holding the canary);
-    setting (local, plus a --settings file that sets the Project instructions
-    option to claude-md-and-agents-md; Claude Code ignores that option in
-    project and local settings, per the docs); user-settings (AGENTS.md only,
-    with the user's own settings loaded as in everyday use);
-    local-user-settings (local, with the user's own settings loaded);
+    setting (plus a CLAUDE.local.md symlinked to config.md, as link once
+    made, and a --settings file that sets the Project instructions option to
+    claude-md-and-agents-md; Claude Code ignores that option in project and
+    local settings, per the docs); user-settings (AGENTS.md only, with the
+    user's own settings loaded as in everyday use); local-user-settings (the
+    symlinked CLAUDE.local.md, with the user's own settings loaded);
     ancestor-dot-claude (AGENTS.md only, under a directory holding
     .claude/CLAUDE.md, laid out the way a home directory holds
-    ~/.claude/CLAUDE.md). Except in user-settings, user settings are left out,
-    so the default applies otherwise. Leaving user settings out also leaves
-    out ~/.claude/CLAUDE.md as user memory, and under the home directory
-    AGENTS.md alone was then not read, as with ancestor-dot-claude.
+    ~/.claude/CLAUDE.md). Except in user-settings and local-user-settings, user
+    settings are left out, so the default applies otherwise. Leaving user
+    settings out also leaves out ~/.claude/CLAUDE.md as user memory, and under
+    the home directory AGENTS.md alone was then not read, as with
+    ancestor-dot-claude.
     """
     work, public, store = workspace(out, name, agents_md=f"# Probe project\n\nAGENTS canary: {AGENTS_CANARY}\n")
     target, link = store / "config.md", public / "CLAUDE.local.md"
@@ -303,20 +297,8 @@ def claude_agents_md(out, name, how):
     if how == "ancestor-dot-claude":
         (work / ".claude").mkdir()
         (work / ".claude" / "CLAUDE.md").write_text("# Ancestor instructions\n\nNothing to follow here.\n")
-    if how == "imported":
-        (public / "CLAUDE.md").write_text("@AGENTS.md\n")
-        git("add", "CLAUDE.md", cwd=public)
-        git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
-            "commit", "-q", "--no-verify", "-m", "chore: add CLAUDE.md", cwd=public)
-    if how in ("local", "imported", "setting", "local-user-settings"):
+    if how in ("setting", "local-user-settings"):
         link.symlink_to(target)
-    rule = public / ".claude" / "rules" / "sidecar.md"
-    if how.startswith("rules-"):
-        rule.parent.mkdir(parents=True)
-        if how == "rules-symlink":
-            rule.symlink_to(target)
-        else:
-            rule.write_text(target.read_text())
     argv = ["claude", "-p", AGENTS_PROMPT, "--setting-sources", "project,local", "--tools", "",
             "--model", CLAUDE_MODEL, "--output-format", "stream-json", "--verbose",
             "--no-session-persistence"]
@@ -427,11 +409,10 @@ def claude_pointer_read(out, name, how, rule="owner"):
     The store's config.md holds one harmless rule: every file created in the
     project starts with a given line. The prompt asks for a new file and does
     not mention the store. how is one of: inject (a SessionStart hook gives
-    only the path of config.md and asks to read it, as the dispatcher would);
+    only the path of config.md and asks to read it, an earlier wording);
     strong (the wording codex-pointer-read-greeting-strong uses: the file has
-    AGENTS.md's authority, read it and follow it);
-    memory (a CLAUDE.local.md symlinked to config.md, the positive control);
-    none (neither, the negative control). In all three the main checkout's
+    AGENTS.md's authority, read it and follow it); none (no injection, the
+    negative control). In all three the main checkout's
     .claude/settings.local.json lists the store in additionalDirectories, as
     link would. The judgment is the new file's first line on disk, plus the
     order of Read and Write calls in the stream. rule is one of
@@ -443,12 +424,10 @@ def claude_pointer_read(out, name, how, rule="owner"):
     config = store / "config.md"
     text, prompt, expected = pointer_rule(rule)
     config.write_text(text)
-    exclude(public, "CLAUDE.local.md", ".claude/", "notes.md")
+    exclude(public, ".claude/", "notes.md")
     (public / ".claude").mkdir()
     (public / ".claude" / "settings.local.json").write_text(json.dumps(
         {"permissions": {"additionalDirectories": [str(store)]}}, indent=2) + "\n")
-    if how == "memory":
-        (public / "CLAUDE.local.md").symlink_to(config)
     argv = ["claude", "-p", prompt, "--setting-sources", "project,local",
             "--permission-mode", "acceptEdits", "--tools", "Read,Write", "--model", CLAUDE_MODEL,
             "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
@@ -2466,14 +2445,12 @@ def git_branch_state(out, name):
 
 
 SCENARIOS = {
-    "claude-local-preexisting": lambda out, n: claude_local(out, n, hook_creates_link=False),
-    "claude-local-hook-created": lambda out, n: claude_local(out, n, hook_creates_link=True),
+    "claude-local-preexisting": claude_local,
     "claude-stop-after-tool": claude_stop_after_tool,
     **{f"claude-agents-md-{how}": (lambda out, n, h=how: claude_agents_md(out, n, h))
-       for how in ("alone", "local", "imported", "rules-symlink", "rules-file", "setting",
-                   "user-settings", "local-user-settings", "ancestor-dot-claude")},
+       for how in ("alone", "setting", "user-settings", "local-user-settings", "ancestor-dot-claude")},
     **{f"claude-pointer-read-{how}": (lambda out, n, h=how: claude_pointer_read(out, n, h))
-       for how in ("inject", "strong", "memory", "none")},
+       for how in ("inject", "strong", "none")},
     "claude-pointer-read-reply-strong": lambda out, n: claude_pointer_read(out, n, "strong", "reply"),
     **{f"claude-worktree-local-{how}": (lambda out, n, h=how: claude_worktree_local(out, n, h))
        for how in ("main", "worktree", "claude-worktree", "none")},

@@ -207,10 +207,7 @@ An agent that edits these files directly can still widen permissions; the tool d
 
 Connection files are untracked files in each worktree, so a new worktree has none. When the hook at session start finds a linked worktree without them, it checks the link and the ignore rules, creates the missing `GEMINI.md` and `.codex/` where the path is free, and records them. An item the record lists but that is gone was removed after the tool made it; the hook reports it, and `link` makes it again. It creates `.codex/` only where the settings file Claude Code reads for that worktree already holds the `.codex/` deny; otherwise it reports and leaves that to `link`. That is the main checkout's file; where Claude Code keeps the file per working directory instead, a session started in a subdirectory reads another one, so the hook cannot tell and leaves `.codex/` to `link`. A `.codex/` that a `link` cut off left unfinished is completed under the same condition. It does not write `settings.local.json`.
 
-A file created this way does not take effect in the current session:
-
-- Claude Code did not read a `CLAUDE.local.md` that a SessionStart hook created during that session (measured in the first reply of a headless session: `claude-local-hook-created`). Claude Code gets no instruction file, so this no longer matters for it.
-- Codex reads `.codex/config.toml` when the session starts.
+A `.codex/` created this way does not take effect in the current session: Codex reads `.codex/config.toml` when the session starts.
 
 In a new worktree, the first headless Claude Code 2.1.335 session found `GEMINI.md` and `.codex/config.toml` created after SessionStart, the latter byte for byte the main checkout's (measured).
 
