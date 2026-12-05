@@ -9,7 +9,8 @@ Each scenario builds a throwaway public repository and an outside "store"
 directory under DIR/<scenario>/, starts one fresh headless session there, and
 keeps what it left behind: the hook log (hooks.jsonl), the agent's own output
 (stdout.txt, stderr.txt), and summary.json or steps.json. Most scenarios
-call a model once; those that call it more often say so in their docstrings.
+call a model once; those that call it more often, or not at all, say so in
+their docstrings.
 The git-* scenarios run Git alone, against a throwaway global Git config.
 
 Hooks are registered for that one session only -- Claude Code through
@@ -78,12 +79,18 @@ def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def workspace(out, name, agents_md=DEFAULT_AGENTS_MD):
+def create_output(out, name):
     work = (out / name).resolve()
     if work.exists():
         raise SystemExit(f"exists, refusing to reuse: {work}")
+    work.mkdir(parents=True)
+    return work
+
+
+def workspace(out, name, agents_md=DEFAULT_AGENTS_MD):
+    work = create_output(out, name)
     public, store = work / "public", work / "store"
-    public.mkdir(parents=True)
+    public.mkdir()
     store.mkdir()
     git("init", "-q", cwd=public)
     (public / "AGENTS.md").write_text(agents_md)
@@ -1203,10 +1210,10 @@ def codex_config_rules(out, name, how):
 class AppServer:
     """A `codex app-server` session over stdio, logging every message to rpc.jsonl."""
 
-    def __init__(self, work, cwd, *config):
+    def __init__(self, work, cwd, *config, env=None):
         self.log = open(work / "rpc.jsonl", "w")
         self.stderr = open(work / "stderr.txt", "w")
-        self.proc = subprocess.Popen(["codex", "app-server", *config], cwd=cwd, env=clean_env(), text=True,
+        self.proc = subprocess.Popen(["codex", "app-server", *config], cwd=cwd, env=env or clean_env(), text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
         self.next_id = 0
         self.call("initialize", {"clientInfo": {"name": "oss-sidecar-probe", "version": "0"}})
@@ -1412,14 +1419,18 @@ def codex_projects():
         return repr(error)
 
 
+def codex_prompt_input(cwd, *args, env, timeout=None):
+    return subprocess.run(["codex", "debug", "prompt-input", *args], cwd=cwd, env=env,
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+
+
 def codex_writable_roots(cwd):
     """The writable roots Codex would tell the model, without calling it.
 
     `codex debug prompt-input` renders the model-visible input, whose
     permissions section names every writable root. Nothing is written.
     """
-    done = subprocess.run(["codex", "debug", "prompt-input"], cwd=cwd, env=clean_env(),
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    done = codex_prompt_input(cwd, env=clean_env())
     match = re.search(r"The writable roots are ((?:`[^`]+`(?:, |\.))+)", done.stdout)
     return re.findall(r"`([^`]+)`", match.group(1)) if match else None
 
@@ -1693,6 +1704,171 @@ def codex_resume_add_dir(out, name):
     steps["fresh_none"] = step("fresh-none", target, codex_write_argv(target))
     (work / "steps.json").write_text(json.dumps(steps, indent=2, ensure_ascii=False) + "\n")
     return {"run": steps["fresh_add_dir"], "steps": steps}
+
+
+# codex-trust-order: each project layer's config.toml sets a mark that shows
+# in `codex debug prompt-input` when Codex loads the layer. A layer and the
+# one above it set different keys, since the deeper layer overrides a key.
+TRUST_LAYERS = ("pub", "pub/sub", "wt", "wt/sub", "outer", "outer/inner")
+
+# name: ({layer or spelling: trust_level}, cwd), paths relative to the scenario.
+# pub is a main checkout, wt its linked worktree, link a symlink to pub and
+# PUB pub reached through the scenario directory spelled in capitals.
+TRUST_LAYER_CASES = {
+    "A1": ({"pub/sub": "trusted", "pub": "untrusted"}, "pub/sub"),
+    "A2": ({"pub/sub": "untrusted", "pub": "trusted"}, "pub/sub"),
+    "A3": ({"pub": "trusted"}, "pub/sub"),
+    "A4": ({"wt": "untrusted", "pub": "trusted"}, "wt"),
+    "A4-control": ({"pub": "trusted"}, "wt"),
+    "A6": ({"pub/": "trusted"}, "pub/sub"),
+    "A7a": ({"wt": "untrusted", "pub": "trusted"}, "wt/sub"),
+    "A7b": ({"pub": "trusted"}, "wt/sub"),
+    "A7c": ({"wt": "trusted", "pub": "untrusted"}, "wt/sub"),
+}
+# hooks/list takes the cwd as given, so it shows which spelling is matched.
+TRUST_HOOK_CASES = {
+    "B1-pub": ({"pub": "trusted"}, "pub"),
+    "B2-wt": ({"pub": "trusted"}, "wt"),
+    "A5a": ({"pub": "trusted", "link": "untrusted"}, "link"),
+    "A5b": ({"link": "trusted"}, "link"),
+    "A5c": ({"pub": "untrusted", "link": "trusted"}, "link"),
+    "A5d": ({"PUB": "trusted"}, "PUB"),
+    "A5e": ({"pub": "trusted", "PUB": "untrusted"}, "PUB"),
+}
+
+
+def codex_trust_order(out, name):
+    """Which project layers does Codex load, by its saved trust, and does the tool agree?
+
+    Calls no model. Codex runs with no CODEX_ variable but CODEX_HOME, a
+    throwaway directory holding only a projects table. For the layer cases,
+    `codex debug prompt-input` shows the layers Codex loaded, and
+    codex_access.decide gives the tool's answer for each `.codex/` from
+    Git's top level down to the cwd. For the hook cases, `codex
+    app-server`'s hooks/list shows which `.codex/hooks.json` Codex lists
+    for the cwd: a linked worktree's come from its main checkout, and only
+    where the worktree has a `.codex/` (B3 moves it away). A5d and A5e need
+    a file system that ignores case, and are None elsewhere.
+    """
+    started = time.time()
+    use_checkout_package()
+    from oss_sidecar import codex_access
+    work = create_output(out, name)
+    work = Path(codex_access.canonical(str(work)))  # an --out in other letter case would break the labels
+    home = work / "home"
+    home.mkdir()
+    pub = work / "pub"
+    (pub / "sub").mkdir(parents=True)
+    (pub / "sub" / "f").write_text("f\n")
+    git("init", "-q", "-b", "main", cwd=pub)
+    git("add", "sub/f", cwd=pub)
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false",
+        "commit", "-q", "--no-verify", "-m", "init", cwd=pub)
+    git("worktree", "add", "-q", "-b", "feat", str(work / "wt"), cwd=pub)
+    (work / "outer" / "inner").mkdir(parents=True)
+    git("init", "-q", "-b", "main", cwd=work / "outer")
+    inner_git = work / "outer" / "inner" / ".git"
+    inner_git.mkdir()
+    (work / "link").symlink_to(pub)
+    marks = {}
+    for layer in TRUST_LAYERS:
+        if "/" in layer:
+            mark = str(work / f"mark-{layer.replace('/', '-')}")
+            setting = f"sandbox_workspace_write.writable_roots = [{toml_string(mark)}]"
+        else:
+            mark = f"MARK-{layer.upper()}"
+            setting = f"developer_instructions = {toml_string(mark)}"
+        marks[layer] = mark
+        directory = work / layer / ".codex"
+        directory.mkdir(parents=True)
+        (directory / "config.toml").write_text(setting + "\n")
+    for layer in ("pub", "wt"):
+        hook = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"echo HOOK-FROM-{layer}"}]}]}}
+        (work / layer / ".codex" / "hooks.json").write_text(json.dumps(hook) + "\n")
+    env = {**{k: v for k, v in clean_env().items() if not k.startswith("CODEX_")}, "CODEX_HOME": str(home)}
+    capitals = work.parent / work.name.upper()
+    ignores_case = capitals.exists() and os.path.samefile(capitals, work)
+    spellings = {"PUB": str(capitals / "pub"), "pub/": f"{pub}/"}
+
+    def spelled(path):
+        return spellings.get(path, str(work / path))
+
+    def save(projects, where):
+        text = "".join(f"[projects.{toml_string(spelled(p))}]\n"
+                       f'trust_level = "{level}"\n' for p, level in projects.items())
+        (home / "config.toml").write_text(text)
+        where.mkdir(parents=True)
+        (where / "config.toml").write_text(text)
+        return codex_access.load_for_trust({"CODEX_HOME": str(home)})
+
+    def label(path):  # in the canonical spelling, as Codex matches it
+        return os.path.relpath(codex_access.canonical(path), work)
+
+    cases, exits = {}, []
+
+    def layer_case(case, projects, cwd):
+        case_dir = work / "cases" / case
+        config = save(projects, case_dir)
+        done = codex_prompt_input(work / cwd, "-c", 'sandbox_mode="workspace-write"', env=env, timeout=120)
+        exits.append(done.returncode)
+        (case_dir / "prompt-input-stderr.txt").write_text(done.stderr)
+        if done.returncode:  # a layer list from a failed run would read as "loaded none"
+            raise SystemExit(f"{name} {case}: codex debug prompt-input exited {done.returncode}: {done.stderr[-500:]}")
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=work / cwd,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        top_label = label(top)
+        below = Path(cwd).relative_to(top_label).parts
+        layers = [str(Path(top, *below[:i])) for i in range(len(below) + 1)]
+        inherited = codex_access.decide(config, top, top)
+        tool = {}
+        for layer in layers:
+            if (Path(layer) / ".codex").is_dir():
+                decision = inherited if layer == top else codex_access.decide(config, layer, top, inherited=inherited)
+                tool[top_label if layer == top else label(layer)] = decision.level
+        cases[case] = {
+            "cwd": cwd, "exit": done.returncode,
+            "codex_loaded": sorted(layer for layer, mark in marks.items() if mark in done.stdout),
+            "tool": tool,
+            "tool_git_top": top_label,
+        }
+
+    def hook_case(case, projects, cwd):
+        if cwd == "PUB" and not ignores_case:
+            cases[case] = None
+            return
+        case_dir = work / "cases" / case
+        case_cwd = spelled(cwd)
+        config = save(projects, case_dir)
+        server = AppServer(case_dir, work, "--disable", "plugins", env=env)
+        try:
+            listed = server.call("hooks/list", {"cwds": [case_cwd]})
+        finally:
+            server.close()
+        entries = listed.get("data", [])
+        if errors := [e for entry in entries for e in entry.get("errors") or []]:
+            raise SystemExit(f"{name} {case}: hooks/list reported {errors}")  # not "lists none"
+        sources = sorted({label(hook["sourcePath"]) for entry in entries
+                          for hook in entry.get("hooks", []) if hook.get("source") == "project"})
+        cases[case] = {"cwd": cwd, "codex_hook_sources": sources,
+                       "tool": codex_access.decide(config, case_cwd, case_cwd).level,
+                       "tool_main_root": label(root) if (root := codex_access.main_root(case_cwd)) else None}
+
+    for case, (projects, cwd) in TRUST_LAYER_CASES.items():
+        layer_case(case, projects, cwd)
+    # Git does not take inner/.git for a repository, even after it gets a HEAD.
+    inner_projects, inner_cwd = {"outer": "trusted"}, "outer/inner"
+    layer_case("C1", inner_projects, inner_cwd)
+    (inner_git / "HEAD").write_text("ref: refs/heads/main\n")
+    layer_case("C2", inner_projects, inner_cwd)
+    for case, (projects, cwd) in TRUST_HOOK_CASES.items():
+        hook_case(case, projects, cwd)
+    (work / "wt" / ".codex").rename(work / "wt-codex-moved")
+    hook_case("B3-wt-no-codex", {"pub": "trusted"}, "wt")
+
+    summary = {"run": {"exit": exits, "seconds": round(time.time() - started, 1)},
+               "ignores_case": ignores_case, "cases": cases}
+    write_summary(work, summary)
+    return summary
 
 
 def codex_trusted_layer_reach(out, name):
@@ -2616,6 +2792,7 @@ SCENARIOS = {
     "codex-resume-grant-removed": codex_resume_grant_removed,
     "codex-resume-add-dir": codex_resume_add_dir,
     "codex-trusted-layer-reach": codex_trusted_layer_reach,
+    "codex-trust-order": codex_trust_order,
     "codex-branch-replaces-config": codex_branch_replaces_config,
     "agy-hooks": agy_hooks,
     "agy-session-start": agy_session_start,

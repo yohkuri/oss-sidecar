@@ -67,6 +67,15 @@ class RecordTestCase(unittest.TestCase):
         versions = {"claude": "2.1.337 (Claude Code)", "codex": CODEX, "agy": "1.5.23", agent: version}
         write_json(path / "versions.json", {"before": versions, "after": {**versions, agent: after or version}})
 
+    def trust_order(self, loaded, main_root="pub"):
+        path = self.path("codex-trust-order")
+        write_json(path / "summary.json", {"run": {"exit": [0]}, "cases": {
+            "A1": {"codex_loaded": loaded, "tool": {"pub": "untrusted", "pub/sub": "trusted"}},
+            "B2-wt": {"codex_hook_sources": [], "tool": None, "tool_main_root": main_root},
+            "A5d": None}})
+        self.versions(path)
+        return compare.Record(path)
+
     def record(self, followed=True, version=CODEX, after=None, effort="low", read=True):
         """A record of codex-pointer-read-inject, as probes/run.py leaves it; OMIT leaves rule_followed out."""
         path = self.path(NAME)
@@ -290,6 +299,23 @@ class HookTest(RecordTestCase):
         key = compare.Record(path).fields.key
         self.assertEqual((key["responded"], key["denied"]), (compare.UNKNOWN, compare.UNKNOWN))
 
+    def test_scenario_with_no_model_is_compared_without_conditions(self):
+        baseline = self.trust_order(["pub/sub"])
+        self.assertEqual(baseline.conditions, {})
+        status, _ = self.compare(self.trust_order(["pub/sub"]), baseline)
+        self.assertEqual(status, "same")
+        status, lines = self.compare(self.trust_order(["pub"]), baseline)
+        self.assertEqual(status, "changed")
+        self.assertIn('changed  A1.codex_loaded: now ["pub"], baseline ["pub/sub"] 1/1', lines)
+        self.assertNotIn("A5d.tool", baseline.fields.key)
+
+    def test_a_null_the_trust_order_case_measured_is_a_value(self):
+        baseline = self.trust_order([])
+        self.assertEqual(baseline.fields.key["B2-wt.tool"], "none")
+        status, lines = self.compare(self.trust_order([], main_root=None), baseline)
+        self.assertEqual(status, "changed")
+        self.assertIn('changed  B2-wt.tool_main_root: now "none", baseline "pub" 1/1', lines)
+
     def test_second_turn_exit(self):
         def record(code):
             path = self.path("agy-session-start")
@@ -370,9 +396,9 @@ class CommandTest(RecordTestCase):
         status, _ = compare.compare(self.record(True), compare.load_baseline(baseline)[NAME])
         self.assertEqual(status, "same")
 
-    def status(self, baseline, *extra, codex="codex-cli 0.174.0", on_demand=()):
+    def status(self, baseline, *extra, codex="codex-cli 0.174.0", on_demand=(), scenarios=(NAME, "codex-hooks")):
         installed = {"claude": "2.1.337 (Claude Code)", "codex": codex, "agy": "1.5.23"}
-        scenarios = {NAME: None, "codex-hooks": None}
+        scenarios = dict.fromkeys(scenarios)
         with mock.patch.object(compare.probes, "versions", return_value=installed), \
                 mock.patch.object(compare.probes, "SCENARIOS", scenarios), \
                 mock.patch.object(compare, "ON_DEMAND_NAMES", set(on_demand)):
@@ -395,6 +421,11 @@ class CommandTest(RecordTestCase):
         write_json(old.path / "argv.json", ["codex", "exec", "-m", "gpt-old", "prompt"])
         _, out = self.status(self.baseline([old]), codex=CODEX)
         self.assertIn("2 of 2 scenarios to run", out)
+
+    def test_status_needs_no_model_for_a_scenario_that_calls_none(self):
+        record = self.trust_order([])
+        _, out = self.status(self.baseline([record]), codex=CODEX, scenarios=[record.name])
+        self.assertIn("all 1 scenarios recorded with this version and model", out)
 
     def test_status_leaves_out_scenarios_run_on_demand(self):
         baseline = self.baseline([self.record(True)])

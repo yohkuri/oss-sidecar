@@ -1,10 +1,12 @@
 import importlib.util
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import write, write_jsonl
+from helpers import RepoTestCase, write, write_executable, write_jsonl
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("probe_run", ROOT / "probes" / "run.py")
@@ -118,6 +120,47 @@ class AgyContextTest(unittest.TestCase):
         self.assertEqual(run.agy_context("PreInvocation", "x"), {
             "injectSteps": [{"systemMessage": {"systemMessage": "x"}}],
         })
+
+
+
+FAKE_CODEX = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_CODEX_LOG"], "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "codex_env": sorted(k for k in os.environ if k.startswith("CODEX_"))}) + "\\n")
+if sys.argv[1:3] == ["debug", "prompt-input"]:
+    sys.exit(0 if os.environ["FAKE_PROMPT_INPUT"] == "0" else "prompt-input: unsupported")
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" in message:
+        result = {"data": [{"cwd": "x", "hooks": [], "errors": [{"message": "bad hooks.json"}]}]}
+        print(json.dumps({"id": message["id"], "result": result if message["method"] == "hooks/list" else {}}), flush=True)
+"""
+
+
+class CodexTrustOrderTest(RepoTestCase):
+    """A failure of Codex stops the scenario rather than reading as "loaded none"."""
+
+    def trust_order(self, prompt_input):
+        write_executable(os.path.join(self.tmp, "bin", "codex"), FAKE_CODEX)
+        log = Path(self.tmp, "codex.jsonl")
+        with mock.patch.dict(os.environ, {"PATH": f"{self.tmp}/bin{os.pathsep}{os.environ['PATH']}",
+                                          "FAKE_CODEX_LOG": str(log), "FAKE_PROMPT_INPUT": prompt_input,
+                                          "CODEX_SQLITE_HOME": str(Path(self.tmp, "sqlite"))}):
+            with self.assertRaises(SystemExit) as stopped:
+                run.codex_trust_order(Path(self.work), "codex-trust-order")
+        return str(stopped.exception), [json.loads(line) for line in log.read_text().splitlines()]
+
+    def test_a_failed_prompt_input_stops_the_scenario(self):
+        message, calls = self.trust_order("1")
+        self.assertIn("A1: codex debug prompt-input exited 1: prompt-input: unsupported", message)
+        self.assertEqual(calls, [{"argv": ["debug", "prompt-input", "-c", 'sandbox_mode="workspace-write"'],
+                                  "codex_env": ["CODEX_HOME"]}])
+        self.assertFalse(Path(self.work, "codex-trust-order", "summary.json").exists())
+
+    def test_a_hooks_list_error_stops_the_scenario(self):
+        message, calls = self.trust_order("0")
+        self.assertIn("B1-pub: hooks/list reported [{'message': 'bad hooks.json'}]", message)
+        self.assertEqual(calls[-1], {"argv": ["app-server", "--disable", "plugins"], "codex_env": ["CODEX_HOME"]})
 
 
 if __name__ == "__main__":
