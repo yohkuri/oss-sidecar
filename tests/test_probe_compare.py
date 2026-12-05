@@ -41,6 +41,11 @@ class ScenarioTest(unittest.TestCase):
         self.assertIsNone(compare.agent_of("git-hooks"))
         self.assertFalse(compare.comparable("codex-project-trust"))
 
+    def test_on_demand_names_comparable_scenarios_once(self):
+        names = [n for names in compare.ON_DEMAND.values() for n in names]
+        self.assertEqual([n for n in names if not compare.comparable(n)], [])
+        self.assertEqual(len(names), len(set(names)))
+
     def test_versions(self):
         key = compare.version_key
         self.assertLess(key("codex-cli 0.174.0-alpha.1"), key("codex-cli 0.174.0"))
@@ -367,12 +372,13 @@ class CommandTest(RecordTestCase):
         status, _ = compare.compare(self.record(True), compare.load_baseline(baseline)[NAME])
         self.assertEqual(status, "same")
 
-    def status(self, baseline, codex="codex-cli 0.174.0"):
+    def status(self, baseline, *extra, codex="codex-cli 0.174.0", on_demand=()):
         installed = {"claude": "2.1.337 (Claude Code)", "codex": codex, "agy": "1.5.23"}
         scenarios = {NAME: None, "codex-hooks": None}
         with mock.patch.object(compare.probes, "versions", return_value=installed), \
-                mock.patch.object(compare.probes, "SCENARIOS", scenarios):
-            return self.run_main("status", "--baseline", baseline)
+                mock.patch.object(compare.probes, "SCENARIOS", scenarios), \
+                mock.patch.object(compare, "ON_DEMAND_NAMES", set(on_demand)):
+            return self.run_main("status", "--baseline", baseline, *extra)
 
     def test_status_lists_scenarios_of_another_version(self):
         code, out = self.status(self.baseline([self.record(True)]))
@@ -391,6 +397,16 @@ class CommandTest(RecordTestCase):
         write_json(old.path / "argv.json", ["codex", "exec", "-m", "gpt-old", "prompt"])
         _, out = self.status(self.baseline([old]), codex=CODEX)
         self.assertIn("2 of 2 scenarios to run", out)
+
+    def test_status_leaves_out_scenarios_run_on_demand(self):
+        baseline = self.baseline([self.record(True)])
+        _, out = self.status(baseline, on_demand=[NAME])
+        self.assertIn("1 of 1 scenarios to run", out)
+        self.assertIn("python3 probes/run.py --out <dir> codex-hooks\n", out)
+        self.assertIn("1 more run on demand, left out (--all lists them)", out)
+        _, out = self.status(baseline, "--all", on_demand=[NAME])
+        self.assertIn(f"python3 probes/run.py --out <dir> {NAME} codex-hooks", out)
+        self.assertNotIn("on demand", out)
 
 
 if __name__ == "__main__":

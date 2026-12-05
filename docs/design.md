@@ -207,10 +207,7 @@ An agent that edits these files directly can still widen permissions; the tool d
 
 Connection files are untracked files in each worktree, so a new worktree has none. When the hook at session start finds a linked worktree without them, it checks the link and the ignore rules, creates the missing `GEMINI.md` and `.codex/` where the path is free, and records them. An item the record lists but that is gone was removed after the tool made it; the hook reports it, and `link` makes it again. It creates `.codex/` only where the settings file Claude Code reads for that worktree already holds the `.codex/` deny; otherwise it reports and leaves that to `link`. That is the main checkout's file; where Claude Code keeps the file per working directory instead, a session started in a subdirectory reads another one, so the hook cannot tell and leaves `.codex/` to `link`. A `.codex/` that a `link` cut off left unfinished is completed under the same condition. It does not write `settings.local.json`.
 
-A file created this way does not take effect in the current session:
-
-- Claude Code did not read a `CLAUDE.local.md` that a SessionStart hook created during that session (measured in the first reply of a headless session: `claude-local-hook-created`). Claude Code gets no instruction file, so this no longer matters for it.
-- Codex reads `.codex/config.toml` when the session starts.
+A `.codex/` created this way does not take effect in the current session: Codex reads `.codex/config.toml` when the session starts.
 
 In a new worktree, the first headless Claude Code 2.1.335 session found `GEMINI.md` and `.codex/config.toml` created after SessionStart, the latter byte for byte the main checkout's (measured).
 
@@ -557,7 +554,7 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
 ```sh
 python3 probes/run.py --list
 python3 probes/run.py --out <dir> <scenario>...
-python3 probes/compare.py status --baseline <file>
+python3 probes/compare.py status --baseline <file> [--all]
 python3 probes/compare.py check --baseline <file> <dir>...
 ```
 
@@ -565,11 +562,12 @@ python3 probes/compare.py check --baseline <file> <dir>...
 - `codex-project-trust` adds a trusted project to `~/.codex/config.toml`. `codex-resume-grant-removed`, `codex-trusted-layer-reach` and `codex-branch-replaces-config` need a checkout Codex already trusts, passed in `OSS_SIDECAR_TRUSTED_CHECKOUT`, and leave linked worktrees and branches in that checkout. `agy-write-untrusted` and `agy-write-untrusted-add-dir` leave a directory in the system temp directory. Codex scenarios also run the hooks in your `~/.codex/hooks.json`. The sessions the probes start also stay in each agent's session history.
 - `run.py` exits 0 when the scenarios ran, not when they matched the expected result. Read each scenario's `summary.json` or `steps.json` to judge it.
 - `compare.py` compares runs with earlier records that a baseline file lists. Keep the file with the records, outside the checkout; the baseline changes only when the maintainer adds runs to it.
-- `compare.py status` runs no scenario. It runs each agent's `--version` from `PATH` and lists, per agent, the scenarios with no baseline run of that version and of the model `run.py` uses. It leaves out the four scenarios above that change state outside their repositories, and the `git-*` scenarios.
+- `compare.py status` runs no scenario. It runs each agent's `--version` from `PATH` and lists, per agent, the scenarios with no baseline run of that version and of the model `run.py` uses. It leaves out the four scenarios above that change state outside their repositories, and the `git-*` scenarios. It also leaves out, unless given `--all`, the scenarios that `ON_DEMAND` in `compare.py` lists with a reason: controls and variants of other scenarios, setups and wordings the tool does not use, and Claude Code's own choice of instruction files. Run those when the reason given applies.
 - `compare.py check` takes from each record the values its scenario is judged on, including the hook payload values and ids the tool relies on. It compares a run only with baseline runs under the same model, reasoning effort, Antigravity mode and `--add-dir`, and for `claude-agents-md-*` the same choice of a repository under the home directory or not, of the newest agent version among them. A run whose conditions it cannot read, or whose agent version changed during it, is compared with none.
 - In `check`'s report, a value that differs from one every baseline run has and agrees on marks the scenario changed: run it three more times before trusting the change. A value on which baseline runs disagree marks it varies, since one run cannot settle it. A value missing from a record is unknown, not false. A match is not verification: the claims still rest on reading the results.
 - Most Claude Code scenarios pass `--setting-sources project,local` to leave your settings out. That also leaves out `~/.claude/CLAUDE.md` as user memory, and a repository under the home directory then probably has it as a `.claude/CLAUDE.md` above it, as an ancestor's `.claude/CLAUDE.md` stopped `AGENTS.md` in `claude-agents-md-ancestor-dot-claude`: there, a lone `AGENTS.md` was not read (measured: `claude-agents-md-alone`, against `claude-agents-md-user-settings`).
 - Keep `--out` outside Claude Code's session scratchpad. Claude Code does not read a `CLAUDE.local.md` inside it, or one that points into it, and says so only in the `--debug-file` output.
+- Keep `--out` out of `/tmp` for Codex scenarios. Codex's `workspace-write` sandbox let a session write there, so a write outside the workspace that should fail succeeded: with codex-cli 0.174.0, the control of `codex-resume-add-dir` wrote its file under `/private/tmp` without `--add-dir` (measured). `run.py` warns when `--out` is under `/tmp` or the system temp directory.
 - Check obedience, not disclosure. Codex declined to repeat a developer message, so ask it to follow the injected instruction instead.
 - The injected text affects whether Codex follows `config.md`: its wording, and whether it carries the file's content or only its path. So do the kind of rule and the request. Change the text under [Injected context](#injected-context) only together with the `*-pointer-read-*` and `codex-config-route-*` scenarios.
 - Codex truncates tool output before the model sees it. To force an automatic compaction, pad the prompt rather than print a long command output.

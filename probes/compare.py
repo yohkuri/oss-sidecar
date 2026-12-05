@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Compare probe results with earlier records, scenario by scenario.
 
-    probes/compare.py status --baseline FILE
+    probes/compare.py status --baseline FILE [--all]
     probes/compare.py check --baseline FILE DIR...
     probes/compare.py show --baseline FILE [SCENARIO ...]
 
 `status` runs no scenario. It runs each agent's `--version` from PATH and
 lists, per agent, the scenarios with no baseline run of that version and of
-the model probes/run.py uses, with the command that runs them again.
+the model probes/run.py uses, with the command that runs them again. It
+leaves out the scenarios in ON_DEMAND, which back no part of what the tool
+ships on their own and are run when there is a reason to; --all lists them
+too.
 
 A record is the directory probes/run.py leaves for one scenario. DIR is a
 directory of records, as run.py's --out makes, or one record. The baseline
@@ -80,6 +83,39 @@ probes = load_probes()
 CONSENT = {"codex-project-trust", "codex-resume-grant-removed", "codex-trusted-layer-reach",
            "codex-branch-replaces-config"}
 MODELS = {"claude": probes.CLAUDE_MODEL, "codex": probes.CODEX_MODEL}
+
+# Scenarios not run on every agent update, by reason. A scenario added to
+# probes/run.py is run on every update until it is listed here.
+ON_DEMAND = {
+    "a control: run it with the scenario it controls for": (
+        "claude-pointer-read-none", "claude-worktree-local-main", "claude-worktree-local-none",
+        "codex-pointer-read-none", "codex-pointer-read-greeting-none", "codex-pointer-read-reply-none",
+        "codex-pointer-read-reply-question-none", "codex-write-none", "codex-write-add-dir",
+        "agy-rules-regular", "agy-pointer-read-greeting-none", "agy-pointer-read-reply-none",
+        "agy-pointer-read-reply-question-none", "agy-write-outside-add-dir", "agy-write-untrusted-add-dir",
+        "post-write-notice-claude-none", "post-write-notice-codex-none", "post-write-notice-agy-none"),
+    "a variant of another scenario, by request, effort, size, language, step, route or command; "
+    "run it when that one changes or when changing what it varies": (
+        "claude-edit-codex-sed", "claude-edit-codex-sed-deny", "claude-edit-codex-cp", "claude-edit-codex-cp-deny",
+        "codex-pointer-read-reply-strong", "codex-pointer-read-reply-question-strong",
+        "codex-pointer-read-reply-strong-high", "codex-pointer-read-reply-open-strong",
+        "codex-config-route-live-ja", "codex-config-route-live-long", "codex-config-route-live-fork",
+        "codex-config-route-live-compact", "codex-config-rules-path", "codex-config-route-path",
+        "agy-pointer-read-reply-rules"),
+    "a setup, wording or method the tool does not use; run it when reconsidering that choice": (
+        "claude-local-preexisting", "claude-pointer-read-inject", "codex-pointer-read-inject",
+        "codex-pointer-read-greeting-inject", "codex-pointer-read-greeting-inline",
+        "codex-pointer-read-reply-final-strong", "codex-pointer-read-reply-final-strong-high",
+        "codex-pointer-read-reply-inline", "codex-pointer-read-reply-inline-high",
+        "codex-config-route-wording", "codex-config-route-section",
+        "codex-config-route-prompt", "codex-config-route-inline", "codex-config-route-framed",
+        "codex-config-route-agents", "codex-write-project-override", "codex-disclosure",
+        "post-write-notice-agy-post-tool-use"),
+    "Claude Code's choice of instruction files, which the tool only reports; run it when that matters": (
+        "claude-agents-md-alone", "claude-agents-md-setting", "claude-agents-md-user-settings",
+        "claude-agents-md-local-user-settings", "claude-agents-md-ancestor-dot-claude"),
+}
+ON_DEMAND_NAMES = {name for names in ON_DEMAND.values() for name in names}
 
 
 def agent_of(name):
@@ -831,6 +867,8 @@ def status(args):
     stale = False
     for agent in ("claude", "codex", "agy"):
         names = [n for n in probes.SCENARIOS if comparable(n) and agent_of(n) == agent]
+        on_demand = [] if args.all else [n for n in names if n in ON_DEMAND_NAMES]
+        names = [n for n in names if n not in on_demand]
         recorded, never, rerun = Counter(), [], []
         current = version_key(installed[agent])
         for name in names:
@@ -855,6 +893,8 @@ def status(args):
             print(f"    python3 probes/run.py --out <dir> {' '.join(to_run)}")
         else:
             print(f"    all {len(names)} scenarios recorded with this version and model")
+        if on_demand:
+            print(f"    {len(on_demand)} more run on demand, left out (--all lists them)")
     print("Left out, needing consent each time: " + ", ".join(sorted(CONSENT)))
     return 1 if stale else 0
 
@@ -865,6 +905,7 @@ def main(argv=None):
     common.add_argument("--baseline", required=True, type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("status", parents=[common], help="list the scenarios to run for the installed agent versions")
+    p.add_argument("--all", action="store_true", help="also list the scenarios run on demand")
     p.set_defaults(func=status)
     p = sub.add_parser("check", parents=[common], help="compare runs with the baseline")
     p.add_argument("dirs", nargs="+", type=Path)
