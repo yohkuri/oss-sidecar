@@ -2541,6 +2541,13 @@ def main():
     if not args.out or not args.scenarios or unknown:
         parser.error(f"need --out and known scenarios; unknown: {unknown}")
     args.out.mkdir(parents=True, exist_ok=True)
+    if any(name.startswith(("codex-", "post-write-notice-codex-")) for name in args.scenarios):
+        out = args.out.resolve()
+        roots = {Path(p).resolve() for p in ("/tmp", os.environ.get("TMPDIR")) if p}
+        for root in roots:
+            if out.is_relative_to(root):
+                print(f"!! {out} is under {root}, which Codex's workspace-write sandbox can write: "
+                      "a write outside the workspace that should fail may succeed there", file=sys.stderr)
     for name in args.scenarios:
         # Per scenario, before and after: agy updates itself on launch, and
         # went from 1.4.7 to 1.5.18 between two scenarios of one run.
