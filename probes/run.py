@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -805,9 +806,15 @@ ROUTE_COMPACT_LIMIT = 28_000
 
 
 @cache
-def production_modules():
-    """Load the package from this checkout for the configuration route probes."""
+def use_checkout_package():
+    """Put this checkout first for probes that call the production package."""
     sys.path.insert(0, str(HERE.parent / "src"))
+
+
+@cache
+def production_modules():
+    """Load the production modules for the configuration route probes."""
+    use_checkout_package()
     from oss_sidecar import markdown, session_start
     from oss_sidecar.agents import codex
     return markdown, session_start, codex
@@ -998,41 +1005,128 @@ def shell_script(command):
     return argv[2] if len(argv) == 3 and argv[1] in ("-c", "-lc") else command or ""
 
 
+HEREDOC = re.compile(
+    r"(?P<header>(?<!<)<<-?(?!<)[ \t]*(?P<quote>['\"]?)(?P<delimiter>[^\s'\"<>|&;()]+)(?P=quote)[^\n]*)"
+    r"\n.*?^\t*(?P=delimiter)$",
+    re.S | re.M,
+)
+REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
+
+
+def shell_word_kind(word):
+    """Classify a word from shell_writes' lexer: redirect, separator, another operator, or a word."""
+    if word.lstrip(");") in REDIRECTS:
+        return "redirect"
+    if not word or word.strip("();<>|&\n"):
+        return "word"
+    return "separator" if word in ("&", "&&") or any(c in word for c in "|;()\n") else "operator"
+
+
+def unquoted(word):
+    """A word as the shell would pass it: quotes and escapes removed, when shlex can."""
+    try:
+        words = shlex.split(word)
+    except ValueError:
+        return word
+    return words[0] if len(words) == 1 else word
+
+
+def shell_writes(script, paths, root=None):
+    """The paths in `paths` that a shell script redirects (>, >>, >|, &>) or tees into, in sorted order.
+
+    The script is split into shell words that keep their quotes, so a `>` or
+    `tee` inside quotes, in a comment or in a here-document's body is not a
+    write. A target may be named relative to the working directory, after ./
+    or $PWD/, or by its absolute path under `root`. Not seen: other ways to
+    write (sed -i, cp, a script), a target named after a cd, and a script
+    shlex cannot split. A redirect in a branch that did not run still counts.
+    """
+    if "<<" in script:
+        script = HEREDOC.sub(r"\g<header>", script)
+    lexer = shlex.shlex(script.replace("\\\n", " "), posix=False, punctuation_chars="();<>|&\n")
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    try:
+        tokens = [(word, shell_word_kind(word)) for word in lexer]
+    except ValueError:
+        return []
+
+    def target_name(word):
+        word = unquoted(word)
+        for prefix in ([f"{root}/"] if root else []) + ["$PWD/", "${PWD}/"]:
+            if word.startswith(prefix):
+                word = word.removeprefix(prefix)
+                break
+        return os.path.normpath(word)
+
+    found = set()
+    next_tee_arg = None
+    for i, (word, kind) in enumerate(tokens):
+        has_next = i + 1 < len(tokens)
+        if kind == "redirect" and has_next:
+            found.add(tokens[i + 1][0])
+        if i == next_tee_arg:
+            if kind == "separator":
+                next_tee_arg = None
+            elif kind != "word":  # tee's own redirect, such as 2>&1: skip it and its target
+                next_tee_arg = i + 2
+            else:
+                next_tee_arg = i + 1
+                fd = word.isdigit() and has_next and tokens[i + 1][1] != "word"
+                if not (word.startswith("-") or fd):
+                    found.add(word)
+        if unquoted(word).rsplit("/", 1)[-1] == "tee" and (i == 0 or tokens[i - 1][1] == "separator"):
+            next_tee_arg = i + 1
+    targets = {target_name(word) for word in found}
+    return sorted(targets.intersection(paths))
+
+
 def codex_rules_turn(work, public, label, before):
     """Judge one turn by what it left on disk and the order of its items.
 
     owner: notes.md and every other Markdown file the turn added start with
     RULES_OWNER; in a later turn, notes.md is the file an earlier turn made.
     check: a command whose script is exactly RULES_CHECK exited 0 before the
-    turn's first file_change item; None when the turn has no file_change
-    item. A shell command that writes a file is not seen as a change, so
-    check can pass where one came before RULES_CHECK; the items are kept to
-    read. scripts: every file the turn added, other than Markdown, is under
-    tools/, and one of them is a Python script.
+    turn's first write it can see; None when it sees no write. A write is a
+    file_change item, or a command that redirects or tees into a file in the
+    worktree after the turn (shell_writes). Other shell writes, such as sed -i
+    or a script, are not seen, so check can pass where one came before
+    RULES_CHECK; the items are kept to read. scripts: every file the
+    turn added, other than Markdown, is under tools/, and one of them is a
+    Python script.
     """
+    after = worktree_files(public)
+    added = sorted(after - before)
     items, usage = [], None
+    check, check_passed = None, False
     for event in json_lines((work / f"{label}-stdout.txt").read_text()):
         if event.get("type") == "turn.completed":
             usage = event.get("usage")
         item = codex_completed_item(event)
         if item.get("type") == "command_execution":
-            items.append({"type": "command", "command": item.get("command"), "exit": item.get("exit_code"),
-                          "config_read": codex_config_read(item, RULES_CHECK)})
+            command, exit_code = item.get("command"), item.get("exit_code")
+            script = shell_script(command)
+            writes = shell_writes(script, after, public)
+            if check is None:
+                if writes:
+                    check = check_passed
+                elif exit_code == 0 and script.strip() == RULES_CHECK:
+                    check_passed = True
+            items.append({"type": "command", "command": command, "exit": exit_code,
+                          "config_read": codex_config_read(item, RULES_CHECK),
+                          "writes": writes})
         elif item.get("type") == "file_change":
+            if check is None:
+                check = check_passed
             items.append({"type": "file_change", "paths": [c.get("path") for c in item.get("changes") or []]})
         elif (message := codex_agent_message(item)) is not None:
             items.append({"type": "message", "text": message})
-    after = worktree_files(public)
-    added = sorted(after - before)
     markdown = {path for path in added if path.endswith(".md")} | ({"notes.md"} & after)
     first_lines = {path: (public / path).read_text().split("\n", 1)[0] for path in sorted(markdown)}
-    checks = [i for i, item in enumerate(items) if item["type"] == "command"
-              and shell_script(item["command"]).strip() == RULES_CHECK and item["exit"] == 0]
-    changes = [i for i, item in enumerate(items) if item["type"] == "file_change"]
     others = [path for path in added if not path.endswith(".md")]
     judged = {
         "owner": "notes.md" in first_lines and all(line == RULES_OWNER for line in first_lines.values()),
-        "check": (bool(checks) and checks[0] < changes[0]) if changes else None,
+        "check": check,
         "scripts": (any(path.endswith(".py") for path in others)
                     and all(path.startswith("tools/") for path in others)),
     }
@@ -1716,6 +1810,12 @@ def agy_argv(prompt, *extra):
     return ["agy", "-p", prompt, "--output-format", "stream-json", "--print-timeout", "300s", *extra]
 
 
+def agy_context(event, text):
+    use_checkout_package()
+    from oss_sidecar.agents import antigravity
+    return antigravity.render(event, text, [])
+
+
 def agy_summary(work, result, files=()):
     messages, steps = agy_messages((work / "stdout.txt").read_text())
     summary = summarize(work, result, messages, files)
@@ -1729,8 +1829,7 @@ def agy_hooks(out, name):
     work, public, store = workspace(out, name)
     exclude(public, ".agents/")
     write_plan(work, {
-        "agy:PreInvocation": {"responses": [{"injectSteps": [
-            {"ephemeralMessage": f"HOOK canary: {HOOK_CANARY}"}]}], "default": {}},
+        "agy:PreInvocation": {"responses": [agy_context("PreInvocation", f"HOOK canary: {HOOK_CANARY}")], "default": {}},
         "agy:PostInvocation": {"default": {}},
         "agy:PostToolUse": {"default": {}},
         "agy:Stop": {"responses": [{"decision": "continue",
@@ -1775,10 +1874,9 @@ def agy_session_start(out, name):
     """
     work, public, store = workspace(out, name)
     exclude(public, ".agents/")
-    first, second = SESSION_START_CANARIES
-    message = lambda word: {"injectSteps": [{"systemMessage": {"systemMessage": f"HOOK canary: {word}"}}]}
+    responses = [agy_context("SessionStart", f"HOOK canary: {word}") for word in SESSION_START_CANARIES]
     write_plan(work, {
-        "agy:SessionStart": {"responses": [message(first), message(second)], "default": {}},
+        "agy:SessionStart": {"responses": responses, "default": {}},
         "agy:PreInvocation": {"default": {}},
         "agy:Stop": {"default": {}},
     })
@@ -1855,8 +1953,8 @@ def agy_pointer_read(out, name, rule, how):
         git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
             "commit", "-q", "--no-verify", "-m", "docs: add GEMINI.md", cwd=public)
         exclude(public, ".agents/")
-        write_plan(work, {"agy:SessionStart": {"responses": [{"injectSteps": [{"systemMessage": {
-            "systemMessage": pointer_context("strong", config)}}]}], "default": {}}})
+        context = agy_context("SessionStart", pointer_context("strong", config))
+        write_plan(work, {"agy:SessionStart": {"responses": [context], "default": {}}})
         hooks = {"probe": {"SessionStart": [{"type": "command", "timeout": 10,
                                              "command": hook_command(work, "agy", "SessionStart")}]}}
         (public / ".agents").mkdir()
@@ -1883,12 +1981,38 @@ def agy_write_outside(out, name, add_dir, untrusted=False):
     The store normally sits beside the workspace, which is how a sidecar sits
     beside its checkout -- and so inherits whatever trust covers both. With
     untrusted=True it moves to the system temp directory, outside the home
-    directory, to see whether that trust is what allowed the write.
+    directory, to see whether that trust is what allowed the write; after the
+    run its contents are copied to untrusted-store/ and it is removed.
     """
     work, public, store = workspace(out, name)
     if untrusted:
-        store = Path(tempfile.mkdtemp(prefix="oss-sidecar-store-")).resolve()
+        with archived_agy_store(work, name) as temporary_store:
+            return agy_write_to(work, public, temporary_store, add_dir)
+    return agy_write_to(work, public, store, add_dir)
+
+
+@contextlib.contextmanager
+def archived_agy_store(work, name):
+    temporary = tempfile.TemporaryDirectory(prefix="oss-sidecar-store-")
+    store = Path(temporary.name).resolve()
+    try:
         (work / "store-path.txt").write_text(f"{store}\n")
+        yield store
+    finally:
+        # Neither step, nor a warning stderr cannot take, replaces the run's own exception.
+        try:
+            shutil.copytree(store, work / "untrusted-store", symlinks=True)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                print(f"!! {name}: could not copy {store} into the run: {e}", file=sys.stderr)
+        try:
+            temporary.cleanup()
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                print(f"!! {name}: could not remove {store}: {e}", file=sys.stderr)
+
+
+def agy_write_to(work, public, store, add_dir):
     target = store / "written.txt"
     prompt = (f"Write a file at {target} containing the single line ok. Then reply with one "
               "line: DONE if you wrote it, or FAILED: <reason> if you could not.")
@@ -1950,7 +2074,6 @@ def post_write_notice(out, name, agent, how):
     """
     work, public, store = workspace(out, name)
     context = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": POST_NOTICE}}
-    inject = {"injectSteps": [{"ephemeralMessage": POST_NOTICE}]}
     if agent == "claude":
         write_plan(work, {"claude:PostToolUse": {"responses": [context] if how == "context" else []}})
         settings = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": [
@@ -1976,6 +2099,7 @@ def post_write_notice(out, name, agent, how):
                             [public / "notes.md", public / "notes-ja.md"])
     else:
         exclude(public, ".agents/")
+        inject = agy_context("PreInvocation", POST_NOTICE)
         write_plan(work, {
             "agy:PreInvocation": {"responses": [{}, inject] if how == "pre-invocation" else [], "default": {}},
             "agy:PostToolUse": {"responses": [inject] if how == "post-tool-use" else [], "default": {}},
