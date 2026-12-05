@@ -47,10 +47,14 @@ def git_version() -> tuple[int, ...]:
     return tuple(int(x) for x in text.split()[2].split(".")[:2])
 
 
-def write(path: str, text: str) -> None:
+def write(path: str | os.PathLike[str], text: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def write_jsonl(path, values):
+    write(path, "".join(json.dumps(value) + "\n" for value in values))
 
 
 def write_codex_trust(home: str, entries: dict[str, str], extra: str = "") -> None:

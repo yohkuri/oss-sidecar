@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from helpers import write_jsonl
+
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("probe_compare", ROOT / "probes" / "compare.py")
 compare = importlib.util.module_from_spec(spec)
@@ -23,10 +25,6 @@ OMIT = object()
 
 def write_json(path, value):
     path.write_text(json.dumps(value))
-
-
-def write_jsonl(path, values):
-    path.write_text("".join(json.dumps(v) + "\n" for v in values))
 
 
 class ScenarioTest(unittest.TestCase):
