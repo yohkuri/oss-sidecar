@@ -42,6 +42,7 @@ import time
 import tomllib
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 HOOK = HERE / "probe_hook.py"
@@ -1601,6 +1602,7 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
                 pointer.replace("Read it before", ROUTE_WORDING + "Read it before")
             ]
         case "section":
+            assert section is not None
             first.append(section)
         case "inline":
             first = [inline_pointer(config, text)]
@@ -2033,6 +2035,9 @@ class AppServer:
             stdout=subprocess.PIPE,
             stderr=self.stderr,
         )
+        # Popen gives both pipes, as asked.
+        assert self.proc.stdin is not None and self.proc.stdout is not None
+        self.stdin, self.stdout = self.proc.stdin, self.proc.stdout
         self.next_id = 0
         self.call(
             "initialize", {"clientInfo": {"name": "oss-sidecar-probe", "version": "0"}}
@@ -2041,13 +2046,13 @@ class AppServer:
 
     def send(self, message):
         self.log.write(json.dumps({"sent": message}, ensure_ascii=False) + "\n")
-        self.proc.stdin.write(json.dumps(message) + "\n")
-        self.proc.stdin.flush()
+        self.stdin.write(json.dumps(message) + "\n")
+        self.stdin.flush()
 
     def read_until(self, wanted, timeout=600):
         until = time.time() + timeout
         while time.time() < until:
-            line = self.proc.stdout.readline()
+            line = self.stdout.readline()
             if not line:
                 raise SystemExit("codex app-server exited")
             message = json.loads(line)
@@ -2107,7 +2112,7 @@ class AppServer:
 
     def close(self):
         with contextlib.suppress(OSError):
-            self.proc.stdin.close()
+            self.stdin.close()
         try:
             self.proc.wait(10)
         except subprocess.TimeoutExpired:
@@ -4406,7 +4411,7 @@ def git_guard_edges(out, name):
 
     for key, value in (("user.name", "probe"), ("user.email", "probe@example.invalid")):
         run("config", "--file", str(gitconfig), key, value)
-    summary = {}
+    summary: dict[str, Any] = {}
 
     # 1. A missing hook command, then the prelude.
     run("config", "--file", str(gitconfig), "hook.guard.event", "pre-commit")

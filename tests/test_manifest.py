@@ -1,6 +1,6 @@
 import unittest
 
-from helpers import MANIFEST
+from helpers import MANIFEST, present
 
 from oss_sidecar.manifest import NOTE_PATH_ONLY, ManifestError, parse
 
@@ -68,7 +68,7 @@ class ManifestTest(unittest.TestCase):
     def test_max_section_lines(self):
         base = MANIFEST + '[handoff]\nsections = ["a", "b", "c"]\n'
         parsed = parse(base + "max_section_lines = 1\n")
-        self.assertEqual(parsed.handoff["max_section_lines"], 1)
+        self.assertEqual(present(parsed.handoff)["max_section_lines"], 1)
         self.assertEqual(parsed.unknown_keys, [])
         for bad in ("0", "-1", "true", "1.5", '"40"', "[40]"):
             with self.subTest(value=bad):

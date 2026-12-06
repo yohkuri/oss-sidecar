@@ -31,6 +31,12 @@ SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 SIDECAR_GITIGNORE = ".state/\ntranslations/\n"
 
 
+def present[T](value: T | None) -> T:
+    """The value, which the test expects to be there."""
+    assert value is not None
+    return value
+
+
 def sh(
     args: list[str],
     cwd: str,

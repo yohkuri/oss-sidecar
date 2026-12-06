@@ -5,7 +5,16 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import MANIFEST, RepoTestCase, git, git_version, read, sh, write
+from helpers import (
+    MANIFEST,
+    RepoTestCase,
+    git,
+    git_version,
+    present,
+    read,
+    sh,
+    write,
+)
 
 from oss_sidecar import cli, items, link, locate, ownership, unlink
 from oss_sidecar import connection as conn
@@ -494,7 +503,9 @@ class LinkTest(RepoTestCase):
         """Make the recorded content of the tool's .codex/config.toml another."""
         git_dir = os.path.join(self.checkout, ".git")
         record = ownership.load(git_dir)
-        ownership.find_item(record, ".codex")["sha256"] = ownership.sha256(content)
+        present(ownership.find_item(record, ".codex"))["sha256"] = ownership.sha256(
+            content
+        )
         ownership.save(git_dir, record)
 
     def test_config_toml_is_read_after_moving_other_files_out(self):
@@ -737,7 +748,7 @@ class LinkTest(RepoTestCase):
             self.link_from_sidecar()
         record = ownership.load(os.path.join(self.checkout, ".git"))
         self.assertEqual(
-            ownership.find_item(record, conn.CODEX_DIR)["state"], "pending"
+            present(ownership.find_item(record, conn.CODEX_DIR))["state"], "pending"
         )
         report = unlink.run(self.checkout)
         self.assertFalse(report.attention, report.lines)

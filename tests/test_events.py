@@ -18,6 +18,7 @@ from helpers import (
     handoff_note,
     hook_context,
     hook_payload,
+    present,
     run_cli,
     sh,
     write,
@@ -48,8 +49,11 @@ class SessionFileTest(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["claude-s1.json"])
         for bad in ("../x", "", "a b", None, 3, "x" * 129):
             self.assertIsNone(session.file_name("claude", bad))
-            with session.update(self.store, "claude", bad) as state:
-                self.assertIsNone(state)
+            with (
+                self.assertRaises(ValueError),
+                session.update(self.store, "claude", bad),
+            ):
+                self.fail("entered the block")
 
     def test_unchanged_state_is_not_rewritten(self):
         with session.update(self.store, "claude", "s1") as state:
@@ -1062,7 +1066,7 @@ class TranslationTest(EventsTest):
         doc = mock.Mock(state="missing", source="\udcff.md", digest="0" * 64)
         with mock.patch.object(tr, "record_problem", return_value=None):
             why = translation_hooks._no_command(cat, doc, "/x/\udcff.md")
-        self.assertIn("not valid UTF-8", why)
+        self.assertIn("not valid UTF-8", present(why))
 
     def test_hand_edited_entries_are_skipped(self):
         self.edit()

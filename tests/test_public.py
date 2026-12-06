@@ -1,8 +1,10 @@
 import unittest
 
+from helpers import present
+
 from oss_sidecar.public import RepoId, matches, parse_public, parse_url
 
-FOO = parse_public("github.com/example/foo")
+FOO = RepoId("github.com", ("example", "foo"))
 
 
 class ParseUrlTest(unittest.TestCase):
@@ -45,17 +47,17 @@ class ParseUrlTest(unittest.TestCase):
 
     def test_only_one_trailing_suffix_is_dropped(self):
         self.assertEqual(
-            parse_url("https://h.example/o/n.git.git").path, ("o", "n.git")
+            present(parse_url("https://h.example/o/n.git.git")).path, ("o", "n.git")
         )
         self.assertIsNone(parse_url("https://h.example/o/n//"))
 
     def test_path_case_matters_off_github(self):
-        public = parse_public("git.example.org/Group/Repo")
+        public = present(parse_public("git.example.org/Group/Repo"))
         self.assertTrue(matches(public, "https://GIT.example.org/Group/Repo.git"))
         self.assertFalse(matches(public, "https://git.example.org/group/repo.git"))
 
     def test_nested_groups_are_compared_in_full(self):
-        public = parse_public("gitlab.com/a/b/c")
+        public = present(parse_public("gitlab.com/a/b/c"))
         self.assertTrue(matches(public, "git@gitlab.com:a/b/c.git"))
         self.assertFalse(matches(public, "git@gitlab.com:a/b.git"))
 
@@ -83,7 +85,9 @@ class ParsePublicTest(unittest.TestCase):
             parse_public("github.com/example/foo"),
             RepoId("github.com", ("example", "foo")),
         )
-        self.assertEqual(parse_public("gitlab.com/a/b/c").path, ("a", "b", "c"))
+        self.assertEqual(
+            present(parse_public("gitlab.com/a/b/c")).path, ("a", "b", "c")
+        )
 
     def test_invalid(self):
         for value in [

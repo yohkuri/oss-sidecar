@@ -2,6 +2,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 from helpers import (
@@ -9,6 +10,7 @@ from helpers import (
     call_hook,
     git,
     hook_payload,
+    present,
     read,
     stage_codex_rule,
     write,
@@ -44,7 +46,7 @@ class DecideTest(RepoTestCase):
             os.path.join(other, "config.toml"),
             f'[projects."{self.checkout}"]\ntrust_level = "trusted"\n',
         )
-        config = codex_access.load({"CODEX_HOME": other})
+        config = present(codex_access.load({"CODEX_HOME": other}))
         self.assertEqual(config.projects, {self.checkout: "trusted"})
 
     def test_codex_home_as_codex_takes_it(self):
@@ -68,11 +70,12 @@ class DecideTest(RepoTestCase):
             env = {"HOME": ""}
             self.assertEqual(codex_access.home(env), os.path.join(account, ".codex"))
             self.assertEqual(
-                codex_access.load_for_trust(env).projects, {self.checkout: "trusted"}
+                present(codex_access.load_for_trust(env)).projects,
+                {self.checkout: "trusted"},
             )
 
     def test_no_home_at_all(self):
-        lookups = (
+        lookups: tuple[dict[str, Any], ...] = (
             {"side_effect": KeyError("uid")},
             {"return_value": SimpleNamespace(pw_dir="")},
         )
@@ -84,7 +87,9 @@ class DecideTest(RepoTestCase):
                 mock.patch.dict(os.environ, clear=False) as environ,
             ):
                 environ.pop("HOME", None)
-                self.assertIn("finds no home directory", codex_access.home_problem(env))
+                self.assertIn(
+                    "finds no home directory", present(codex_access.home_problem(env))
+                )
                 with self.assertRaises(codex_access.InvalidHome):
                     codex_access.home(env)
                 with self.assertRaises(codex_access.InvalidHome):
@@ -195,7 +200,7 @@ class DecideTest(RepoTestCase):
             '[sandbox_workspace_write]\nwritable_roots = ["../work"]\n',
         )
         self.assertEqual(
-            codex_access.load(self.env).writable_roots,
+            present(codex_access.load(self.env)).writable_roots,
             (os.path.join(self.home, "work"),),
         )
 
@@ -225,7 +230,7 @@ class DecideTest(RepoTestCase):
             '[sandbox_workspace_write]\nwritable_roots = ["~/a", "~"]\n',
         )
         self.assertEqual(
-            codex_access.load(self.env).writable_roots,
+            present(codex_access.load(self.env)).writable_roots,
             (os.path.join(self.home, "a"), self.home),
         )
         real = os.path.join(self.tmp, "real", "codex")
@@ -235,8 +240,8 @@ class DecideTest(RepoTestCase):
         )
         alias = os.path.join(self.tmp, "alias-home")
         os.symlink(real, alias)
-        roots = codex_access.load(
-            {"HOME": self.home, "CODEX_HOME": alias}
+        roots = present(
+            codex_access.load({"HOME": self.home, "CODEX_HOME": alias})
         ).writable_roots
         self.assertEqual(roots, (os.path.join(self.tmp, "real", "b"),))
 
@@ -248,7 +253,9 @@ class DecideTest(RepoTestCase):
             os.path.join(other, "config.toml"),
             '[sandbox_workspace_write]\nwritable_roots = ["~/a"]\n',
         )
-        roots = codex_access.load({"HOME": "me", "CODEX_HOME": other}).writable_roots
+        roots = present(
+            codex_access.load({"HOME": "me", "CODEX_HOME": other})
+        ).writable_roots
         self.assertEqual(roots, (os.path.join(other, "me", "a"),))
 
     def test_roots_from_the_accounts_home_when_home_is_empty(self):
@@ -259,7 +266,7 @@ class DecideTest(RepoTestCase):
         )
         with mock.patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=account)):
             self.assertEqual(
-                codex_access.load({"HOME": ""}).writable_roots,
+                present(codex_access.load({"HOME": ""})).writable_roots,
                 (os.path.join(account, "a"),),
             )
 
@@ -268,7 +275,7 @@ class DecideTest(RepoTestCase):
             os.path.join(self.home, ".codex", "config.toml"),
             'project_root_markers = [".hg"]\n[sandbox_workspace_write]\nwritable_roots = ["/a", "/b/c"]\n',
         )
-        config = codex_access.load(self.env)
+        config = present(codex_access.load(self.env))
         self.assertTrue(config.markers)
         self.assertEqual(codex_access.replaced_roots(config, "/a"), ["/b/c"])
         self.assertTrue(codex_access.covers(config, "/b/c/d"))

@@ -31,7 +31,7 @@ from oss_sidecar.report import Report
 
 class ParseTest(unittest.TestCase):
     def test_batches_keep_groups_whole(self):
-        groups = [["a" * 40_000], ["b" * 30_000, "c" * 30_000], ["d"]]
+        groups: list[list[str]] = [["a" * 40_000], ["b" * 30_000, "c" * 30_000], ["d"]]
         batches = guard._batches(groups)
         self.assertEqual(batches, [["a" * 40_000], ["b" * 30_000, "c" * 30_000, "d"]])
         self.assertEqual(guard._batches([["x"], ["y"]]), [["x", "y"]])
