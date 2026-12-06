@@ -21,74 +21,149 @@ from .report import Report, one_line
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sidecar", description="Link a public checkout to a private sidecar repository.")
+    p = argparse.ArgumentParser(
+        prog="sidecar",
+        description="Link a public checkout to a private sidecar repository.",
+    )
     p.add_argument("--version", action="version", version=f"oss-sidecar {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="<command>")
 
-    s = sub.add_parser("new", help="create a sidecar from a template beside the checkout, and link it")
-    adopt = sub.add_parser("adopt", help="add a manifest to an existing sidecar, and link it")
+    s = sub.add_parser(
+        "new", help="create a sidecar from a template beside the checkout, and link it"
+    )
+    adopt = sub.add_parser(
+        "adopt", help="add a manifest to an existing sidecar, and link it"
+    )
     adopt.add_argument("store", help="the sidecar")
     for parser, template_help in (
         (s, "a template in ~/.config/oss-sidecar/templates/"),
         (adopt, "take the manifest's modules from this template"),
     ):
         parser.add_argument("checkout", help="the public checkout")
-        parser.add_argument("--public", metavar="<id>", help="the public repository as host/owner/name")
+        parser.add_argument(
+            "--public", metavar="<id>", help="the public repository as host/owner/name"
+        )
         parser.add_argument("--template", metavar="<name>", help=template_help)
-    s.add_argument("--name", help="the sidecar's directory name (default: the checkout's, with -local)")
-    s.add_argument("--remote", action="store_true", help="also create its GitHub repository, private, and push to it")
-
-    s = sub.add_parser("link", help="create or repair the connection (idempotent)")
-    s.add_argument("checkout", nargs="?", help="the checkout, when run from the sidecar")
     s.add_argument(
-        "--allow-name", action="store_true", help="let the guard pass the sidecar's directory name in this clone"
+        "--name",
+        help="the sidecar's directory name (default: the checkout's, with -local)",
+    )
+    s.add_argument(
+        "--remote",
+        action="store_true",
+        help="also create its GitHub repository, private, and push to it",
     )
 
-    unlink_parser = sub.add_parser("unlink", help="remove the clone's link and the items the tool owns")
-
-    s = sub.add_parser("doctor", help="say what is wrong with the link, the connection and the sidecar; changes nothing")
-    s.add_argument("--global", dest="include_global", action="store_true", help="also check each agent's hook registration")
+    s = sub.add_parser("link", help="create or repair the connection (idempotent)")
     s.add_argument(
-        "--codex-live", action="store_true",
+        "checkout", nargs="?", help="the checkout, when run from the sidecar"
+    )
+    s.add_argument(
+        "--allow-name",
+        action="store_true",
+        help="let the guard pass the sidecar's directory name in this clone",
+    )
+
+    unlink_parser = sub.add_parser(
+        "unlink", help="remove the clone's link and the items the tool owns"
+    )
+
+    s = sub.add_parser(
+        "doctor",
+        help="say what is wrong with the link, the connection and the sidecar; changes nothing",
+    )
+    s.add_argument(
+        "--global",
+        dest="include_global",
+        action="store_true",
+        help="also check each agent's hook registration",
+    )
+    s.add_argument(
+        "--codex-live",
+        action="store_true",
         help="with --global, ask Codex (codex app-server) whether it runs the hooks; Codex writes its own logs and databases",
     )
 
-    s = sub.add_parser("where", help="print the sidecar's or the checkout's root, for scripts in the sidecar")
+    s = sub.add_parser(
+        "where",
+        help="print the sidecar's or the checkout's root, for scripts in the sidecar",
+    )
     s.add_argument("what", choices=["store", "public"])
-    s.add_argument("checkout", nargs="?", help="with public: check this checkout and print its root")
+    s.add_argument(
+        "checkout",
+        nargs="?",
+        help="with public: check this checkout and print its root",
+    )
 
     # Listed for --help only: main routes `hook` before parsing.
     s = sub.add_parser("hook", help="entrypoint for the agent hooks (always exits 0)")
     s.add_argument("agent", choices=list(ag.AGENTS))
     s.add_argument("event")
 
-    s = sub.add_parser("handoff", help="check the current branch's handoff note, or lint every note")
+    s = sub.add_parser(
+        "handoff", help="check the current branch's handoff note, or lint every note"
+    )
     s.add_argument("action", choices=["check", "lint"])
 
-    s = sub.add_parser("tr", help="list, record, promote or prune the translations of the public documents")
+    s = sub.add_parser(
+        "tr",
+        help="list, record, promote or prune the translations of the public documents",
+    )
     s.set_defaults(dry_run=False)
     tr = s.add_subparsers(dest="action", required=True, metavar="<action>")
-    status = tr.add_parser("status", help="list each public document with the state of its translation")
-    record = tr.add_parser("record", help="record the translation of a document, made for the source with this SHA-256")
+    status = tr.add_parser(
+        "status", help="list each public document with the state of its translation"
+    )
+    record = tr.add_parser(
+        "record",
+        help="record the translation of a document, made for the source with this SHA-256",
+    )
     record.add_argument("source", metavar="src")
-    record.add_argument("--source-sha", required=True, metavar="sha", help="the SHA-256 of the source bytes translated")
-    promote = tr.add_parser("promote", help="copy matching translations from other sets into this branch's set")
-    prune = tr.add_parser("prune", help="remove translations that sets of no branch hold and other sets keep")
+    record.add_argument(
+        "--source-sha",
+        required=True,
+        metavar="sha",
+        help="the SHA-256 of the source bytes translated",
+    )
+    promote = tr.add_parser(
+        "promote",
+        help="copy matching translations from other sets into this branch's set",
+    )
+    prune = tr.add_parser(
+        "prune",
+        help="remove translations that sets of no branch hold and other sets keep",
+    )
     for parser in (status, promote):
-        parser.add_argument("sources", nargs="*", metavar="src", help="only these documents")
+        parser.add_argument(
+            "sources", nargs="*", metavar="src", help="only these documents"
+        )
     for parser in (unlink_parser, promote, prune):
-        parser.add_argument("--dry-run", action="store_true", help="print the actions without taking them")
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="print the actions without taking them",
+        )
 
-    s = sub.add_parser("guard", help="entrypoint for the Git hooks; exits 1 to stop the Git command")
+    s = sub.add_parser(
+        "guard", help="entrypoint for the Git hooks; exits 1 to stop the Git command"
+    )
     s.add_argument("hook", metavar="<git-hook>")
     s.add_argument("args", nargs=argparse.REMAINDER)
 
     # Listed for --help only: main routes `codex` before parsing, so Codex gets its arguments as given.
-    sub.add_parser("codex", help="check .codex/, then start Codex with --add-dir <sidecar> for a new session")
+    sub.add_parser(
+        "codex",
+        help="check .codex/, then start Codex with --add-dir <sidecar> for a new session",
+    )
 
-    s = sub.add_parser("setup", help="print the global hook snippet for an agent, or the Git config for the guard")
+    s = sub.add_parser(
+        "setup",
+        help="print the global hook snippet for an agent, or the Git config for the guard",
+    )
     s.add_argument("agent", choices=[*ag.AGENTS, "git"])
-    s.add_argument("--exe", help="the sidecar executable the hooks run (default: the one on PATH)")
+    s.add_argument(
+        "--exe", help="the sidecar executable the hooks run (default: the one on PATH)"
+    )
     return p
 
 
@@ -110,14 +185,23 @@ def setup(agent: str, exe: str | None) -> dict:
     writes global agent configuration itself."""
     exe = executable(exe)
     return ag.AGENTS[agent].snippet(
-        lambda event: {"type": "command", "command": prelude.agent(agent, event, exe), "timeout": ag.timeout(event)}
+        lambda event: {
+            "type": "command",
+            "command": prelude.agent(agent, event, exe),
+            "timeout": ag.timeout(event),
+        }
     )
 
 
 def _config_value(value: str) -> str:
     """value quoted for a Git config file, where `;` and `#` would start a
     comment, with the escapes Git reads back."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+    )
     return '"' + escaped + '"'
 
 
@@ -134,7 +218,8 @@ def setup_git(exe: str | None, *, scripts: bool = False) -> str:
 def _setup_git(exe: str, *, scripts: bool) -> str:
     if scripts:
         return "\n\n".join(
-            f"# {event}\n{prelude.git_guard_script(event, exe)}" for event in guard.EVENTS
+            f"# {event}\n{prelude.git_guard_script(event, exe)}"
+            for event in guard.EVENTS
         )
     lines = []
     for event in guard.EVENTS:
@@ -158,7 +243,7 @@ def print_setup_git(exe: str | None) -> None:
             "Put each command above in the hook of that name in your global core.hooksPath, as the whole script "
             "after #!/bin/sh. Where pre-commit, pre-merge-commit or commit-msg is already there, rename it and run "
             "it first from the new script, keeping its failure: a line such as "
-            "`\"$(dirname \"$0\")\"/commit-msg.orig \"$@\" || exit $?` before the command. Not so for pre-push: "
+            '`"$(dirname "$0")"/commit-msg.orig "$@" || exit $?` before the command. Not so for pre-push: '
             "the hook already there would use up the refs on standard input and leave the guard none to check. "
             "Rename it to pre-push.orig and use the script below after #!/bin/sh instead, which gives both hooks "
             "the same standard input. A global core.hooksPath replaces each repository's .git/hooks, "
@@ -168,7 +253,9 @@ def print_setup_git(exe: str | None) -> None:
         )
 
 
-def _module_store(cwd: str, module: str, kept: str, *, worktree: str | None) -> tuple[str, mf.Manifest, str | None]:
+def _module_store(
+    cwd: str, module: str, kept: str, *, worktree: str | None
+) -> tuple[str, mf.Manifest, str | None]:
     """The sidecar, its manifest with the module on, and the linked worktree,
     or None in the sidecar. worktree names the action that needs a linked
     worktree, if one does."""
@@ -183,9 +270,13 @@ def _module_store(cwd: str, module: str, kept: str, *, worktree: str | None) -> 
         store, manifest, top = target.store, target.manifest, root
     manifest.require_supported()
     if module in manifest.invalid:
-        raise mf.ManifestError(f"{manifest.path}: [{module}] {manifest.invalid[module]}")
+        raise mf.ManifestError(
+            f"{manifest.path}: [{module}] {manifest.invalid[module]}"
+        )
     if getattr(manifest, module) is None:
-        raise mf.ManifestError(f"{manifest.path}: no [{module}] table, so the sidecar keeps no {kept}")
+        raise mf.ManifestError(
+            f"{manifest.path}: no [{module}] table, so the sidecar keeps no {kept}"
+        )
     return store, manifest, top
 
 
@@ -194,7 +285,9 @@ def run_handoff(action: str, cwd: str, report: Report) -> None:
     from .modules import handoff
 
     git.forbid_lazy_fetch()
-    needs = "handoff check compares a note with a worktree" if action == "check" else None
+    needs = (
+        "handoff check compares a note with a worktree" if action == "check" else None
+    )
     store, manifest, top = _module_store(cwd, "handoff", "notes", worktree=needs)
     if action == "check":
         assert top is not None
@@ -210,7 +303,10 @@ def run_tr(args: argparse.Namespace, cwd: str, report: Report) -> None:
 
     git.forbid_lazy_fetch()
     store, manifest, top = _module_store(
-        cwd, "translations", "translations", worktree="sidecar tr reads the public documents of a worktree"
+        cwd,
+        "translations",
+        "translations",
+        worktree="sidecar tr reads the public documents of a worktree",
     )
     assert top is not None and manifest.translations is not None
     settings = manifest.translations
@@ -229,15 +325,24 @@ def run_guard(hook: str, args: list[str], cwd: str) -> int:
     """Exit 0 to let the Git command go on, 1 to stop it."""
     is_push = hook == "pre-push"
     try:
-        problems = guard.run(hook, args, cwd, sys.stdin.buffer.read() if is_push else b"")
+        problems = guard.run(
+            hook, args, cwd, sys.stdin.buffer.read() if is_push else b""
+        )
     except guard.Stop as e:
-        print(f"sidecar guard: {hook} stopped, since the guard cannot check it: {e}", file=sys.stderr)
+        print(
+            f"sidecar guard: {hook} stopped, since the guard cannot check it: {e}",
+            file=sys.stderr,
+        )
         return 1
     if not problems:
         return 0
     for problem in problems:
         print(f"sidecar guard: {problem}", file=sys.stderr)
-    fix = "Fix the reported commits, destination ref names or tag messages" if is_push else "Remove them"
+    fix = (
+        "Fix the reported commits, destination ref names or tag messages"
+        if is_push
+        else "Remove them"
+    )
     print(
         f"sidecar guard: {hook} stopped; the {'push' if is_push else 'commit'} would carry the sidecar's traces "
         f"into the public repository. {fix}, or, for a directory name meant to be public, run sidecar link --allow-name",
@@ -253,11 +358,21 @@ def run_create(args: argparse.Namespace, report: Report) -> int | None:
     try:
         if args.command == "new":
             create.new(
-                args.checkout, name=args.name, public=args.public,
-                template=args.template, remote=args.remote, report=report,
+                args.checkout,
+                name=args.name,
+                public=args.public,
+                template=args.template,
+                remote=args.remote,
+                report=report,
             )
         else:
-            create.adopt(args.store, args.checkout, public=args.public, template=args.template, report=report)
+            create.adopt(
+                args.store,
+                args.checkout,
+                public=args.public,
+                template=args.template,
+                report=report,
+            )
     except (create.CreateError, tpl.TemplateError) as e:
         return _command_failed(args.command, e, report)
     return None
@@ -271,7 +386,9 @@ def _command_failed(command: str, error: Exception, report: Report) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["hook"]:  # before argparse, so the hook always exits 0, as through entry.main
+    if argv[:1] == [
+        "hook"
+    ]:  # before argparse, so the hook always exits 0, as through entry.main
         from . import hook
 
         return hook.main(argv[1:])
@@ -310,7 +427,12 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--codex-live needs --global")
             from . import doctor  # not for `guard`, which runs on every commit
 
-            doctor.run(cwd, include_global=args.include_global, codex_live=args.codex_live, report=report)
+            doctor.run(
+                cwd,
+                include_global=args.include_global,
+                codex_live=args.codex_live,
+                report=report,
+            )
         elif args.command == "where":
             if args.what == "store":
                 if args.checkout is not None:

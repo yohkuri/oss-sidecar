@@ -36,12 +36,20 @@ class RepoId:
 
 
 def valid_components(parts: list[str]) -> bool:
-    return all(p and p not in (".", "..") and not any(c.isspace() or ord(c) < 0x20 for c in p) for p in parts)
+    return all(
+        p and p not in (".", "..") and not any(c.isspace() or ord(c) < 0x20 for c in p)
+        for p in parts
+    )
 
 
 def parse_public(value: str) -> RepoId | None:
     """`host/owner/name`, with more path components allowed for nested groups."""
-    if not isinstance(value, str) or "://" in value or value.startswith("/") or value.endswith("/"):
+    if (
+        not isinstance(value, str)
+        or "://" in value
+        or value.startswith("/")
+        or value.endswith("/")
+    ):
         return None
     parts = value.split("/")
     if len(parts) < 3 or not valid_components(parts) or ":" in parts[0]:
@@ -93,14 +101,18 @@ def parse_url(url: str) -> RepoId | None:
     return RepoId(host.strip("[]"), path, ssh=True)
 
 
-def _resolved_alias(remote: RepoId, resolve_ssh: Callable[[str], tuple[str, int] | None]) -> RepoId | None:
+def _resolved_alias(
+    remote: RepoId, resolve_ssh: Callable[[str], tuple[str, int] | None]
+) -> RepoId | None:
     real = resolve_ssh(remote.host)
     if real is not None and real[1] == DEFAULT_PORTS["ssh"]:
         return RepoId(real[0], remote.path)
     return None
 
 
-def portable_id(url: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname) -> RepoId | None:
+def portable_id(
+    url: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname
+) -> RepoId | None:
     """The public ID a fetch URL names, preferring the resolved SSH host."""
     remote = parse_url(url)
     if remote is None:
@@ -110,7 +122,12 @@ def portable_id(url: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None
     return parse_public(str(remote))
 
 
-def matches(public: RepoId, url: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname) -> bool:
+def matches(
+    public: RepoId,
+    url: str,
+    *,
+    resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname,
+) -> bool:
     remote = parse_url(url)
     if remote is None:
         return False
@@ -136,7 +153,10 @@ class Check:
 
 
 def matching_remote(
-    public: RepoId, checkout: str, names: list[str], *,
+    public: RepoId,
+    checkout: str,
+    names: list[str],
+    *,
     resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname,
 ) -> str | None:
     for name in names:
@@ -152,7 +172,10 @@ def matches_provisional(public: RepoId, recorded: str) -> bool:
 
 
 def check_checkout(
-    public: RepoId, checkout: str, *, resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname
+    public: RepoId,
+    checkout: str,
+    *,
+    resolve_ssh: Callable[[str], tuple[str, int] | None] = ssh_hostname,
 ) -> Check:
     """Whether the checkout's remotes, or its provisional binding, match `public`."""
     names = git.remotes(checkout)
@@ -161,8 +184,16 @@ def check_checkout(
         if recorded is None:
             return Check(False, "the checkout has no remote")
         if matches_provisional(public, recorded):
-            return Check(True, f"no remote yet; provisional binding to {recorded}", provisional=True)
-        return Check(False, f"the provisional binding {recorded} does not match {public}")
-    if (name := matching_remote(public, checkout, names, resolve_ssh=resolve_ssh)) is not None:
+            return Check(
+                True,
+                f"no remote yet; provisional binding to {recorded}",
+                provisional=True,
+            )
+        return Check(
+            False, f"the provisional binding {recorded} does not match {public}"
+        )
+    if (
+        name := matching_remote(public, checkout, names, resolve_ssh=resolve_ssh)
+    ) is not None:
         return Check(True, f"remote {name} matches {public}", matched_remote=name)
     return Check(False, f"no remote matches {public}")

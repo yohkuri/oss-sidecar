@@ -44,7 +44,9 @@ class ParseUrlTest(unittest.TestCase):
                 self.assertFalse(matches(FOO, url, resolve_ssh=lambda h: None))
 
     def test_only_one_trailing_suffix_is_dropped(self):
-        self.assertEqual(parse_url("https://h.example/o/n.git.git").path, ("o", "n.git"))
+        self.assertEqual(
+            parse_url("https://h.example/o/n.git.git").path, ("o", "n.git")
+        )
         self.assertIsNone(parse_url("https://h.example/o/n//"))
 
     def test_path_case_matters_off_github(self):
@@ -67,19 +69,36 @@ class ParseUrlTest(unittest.TestCase):
 
     def test_ssh_alias_is_resolved_only_when_the_path_matches(self):
         asked = []
-        self.assertFalse(matches(FOO, "gh:example/other.git", resolve_ssh=lambda host: asked.append(host)))
+        self.assertFalse(
+            matches(
+                FOO, "gh:example/other.git", resolve_ssh=lambda host: asked.append(host)
+            )
+        )
         self.assertEqual(asked, [])
 
 
 class ParsePublicTest(unittest.TestCase):
     def test_valid(self):
-        self.assertEqual(parse_public("github.com/example/foo"), RepoId("github.com", ("example", "foo")))
+        self.assertEqual(
+            parse_public("github.com/example/foo"),
+            RepoId("github.com", ("example", "foo")),
+        )
         self.assertEqual(parse_public("gitlab.com/a/b/c").path, ("a", "b", "c"))
 
     def test_invalid(self):
-        for value in ["", "github.com/foo", "https://github.com/example/foo", "/github.com/example/foo",
-                      "github.com/example/foo/", "github.com//foo", "github.com/../foo", "github.com/ex ample/foo",
-                      "host:22/example/foo", None, 3]:
+        for value in [
+            "",
+            "github.com/foo",
+            "https://github.com/example/foo",
+            "/github.com/example/foo",
+            "github.com/example/foo/",
+            "github.com//foo",
+            "github.com/../foo",
+            "github.com/ex ample/foo",
+            "host:22/example/foo",
+            None,
+            3,
+        ]:
             with self.subTest(value=value):
                 self.assertIsNone(parse_public(value))
 

@@ -40,18 +40,31 @@ def uncommitted(store: str) -> list[str] | None:
 
 
 def note_context(
-    path: str | None, ref: str | None, worktree: str, shown: str,
+    path: str | None,
+    ref: str | None,
+    worktree: str,
+    shown: str,
     read_head: Callable[[], str | None] | None = None,
 ) -> str:
     if path is None or ref is None:
         return DETACHED
-    verdict = handoff.verdict(path, ref, worktree, read_head) if shown == mf.NOTE_WITH_FRESHNESS else handoff.UNKNOWN
+    verdict = (
+        handoff.verdict(path, ref, worktree, read_head)
+        if shown == mf.NOTE_WITH_FRESHNESS
+        else handoff.UNKNOWN
+    )
     return NOTE.format(path=path, verdict=verdict)
 
 
 def _record_start(
-    agent, store: str, worktree: str, session_id: object, told: dict | None,
-    read_head: Callable[[], str | None] | None, problems: list[str] | None, tracked: list[str] | None,
+    agent,
+    store: str,
+    worktree: str,
+    session_id: object,
+    told: dict | None,
+    read_head: Callable[[], str | None] | None,
+    problems: list[str] | None,
+    tracked: list[str] | None,
 ) -> None:
     """Record the note shown, keep the first SessionStart's branch and HEAD,
     and remember the repair problems told, so that later calls in the
@@ -60,7 +73,11 @@ def _record_start(
         return
     with session.update(store, agent.NAME, session_id) as state:
         if told is not None:
-            if read_head is not None and handoff.start_point(state) is None and (head := read_head()) is not None:
+            if (
+                read_head is not None
+                and handoff.start_point(state) is None
+                and (head := read_head()) is not None
+            ):
                 state["start"] = [told["branch"], head]
             handoff.remember_note(state, told, checked=read_head is not None)
         if problems is not None:
@@ -76,7 +93,9 @@ def _remembered(store: str, agent, session_id: object, worktree: str) -> bool:
     return isinstance(told, dict) and worktree in told
 
 
-def _fill(call, worktree: str, linked: str, session_id: object, env: Mapping[str, str]) -> None:
+def _fill(
+    call, worktree: str, linked: str, session_id: object, env: Mapping[str, str]
+) -> None:
     target = verify(call, worktree, linked)
     if target is None:
         return
@@ -94,13 +113,21 @@ def _fill(call, worktree: str, linked: str, session_id: object, env: Mapping[str
 
     shown = target.manifest.handoff_note
     told = None
-    read_head = cache(lambda: handoff.head_snapshot(worktree)) if shown == mf.NOTE_WITH_FRESHNESS else None
+    read_head = (
+        cache(lambda: handoff.head_snapshot(worktree))
+        if shown == mf.NOTE_WITH_FRESHNESS
+        else None
+    )
     if shown is not None:
         ref = handoff.current_branch(worktree)
         path = handoff.note_path(store, ref) if ref is not None else None
         told = {"branch": ref, "note": path}
-        call.context.insert(note_at, note_context(path, ref, worktree, mf.NOTE_PATH_ONLY))
-    if pointer_at is not None and (replace_pointer := getattr(call.agent, "replace_config_pointer", None)):
+        call.context.insert(
+            note_at, note_context(path, ref, worktree, mf.NOTE_PATH_ONLY)
+        )
+    if pointer_at is not None and (
+        replace_pointer := getattr(call.agent, "replace_config_pointer", None)
+    ):
         replace_pointer(call.context, pointer_at, target.checkout, config)
     if read_head is not None and path is not None:
         call.context[note_at] = note_context(path, ref, worktree, shown, read_head)
@@ -123,13 +150,28 @@ def _fill(call, worktree: str, linked: str, session_id: object, env: Mapping[str
     if tracked and not call.agent.START_NOTICES:
         tracked = None  # not told, so not remembered as told
     # A warning that cleared is forgotten, so that it is told again if it comes back.
-    forget = tracked == [] and _remembered(store, call.agent, session_id, target.checkout)
+    forget = tracked == [] and _remembered(
+        store, call.agent, session_id, target.checkout
+    )
     changed = uncommitted(store)
     if changed:
-        call.notices.append(f"{PREFIX}the sidecar has uncommitted changes to {', '.join(changed)}; review them.")
+        call.notices.append(
+            f"{PREFIX}the sidecar has uncommitted changes to {', '.join(changed)}; review them."
+        )
     problems = result.problems if result is not None else None
-    if told is not None or problems or tracked or forget:  # no state file just to say nothing is wrong
-        _record_start(call.agent, store, target.checkout, session_id, told, read_head, problems, tracked)
+    if (
+        told is not None or problems or tracked or forget
+    ):  # no state file just to say nothing is wrong
+        _record_start(
+            call.agent,
+            store,
+            target.checkout,
+            session_id,
+            told,
+            read_head,
+            problems,
+            tracked,
+        )
 
 
 @git.per_command

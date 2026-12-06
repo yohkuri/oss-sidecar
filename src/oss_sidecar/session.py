@@ -28,12 +28,16 @@ NEXT_CALL = "soon"
 _CREATE_TRIES = 100
 
 
-def fresh_notices(state: dict, key: str, worktree: str, notices: list[str]) -> list[str]:
+def fresh_notices(
+    state: dict, key: str, worktree: str, notices: list[str]
+) -> list[str]:
     """Remember the current notices for a worktree and return the newly seen ones."""
     stored = state.get(key)
     by_worktree = stored if isinstance(stored, dict) else {}
     told = by_worktree.get(worktree)
-    previous = {p for p in told if isinstance(p, str)} if isinstance(told, list) else set()
+    previous = (
+        {p for p in told if isinstance(p, str)} if isinstance(told, list) else set()
+    )
     if notices:
         by_worktree[worktree] = notices
     else:
@@ -66,7 +70,12 @@ def _lock(name: str, dir_fd: int) -> tuple[int, int]:
     tries = 0
     while True:
         try:
-            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
+            fd = os.open(
+                name,
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                0o600,
+                dir_fd=dir_fd,
+            )
         except FileNotFoundError:
             # macOS: creating the name can fail while a writer renames over
             # it. A directory removed meanwhile fails every time.
@@ -95,14 +104,18 @@ def _read(fd: int, size: int) -> dict:
         raw = f.read(MAX_BYTES + 1)
     try:
         data = json.loads(raw) if 0 < len(raw) <= MAX_BYTES else {}
-    except (ValueError, RecursionError):  # RecursionError: nesting too deep
+    except ValueError, RecursionError:  # RecursionError: nesting too deep
         data = {}
     return data if isinstance(data, dict) else {}
 
 
-def _replace(name: str, dir_fd: int, data: bytes, saved: Callable[[], None] | None) -> None:
+def _replace(
+    name: str, dir_fd: int, data: bytes, saved: Callable[[], None] | None
+) -> None:
     tmp = f".{name}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+    fd = os.open(
+        tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd
+    )
     try:
         try:
             with os.fdopen(fd, "wb", closefd=False) as f:
@@ -120,7 +133,9 @@ def _replace(name: str, dir_fd: int, data: bytes, saved: Callable[[], None] | No
 
 
 @contextlib.contextmanager
-def update(store: str, agent: str, session_id: object, saved: Callable[[], None] | None = None) -> Iterator[dict | None]:
+def update(
+    store: str, agent: str, session_id: object, saved: Callable[[], None] | None = None
+) -> Iterator[dict | None]:
     """The session's state, to change in place; saved when the block ends
     without an exception. None when the session keeps no state, for an id
     that is no plain name. A file that is not a JSON object starts over.
@@ -139,7 +154,9 @@ def update(store: str, agent: str, session_id: object, saved: Callable[[], None]
             before = json.dumps(state, sort_keys=True)
             yield state
             after = json.dumps(state, sort_keys=True)
-            if len(after) > MAX_BYTES:  # JSON's ASCII encoding uses one byte per character
+            if (
+                len(after) > MAX_BYTES
+            ):  # JSON's ASCII encoding uses one byte per character
                 raise OSError(f"session state exceeds {MAX_BYTES} bytes")
             if after != before:
                 _replace(name, dir_fd, after.encode("ascii"), saved)
@@ -160,7 +177,9 @@ def peek(store: str, agent: str, session_id: object) -> dict | None:
     try:
         dir_fd = open_dir(store, STATE, SESSIONS, mode=None)
         try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+            fd = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd
+            )
         finally:
             os.close(dir_fd)
     except OSError:

@@ -42,7 +42,16 @@ class GeminiTest(ItemsTestCase):
         return items.inspect_gemini(self.checkout, self.record, self.store, ignored)
 
     def own(self, target, **extra):
-        ownership.put_item(self.record, {"path": conn.GEMINI, "kind": "symlink", "target": target, "state": "done", **extra})
+        ownership.put_item(
+            self.record,
+            {
+                "path": conn.GEMINI,
+                "kind": "symlink",
+                "target": target,
+                "state": "done",
+                **extra,
+            },
+        )
 
     def test_tracked_is_decided_before_ignore(self):
         self.track(conn.GEMINI, "project rules\n")
@@ -97,7 +106,9 @@ class CodexTest(ItemsTestCase):
         self.previous = os.path.join(self.work, "old-local")
 
     def inspect(self, ignored=ignored, previous=None):
-        return items.inspect_codex(self.checkout, self.record, self.store, previous, ignored)
+        return items.inspect_codex(
+            self.checkout, self.record, self.store, previous, ignored
+        )
 
     def make(self, content: bytes) -> None:
         os.mkdir(self.directory)
@@ -108,8 +119,13 @@ class CodexTest(ItemsTestCase):
         """Record the directory as made by the tool with content."""
         ownership.put_item(
             self.record,
-            {"path": conn.CODEX_DIR, "kind": "codex", "state": "done", "sha256": ownership.sha256(content),
-             **ownership.dir_fingerprint(self.directory)},
+            {
+                "path": conn.CODEX_DIR,
+                "kind": "codex",
+                "state": "done",
+                "sha256": ownership.sha256(content),
+                **ownership.dir_fingerprint(self.directory),
+            },
         )
 
     def test_tracked_is_decided_before_ignore(self):
@@ -130,7 +146,9 @@ class CodexTest(ItemsTestCase):
 
     def test_a_symlink_that_appears_while_git_is_asked(self):
         os.mkdir(self.directory)
-        ownership.put_item(self.record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"})
+        ownership.put_item(
+            self.record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"}
+        )
         elsewhere = os.path.join(self.work, "elsewhere")
         os.mkdir(elsewhere)
 
@@ -173,16 +191,23 @@ class CodexTest(ItemsTestCase):
         os.mkdir(os.path.join(self.work, "other"))
         other = os.path.join(self.work, "other")
         git(other, "init", "-q")
-        with mock.patch("oss_sidecar.connection.codex_config", side_effect=UnicodeEncodeError("utf-8", "", 0, 1, "x")):
+        with mock.patch(
+            "oss_sidecar.connection.codex_config",
+            side_effect=UnicodeEncodeError("utf-8", "", 0, 1, "x"),
+        ):
             self.assertEqual(self.inspect().kind, items.TRACKED)
-            found = items.inspect_codex(other, self.record, self.store, None, not_ignored)
+            found = items.inspect_codex(
+                other, self.record, self.store, None, not_ignored
+            )
             self.assertEqual(found.kind, items.NOT_IGNORED)
 
     def test_owned_and_ok(self):
         self.make(self.want)
         self.own(self.want)
         found = self.inspect()
-        self.assertEqual((found.kind, found.config, found.extra), (items.OWNED, items.OK, ()))
+        self.assertEqual(
+            (found.kind, found.config, found.extra), (items.OWNED, items.OK, ())
+        )
 
     def test_extra_names(self):
         self.make(self.want)
@@ -232,14 +257,18 @@ class CodexTest(ItemsTestCase):
 
     def test_a_pending_record_takes_an_empty_directory(self):
         os.mkdir(self.directory)
-        ownership.put_item(self.record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"})
+        ownership.put_item(
+            self.record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"}
+        )
         found = self.inspect()
         self.assertEqual((found.kind, found.config), (items.OWNED, items.MISSING))
 
     def test_a_pending_record_takes_the_previous_sidecars_content(self):
         old = conn.codex_config(self.previous)
         self.make(old)
-        ownership.put_item(self.record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"})
+        ownership.put_item(
+            self.record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"}
+        )
         self.assertEqual(self.inspect().kind, items.FOREIGN)
         found = self.inspect(previous=self.previous)
         self.assertEqual((found.kind, found.config), (items.OWNED, items.STALE))

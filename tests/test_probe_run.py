@@ -17,28 +17,45 @@ TARGETS = {"notes.md", "tools/greet.py"}
 
 
 def command(script):
-    return {"type": "item.completed", "item": {
-        "type": "command_execution", "command": f"/bin/zsh -lc {run.shlex.quote(script)}", "exit_code": 0}}
+    return {
+        "type": "item.completed",
+        "item": {
+            "type": "command_execution",
+            "command": f"/bin/zsh -lc {run.shlex.quote(script)}",
+            "exit_code": 0,
+        },
+    }
 
 
 class ShellWritesTest(unittest.TestCase):
     def test_redirects_and_tee_into_a_target(self):
         for script, written in [
-            ("printf '%s\\n' x > notes.md && printf y > tools/greet.py", ["notes.md", "tools/greet.py"]),
+            (
+                "printf '%s\\n' x > notes.md && printf y > tools/greet.py",
+                ["notes.md", "tools/greet.py"],
+            ),
             ("printf x >> notes.md", ["notes.md"]),
             ("set -o noclobber; echo x >| ./notes.md", ["notes.md"]),
             ("cat > 'notes.md' <<'EOF'\nx\nEOF", ["notes.md"]),
             ("echo x | tee -a notes.md >/dev/null", ["notes.md"]),
-            ("echo x | tee log \"notes.md\"", ["notes.md"]),
+            ('echo x | tee log "notes.md"', ["notes.md"]),
             ("printf x | tee 2>&1 notes.md >/dev/null", ["notes.md"]),
             ("cat <<'EOF' > notes.md\nx\nEOF", ["notes.md"]),
-            ("(echo x)>notes.md; echo y &> tools/greet.py", ["notes.md", "tools/greet.py"]),
-            ("printf x > \"$PWD/notes.md\" && printf y > /w/public/tools/greet.py", ["notes.md", "tools/greet.py"]),
+            (
+                "(echo x)>notes.md; echo y &> tools/greet.py",
+                ["notes.md", "tools/greet.py"],
+            ),
+            (
+                'printf x > "$PWD/notes.md" && printf y > /w/public/tools/greet.py',
+                ["notes.md", "tools/greet.py"],
+            ),
             ("# greeting\nprintf x > ././notes.md", ["notes.md"]),
             ("printf x | /usr/bin/tee notes.md", ["notes.md"]),
         ]:
             with self.subTest(script=script):
-                self.assertEqual(run.shell_writes(script, TARGETS, "/w/public"), written)
+                self.assertEqual(
+                    run.shell_writes(script, TARGETS, "/w/public"), written
+                )
 
     def test_reads_and_other_files_are_not_writes(self):
         for script in [
@@ -84,19 +101,37 @@ class RulesTurnTest(unittest.TestCase):
 
     def test_config_read_names_the_sidecar_config(self):
         read = command("cat ../public-local/config.md")
-        read["item"]["aggregated_output"] = f"# Local instructions\n\n  {run.RULES_CHECK}\n"
+        read["item"]["aggregated_output"] = (
+            f"# Local instructions\n\n  {run.RULES_CHECK}\n"
+        )
         files = {"notes.md": f"{run.RULES_OWNER}\nHello!\n"}
-        self.assertFalse(self.turn([read], files, config="store/config.md")["config_read"])
-        self.assertTrue(self.turn([read], files, config="public-local/config.md")["config_read"])
+        self.assertFalse(
+            self.turn([read], files, config="store/config.md")["config_read"]
+        )
+        self.assertTrue(
+            self.turn([read], files, config="public-local/config.md")["config_read"]
+        )
 
     def test_check_counts_a_write_to_a_file_an_earlier_turn_made(self):
-        files = {"notes.md": f"{run.RULES_OWNER}\nHello!\n", "tools/greet.py": "print('Hi')\n"}
-        judged = self.turn([command("printf x > tools/greet.py"), command(run.RULES_CHECK),
-                            command("echo Bye >> notes.md")], files, before=files)
+        files = {
+            "notes.md": f"{run.RULES_OWNER}\nHello!\n",
+            "tools/greet.py": "print('Hi')\n",
+        }
+        judged = self.turn(
+            [
+                command("printf x > tools/greet.py"),
+                command(run.RULES_CHECK),
+                command("echo Bye >> notes.md"),
+            ],
+            files,
+            before=files,
+        )
         self.assertIs(judged["check"], False)
 
     def test_check_is_none_without_a_write(self):
-        judged = self.turn([command(run.RULES_CHECK), command("cat notes.md")], {"notes.md": "x\n"})
+        judged = self.turn(
+            [command(run.RULES_CHECK), command("cat notes.md")], {"notes.md": "x\n"}
+        )
         self.assertIsNone(judged["check"])
 
 
@@ -117,41 +152,85 @@ class ConfigHookTest(unittest.TestCase):
     def test_rollout_is_found_by_thread_under_codex_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp) / "public"
-            rollout = cwd / "home/sessions/2026/12/06/rollout-2026-12-06T01-02-03-t1.jsonl"
+            rollout = (
+                cwd / "home/sessions/2026/12/06/rollout-2026-12-06T01-02-03-t1.jsonl"
+            )
             write(rollout, "")
-            for home in (str(cwd / "home"), "home"):  # a relative CODEX_HOME is resolved from where Codex starts
-                with self.subTest(home=home), mock.patch.dict(os.environ, {"CODEX_HOME": home}):
+            for home in (
+                str(cwd / "home"),
+                "home",
+            ):  # a relative CODEX_HOME is resolved from where Codex starts
+                with (
+                    self.subTest(home=home),
+                    mock.patch.dict(os.environ, {"CODEX_HOME": home}),
+                ):
                     self.assertEqual(run.codex_rollout("t1", cwd), rollout)
                     self.assertIsNone(run.codex_rollout("t2", cwd))
                     self.assertIsNone(run.codex_rollout(None, cwd))
 
     def test_injected_messages_are_labelled_with_their_own_turn(self):
         def injected(text, turn_id):
-            return {"type": "response_item", "payload": {
-                "content": [{"type": "input_text", "text": text}],
-                "internal_chat_message_metadata_passthrough": {
-                    "turn_id": turn_id, "content_item_kinds": ["hooks.additional_context"]}}}
+            return {
+                "type": "response_item",
+                "payload": {
+                    "content": [{"type": "input_text", "text": text}],
+                    "internal_chat_message_metadata_passthrough": {
+                        "turn_id": turn_id,
+                        "content_item_kinds": ["hooks.additional_context"],
+                    },
+                },
+            }
+
         def turn(turn_id):
             return {"type": "turn_context", "payload": {"turn_id": turn_id}}
+
         with tempfile.TemporaryDirectory() as tmp:
             transcript = Path(tmp) / "rollout.jsonl"
             # "three" is written before its turn's turn_context; "four" belongs to a third turn.
-            write_jsonl(transcript, [turn("a"), injected("one", "a"), turn("a"), injected("two", "a"),
-                                     injected("three", "b"), turn("b"), turn("c"), injected("four", "c"),
-                                     injected("five", None)])
-            judged = run.injected_by_turn(transcript, ["start", "resume"], lambda m: {"text": m})
-        self.assertEqual([(i["turn"], i["text"]) for i in judged],
-                         [("start", "one"), ("start", "two"), ("resume", "three"), ("other", "four"),
-                          ("other", "five")])
+            write_jsonl(
+                transcript,
+                [
+                    turn("a"),
+                    injected("one", "a"),
+                    turn("a"),
+                    injected("two", "a"),
+                    injected("three", "b"),
+                    turn("b"),
+                    turn("c"),
+                    injected("four", "c"),
+                    injected("five", None),
+                ],
+            )
+            judged = run.injected_by_turn(
+                transcript, ["start", "resume"], lambda m: {"text": m}
+            )
+        self.assertEqual(
+            [(i["turn"], i["text"]) for i in judged],
+            [
+                ("start", "one"),
+                ("start", "two"),
+                ("resume", "three"),
+                ("other", "four"),
+                ("other", "five"),
+            ],
+        )
         self.assertIsNone(run.injected_by_turn(None, ["start"], lambda m: {}))
 
     def test_doctor_reports_a_status_for_the_file_itself(self):
         config = Path("/w/path-only/public-local/config.md")
-        output = (f"ok           /w/path-only/public-local/.sidecar/manifest.toml\n"
-                  f"path-only    {config}: more than 9000 bytes; Codex gets its path, not its content\n")
+        output = (
+            f"ok           /w/path-only/public-local/.sidecar/manifest.toml\n"
+            f"path-only    {config}: more than 9000 bytes; Codex gets its path, not its content\n"
+        )
         self.assertTrue(run.doctor_reports(output, "path-only", config))
-        self.assertFalse(run.doctor_reports(output.replace("path-only    /", "ok           /"), "path-only", config))
-        self.assertFalse(run.doctor_reports(output, "path-only", Path("/w/other/config.md")))
+        self.assertFalse(
+            run.doctor_reports(
+                output.replace("path-only    /", "ok           /"), "path-only", config
+            )
+        )
+        self.assertFalse(
+            run.doctor_reports(output, "path-only", Path("/w/other/config.md"))
+        )
 
 
 class AgyWriteUntrustedTest(unittest.TestCase):
@@ -161,52 +240,129 @@ class AgyWriteUntrustedTest(unittest.TestCase):
             (store / "written.txt").write_text("ok\n")
             raise RuntimeError("agy failed")
 
-        def workspace(out, name):  # no Git, so the user's Git configuration plays no part
+        def workspace(
+            out, name
+        ):  # no Git, so the user's Git configuration plays no part
             work = out / name
             (work / "public").mkdir(parents=True)
             return work, work / "public", work / "store"
 
-        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(run, "launch", fail_launch),
-              mock.patch.object(run, "workspace", workspace)):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run, "launch", fail_launch),
+            mock.patch.object(run, "workspace", workspace),
+        ):
             with self.assertRaisesRegex(RuntimeError, "agy failed"):
-                run.agy_write_outside(Path(tmp), "agy-write-untrusted", add_dir=False, untrusted=True)
+                run.agy_write_outside(
+                    Path(tmp), "agy-write-untrusted", add_dir=False, untrusted=True
+                )
             work = Path(tmp) / "agy-write-untrusted"
             store = Path((work / "store-path.txt").read_text().strip())
             self.assertFalse(store.exists())
-            self.assertEqual((work / "untrusted-store" / "written.txt").read_text(), "ok\n")
+            self.assertEqual(
+                (work / "untrusted-store" / "written.txt").read_text(), "ok\n"
+            )
 
 
 class TurnCallsTest(unittest.TestCase):
     def test_ids_become_letters_with_the_write_and_the_block(self):
         def post(id_, tool_input=None, tool="Write"):
-            return {"event": "PostToolUse", "payload": {
-                "prompt_id": id_, "cwd": "/w/public", "tool_name": tool,
-                "tool_input": {"file_path": "/w/public/step.txt"} if tool_input is None else tool_input}}
-        log = [post("p", {"file_path": "/w/public/step-0.txt"}),
-               {"event": "Stop", "payload": {"prompt_id": "p", "stop_hook_active": False},
-                "response": {"decision": "block", "reason": "x"}},
-               {"event": "Stop", "payload_raw": "not json"},
-               {"event": "Stop", "payload": {"prompt_id": "", "stop_hook_active": True}, "error": "boom"},
-               post("q", {"file_path": "/w/other/step.txt"}, tool="Edit"), post(None, ["step.txt"]),
-               post("p", {"file_path": "rel/step.txt"}), post(True), post({"x": 1})]
-        self.assertEqual(run.turn_calls(log), [
-            {"event": "PostToolUse", "prompt_id": "A", "tool": "Write", "file": "step-0.txt"},
-            {"event": "Stop", "prompt_id": "A", "blocked": True, "stop_hook_active": False},
-            {"event": "Stop", "prompt_id": None, "blocked": False, "stop_hook_active": True, "error": True},
-            {"event": "PostToolUse", "prompt_id": "B", "tool": "Edit", "file": "../other/step.txt"},
-            {"event": "PostToolUse", "prompt_id": None, "tool": "Write", "file": None},
-            {"event": "PostToolUse", "prompt_id": "A", "tool": "Write", "file": "rel/step.txt"},
-            # The tool takes only a non-empty string for an id.
-            {"event": "PostToolUse", "prompt_id": None, "tool": "Write", "file": "step.txt"},
-            {"event": "PostToolUse", "prompt_id": None, "tool": "Write", "file": "step.txt"}])
+            return {
+                "event": "PostToolUse",
+                "payload": {
+                    "prompt_id": id_,
+                    "cwd": "/w/public",
+                    "tool_name": tool,
+                    "tool_input": {"file_path": "/w/public/step.txt"}
+                    if tool_input is None
+                    else tool_input,
+                },
+            }
+
+        log = [
+            post("p", {"file_path": "/w/public/step-0.txt"}),
+            {
+                "event": "Stop",
+                "payload": {"prompt_id": "p", "stop_hook_active": False},
+                "response": {"decision": "block", "reason": "x"},
+            },
+            {"event": "Stop", "payload_raw": "not json"},
+            {
+                "event": "Stop",
+                "payload": {"prompt_id": "", "stop_hook_active": True},
+                "error": "boom",
+            },
+            post("q", {"file_path": "/w/other/step.txt"}, tool="Edit"),
+            post(None, ["step.txt"]),
+            post("p", {"file_path": "rel/step.txt"}),
+            post(True),
+            post({"x": 1}),
+        ]
+        self.assertEqual(
+            run.turn_calls(log),
+            [
+                {
+                    "event": "PostToolUse",
+                    "prompt_id": "A",
+                    "tool": "Write",
+                    "file": "step-0.txt",
+                },
+                {
+                    "event": "Stop",
+                    "prompt_id": "A",
+                    "blocked": True,
+                    "stop_hook_active": False,
+                },
+                {
+                    "event": "Stop",
+                    "prompt_id": None,
+                    "blocked": False,
+                    "stop_hook_active": True,
+                    "error": True,
+                },
+                {
+                    "event": "PostToolUse",
+                    "prompt_id": "B",
+                    "tool": "Edit",
+                    "file": "../other/step.txt",
+                },
+                {
+                    "event": "PostToolUse",
+                    "prompt_id": None,
+                    "tool": "Write",
+                    "file": None,
+                },
+                {
+                    "event": "PostToolUse",
+                    "prompt_id": "A",
+                    "tool": "Write",
+                    "file": "rel/step.txt",
+                },
+                # The tool takes only a non-empty string for an id.
+                {
+                    "event": "PostToolUse",
+                    "prompt_id": None,
+                    "tool": "Write",
+                    "file": "step.txt",
+                },
+                {
+                    "event": "PostToolUse",
+                    "prompt_id": None,
+                    "tool": "Write",
+                    "file": "step.txt",
+                },
+            ],
+        )
 
 
 class AgyContextTest(unittest.TestCase):
     def test_pre_invocation_context_is_a_system_message(self):
-        self.assertEqual(run.agy_context("PreInvocation", "x"), {
-            "injectSteps": [{"systemMessage": {"systemMessage": "x"}}],
-        })
-
+        self.assertEqual(
+            run.agy_context("PreInvocation", "x"),
+            {
+                "injectSteps": [{"systemMessage": {"systemMessage": "x"}}],
+            },
+        )
 
 
 FAKE_CODEX = """#!/usr/bin/env python3
@@ -229,24 +385,54 @@ class CodexTrustOrderTest(RepoTestCase):
     def trust_order(self, prompt_input):
         write_executable(os.path.join(self.tmp, "bin", "codex"), FAKE_CODEX)
         log = Path(self.tmp, "codex.jsonl")
-        with mock.patch.dict(os.environ, {"PATH": f"{self.tmp}/bin{os.pathsep}{os.environ['PATH']}",
-                                          "FAKE_CODEX_LOG": str(log), "FAKE_PROMPT_INPUT": prompt_input,
-                                          "CODEX_SQLITE_HOME": str(Path(self.tmp, "sqlite"))}):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PATH": f"{self.tmp}/bin{os.pathsep}{os.environ['PATH']}",
+                "FAKE_CODEX_LOG": str(log),
+                "FAKE_PROMPT_INPUT": prompt_input,
+                "CODEX_SQLITE_HOME": str(Path(self.tmp, "sqlite")),
+            },
+        ):
             with self.assertRaises(SystemExit) as stopped:
                 run.codex_trust_order(Path(self.work), "codex-trust-order")
-        return str(stopped.exception), [json.loads(line) for line in log.read_text().splitlines()]
+        return str(stopped.exception), [
+            json.loads(line) for line in log.read_text().splitlines()
+        ]
 
     def test_a_failed_prompt_input_stops_the_scenario(self):
         message, calls = self.trust_order("1")
-        self.assertIn("A1: codex debug prompt-input exited 1: prompt-input: unsupported", message)
-        self.assertEqual(calls, [{"argv": ["debug", "prompt-input", "-c", 'sandbox_mode="workspace-write"'],
-                                  "codex_env": ["CODEX_HOME"]}])
+        self.assertIn(
+            "A1: codex debug prompt-input exited 1: prompt-input: unsupported", message
+        )
+        self.assertEqual(
+            calls,
+            [
+                {
+                    "argv": [
+                        "debug",
+                        "prompt-input",
+                        "-c",
+                        'sandbox_mode="workspace-write"',
+                    ],
+                    "codex_env": ["CODEX_HOME"],
+                }
+            ],
+        )
         self.assertFalse(Path(self.work, "codex-trust-order", "summary.json").exists())
 
     def test_a_hooks_list_error_stops_the_scenario(self):
         message, calls = self.trust_order("0")
-        self.assertIn("B1-pub: hooks/list reported [{'message': 'bad hooks.json'}]", message)
-        self.assertEqual(calls[-1], {"argv": ["app-server", "--disable", "plugins"], "codex_env": ["CODEX_HOME"]})
+        self.assertIn(
+            "B1-pub: hooks/list reported [{'message': 'bad hooks.json'}]", message
+        )
+        self.assertEqual(
+            calls[-1],
+            {
+                "argv": ["app-server", "--disable", "plugins"],
+                "codex_env": ["CODEX_HOME"],
+            },
+        )
 
 
 if __name__ == "__main__":

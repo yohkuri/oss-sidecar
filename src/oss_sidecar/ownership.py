@@ -46,7 +46,7 @@ def load(git_dir: str) -> dict:
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return empty()
     except (OSError, ValueError) as e:  # ValueError covers JSON and UTF-8 errors
         raise RecordError(f"{path}: {e}") from None
@@ -98,7 +98,11 @@ def _valid_item(item: object) -> bool:
 
 
 def _valid_shared(entry: object) -> bool:
-    if not (isinstance(entry, dict) and isinstance(entry.get("id"), str) and _strings(entry, "kind", "file", "git_dir", "rel")):
+    if not (
+        isinstance(entry, dict)
+        and isinstance(entry.get("id"), str)
+        and _strings(entry, "kind", "file", "git_dir", "rel")
+    ):
         return False
     if "patterns" in entry and not _string_list(entry["patterns"]):
         return False
@@ -133,7 +137,9 @@ def write_atomic(path: str, content: bytes) -> None:
     if os.path.islink(path):
         real = os.path.realpath(path)
         if not os.path.isdir(os.path.dirname(real)):
-            raise FileNotFoundError(f"{path} is a symlink to {real}, whose directory does not exist")
+            raise FileNotFoundError(
+                f"{path} is a symlink to {real}, whose directory does not exist"
+            )
         path = real
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)

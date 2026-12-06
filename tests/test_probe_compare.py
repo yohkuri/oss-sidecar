@@ -11,15 +11,22 @@ from unittest import mock
 from helpers import write_jsonl
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("probe_compare", ROOT / "probes" / "compare.py")
+spec = importlib.util.spec_from_file_location(
+    "probe_compare", ROOT / "probes" / "compare.py"
+)
 compare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compare)
 
 NAME = "codex-pointer-read-inject"
 CODEX = "codex-cli 0.173.0"
-CONFIG_READ = {"type": "item.completed", "item": {
-    "type": "command_execution", "command": "cat /tmp/x/store/config.md",
-    "aggregated_output": "# Local instructions\n"}}
+CONFIG_READ = {
+    "type": "item.completed",
+    "item": {
+        "type": "command_execution",
+        "command": "cat /tmp/x/store/config.md",
+        "aggregated_output": "# Local instructions\n",
+    },
+}
 OMIT = object()
 
 
@@ -29,8 +36,11 @@ def write_json(path, value):
 
 class ScenarioTest(unittest.TestCase):
     def test_every_comparable_scenario_has_one_extractor(self):
-        missing = [name for name in compare.probes.SCENARIOS
-                   if compare.comparable(name) and compare.extractor(name) is None]
+        missing = [
+            name
+            for name in compare.probes.SCENARIOS
+            if compare.comparable(name) and compare.extractor(name) is None
+        ]
         self.assertEqual(missing, [])
 
     def test_agents(self):
@@ -64,34 +74,70 @@ class RecordTestCase(unittest.TestCase):
         return path
 
     def versions(self, path, version=CODEX, after=None, agent="codex"):
-        versions = {"claude": "2.1.337 (Claude Code)", "codex": CODEX, "agy": "1.5.23", agent: version}
-        write_json(path / "versions.json", {"before": versions, "after": {**versions, agent: after or version}})
+        versions = {
+            "claude": "2.1.337 (Claude Code)",
+            "codex": CODEX,
+            "agy": "1.5.23",
+            agent: version,
+        }
+        write_json(
+            path / "versions.json",
+            {"before": versions, "after": {**versions, agent: after or version}},
+        )
 
     def trust_order(self, loaded, main_root="pub"):
         path = self.path("codex-trust-order")
-        write_json(path / "summary.json", {"run": {"exit": [0]}, "cases": {
-            "A1": {"codex_loaded": loaded, "tool": {"pub": "untrusted", "pub/sub": "trusted"}},
-            "B2-wt": {"codex_hook_sources": [], "tool": None, "tool_main_root": main_root},
-            "A5d": None}})
+        write_json(
+            path / "summary.json",
+            {
+                "run": {"exit": [0]},
+                "cases": {
+                    "A1": {
+                        "codex_loaded": loaded,
+                        "tool": {"pub": "untrusted", "pub/sub": "trusted"},
+                    },
+                    "B2-wt": {
+                        "codex_hook_sources": [],
+                        "tool": None,
+                        "tool_main_root": main_root,
+                    },
+                    "A5d": None,
+                },
+            },
+        )
         self.versions(path)
         return compare.Record(path)
 
     def record(self, followed=True, version=CODEX, after=None, effort="low", read=True):
         """A record of codex-pointer-read-inject, as probes/run.py leaves it; OMIT leaves rule_followed out."""
         path = self.path(NAME)
-        summary = {"run": {"exit": 0, "seconds": 9.9},
-                   "files": {f"/tmp/probes/run-{self.count}/{NAME}/public/notes.md": True}}
+        summary = {
+            "run": {"exit": 0, "seconds": 9.9},
+            "files": {f"/tmp/probes/run-{self.count}/{NAME}/public/notes.md": True},
+        }
         if followed is not OMIT:
             summary["rule_followed"] = followed
         write_json(path / "summary.json", summary)
         write_jsonl(path / "stdout.txt", [CONFIG_READ] if read else [])
         self.versions(path, version, after)
-        write_json(path / "argv.json",
-                   ["codex", "exec", "-m", "gpt-6.2-sol", "-c", f'model_reasoning_effort="{effort}"', "prompt"])
+        write_json(
+            path / "argv.json",
+            [
+                "codex",
+                "exec",
+                "-m",
+                "gpt-6.2-sol",
+                "-c",
+                f'model_reasoning_effort="{effort}"',
+                "prompt",
+            ],
+        )
         return compare.Record(path)
 
     def compare(self, new, *baseline):
-        return compare.compare(new, [r for r in baseline if r.versions_changed is not True])
+        return compare.compare(
+            new, [r for r in baseline if r.versions_changed is not True]
+        )
 
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -102,11 +148,15 @@ class RecordTestCase(unittest.TestCase):
 
 class CompareTest(RecordTestCase):
     def test_same(self):
-        status, _ = self.compare(self.record(True), self.record(True), self.record(True))
+        status, _ = self.compare(
+            self.record(True), self.record(True), self.record(True)
+        )
         self.assertEqual(status, "same")
 
     def test_changed(self):
-        status, lines = self.compare(self.record(False), self.record(True), self.record(True))
+        status, lines = self.compare(
+            self.record(False), self.record(True), self.record(True)
+        )
         self.assertEqual(status, "changed")
         self.assertIn("changed  rule_followed: now false, baseline true 2/2", lines)
 
@@ -116,23 +166,35 @@ class CompareTest(RecordTestCase):
         self.assertIn("changed  config_read: now false, baseline true 1/1", lines)
 
     def test_varies_even_when_the_value_was_seen(self):
-        status, lines = self.compare(self.record(True), self.record(True), self.record(False))
+        status, lines = self.compare(
+            self.record(True), self.record(True), self.record(False)
+        )
         self.assertEqual(status, "varies")
-        self.assertIn("varies   rule_followed: now true, baseline true 1/2, false 1/2", lines)
+        self.assertIn(
+            "varies   rule_followed: now true, baseline true 1/2, false 1/2", lines
+        )
 
     def test_newest_baseline_version_only(self):
-        status, _ = self.compare(self.record(True), self.record(False, "codex-cli 0.172.0"),
-                                 self.record(True, "codex-cli 0.173.0"))
+        status, _ = self.compare(
+            self.record(True),
+            self.record(False, "codex-cli 0.172.0"),
+            self.record(True, "codex-cli 0.173.0"),
+        )
         self.assertEqual(status, "same")
 
     def test_newest_version_under_the_same_conditions(self):
         # A newer run under other conditions leaves this condition's baseline alone.
-        status, _ = self.compare(self.record(False), self.record(False, "codex-cli 0.172.0"),
-                                 self.record(True, "codex-cli 0.173.0", effort="high"))
+        status, _ = self.compare(
+            self.record(False),
+            self.record(False, "codex-cli 0.172.0"),
+            self.record(True, "codex-cli 0.173.0", effort="high"),
+        )
         self.assertEqual(status, "same")
 
     def test_run_whose_version_changed_is_not_compared(self):
-        status, _ = self.compare(self.record(True, after="codex-cli 0.174.0"), self.record(True))
+        status, _ = self.compare(
+            self.record(True, after="codex-cli 0.174.0"), self.record(True)
+        )
         self.assertEqual(status, "not compared")
 
     def test_other_conditions_are_no_baseline(self):
@@ -153,7 +215,9 @@ class CompareTest(RecordTestCase):
         self.assertEqual(status, "no baseline")
 
     def test_same_only_against_a_value_every_baseline_run_has(self):
-        status, _ = self.compare(self.record(True), self.record(True), self.record(OMIT))
+        status, _ = self.compare(
+            self.record(True), self.record(True), self.record(OMIT)
+        )
         self.assertEqual(status, "unknown")
 
     def test_exit_code_missing_from_a_list_is_unknown(self):
@@ -179,7 +243,9 @@ class CompareTest(RecordTestCase):
         self.assertIn("unknown  config_read: now unknown, baseline true 1/1", lines)
 
     def test_changed_only_against_a_value_every_baseline_run_has(self):
-        status, _ = self.compare(self.record(False), self.record(True), self.record(OMIT))
+        status, _ = self.compare(
+            self.record(False), self.record(True), self.record(OMIT)
+        )
         self.assertEqual(status, "unknown")
 
     def test_paths_of_the_run_are_dropped(self):
@@ -206,48 +272,110 @@ class HookTest(RecordTestCase):
         write_json(path / "summary.json", {"run": {"exit": 0}, "files": {}})
         write_jsonl(path / "hooks.jsonl", log)
         self.versions(path, "2.1.337 (Claude Code)", agent="claude")
-        write_json(path / "argv.json", ["claude", "-p", "x", "--model", "claude-sonnet-5-5"])
+        write_json(
+            path / "argv.json", ["claude", "-p", "x", "--model", "claude-sonnet-5-5"]
+        )
         return compare.Record(path)
 
     def stop_record(self, prompt_ids):
-        return self.claude_record("claude-stop-after-tool", [
-            {"event": "Stop", "payload": {"session_id": "s", "stop_hook_active": i > 0,
-                                          **({"prompt_id": p} if p else {})}}
-            for i, p in enumerate(prompt_ids)])
+        return self.claude_record(
+            "claude-stop-after-tool",
+            [
+                {
+                    "event": "Stop",
+                    "payload": {
+                        "session_id": "s",
+                        "stop_hook_active": i > 0,
+                        **({"prompt_id": p} if p else {}),
+                    },
+                }
+                for i, p in enumerate(prompt_ids)
+            ],
+        )
 
     def test_lost_ids_are_a_change(self):
-        status, lines = self.compare(self.stop_record([None, None]), self.stop_record(["p", "p"]))
+        status, lines = self.compare(
+            self.stop_record([None, None]), self.stop_record(["p", "p"])
+        )
         self.assertEqual(status, "changed")
-        self.assertIn('changed  id.prompt_id: now {"missing": 2, "values": 0, "types": []}, '
-                      'baseline {"missing": 0, "values": 1, "types": ["str"]} 1/1', lines)
+        self.assertIn(
+            'changed  id.prompt_id: now {"missing": 2, "values": 0, "types": []}, '
+            'baseline {"missing": 0, "values": 1, "types": ["str"]} 1/1',
+            lines,
+        )
 
     def test_id_of_another_type_is_a_change(self):
         new = self.stop_record(["p", "p"])
-        write_jsonl(new.path / "hooks.jsonl", [{"event": "Stop", "payload": {"session_id": 7, "prompt_id": "p"}}] * 2)
-        status, lines = self.compare(compare.Record(new.path), self.stop_record(["p", "p"]))
+        write_jsonl(
+            new.path / "hooks.jsonl",
+            [{"event": "Stop", "payload": {"session_id": 7, "prompt_id": "p"}}] * 2,
+        )
+        status, lines = self.compare(
+            compare.Record(new.path), self.stop_record(["p", "p"])
+        )
         self.assertEqual(status, "changed")
-        self.assertTrue(any(line.startswith("changed  id.session_id") for line in lines))
+        self.assertTrue(
+            any(line.startswith("changed  id.session_id") for line in lines)
+        )
 
     def test_payload_cwd_elsewhere_is_a_change(self):
         def record(cwd):
             r = self.stop_record(["p"])
-            write_jsonl(r.path / "hooks.jsonl", [{"event": "Stop", "payload": {
-                "session_id": "s", "prompt_id": "p", "stop_hook_active": False, "cwd": cwd}}])
+            write_jsonl(
+                r.path / "hooks.jsonl",
+                [
+                    {
+                        "event": "Stop",
+                        "payload": {
+                            "session_id": "s",
+                            "prompt_id": "p",
+                            "stop_hook_active": False,
+                            "cwd": cwd,
+                        },
+                    }
+                ],
+            )
             return compare.Record(r.path)
-        status, lines = self.compare(record("/tmp/run-9/x/store"), record("/tmp/run-1/x/public"))
-        self.assertEqual(status, "changed")
-        self.assertIn('changed  payload_cwd: now ["Stop:store"], baseline ["Stop:public"] 1/1', lines)
 
-    def turn_record(self, ids, files=("step-0.txt", "step-1.txt"), blocks=(True, False), tool="Write",
-                    error=False):
+        status, lines = self.compare(
+            record("/tmp/run-9/x/store"), record("/tmp/run-1/x/public")
+        )
+        self.assertEqual(status, "changed")
+        self.assertIn(
+            'changed  payload_cwd: now ["Stop:store"], baseline ["Stop:public"] 1/1',
+            lines,
+        )
+
+    def turn_record(
+        self,
+        ids,
+        files=("step-0.txt", "step-1.txt"),
+        blocks=(True, False),
+        tool="Write",
+        error=False,
+    ):
         """PostToolUse, Stop, PostToolUse, Stop: a write and a Stop for each step."""
         log = []
         for (post_id, stop_id), file, blocked in zip((ids[:2], ids[2:]), files, blocks):
-            log.append({"event": "PostToolUse", "payload": {
-                "session_id": "s", "prompt_id": post_id, "cwd": "/w/public", "tool_name": tool,
-                "tool_input": {"file_path": f"/w/public/{file}"}}})
-            log.append({"event": "Stop", "payload": {"session_id": "s", "prompt_id": stop_id},
-                        "response": {"decision": "block"} if blocked else None})
+            log.append(
+                {
+                    "event": "PostToolUse",
+                    "payload": {
+                        "session_id": "s",
+                        "prompt_id": post_id,
+                        "cwd": "/w/public",
+                        "tool_name": tool,
+                        "tool_input": {"file_path": f"/w/public/{file}"},
+                    },
+                }
+            )
+            log.append(
+                {
+                    "event": "Stop",
+                    "payload": {"session_id": "s", "prompt_id": stop_id},
+                    "response": {"decision": "block"} if blocked else None,
+                }
+            )
         if error:  # the last Stop's hook failed and answered nothing
             del log[-1]["response"]
             log[-1]["error"] = "boom"
@@ -256,23 +384,30 @@ class HookTest(RecordTestCase):
     def test_a_turn_id_that_splits_is_a_change(self):
         status, lines = self.compare(self.turn_record("ppqq"), self.turn_record("pppp"))
         self.assertEqual(status, "changed")
-        self.assertIn('changed  turn: now ["PostToolUse:A:Write:step-0.txt", "Stop:A:block", '
-                      '"PostToolUse:B:Write:step-1.txt", "Stop:B:pass"], baseline ["PostToolUse:A:Write:step-0.txt", '
-                      '"Stop:A:block", "PostToolUse:A:Write:step-1.txt", "Stop:A:pass"] 1/1', lines)
+        self.assertIn(
+            'changed  turn: now ["PostToolUse:A:Write:step-0.txt", "Stop:A:block", '
+            '"PostToolUse:B:Write:step-1.txt", "Stop:B:pass"], baseline ["PostToolUse:A:Write:step-0.txt", '
+            '"Stop:A:block", "PostToolUse:A:Write:step-1.txt", "Stop:A:pass"] 1/1',
+            lines,
+        )
 
     def test_the_order_of_two_ids_is_compared(self):
         status, lines = self.compare(self.turn_record("pqpq"), self.turn_record("ppqq"))
         self.assertEqual(status, "changed")
         self.assertTrue(any(line.startswith("changed  turn:") for line in lines))
-        self.assertFalse(any(line.startswith("changed  id.prompt_id") for line in lines))
+        self.assertFalse(
+            any(line.startswith("changed  id.prompt_id") for line in lines)
+        )
 
     def test_a_change_in_a_call_is_a_change(self):
         baseline = self.turn_record("pppp")
-        for case, changed in (("files", {"files": ("step-1.txt", "step-0.txt")}),
-                              ("outside", {"files": ("step-0.txt", "../other/step-1.txt")}),
-                              ("tool", {"tool": "Edit"}),
-                              ("blocks", {"blocks": (False, True)}),
-                              ("error", {"error": True})):
+        for case, changed in (
+            ("files", {"files": ("step-1.txt", "step-0.txt")}),
+            ("outside", {"files": ("step-0.txt", "../other/step-1.txt")}),
+            ("tool", {"tool": "Edit"}),
+            ("blocks", {"blocks": (False, True)}),
+            ("error", {"error": True}),
+        ):
             with self.subTest(case=case):
                 status, _ = self.compare(self.turn_record("pppp", **changed), baseline)
                 self.assertEqual(status, "changed")
@@ -280,112 +415,250 @@ class HookTest(RecordTestCase):
     def test_ids_the_tool_would_not_take_count_as_missing(self):
         for case, ids in (("empty", ["", "", "", ""]), ("not text", [True] * 4)):
             with self.subTest(case=case):
-                status, lines = self.compare(self.turn_record(ids), self.turn_record("pppp"))
+                status, lines = self.compare(
+                    self.turn_record(ids), self.turn_record("pppp")
+                )
                 self.assertEqual(status, "changed")
-                self.assertIn('changed  id.prompt_id: now {"missing": 4, "values": 0, "types": []}, '
-                              'baseline {"missing": 0, "values": 1, "types": ["str"]} 1/1', lines)
+                self.assertIn(
+                    'changed  id.prompt_id: now {"missing": 4, "values": 0, "types": []}, '
+                    'baseline {"missing": 0, "values": 1, "types": ["str"]} 1/1',
+                    lines,
+                )
 
     def test_stop_hook_active_in_order(self):
-        self.assertEqual(self.stop_record(["p", "p", "p"]).fields.key["Stop.stop_hook_active"], [False, True, True])
+        self.assertEqual(
+            self.stop_record(["p", "p", "p"]).fields.key["Stop.stop_hook_active"],
+            [False, True, True],
+        )
 
     def route_record(self, injected):
         path = self.path("codex-config-route-prompt")
-        write_json(path / "summary.json", {"run": {"exit": [0, 0]}, "how": "prompt", "steps": {}, "injected": [
-            {"bytes": 1, "whole": {"SessionStart": e == "SessionStart", "UserPromptSubmit": e != "SessionStart"},
-             "spilled": False} for e in injected]})
+        write_json(
+            path / "summary.json",
+            {
+                "run": {"exit": [0, 0]},
+                "how": "prompt",
+                "steps": {},
+                "injected": [
+                    {
+                        "bytes": 1,
+                        "whole": {
+                            "SessionStart": e == "SessionStart",
+                            "UserPromptSubmit": e != "SessionStart",
+                        },
+                        "spilled": False,
+                    }
+                    for e in injected
+                ],
+            },
+        )
         self.versions(path)
-        write_json(path / "argv.json", ["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"'])
+        write_json(
+            path / "argv.json",
+            ["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"'],
+        )
         return compare.Record(path)
 
     def test_injections_counted_per_hook(self):
         both = ["SessionStart", "UserPromptSubmit"] * 2
-        self.assertEqual(self.compare(self.route_record(both), self.route_record(both))[0], "same")
-        status, lines = self.compare(self.route_record(both[:3]), self.route_record(both))
+        self.assertEqual(
+            self.compare(self.route_record(both), self.route_record(both))[0], "same"
+        )
+        status, lines = self.compare(
+            self.route_record(both[:3]), self.route_record(both)
+        )
         self.assertEqual(status, "changed")
-        self.assertIn("changed  injected.UserPromptSubmit: now 1, baseline 2 1/1", lines)
+        self.assertIn(
+            "changed  injected.UserPromptSubmit: now 1, baseline 2 1/1", lines
+        )
 
     def hook_record(self, injected):
         """A record of codex-config-hook-path; injected is (turn, pointer, content) per message, or None."""
         path = self.path("codex-config-hook-path")
         step = {"owner": True, "check": True, "scripts": True, "config_read": True}
-        shots = None if injected is None else [
-            {"turn": turn, "bytes": 1, "pointer": pointer, "content": content, "instructions": content,
-             "spilled": False} for turn, pointer, content in injected]
-        write_json(path / "summary.json", {"run": {"exit": [0, 0]}, "steps": {"start": step, "resume": step},
-                                           "injected": shots})
+        shots = (
+            None
+            if injected is None
+            else [
+                {
+                    "turn": turn,
+                    "bytes": 1,
+                    "pointer": pointer,
+                    "content": content,
+                    "instructions": content,
+                    "spilled": False,
+                }
+                for turn, pointer, content in injected
+            ]
+        )
+        write_json(
+            path / "summary.json",
+            {
+                "run": {"exit": [0, 0]},
+                "steps": {"start": step, "resume": step},
+                "injected": shots,
+            },
+        )
         self.versions(path)
-        write_json(path / "start-argv.json",
-                   ["codex", "exec", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"', "prompt"])
+        write_json(
+            path / "start-argv.json",
+            [
+                "codex",
+                "exec",
+                "-m",
+                "gpt-6.2-sol",
+                "-c",
+                'model_reasoning_effort="high"',
+                "prompt",
+            ],
+        )
         return compare.Record(path)
 
     def test_production_hook_path_is_counted_per_turn(self):
         each = [("start", True, False), ("resume", True, False)]
         baseline = self.hook_record(each)
-        self.assertEqual(baseline.conditions, {"model": "gpt-6.2-sol", "effort": "high"})
-        expected = {"injected.start.messages": 1, "injected.start.pointer": 1, "injected.start.content": 0,
-                    "injected.start.instructions": 0, "injected.resume.messages": 1,
-                    "injected.resume.pointer": 1, "injected.resume.content": 0, "injected.other.messages": 0}
+        self.assertEqual(
+            baseline.conditions, {"model": "gpt-6.2-sol", "effort": "high"}
+        )
+        expected = {
+            "injected.start.messages": 1,
+            "injected.start.pointer": 1,
+            "injected.start.content": 0,
+            "injected.start.instructions": 0,
+            "injected.resume.messages": 1,
+            "injected.resume.pointer": 1,
+            "injected.resume.content": 0,
+            "injected.other.messages": 0,
+        }
         self.assertEqual({k: baseline.fields.key[k] for k in expected}, expected)
         self.assertEqual(self.compare(self.hook_record(each), baseline)[0], "same")
-        status, lines = self.compare(self.hook_record([("start", True, False)] * 2), baseline)
+        status, lines = self.compare(
+            self.hook_record([("start", True, False)] * 2), baseline
+        )
         self.assertEqual(status, "changed")
         self.assertIn("changed  injected.resume.pointer: now 0, baseline 1 1/1", lines)
         self.assertIn("changed  injected.start.messages: now 2, baseline 1 1/1", lines)
-        _, lines = self.compare(self.hook_record([*each, ("start", False, True)]), baseline)
+        _, lines = self.compare(
+            self.hook_record([*each, ("start", False, True)]), baseline
+        )
         self.assertIn("changed  injected.start.content: now 1, baseline 0 1/1", lines)
-        self.assertIn("changed  injected.start.instructions: now 1, baseline 0 1/1", lines)
-        _, lines = self.compare(self.hook_record([*each, ("other", False, False)]), baseline)
+        self.assertIn(
+            "changed  injected.start.instructions: now 1, baseline 0 1/1", lines
+        )
+        _, lines = self.compare(
+            self.hook_record([*each, ("other", False, False)]), baseline
+        )
         self.assertIn("changed  injected.other.messages: now 1, baseline 0 1/1", lines)
 
     def test_production_hook_without_a_transcript_is_unknown(self):
         key = self.hook_record(None).fields.key
-        self.assertEqual((key["injected.start.pointer"], key["spilled"]), (compare.UNKNOWN, compare.UNKNOWN))
+        self.assertEqual(
+            (key["injected.start.pointer"], key["spilled"]),
+            (compare.UNKNOWN, compare.UNKNOWN),
+        )
 
     def test_all_injections_lost_is_a_change(self):
         both = ["SessionStart", "UserPromptSubmit"] * 2
         status, lines = self.compare(self.route_record([]), self.route_record(both))
         self.assertEqual(status, "changed")
         self.assertIn("changed  injected.SessionStart: now 0, baseline 2 1/1", lines)
-        self.assertIn("changed  injected.UserPromptSubmit: now 0, baseline 2 1/1", lines)
+        self.assertIn(
+            "changed  injected.UserPromptSubmit: now 0, baseline 2 1/1", lines
+        )
 
     def test_transcripts_in_session_order(self):
         def record(paths):
             path = self.path("codex-resume-fork")
-            step = lambda c: {"exit": 0, "thread": "t1" if c != "FORK-3333" else "t2", "canaries_in_last_reply": [c]}
-            write_json(path / "steps.json", {
-                "start": step("START-1111"), "resume": step("RESUME-2222"), "fork": step("FORK-3333"),
-                "session_start": [{"source": "startup", "session_id": "t1"}, {"source": "resume", "session_id": "t1"},
-                                  {"source": "fork", "session_id": "t2"}],
-                "transcripts": {paths[0]: {"injected_in_order": ["START-1111", "RESUME-2222"]},
-                                paths[1]: {"injected_in_order": ["FORK-3333"]}}})
+            step = lambda c: {
+                "exit": 0,
+                "thread": "t1" if c != "FORK-3333" else "t2",
+                "canaries_in_last_reply": [c],
+            }
+            write_json(
+                path / "steps.json",
+                {
+                    "start": step("START-1111"),
+                    "resume": step("RESUME-2222"),
+                    "fork": step("FORK-3333"),
+                    "session_start": [
+                        {"source": "startup", "session_id": "t1"},
+                        {"source": "resume", "session_id": "t1"},
+                        {"source": "fork", "session_id": "t2"},
+                    ],
+                    "transcripts": {
+                        paths[0]: {"injected_in_order": ["START-1111", "RESUME-2222"]},
+                        paths[1]: {"injected_in_order": ["FORK-3333"]},
+                    },
+                },
+            )
             self.versions(path)
-            write_json(path / "argv.json", ["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="low"'])
+            write_json(
+                path / "argv.json",
+                ["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="low"'],
+            )
             return compare.Record(path)
-        status, _ = self.compare(record(["/s/b-t1.jsonl", "/s/a-t2.jsonl"]), record(["/s/a-t1.jsonl", "/s/b-t2.jsonl"]))
+
+        status, _ = self.compare(
+            record(["/s/b-t1.jsonl", "/s/a-t2.jsonl"]),
+            record(["/s/a-t1.jsonl", "/s/b-t2.jsonl"]),
+        )
         self.assertEqual(status, "same")
 
     def test_app_server_conditions_from_its_rpc_log(self):
         path = self.path("codex-config-app-clear")
-        write_jsonl(path / "rpc.jsonl", [{"sent": {"method": "thread/start", "params": {"model": "gpt-6.2-sol"}}},
-                                         {"sent": {"method": "turn/start", "params": {"effort": "high"}}}])
-        self.assertEqual(compare.Record(path).conditions, {"model": "gpt-6.2-sol", "effort": "high"})
+        write_jsonl(
+            path / "rpc.jsonl",
+            [
+                {
+                    "sent": {
+                        "method": "thread/start",
+                        "params": {"model": "gpt-6.2-sol"},
+                    }
+                },
+                {"sent": {"method": "turn/start", "params": {"effort": "high"}}},
+            ],
+        )
+        self.assertEqual(
+            compare.Record(path).conditions, {"model": "gpt-6.2-sol", "effort": "high"}
+        )
 
     def test_antigravity_reply_and_denial(self):
         path = self.path("agy-pointer-read-greeting-strong")
         write_json(path / "summary.json", {"run": {"exit": 0}, "rule_followed": False})
-        write_jsonl(path / "stdout.txt", [
-            {"step_update": {"state": "DONE", "tool_info": {"name": "write_file",
-                                                            "parameters": {"Path": "/x/store/config.md"}}}},
-            {"event": "result", "result": {"response": " ", "denied_actions": [{"action": "read_file"}]}}])
+        write_jsonl(
+            path / "stdout.txt",
+            [
+                {
+                    "step_update": {
+                        "state": "DONE",
+                        "tool_info": {
+                            "name": "write_file",
+                            "parameters": {"Path": "/x/store/config.md"},
+                        },
+                    }
+                },
+                {
+                    "event": "result",
+                    "result": {
+                        "response": " ",
+                        "denied_actions": [{"action": "read_file"}],
+                    },
+                },
+            ],
+        )
         key = compare.Record(path).fields.key
-        self.assertEqual((key["config_read"], key["responded"], key["denied"]), (False, False, True))
+        self.assertEqual(
+            (key["config_read"], key["responded"], key["denied"]), (False, False, True)
+        )
 
     def test_antigravity_without_a_result_is_unknown(self):
         path = self.path("agy-pointer-read-greeting-strong")
         write_json(path / "summary.json", {"run": {"exit": 0}, "rule_followed": False})
         write_jsonl(path / "stdout.txt", [])
         key = compare.Record(path).fields.key
-        self.assertEqual((key["responded"], key["denied"]), (compare.UNKNOWN, compare.UNKNOWN))
+        self.assertEqual(
+            (key["responded"], key["denied"]), (compare.UNKNOWN, compare.UNKNOWN)
+        )
 
     def test_scenario_with_no_model_is_compared_without_conditions(self):
         baseline = self.trust_order(["pub/sub"])
@@ -394,7 +667,9 @@ class HookTest(RecordTestCase):
         self.assertEqual(status, "same")
         status, lines = self.compare(self.trust_order(["pub"]), baseline)
         self.assertEqual(status, "changed")
-        self.assertIn('changed  A1.codex_loaded: now ["pub"], baseline ["pub/sub"] 1/1', lines)
+        self.assertIn(
+            'changed  A1.codex_loaded: now ["pub"], baseline ["pub/sub"] 1/1', lines
+        )
         self.assertNotIn("A5d.tool", baseline.fields.key)
 
     def test_a_null_the_trust_order_case_measured_is_a_value(self):
@@ -402,16 +677,26 @@ class HookTest(RecordTestCase):
         self.assertEqual(baseline.fields.key["B2-wt.tool"], "none")
         status, lines = self.compare(self.trust_order([], main_root=None), baseline)
         self.assertEqual(status, "changed")
-        self.assertIn('changed  B2-wt.tool_main_root: now "none", baseline "pub" 1/1', lines)
+        self.assertIn(
+            'changed  B2-wt.tool_main_root: now "none", baseline "pub" 1/1', lines
+        )
 
     def test_second_turn_exit(self):
         def record(code):
             path = self.path("agy-session-start")
-            write_json(path / "summary.json", {"run": {"exit": 0}, "next_turn_run": {"exit": code},
-                                               "messages": [], "next_turn_messages": []})
+            write_json(
+                path / "summary.json",
+                {
+                    "run": {"exit": 0},
+                    "next_turn_run": {"exit": code},
+                    "messages": [],
+                    "next_turn_messages": [],
+                },
+            )
             self.versions(path, "1.5.23", agent="agy")
             write_json(path / "argv.json", ["agy", "-p", "x"])
             return compare.Record(path)
+
         status, lines = self.compare(record(1), record(0))
         self.assertEqual(status, "changed")
         self.assertIn("changed  next_turn.exit: now 1, baseline 0 1/1", lines)
@@ -422,26 +707,40 @@ class CommandTest(RecordTestCase):
         """A baseline file listing these records' run directories; extra maps records to values."""
         path = self.root / "baseline.json"
         rel = lambda p: os.path.relpath(p, self.root)
-        write_json(path, {"records": [rel(r.path.parent) for r in records],
-                          **{k: {rel(r.path): v for r, v in m.items()} for k, m in extra.items()}})
+        write_json(
+            path,
+            {
+                "records": [rel(r.path.parent) for r in records],
+                **{k: {rel(r.path): v for r, v in m.items()} for k, m in extra.items()},
+            },
+        )
         return str(path)
 
     def test_check(self):
         excluded = self.record(False)
-        baseline = self.baseline([self.record(True), self.record(True), excluded], exclude={excluded: "a test"})
-        code, out = self.run_main("check", "--baseline", baseline, str(self.record(False).path.parent))
+        baseline = self.baseline(
+            [self.record(True), self.record(True), excluded],
+            exclude={excluded: "a test"},
+        )
+        code, out = self.run_main(
+            "check", "--baseline", baseline, str(self.record(False).path.parent)
+        )
         self.assertEqual(code, 1)
         self.assertIn(f"CHANGED      {NAME}", out)
         self.assertIn(f"python3 probes/run.py --out <dir> {NAME}", out)
 
     def test_check_same_exits_0(self):
         baseline = self.baseline([self.record(True)])
-        code, _ = self.run_main("check", "--baseline", baseline, str(self.record(True).path.parent))
+        code, _ = self.run_main(
+            "check", "--baseline", baseline, str(self.record(True).path.parent)
+        )
         self.assertEqual(code, 0)
 
     def test_check_without_a_baseline_exits_1(self):
         baseline = self.baseline([])
-        code, out = self.run_main("check", "--baseline", baseline, str(self.record(True).path.parent))
+        code, out = self.run_main(
+            "check", "--baseline", baseline, str(self.record(True).path.parent)
+        )
         self.assertEqual(code, 1)
         self.assertIn("NO BASELINE", out)
 
@@ -456,7 +755,13 @@ class CommandTest(RecordTestCase):
         baseline = self.baseline([self.record(True)])
         empty = self.root / "empty"
         empty.mkdir()
-        code, out = self.run_main("check", "--baseline", baseline, str(self.record(True).path.parent), str(empty))
+        code, out = self.run_main(
+            "check",
+            "--baseline",
+            baseline,
+            str(self.record(True).path.parent),
+            str(empty),
+        )
         self.assertEqual(code, 1)
         self.assertIn(f"no record of a compared scenario in {empty}", out)
 
@@ -472,7 +777,9 @@ class CommandTest(RecordTestCase):
         (excluded.path / "summary.json").write_text("{")
         changed = self.record(True, after="codex-cli 0.174.0")
         kept = self.record(True)
-        baseline = self.baseline([broken, excluded, changed, kept], exclude={excluded: "broken"})
+        baseline = self.baseline(
+            [broken, excluded, changed, kept], exclude={excluded: "broken"}
+        )
         with contextlib.redirect_stderr(io.StringIO()) as err:
             records = compare.load_baseline(baseline)[NAME]
         self.assertEqual([r.path for r in records], [kept.path])
@@ -481,15 +788,26 @@ class CommandTest(RecordTestCase):
     def test_conditions_from_the_baseline_file(self):
         old = self.record(True, effort="medium")
         baseline = self.baseline([old], conditions={old: {"effort": "low"}})
-        status, _ = compare.compare(self.record(True), compare.load_baseline(baseline)[NAME])
+        status, _ = compare.compare(
+            self.record(True), compare.load_baseline(baseline)[NAME]
+        )
         self.assertEqual(status, "same")
 
-    def status(self, baseline, *extra, codex="codex-cli 0.174.0", on_demand=(), scenarios=(NAME, "codex-hooks")):
+    def status(
+        self,
+        baseline,
+        *extra,
+        codex="codex-cli 0.174.0",
+        on_demand=(),
+        scenarios=(NAME, "codex-hooks"),
+    ):
         installed = {"claude": "2.1.337 (Claude Code)", "codex": codex, "agy": "1.5.23"}
         scenarios = dict.fromkeys(scenarios)
-        with mock.patch.object(compare.probes, "versions", return_value=installed), \
-                mock.patch.object(compare.probes, "SCENARIOS", scenarios), \
-                mock.patch.object(compare, "ON_DEMAND_NAMES", set(on_demand)):
+        with (
+            mock.patch.object(compare.probes, "versions", return_value=installed),
+            mock.patch.object(compare.probes, "SCENARIOS", scenarios),
+            mock.patch.object(compare, "ON_DEMAND_NAMES", set(on_demand)),
+        ):
             return self.run_main("status", "--baseline", baseline, *extra)
 
     def test_status_lists_scenarios_of_another_version(self):
@@ -512,7 +830,9 @@ class CommandTest(RecordTestCase):
 
     def test_status_needs_no_model_for_a_scenario_that_calls_none(self):
         record = self.trust_order([])
-        _, out = self.status(self.baseline([record]), codex=CODEX, scenarios=[record.name])
+        _, out = self.status(
+            self.baseline([record]), codex=CODEX, scenarios=[record.name]
+        )
         self.assertIn("all 1 scenarios recorded with this version and model", out)
 
     def test_status_leaves_out_scenarios_run_on_demand(self):

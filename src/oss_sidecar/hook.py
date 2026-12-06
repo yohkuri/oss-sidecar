@@ -65,7 +65,9 @@ class _Call:
     def output(self, failure: str | None = None) -> dict:
         notices = list(self.notices)
         if failure and self.linked:
-            notices.append(f"{PREFIX}the hook failed ({failure}); run `sidecar doctor`.")
+            notices.append(
+                f"{PREFIX}the hook failed ({failure}); run `sidecar doctor`."
+            )
         context = "\n".join(self.context) if self.prepared else None
         if context and not utf8(context):
             # A path the agent cannot decode would point it nowhere.
@@ -96,11 +98,15 @@ def _dispatch(call: _Call, payload: dict, env: Mapping[str, str], cwd: str) -> N
 
                 if not repair.drift_near(candidates):
                     return  # no writes reported and no .codex/ drift
-        elif call.event == "PreInvocation" and not call.agent.turn_start(call.event, payload):
+        elif call.event == "PreInvocation" and not call.agent.turn_start(
+            call.event, payload
+        ):
             from . import session
 
             # Before every model call in Antigravity: the rest only when notices wait.
-            if not session.held_for_next_call(call.agent.NAME, candidates, call.agent.session_id(payload)):
+            if not session.held_for_next_call(
+                call.agent.NAME, candidates, call.agent.session_id(payload)
+            ):
                 return
         from . import events
 
@@ -125,9 +131,16 @@ def _log(store: str, agent: str, event: str, failure: str) -> None:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return
-        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(
+            timespec="seconds"
+        )
         # One failure per line, whatever the error message holds.
-        os.write(fd, f"{stamp} {agent} {event}: {one_line(failure)}\n".encode("utf-8", "backslashreplace"))
+        os.write(
+            fd,
+            f"{stamp} {agent} {event}: {one_line(failure)}\n".encode(
+                "utf-8", "backslashreplace"
+            ),
+        )
     finally:
         os.close(fd)
 
@@ -145,7 +158,9 @@ def run(
     if agent is None:
         return {}
     clear_repository_variables()
-    os.environ["GIT_NO_LAZY_FETCH"] = "1"  # git.forbid_lazy_fetch, without importing git here
+    os.environ["GIT_NO_LAZY_FETCH"] = (
+        "1"  # git.forbid_lazy_fetch, without importing git here
+    )
     call = _Call(agent, event)
     failure = None
     try:
@@ -162,14 +177,18 @@ def run(
         failure = f"{type(e).__name__}: {e}"
     if failure and call.store:
         try:
-            with deadline.armed(budget(event)):  # logging only while the call's time remains
+            with deadline.armed(
+                budget(event)
+            ):  # logging only while the call's time remains
                 _log(call.store, agent_name, event, failure)
-        except (deadline.Expired, Exception):  # noqa: BLE001
+        except deadline.Expired, Exception:  # noqa: BLE001
             pass
     return call.output(failure)
 
 
-def main(argv: list[str], *, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -> int:
+def main(
+    argv: list[str], *, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None
+) -> int:
     own = stdout is None
     stdout = stdout or sys.stdout.buffer
     # Only this function writes stdout, once; anything else printed goes to stderr.
@@ -178,7 +197,13 @@ def main(argv: list[str], *, stdin: BinaryIO | None = None, stdout: BinaryIO | N
             if len(argv) != 2:
                 out: dict = {}
             else:
-                out = run(argv[0], argv[1], stdin=stdin or sys.stdin.buffer, env=os.environ, cwd=os.getcwd())
+                out = run(
+                    argv[0],
+                    argv[1],
+                    stdin=stdin or sys.stdin.buffer,
+                    env=os.environ,
+                    cwd=os.getcwd(),
+                )
         except Exception:  # noqa: BLE001 - os.getcwd() can fail in a removed directory
             out = {}
     # ASCII bytes, whatever PYTHONIOENCODING says.

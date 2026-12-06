@@ -78,15 +78,26 @@ class Repo:
     def find(cls, cwd: str) -> Repo | None:
         """None in a bare repository, where nothing is committed. Raises Stop
         when the paths cannot be read, as when one holds a line break."""
-        args = ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "--show-object-format"]
+        args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+            "--show-object-format",
+        ]
         proc = git.run(args, cwd, check=False)
         if proc.returncode != 0:
             if git.is_bare(cwd):
                 return None
-            raise Stop(f"git rev-parse: {git.decode(proc.stderr).strip() or 'exit ' + str(proc.returncode)}")
+            raise Stop(
+                f"git rev-parse: {git.decode(proc.stderr).strip() or 'exit ' + str(proc.returncode)}"
+            )
         values = git.decode(proc.stdout).split("\n")
         if len(values) != 5 or values[4] or not all(values[:4]):
-            raise Stop("cannot read the repository's paths from git rev-parse; does one hold a line break?")
+            raise Stop(
+                "cannot read the repository's paths from git rev-parse; does one hold a line break?"
+            )
         return cls(*values[:4])
 
 
@@ -144,13 +155,17 @@ class TrackingRefs:
     destination: list[str]  # the remote the push goes to, at its fetch URL
 
 
-def _tracking_refspecs(top: str, public: RepoId | None, destination: tuple[str, str] | None = None) -> TrackingRefs:
+def _tracking_refspecs(
+    top: str, public: RepoId | None, destination: tuple[str, str] | None = None
+) -> TrackingRefs:
     found = TrackingRefs([], [])
     for name in git.remotes(top):
         if public is None and (destination is None or name != destination[0]):
             continue
         fetch_url = git.remote_fetch_url(top, name)
-        is_public = public is not None and fetch_url is not None and matches(public, fetch_url)
+        is_public = (
+            public is not None and fetch_url is not None and matches(public, fetch_url)
+        )
         is_destination = destination == (name, fetch_url)
         if is_public or is_destination:
             refs = git.tracking_refs(top, name)
@@ -161,10 +176,16 @@ def _tracking_refspecs(top: str, public: RepoId | None, destination: tuple[str, 
     return found
 
 
-def evidence(top: str, patterns: list[str], *, contains: str | None = None) -> dict[str, str]:
+def evidence(
+    top: str, patterns: list[str], *, contains: str | None = None
+) -> dict[str, str]:
     """Name and object id of each remote-tracking ref the refspec
     destinations match, holding the given commit, when specified."""
-    return {ref: oid for oid, ref in git.matching_refs(top, patterns, contains=contains) if ref.startswith(_EVIDENCE)}
+    return {
+        ref: oid
+        for oid, ref in git.matching_refs(top, patterns, contains=contains)
+        if ref.startswith(_EVIDENCE)
+    }
 
 
 def _verified_manifest(store: str, linked: str, top: str) -> mf.Manifest | None:
@@ -205,18 +226,35 @@ def policy(repo: Repo) -> Policy | None:
     store = common.get("store")
     if store is None:
         if linked is not None:
-            raise Stop(f"sidecar link has not verified the link to {linked}; run sidecar link")
-        raise Stop("ownership records remain, but none names the sidecar; run sidecar unlink")
+            raise Stop(
+                f"sidecar link has not verified the link to {linked}; run sidecar link"
+            )
+        raise Stop(
+            "ownership records remain, but none names the sidecar; run sidecar unlink"
+        )
 
     manifest = None
     if linked is not None:
         if not (os.path.isabs(linked) and os.path.realpath(linked) == store):
-            raise Stop(f"the link names {linked}, but sidecar link verified {store}; run sidecar link")
+            raise Stop(
+                f"the link names {linked}, but sidecar link verified {store}; run sidecar link"
+            )
         manifest = _verified_manifest(store, linked, repo.top)
-    found = [Word("the sidecar's path", form, True) for p in dict.fromkeys(p for p in (store, linked) if p) for form in path_forms(p)]
+    found = [
+        Word("the sidecar's path", form, True)
+        for p in dict.fromkeys(p for p in (store, linked) if p)
+        for form in path_forms(p)
+    ]
     allowed = git.config_get(repo.top, ALLOW_KEY)
-    found += [Word("the sidecar's directory name", n) for n in directory_names(store, linked) if n != allowed]
-    found += [Word("the forbidden word", w) for w in (manifest.guard_forbid if manifest else [])]
+    found += [
+        Word("the sidecar's directory name", n)
+        for n in directory_names(store, linked)
+        if n != allowed
+    ]
+    found += [
+        Word("the forbidden word", w)
+        for w in (manifest.guard_forbid if manifest else [])
+    ]
     unique: dict[str, Word] = {}
     for word in found:
         unique.setdefault(word.text, word)  # the first, most specific label wins
@@ -311,12 +349,14 @@ def merge_heads(repo: Repo, hook: str) -> list[str]:
     them (seen with Git 2.54). Nothing else counts: a merge named in an
     inherited environment must not exempt a commit that merges nothing."""
     if hook == "pre-merge-commit":
-        heads = [key[len("GITHEAD_") :] for key in os.environ if key.startswith("GITHEAD_")]
+        heads = [
+            key[len("GITHEAD_") :] for key in os.environ if key.startswith("GITHEAD_")
+        ]
     else:
         try:
             with open(os.path.join(repo.git_dir, "MERGE_HEAD"), encoding="ascii") as f:
                 heads = f.read().split()
-        except (OSError, UnicodeDecodeError):
+        except OSError, UnicodeDecodeError:
             heads = []
     return [h for h in heads if git.OBJECT_ID.fullmatch(h)]
 
@@ -339,7 +379,9 @@ class PublishedRefs:
         for commit in dict.fromkeys(candidates):
             if commit not in self._contains:
                 try:
-                    self._contains[commit] = bool(evidence(self.top, self.patterns, contains=commit))
+                    self._contains[commit] = bool(
+                        evidence(self.top, self.patterns, contains=commit)
+                    )
                 except git.GitError:
                     # Without proof it is published, the change still counts.
                     self._contains[commit] = False
@@ -361,7 +403,12 @@ def _batches(groups: list[list[str]]) -> list[list[str]]:
     return batches
 
 
-def _binary_text(repo: Repo, numstat: bytes, entries: list[tuple[str, str, str, str]], probed: dict[str, bool]) -> list[list[str]]:
+def _binary_text(
+    repo: Repo,
+    numstat: bytes,
+    entries: list[tuple[str, str, str, str]],
+    probed: dict[str, bool],
+) -> list[list[str]]:
     """The files and symlinks the diff took for binary that Git itself would
     read as text, which an attribute in `info/attributes` or the system
     file, `diff.default.binary` or `core.bigFileThreshold` made binary: each
@@ -372,7 +419,8 @@ def _binary_text(repo: Repo, numstat: bytes, entries: list[tuple[str, str, str, 
     found, i = [], 0
     while i < len(fields) and fields[i]:
         added, deleted, path = (fields[i].split("\t", 2) + ["", ""])[:3]
-        group = [path] if path else fields[i + 1 : i + 3]  # a rename: source, then destination
+        # a rename: source, then destination
+        group = [path] if path else fields[i + 1 : i + 3]
         i += 1 if path else 3
         mode, oid = oids.get(group[-1], ("", ""))
         if (added, deleted) != ("-", "-") or mode not in _TEXT_MODES:
@@ -390,7 +438,14 @@ def _additions(
     """The entries a comparison adds or changes, and
     its added lines, where only renames count as moves and a copy's lines
     are read as added."""
-    entries = staged_entries(git.decode(git.run([*options, *base, "--raw", "-z", "--no-renames", "--no-abbrev"], repo.top).stdout))
+    entries = staged_entries(
+        git.decode(
+            git.run(
+                [*options, *base, "--raw", "-z", "--no-renames", "--no-abbrev"],
+                repo.top,
+            ).stdout
+        )
+    )
     if not entries:
         return [], []
     patch = ["-M", "-U0", "--src-prefix=a/", "--dst-prefix=b/"]
@@ -402,7 +457,9 @@ def _additions(
     if groups:
         env = git.own_pathspecs_env(literal=True)
         for batch in _batches(groups):
-            again = git.run([*options, *base, "--text", *patch, "--", *batch], repo.top, env=env).stdout
+            again = git.run(
+                [*options, *base, "--text", *patch, "--", *batch], repo.top, env=env
+            ).stdout
             lines += added_lines(git.decode(again))
     return entries, lines
 
@@ -431,15 +488,28 @@ class ChangeCheck:
             items = ownership.load(self.repo.git_dir)["items"]
         except ownership.RecordError as e:
             raise Stop(str(e)) from None
-        targets = {i["target"]: i["path"] for i in items if i.get("kind") == "symlink" and "target" in i}
-        digests = {i["sha256"]: f"{i['path']}/{conn.CODEX_CONFIG}" for i in items if i.get("kind") == "codex" and "sha256" in i}
+        targets = {
+            i["target"]: i["path"]
+            for i in items
+            if i.get("kind") == "symlink" and "target" in i
+        }
+        digests = {
+            i["sha256"]: f"{i['path']}/{conn.CODEX_CONFIG}"
+            for i in items
+            if i.get("kind") == "codex" and "sha256" in i
+        }
         return targets, digests
 
     def _owned_copies(self, entries: list[tuple[str, str, str, str]]) -> list[str]:
         """Entries that match an item in this worktree's ownership record
         by mode and content, whatever their path."""
         targets, digests = self._owned_items
-        wanted = [e for e in entries if (e[2] == git.SYMLINK_MODE and targets) or (e[2] in git.REGULAR_MODES and digests)]
+        wanted = [
+            e
+            for e in entries
+            if (e[2] == git.SYMLINK_MODE and targets)
+            or (e[2] in git.REGULAR_MODES and digests)
+        ]
         if not wanted:
             return []
         blobs = git.blobs(self.repo.top, [oid for *_, oid in wanted], max_size=ITEM_MAX)
@@ -448,9 +518,15 @@ class ChangeCheck:
             content = blobs.get(oid)
             if content is None:
                 continue
-            item = targets.get(git.decode(content)) if mode == git.SYMLINK_MODE else digests.get(ownership.sha256(content))
+            item = (
+                targets.get(git.decode(content))
+                if mode == git.SYMLINK_MODE
+                else digests.get(ownership.sha256(content))
+            )
             if item is not None:
-                found.append(f"{path}: the same as {item}, which the tool created in this worktree")
+                found.append(
+                    f"{path}: the same as {item}, which the tool created in this worktree"
+                )
         return found
 
     def check(self, base: list[str], merged: list[list[str]]) -> list[str]:
@@ -461,13 +537,23 @@ class ChangeCheck:
         for comparison in merged:
             if not added and not lines:
                 break
-            theirs, their_lines = _additions(self.repo, self._options, comparison, self._probed)
+            theirs, their_lines = _additions(
+                self.repo, self._options, comparison, self._probed
+            )
             new = {path for status, path, _, _ in theirs if status == "A"}
             added = [p for p in added if p in new]
             known = {(name, number) for name, number, _ in their_lines}
             lines = [line for line in lines if line[:2] in known]
-        problems = [matched(f"{path} (path)", word) for path in added if (word := first_match(path, self.words))]
-        problems += [matched(f"{name}:{number}", word) for name, number, text in lines if (word := first_match(text, self.words))]
+        problems = [
+            matched(f"{path} (path)", word)
+            for path in added
+            if (word := first_match(path, self.words))
+        ]
+        problems += [
+            matched(f"{name}:{number}", word)
+            for name, number, text in lines
+            if (word := first_match(text, self.words))
+        ]
         return problems + self._owned_copies(entries)
 
 
@@ -523,7 +609,7 @@ def _message_texts(data: bytes, encoding: str | None) -> list[str]:
             codec = codecs.lookup(encoding)
             if codec._is_text_encoding and codec.name != "utf-8":
                 texts.append(data.decode(encoding, "surrogateescape"))
-        except (LookupError, UnicodeError):
+        except LookupError, UnicodeError:
             pass
     return list(dict.fromkeys(texts))
 
@@ -535,17 +621,29 @@ def check_message(top: str, path: str, found: list[Word]) -> list[str]:
             data = f.read()
     except OSError as e:
         raise Stop(f"cannot read the commit message {path}: {e.strerror}") from None
-    return _check_message("commit message", data, git.config_get_any(top, "i18n.commitEncoding"), found, comment_string(top))
+    return _check_message(
+        "commit message",
+        data,
+        git.config_get_any(top, "i18n.commitEncoding"),
+        found,
+        comment_string(top),
+    )
 
 
 def _check_message(
-    where: str, data: bytes, encoding: str | None, found: list[Word], comment: str | None = None
+    where: str,
+    data: bytes,
+    encoding: str | None,
+    found: list[Word],
+    comment: str | None = None,
 ) -> list[str]:
     in_comments = [w for w in found if w.in_comments]
     problems: dict[str, None] = {}
     for text in _message_texts(data, encoding):
         for number, line, is_comment in message_lines(text, comment):
-            if (word := first_match(line, in_comments if is_comment else found)) is not None:
+            if (
+                word := first_match(line, in_comments if is_comment else found)
+            ) is not None:
                 problems[matched(f"{where} line {number}", word)] = None
     return list(problems)
 
@@ -566,7 +664,11 @@ class Update:
         # From the right: the local ref is the push command's own spelling,
         # which may hold a space, as in HEAD^{/fix bug}.
         fields = line.rsplit(" ", 3)
-        if len(fields) != 4 or not git.OBJECT_ID.fullmatch(fields[1]) or not git.OBJECT_ID.fullmatch(fields[3]):
+        if (
+            len(fields) != 4
+            or not git.OBJECT_ID.fullmatch(fields[1])
+            or not git.OBJECT_ID.fullmatch(fields[3])
+        ):
             return None
         return cls(*fields[1:])
 
@@ -608,19 +710,32 @@ def _headers(data: bytes) -> tuple[dict[str, list[bytes]], bytes]:
     return headers, message
 
 
-def _check_tag(where: str, data: bytes, encoding: str | None, found: list[Word]) -> list[str]:
+def _check_tag(
+    where: str, data: bytes, encoding: str | None, found: list[Word]
+) -> list[str]:
     """A tag object's name, which the tag carries wherever a ref points at
     it, and its message, both read as a message is."""
     headers, message = _headers(data)
     problems = [
         matched(f"{where} name", word)
         for name in headers.get("tag", [])[:1]
-        if (word := next((w for text in _message_texts(name, encoding) if (w := first_match(text, found))), None))
+        if (
+            word := next(
+                (
+                    w
+                    for text in _message_texts(name, encoding)
+                    if (w := first_match(text, found))
+                ),
+                None,
+            )
+        )
     ]
     return problems + _check_message(f"{where} message", message, encoding, found)
 
 
-def _peel(repo: Repo, oid: str, info: dict[str, tuple[str, int]]) -> tuple[str, list[bytes]]:
+def _peel(
+    repo: Repo, oid: str, info: dict[str, tuple[str, int]]
+) -> tuple[str, list[bytes]]:
     """The commit a pushed object comes to, and the annotated tag objects on
     the way. Raises Stop when it comes to no commit."""
     tags = []
@@ -646,7 +761,13 @@ def _peel(repo: Repo, oid: str, info: dict[str, tuple[str, int]]) -> tuple[str, 
     raise Stop(f"{oid} is not a commit, and the guard checks only commits")
 
 
-def check_commit(change: ChangeCheck, public: PublishedRefs, commit: str, data: bytes, walked: list[str]) -> list[str]:
+def check_commit(
+    change: ChangeCheck,
+    public: PublishedRefs,
+    commit: str,
+    data: bytes,
+    walked: list[str],
+) -> list[str]:
     """A pushed commit: its full message, and what it adds against its first
     parent or, for a root commit, the empty tree. A merge answers only for
     what is new against the parents a public remote's remote-tracking ref
@@ -656,13 +777,24 @@ def check_commit(change: ChangeCheck, public: PublishedRefs, commit: str, data: 
     headers, message = _headers(data)
     parents = [p.decode("ascii", "replace") for p in headers.get("parent", [])]
     if parents != walked:
-        raise Stop(f"the push reaches the shallow clone's boundary at {commit}, past which the guard cannot tell what is published; run git fetch --unshallow")
+        raise Stop(
+            f"the push reaches the shallow clone's boundary at {commit}, past which the guard cannot tell what is published; run git fetch --unshallow"
+        )
     # Git reads a single-line header from its first line only.
-    encoding = headers.get("encoding", [b""])[0].split(b"\n")[0].decode("ascii", "replace") or None
+    encoding = (
+        headers.get("encoding", [b""])[0].split(b"\n")[0].decode("ascii", "replace")
+        or None
+    )
     short = commit[:12]
-    problems = _check_message(f"{short} commit message", message, encoding, change.words)
-    for tag in headers.get("mergetag", []):  # a signed tag a merge took in, kept whole as `git tag` wrote it
-        problems += _check_tag(f"{short} merged tag", tag, change.tag_encoding, change.words)
+    problems = _check_message(
+        f"{short} commit message", message, encoding, change.words
+    )
+    for tag in headers.get(
+        "mergetag", []
+    ):  # a signed tag a merge took in, kept whole as `git tag` wrote it
+        problems += _check_tag(
+            f"{short} merged tag", tag, change.tag_encoding, change.words
+        )
     repo = change.repo
     base = parents[0] if parents else git.empty_tree(repo.top, repo.object_format)
     merged = [[parent, commit] for parent in public.commits(parents[1:])]
@@ -674,7 +806,9 @@ def check_commit(change: ChangeCheck, public: PublishedRefs, commit: str, data: 
 _COMMIT_BATCH = 256
 
 
-def check_push(repo: Repo, rules: Policy, remote: str, url: str, updates: list[Update]) -> list[str]:
+def check_push(
+    repo: Repo, rules: Policy, remote: str, url: str, updates: list[Update]
+) -> list[str]:
     """What the push would publish that the guard stops: the destination ref
     names, the messages of annotated tags, and every commit it would add,
     walked down from each pushed tip to what is published or what the
@@ -683,7 +817,9 @@ def check_push(repo: Repo, rules: Policy, remote: str, url: str, updates: list[U
     public = PublishedRefs(repo.top, refs)
     has = evidence(repo.top, refs.destination).values()
     # What the destination's refs this push updates or deletes hold now, if it is here.
-    current = git.present_objects(repo.top, [u.remote for u in updates if not _zero(u.remote)])
+    current = git.present_objects(
+        repo.top, [u.remote for u in updates if not _zero(u.remote)]
+    )
     skip = list(dict.fromkeys([*public.tips.values(), *has, *current]))
     updates = [u for u in updates if not _zero(u.local)]
     info = git.object_info(repo.top, [u.local for u in updates])
@@ -699,7 +835,9 @@ def check_push(repo: Repo, rules: Policy, remote: str, url: str, updates: list[U
         except Stop as e:
             raise Stop(f"{u.remote_ref}: {e}") from None
         for tag in tags:
-            problems += _check_tag(f"{u.remote_ref} tag", tag, change.tag_encoding, rules.words)
+            problems += _check_tag(
+                f"{u.remote_ref} tag", tag, change.tag_encoding, rules.words
+            )
         commits.update(git.rev_list_parents(repo.top, tip, skip))
     ids = list(commits)
     for start in range(0, len(ids), _COMMIT_BATCH):
@@ -740,7 +878,11 @@ def run(hook: str, args: list[str], cwd: str, stdin: bytes = b"") -> list[str]:
                 return []
             if hook == "pre-push":
                 return check_push(repo, rules, args[0], args[1], updates)
-            problems = check_message(repo.top, args[0], rules.words) if hook == "commit-msg" else []
+            problems = (
+                check_message(repo.top, args[0], rules.words)
+                if hook == "commit-msg"
+                else []
+            )
             return problems + check_index(repo, rules, hook)
     except git.GitError as e:
         raise Stop(str(e)) from None

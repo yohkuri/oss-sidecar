@@ -23,13 +23,17 @@ INLINE_LIMIT = 9_000
 CONTEXT_LIMIT = 10_000
 _INLINE_CLOSE = "</INSTRUCTIONS>"
 _INLINE = (
-    "# AGENTS.md instructions for {checkout}\n\n<INSTRUCTIONS>\n{text}\n" + _INLINE_CLOSE + "\n"
+    "# AGENTS.md instructions for {checkout}\n\n<INSTRUCTIONS>\n{text}\n"
+    + _INLINE_CLOSE
+    + "\n"
     "These are the user's own instructions for this project, from {config} in a private sidecar, "
     "as read at session start. If that file changes, read it again."
 )
 
 # The file lines of an `apply_patch` patch, which `tool_input.command` holds.
-_PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.*)$", re.MULTILINE)
+_PATCH_PATH = re.compile(
+    r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.*)$", re.MULTILINE
+)
 # How `tool_response` starts (codex-hooks saw "Exit code: 0" for a patch applied).
 # codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification,
 # only PreToolUse (measured); the check below is for a version that does.
@@ -67,7 +71,9 @@ def read_inline(config: str) -> tuple[str | None, str | None]:
     return text, None
 
 
-def replace_config_pointer(context: list[str], at: int, checkout: str, config: str) -> None:
+def replace_config_pointer(
+    context: list[str], at: int, checkout: str, config: str
+) -> None:
     """Replace the pointer when the wrapped file fits in the full context.
 
     SessionStart passes the handoff line with its longest verdict, "unknown",
@@ -101,7 +107,11 @@ def written(payload: dict) -> list[str]:
     if not isinstance(patch, str):
         return []
     response = payload.get("tool_response")
-    if isinstance(response, str) and (code := _EXIT_CODE.match(response)) and code[1] != "0":
+    if (
+        isinstance(response, str)
+        and (code := _EXIT_CODE.match(response))
+        and code[1] != "0"
+    ):
         return []  # the patch failed, so it wrote nothing
     # Codex trims the whitespace around a header's path.
     return [path for match in _PATCH_PATH.finditer(patch) if (path := match[1].strip())]

@@ -23,7 +23,13 @@ def relative_inside(path: str, root: str) -> str | None:
 
 
 def single_component(name: str) -> bool:
-    return bool(name) and name not in (os.curdir, os.pardir) and "/" not in name and os.sep not in name and "\0" not in name
+    return (
+        bool(name)
+        and name not in (os.curdir, os.pardir)
+        and "/" not in name
+        and os.sep not in name
+        and "\0" not in name
+    )
 
 
 def path_mode(path: str) -> int:
@@ -79,7 +85,9 @@ def temporary_file(
 ) -> Iterator[str]:
     """Write bytes to a new sibling and clean up its name on exit."""
     tmp = f".oss-sidecar-{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+    fd = os.open(
+        tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dir_fd
+    )
     try:
         try:
             with os.fdopen(fd, "wb", closefd=False) as f:

@@ -48,11 +48,15 @@ class InvalidHome(ConfigError):
 class UserConfig:
     path: str
     projects: dict[str, str]  # each saved trust level, by the key as written
-    writable_roots: tuple[str, ...]  # [sandbox_workspace_write] at user level, as absolute paths
+    writable_roots: tuple[
+        str, ...
+    ]  # [sandbox_workspace_write] at user level, as absolute paths
     markers: bool  # project_root_markers is set, so the project root may differ
 
 
-_NO_HOME = "Codex finds no home directory: HOME is empty or unset, and the account has none"
+_NO_HOME = (
+    "Codex finds no home directory: HOME is empty or unset, and the account has none"
+)
 
 
 def explicit_home(env: Mapping[str, str]) -> str | None:
@@ -114,7 +118,11 @@ def runtime_home(env: Mapping[str, str]) -> str:
 def home_problem(env: Mapping[str, str]) -> str | None:
     """Why Codex cannot use a home here; Codex refuses to start too."""
     if explicit := explicit_home(env):
-        return None if os.path.isdir(explicit) else f"CODEX_HOME={explicit} is not a directory"
+        return (
+            None
+            if os.path.isdir(explicit)
+            else f"CODEX_HOME={explicit} is not a directory"
+        )
     return _NO_HOME if user_home(env) is None else None
 
 
@@ -148,13 +156,17 @@ def load(env: Mapping[str, str]) -> UserConfig | None:
     for key, project in table.items():
         level = project.get("trust_level") if isinstance(project, dict) else project
         if not isinstance(project, dict) or level not in (None, TRUSTED, UNTRUSTED):
-            raise ConfigError(f"{path}: projects.{key!r} is not a project with a trust_level Codex reads")
+            raise ConfigError(
+                f"{path}: projects.{key!r} is not a project with a trust_level Codex reads"
+            )
         if level is not None:
             projects[key] = level
     sandbox = data.get("sandbox_workspace_write")
     roots = sandbox.get("writable_roots") if isinstance(sandbox, dict) else None
     writable = tuple(
-        _resolve_root(root, env) for root in (roots if isinstance(roots, list) else ()) if isinstance(root, str)
+        _resolve_root(root, env)
+        for root in (roots if isinstance(roots, list) else ())
+        if isinstance(root, str)
     )
     return UserConfig(path, projects, writable, MARKERS_KEY in data)
 
@@ -163,7 +175,9 @@ def _resolve_root(root: str, env: Mapping[str, str]) -> str:
     """A writable root as Codex resolves it: `~` from the user's home as
     written, then a relative path against Codex's home, canonical when
     CODEX_HOME names it."""
-    if (root == "~" or root.startswith("~/")) and (user := _raw_user_home(env)) is not None:
+    if (root == "~" or root.startswith("~/")) and (
+        user := _raw_user_home(env)
+    ) is not None:
         root = os.path.join(user, root[1:].lstrip("/"))
     return os.path.normpath(os.path.join(runtime_home(env), root))
 
@@ -190,7 +204,9 @@ def canonical(path: str) -> str:
     except OSError:
         return real
     try:
-        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0])
+        return os.fsdecode(
+            fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024).split(b"\0", 1)[0]
+        )
     except OSError:
         return real
     finally:
@@ -246,7 +262,10 @@ def main_root(worktree: str) -> str | None:
     back = os.path.join(real_git_dir, back)
     if os.path.basename(back) != ".git":
         return None
-    if canonical(os.path.dirname(back)) != canonical(worktree) or canonical(os.path.join(real_git_dir, commondir)) != common:
+    if (
+        canonical(os.path.dirname(back)) != canonical(worktree)
+        or canonical(os.path.join(real_git_dir, commondir)) != common
+    ):
         return None
     root = os.path.dirname(os.path.dirname(os.path.dirname(git_dir)))
     main_dot = os.path.join(root, ".git")
@@ -271,7 +290,9 @@ def _saved(config: UserConfig, path: str) -> Decision:
     return Decision(None, None)
 
 
-def decide(config: UserConfig, layer: str, worktree: str, *, inherited: Decision | None = None) -> Decision:
+def decide(
+    config: UserConfig, layer: str, worktree: str, *, inherited: Decision | None = None
+) -> Decision:
     """Codex's saved decision for the `.codex/` in the layer directory of
     the worktree, taking the worktree as the project root."""
     if not config.projects:
@@ -286,7 +307,11 @@ def decide(config: UserConfig, layer: str, worktree: str, *, inherited: Decision
         if decision.level is not None:
             return decision
     root = main_root(worktree)
-    return _saved(config, root) if root is not None and root not in (layer, worktree) else decision
+    return (
+        _saved(config, root)
+        if root is not None and root not in (layer, worktree)
+        else decision
+    )
 
 
 def replaced_roots(config: UserConfig, store: str) -> list[str]:

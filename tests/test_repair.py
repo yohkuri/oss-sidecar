@@ -23,19 +23,29 @@ class RepairTest(RepoTestCase):
 
     def call(self, event="SessionStart", agent="claude", cwd=None, **payload):
         cwd = cwd or self.checkout
-        return call_hook(agent, event, hook_payload(agent, cwd, SESSION, **payload), cwd)
+        return call_hook(
+            agent, event, hook_payload(agent, cwd, SESSION, **payload), cwd
+        )
 
     def notices(self, out):
         return out.get("systemMessage", "").splitlines()
 
     def bash(self, cwd=None):
-        return self.call("PostToolUse", cwd=cwd, tool_name="Bash", tool_input={"command": "true"}, tool_response={})
+        return self.call(
+            "PostToolUse",
+            cwd=cwd,
+            tool_name="Bash",
+            tool_input={"command": "true"},
+            tool_response={},
+        )
 
     def add_worktree(self):
         return self.make_worktree(self.checkout, "foo-wt", "foo-wt")
 
     def record(self, worktree):
-        return ownership.load(git(worktree, "rev-parse", "--path-format=absolute", "--git-dir"))
+        return ownership.load(
+            git(worktree, "rev-parse", "--path-format=absolute", "--git-dir")
+        )
 
     def drop_deny(self):
         settings = os.path.join(self.checkout, conn.SETTINGS)
@@ -53,7 +63,9 @@ class RepairTest(RepoTestCase):
 
     def mark_codex_pending(self):
         record = ownership.load(self.common)
-        ownership.put_item(record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"})
+        ownership.put_item(
+            record, {"path": conn.CODEX_DIR, "kind": "codex", "state": "pending"}
+        )
         ownership.save(self.common, record)
 
     @contextlib.contextmanager
@@ -76,7 +88,10 @@ class SessionStartTest(RepairTest):
             ],
         )
         record = self.record(wt)
-        self.assertEqual(sorted((i["path"], i["state"]) for i in record["items"]), [(".codex", "done"), ("GEMINI.md", "done")])
+        self.assertEqual(
+            sorted((i["path"], i["state"]) for i in record["items"]),
+            [(".codex", "done"), ("GEMINI.md", "done")],
+        )
         # The tool owns what the hook made: link leaves it as it is, and unlink removes it.
         report = link.run(None, wt, interactive=False)
         self.assertFalse(report.attention, report.lines)
@@ -97,7 +112,10 @@ class SessionStartTest(RepairTest):
         out = self.call(cwd=wt)
         self.assertFalse(os.path.lexists(os.path.join(wt, ".codex")))
         settings = os.path.join(self.checkout, conn.SETTINGS)
-        self.assertIn(f"oss-sidecar: {wt}/.codex/ was not created, since {settings} lacks {conn.CODEX_DENY}; run `sidecar link`.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: {wt}/.codex/ was not created, since {settings} lacks {conn.CODEX_DENY}; run `sidecar link`.",
+            self.notices(out),
+        )
         self.assertTrue(os.path.islink(os.path.join(wt, "GEMINI.md")))
 
     def test_nothing_is_repaired_toward_an_unverified_sidecar(self):
@@ -136,9 +154,15 @@ class SessionStartTest(RepairTest):
         lock.assert_called_once()
 
     def test_a_failure_on_the_fast_path_is_a_problem_not_a_hook_failure(self):
-        with mock.patch.object(conn, "settings_missing", side_effect=PermissionError(13, "Permission denied")):
+        with mock.patch.object(
+            conn,
+            "settings_missing",
+            side_effect=PermissionError(13, "Permission denied"),
+        ):
             out = self.call()
-        self.assertTrue(any("could not finish repairing" in n for n in self.notices(out)), out)
+        self.assertTrue(
+            any("could not finish repairing" in n for n in self.notices(out)), out
+        )
         self.assertNotIn("hook failed", out.get("systemMessage", ""))
 
     def test_a_worktree_that_stopped_being_one_is_not_repaired(self):
@@ -156,7 +180,10 @@ class SessionStartTest(RepairTest):
             # Under the lock, as if wt had become a plain directory of the main checkout.
             return self.checkout if locked and cwd == wt else real_toplevel(cwd)
 
-        with mock.patch.object(ownership, "lock", side_effect=lock), mock.patch.object(git_module, "toplevel", side_effect=toplevel):
+        with (
+            mock.patch.object(ownership, "lock", side_effect=lock),
+            mock.patch.object(git_module, "toplevel", side_effect=toplevel),
+        ):
             self.call(cwd=wt)
         self.assertTrue(locked)
         self.assertFalse(os.path.lexists(os.path.join(wt, "GEMINI.md")))
@@ -167,7 +194,10 @@ class SessionStartTest(RepairTest):
         self.assertEqual(read(self.config), self.want)
         [moved] = self.moved()
         self.assertEqual(read(moved), "sandbox_mode = 'danger-full-access'\n")
-        self.assertIn(f"oss-sidecar: restored {self.config}; the changed file is now {moved}.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: restored {self.config}; the changed file is now {moved}.",
+            self.notices(out),
+        )
         self.assertFalse(repair.codex_drifted(self.checkout))
 
     def test_a_missing_config_is_written_again(self):
@@ -182,19 +212,27 @@ class SessionStartTest(RepairTest):
         write(self.config, "changed = 1\n")
         out = self.call()
         self.assertEqual(read(self.config), "changed = 1\n")
-        self.assertTrue(any("stays until the sidecar's .state/" in n for n in self.notices(out)))
+        self.assertTrue(
+            any("stays until the sidecar's .state/" in n for n in self.notices(out))
+        )
 
     def test_other_files_are_left_for_link(self):
         write(os.path.join(self.codex, "rules", "x.rules"), "allow\n")
         out = self.call()
-        self.assertIn(f"oss-sidecar: {self.codex}/rules was not written by the tool; `sidecar link` moves it aside.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: {self.codex}/rules was not written by the tool; `sidecar link` moves it aside.",
+            self.notices(out),
+        )
         self.assertTrue(os.path.exists(os.path.join(self.codex, "rules", "x.rules")))
 
     def test_a_missing_deny_is_reported_where_the_tool_owns_codex(self):
         self.drop_deny()
         out = self.call()
         settings = os.path.join(self.checkout, conn.SETTINGS)
-        self.assertIn(f"oss-sidecar: {settings} lacks {conn.CODEX_DENY} for the tool's {self.codex}/; `sidecar link` adds it.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: {settings} lacks {conn.CODEX_DENY} for the tool's {self.codex}/; `sidecar link` adds it.",
+            self.notices(out),
+        )
 
     def test_items_the_tool_made_and_lost_are_reported_not_made_again(self):
         os.unlink(os.path.join(self.checkout, "GEMINI.md"))
@@ -203,8 +241,14 @@ class SessionStartTest(RepairTest):
         out = self.call()
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, "GEMINI.md")))
         self.assertFalse(os.path.lexists(self.codex))
-        self.assertIn(f"oss-sidecar: {self.checkout}/GEMINI.md, which the tool made, is gone; `sidecar link` makes it again.", self.notices(out))
-        self.assertIn(f"oss-sidecar: {self.codex}/, which the tool made, is gone; `sidecar link` makes it again.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: {self.checkout}/GEMINI.md, which the tool made, is gone; `sidecar link` makes it again.",
+            self.notices(out),
+        )
+        self.assertIn(
+            f"oss-sidecar: {self.codex}/, which the tool made, is gone; `sidecar link` makes it again.",
+            self.notices(out),
+        )
 
     def test_a_stale_gemini_is_reported(self):
         gemini = os.path.join(self.checkout, "GEMINI.md")
@@ -216,14 +260,22 @@ class SessionStartTest(RepairTest):
         os.symlink("/old/config.md", gemini)
         out = self.call()
         self.assertEqual(os.readlink(gemini), "/old/config.md")
-        self.assertIn(f"oss-sidecar: {gemini} points at /old/config.md, not at this sidecar; `sidecar link` replaces it.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: {gemini} points at /old/config.md, not at this sidecar; `sidecar link` replaces it.",
+            self.notices(out),
+        )
 
     def test_foreign_codex_is_reported_and_left_alone(self):
         wt = self.add_worktree()
         write(os.path.join(wt, ".codex", "config.toml"), "model = 'x'\n")
         out = self.call(cwd=wt, agent="codex")
-        self.assertEqual(read(os.path.join(wt, ".codex", "config.toml")), "model = 'x'\n")
-        self.assertIn(f"oss-sidecar: {wt}/.codex/ holds content the tool did not write, and Codex loads it; left alone. Run `sidecar doctor`.", self.notices(out))
+        self.assertEqual(
+            read(os.path.join(wt, ".codex", "config.toml")), "model = 'x'\n"
+        )
+        self.assertIn(
+            f"oss-sidecar: {wt}/.codex/ holds content the tool did not write, and Codex loads it; left alone. Run `sidecar doctor`.",
+            self.notices(out),
+        )
         self.assertIsNone(ownership.find_item(self.record(wt), conn.CODEX_DIR))
 
     def test_a_symlinked_codex_is_reported(self):
@@ -232,7 +284,9 @@ class SessionStartTest(RepairTest):
         os.symlink(os.path.join(self.work, "elsewhere"), os.path.join(wt, ".codex"))
         out = self.call(cwd=wt)
         self.assertEqual(os.listdir(os.path.join(self.work, "elsewhere")), [])
-        self.assertTrue(any("is not a directory the tool made" in n for n in self.notices(out)))
+        self.assertTrue(
+            any("is not a directory the tool made" in n for n in self.notices(out))
+        )
 
     def test_a_tracked_codex_is_left_alone(self):
         wt = self.add_worktree()
@@ -241,8 +295,9 @@ class SessionStartTest(RepairTest):
         git(wt, "commit", "-q", "-m", "track")
         out = self.call(cwd=wt)
         self.assertFalse(any(".codex" in n for n in self.notices(out)))
-        self.assertEqual(read(os.path.join(wt, ".codex", "config.toml")), "model = 'x'\n")
-
+        self.assertEqual(
+            read(os.path.join(wt, ".codex", "config.toml")), "model = 'x'\n"
+        )
 
     def test_a_directory_swapped_in_after_mkdir_is_not_written_through(self):
         wt = self.add_worktree()
@@ -259,7 +314,9 @@ class SessionStartTest(RepairTest):
         with mock.patch("oss_sidecar.item_writes.os.mkdir", side_effect=mkdir):
             out = self.call(cwd=wt)
         self.assertEqual(os.listdir(elsewhere), [])
-        self.assertTrue(any("could not finish repairing" in n for n in self.notices(out)), out)
+        self.assertTrue(
+            any("could not finish repairing" in n for n in self.notices(out)), out
+        )
         self.assertNotIn("hook failed", out.get("systemMessage", ""))
 
     def test_a_path_taken_meanwhile_drops_the_pending_entry(self):
@@ -278,7 +335,9 @@ class SessionStartTest(RepairTest):
 
     def test_no_codex_where_settings_are_kept_per_working_directory(self):
         wt = self.add_worktree()
-        with mock.patch("oss_sidecar.connection.settings_per_worktree", return_value=True):
+        with mock.patch(
+            "oss_sidecar.connection.settings_per_worktree", return_value=True
+        ):
             out = self.call(cwd=wt)
         self.assertFalse(os.path.lexists(os.path.join(wt, ".codex")))
         self.assertIn(
@@ -310,14 +369,20 @@ class SessionStartTest(RepairTest):
         os.symlink("/mine.md", gemini)
         out = self.call()
         self.assertEqual(os.readlink(gemini), "/mine.md")
-        self.assertIn(f"oss-sidecar: {gemini} was changed after the tool made it, and is left alone; run `sidecar doctor`.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: {gemini} was changed after the tool made it, and is left alone; run `sidecar doctor`.",
+            self.notices(out),
+        )
 
     def test_a_config_toml_directory_is_left_for_link(self):
         os.unlink(self.config)
         os.makedirs(os.path.join(self.config, "inner"))
         out = self.call()
         self.assertTrue(os.path.isdir(self.config))
-        self.assertIn(f"oss-sidecar: {self.config} is not a file; `sidecar link` moves it aside.", self.notices(out))
+        self.assertIn(
+            f"oss-sidecar: {self.config} is not a file; `sidecar link` moves it aside.",
+            self.notices(out),
+        )
 
     def test_codex_and_antigravity_restore_at_session_start(self):
         for agent in ("codex", "antigravity"):
@@ -326,26 +391,43 @@ class SessionStartTest(RepairTest):
                 self.call(agent=agent)
                 self.assertEqual(read(self.config), self.want)
 
+
 class AfterToolsTest(RepairTest):
     def test_a_shell_change_is_restored_after_the_tool_call(self):
         write(self.config, "changed = 1\n")
         out = self.bash()
         self.assertEqual(read(self.config), self.want)
         [moved] = self.moved()
-        self.assertEqual(self.notices(out), [f"oss-sidecar: restored {self.config}; the changed file is now {moved}."])
+        self.assertEqual(
+            self.notices(out),
+            [f"oss-sidecar: restored {self.config}; the changed file is now {moved}."],
+        )
 
     def test_a_write_tool_change_is_restored(self):
         write(self.config, "changed = 1\n")
-        self.call("PostToolUse", tool_name="Write", tool_input={"file_path": self.config, "content": "changed = 1\n"}, tool_response={})
+        self.call(
+            "PostToolUse",
+            tool_name="Write",
+            tool_input={"file_path": self.config, "content": "changed = 1\n"},
+            tool_response={},
+        )
         self.assertEqual(read(self.config), self.want)
 
     def test_a_swapped_codex_is_not_moved_out_of(self):
         write(self.config, "changed = 1\n")
-        with mock.patch("oss_sidecar.item_writes.check_owned", side_effect=OSError("swapped")):
+        with mock.patch(
+            "oss_sidecar.item_writes.check_owned", side_effect=OSError("swapped")
+        ):
             out = self.bash()
         self.assertEqual(read(self.config), "changed = 1\n")
         self.assertEqual(self.moved(), [])
-        self.assertTrue(any("could not finish repairing" in n and "swapped" in n for n in self.notices(out)), out)
+        self.assertTrue(
+            any(
+                "could not finish repairing" in n and "swapped" in n
+                for n in self.notices(out)
+            ),
+            out,
+        )
 
     def test_stop_restores_too(self):
         os.unlink(self.config)
@@ -382,7 +464,13 @@ class AfterToolsTest(RepairTest):
 
     def test_other_agents_restore_only_at_session_start(self):
         write(self.config, "changed = 1\n")
-        self.call("PostToolUse", agent="codex", tool_name="apply_patch", tool_input={"command": "x"}, tool_response="")
+        self.call(
+            "PostToolUse",
+            agent="codex",
+            tool_name="apply_patch",
+            tool_input={"command": "x"},
+            tool_response="",
+        )
         self.call("Stop", agent="codex", stop_hook_active=False)
         self.assertEqual(read(self.config), "changed = 1\n")
 
@@ -399,17 +487,24 @@ class AfterToolsTest(RepairTest):
         self.assertEqual(read(self.config), "changed = 1\n")
         self.assertEqual(
             self.notices(out),
-            [f"oss-sidecar: {self.codex}/ is no longer the directory the tool made, and Codex loads it; left alone. Run `sidecar doctor`."],
+            [
+                f"oss-sidecar: {self.codex}/ is no longer the directory the tool made, and Codex loads it; left alone. Run `sidecar doctor`."
+            ],
         )
 
     def test_no_drift_starts_no_git(self):
-        with mock.patch.object(repair, "codex_drifted", wraps=repair.codex_drifted) as drifted:
-            self.assertFalse(repair.drift_near([self.checkout, os.path.join(self.checkout, "missing")]))
+        with mock.patch.object(
+            repair, "codex_drifted", wraps=repair.codex_drifted
+        ) as drifted:
+            self.assertFalse(
+                repair.drift_near(
+                    [self.checkout, os.path.join(self.checkout, "missing")]
+                )
+            )
         drifted.assert_called_once_with(self.checkout)
         with mock.patch("oss_sidecar.git.run") as run:
             self.assertEqual(self.bash(), {})
         run.assert_not_called()
-
 
     def test_a_problem_told_at_session_start_is_not_told_again(self):
         extra = os.path.join(self.codex, "a.toml")
@@ -431,7 +526,9 @@ class AfterToolsTest(RepairTest):
         ownership.find_item(record, ".codex")["sha256"] = ownership.sha256(old)
         ownership.save(common, record)
         self.assertFalse(repair.codex_drifted(self.checkout))  # as recorded
-        self.assertTrue(repair.codex_drifted(self.checkout, self.store))  # not for this sidecar
+        self.assertTrue(
+            repair.codex_drifted(self.checkout, self.store)
+        )  # not for this sidecar
         self.call("Stop", stop_hook_active=False)
         self.assertEqual(read(self.config), self.want)
         self.assertEqual(self.moved(), [])  # the tool's own earlier content goes
@@ -451,12 +548,20 @@ class AfterToolsTest(RepairTest):
 
     def test_a_failure_while_repairing_still_tells_what_was_done(self):
         wt = self.add_worktree()
-        with mock.patch("oss_sidecar.item_writes.record_codex", side_effect=OSError("disk full")):
+        with mock.patch(
+            "oss_sidecar.item_writes.record_codex", side_effect=OSError("disk full")
+        ):
             out = self.call(cwd=wt)
         notices = self.notices(out)
         self.assertTrue(any(f"created {wt}/GEMINI.md" in n for n in notices), notices)
-        self.assertTrue(any("could not finish repairing" in n and "disk full" in n for n in notices), notices)
+        self.assertTrue(
+            any(
+                "could not finish repairing" in n and "disk full" in n for n in notices
+            ),
+            notices,
+        )
         self.assertNotIn("hook failed", out.get("systemMessage", ""))
+
 
 class WritesTest(RepairTest):
     def test_stale_content_changed_since_it_was_read_is_kept(self):
@@ -466,7 +571,15 @@ class WritesTest(RepairTest):
         item = ownership.find_item(record, conn.CODEX_DIR)
         write(self.config, "edited = 1\n")
         with self.assertRaises(OSError):
-            item_writes.write_codex_config(self.codex, item, items.STALE, self.want.encode(), record, self.common, read=b"old")
+            item_writes.write_codex_config(
+                self.codex,
+                item,
+                items.STALE,
+                self.want.encode(),
+                record,
+                self.common,
+                read=b"old",
+            )
         self.assertEqual(read(self.config), "edited = 1\n")
 
     def test_check_owned_refuses_another_directory(self):
@@ -485,15 +598,24 @@ class WritesTest(RepairTest):
         record = ownership.load(self.common)
         before = dict(ownership.find_item(record, conn.CODEX_DIR))
         with self.assertRaises(FileExistsError):
-            item_writes.create_codex(self.codex, self.want.encode(), record, self.common)
-        self.assertEqual(ownership.find_item(ownership.load(self.common), conn.CODEX_DIR), before)
+            item_writes.create_codex(
+                self.codex, self.want.encode(), record, self.common
+            )
+        self.assertEqual(
+            ownership.find_item(ownership.load(self.common), conn.CODEX_DIR), before
+        )
 
     def test_link_reports_a_restore_it_could_not_record(self):
         from oss_sidecar.report import Report
 
         write(self.config, "changed = 1\n")
         report = Report()
-        with mock.patch("oss_sidecar.item_writes.record_codex", side_effect=OSError("disk full")), self.assertRaises(OSError):
+        with (
+            mock.patch(
+                "oss_sidecar.item_writes.record_codex", side_effect=OSError("disk full")
+            ),
+            self.assertRaises(OSError),
+        ):
             link.run(None, self.checkout, interactive=False, report=report)
         self.assertIn(("restored", f"{self.codex}/config.toml"), report.lines)
 
@@ -501,11 +623,15 @@ class WritesTest(RepairTest):
 class GitDirTest(RepoTestCase):
     def test_read_from_dot_git(self):
         checkout = self.make_checkout(remote=None)
-        self.assertEqual(git_module.git_dir_from_marker(checkout), os.path.join(checkout, ".git"))
+        self.assertEqual(
+            git_module.git_dir_from_marker(checkout), os.path.join(checkout, ".git")
+        )
         wt = self.make_worktree(checkout, "foo-wt", "topic")
         self.assertEqual(
             os.path.realpath(git_module.git_dir_from_marker(wt)),
-            os.path.realpath(git(wt, "rev-parse", "--path-format=absolute", "--git-dir")),
+            os.path.realpath(
+                git(wt, "rev-parse", "--path-format=absolute", "--git-dir")
+            ),
         )
         self.assertIsNone(git_module.git_dir_from_marker(self.work))
 
@@ -517,7 +643,9 @@ class GitDirTest(RepoTestCase):
         os.makedirs(worktree)
         os.symlink(os.path.join(real, "sub"), os.path.join(worktree, "alias"))
         write(os.path.join(worktree, ".git"), "gitdir: alias/../meta\n")
-        self.assertEqual(git_module.git_dir_from_marker(worktree), os.path.join(real, "meta"))
+        self.assertEqual(
+            git_module.git_dir_from_marker(worktree), os.path.join(real, "meta")
+        )
 
     def test_drift_is_looked_for_along_the_physical_path(self):
         checkout, store = self.make_linked()

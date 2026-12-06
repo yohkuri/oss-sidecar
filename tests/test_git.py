@@ -34,7 +34,9 @@ class TrackedTest(TrackedRepoTest):
     def test_index_without_head(self):
         write(os.path.join(self.repo, ".codex", "config.toml"), "x\n")
         git(self.repo, "add", "-A")
-        self.assertEqual(g.tracked_among(self.repo, [".codex", "GEMINI.md"]), {".codex"})
+        self.assertEqual(
+            g.tracked_among(self.repo, [".codex", "GEMINI.md"]), {".codex"}
+        )
 
     def test_head_without_index(self):
         self.commit("GEMINI.md", "README.md")
@@ -44,7 +46,12 @@ class TrackedTest(TrackedRepoTest):
 
     def test_a_directory_with_or_without_a_slash(self):
         self.commit(".claude/settings.local.json")
-        self.assertEqual(g.tracked_among(self.repo, [".claude/", ".clau", ".claude/settings.local.json"]), {".claude/", ".claude/settings.local.json"})
+        self.assertEqual(
+            g.tracked_among(
+                self.repo, [".claude/", ".clau", ".claude/settings.local.json"]
+            ),
+            {".claude/", ".claude/settings.local.json"},
+        )
 
     def test_a_name_is_no_pattern(self):
         self.commit("a*b.md")
@@ -64,7 +71,10 @@ class TrackedTest(TrackedRepoTest):
         write(os.path.join(self.repo, ".claude", "\u017fettings.local.json"), "x\n")
         git(self.repo, "add", "-A")
         git(self.repo, "config", "core.ignoreCase", "true")
-        self.assertEqual(g.tracked_among(self.repo, [".claude/settings.local.json", ".codex"]), {".claude/settings.local.json"})
+        self.assertEqual(
+            g.tracked_among(self.repo, [".claude/settings.local.json", ".codex"]),
+            {".claude/settings.local.json"},
+        )
         git(self.repo, "commit", "-q", "-m", "c")
         git(self.repo, "rm", "-q", "--cached", "-r", ".claude")
         self.assertTrue(g.tracked(self.repo, ".claude/settings.local.json"))
@@ -105,7 +115,9 @@ class TrackedEdgeTest(TrackedRepoTest):
         asked = ["GEMINI.md", ".codex/", "a*b.md", ".claude"]
         for name in g.PATHSPEC_ENV:
             with self.subTest(name=name), mock.patch.dict(os.environ, {name: "1"}):
-                self.assertEqual(g.tracked_among(self.repo, asked), {"GEMINI.md", ".codex/"})
+                self.assertEqual(
+                    g.tracked_among(self.repo, asked), {"GEMINI.md", ".codex/"}
+                )
                 self.assertFalse(g.tracked(self.repo, "a*b.md"))
                 self.assertFalse(g.tracked(self.repo, ".codex/CONFIG.toml"))
 
@@ -114,7 +126,10 @@ class TrackedEdgeTest(TrackedRepoTest):
         self.commit("other/deep/settings.json", "other/more/file")
         git(self.repo, "rm", "-q", "--cached", "GEMINI.md", "other/deep/settings.json")
         self.remove_tree("HEAD:other/more")
-        found = g.tracked_among(self.repo, ["GEMINI.md", "other/deep/settings.json", ".claude/settings.local.json"])
+        found = g.tracked_among(
+            self.repo,
+            ["GEMINI.md", "other/deep/settings.json", ".claude/settings.local.json"],
+        )
         self.assertEqual(found, {"GEMINI.md", "other/deep/settings.json"})
 
     def test_a_sparse_index_stays_sparse(self):
@@ -125,7 +140,10 @@ class TrackedEdgeTest(TrackedRepoTest):
         self.assertTrue(g.tracked(self.repo, ".codex/config.toml"))
 
     def test_paths_as_written(self):
-        self.assertEqual(g.tracked_among(self.repo, ["./GEMINI.md", ".codex//", "nothing"]), {"./GEMINI.md", ".codex//"})
+        self.assertEqual(
+            g.tracked_among(self.repo, ["./GEMINI.md", ".codex//", "nothing"]),
+            {"./GEMINI.md", ".codex//"},
+        )
         self.assertTrue(g.tracked(os.path.join(self.repo, "other"), "deep"))
 
 
@@ -136,13 +154,19 @@ class IgnoredTest(GitRepoTest):
 
     def test_names_and_directories(self):
         os.makedirs(os.path.join(self.repo, ".codex"))
-        found = g.ignored_among(self.repo, ["GEMINI.md", ".codex/", ".claude/settings.local.json"])
+        found = g.ignored_among(
+            self.repo, ["GEMINI.md", ".codex/", ".claude/settings.local.json"]
+        )
         self.assertEqual(found, {"GEMINI.md", ".codex/"})
-        self.assertEqual(g.ignored_among(self.repo, [".claude/settings.local.json"]), set())
+        self.assertEqual(
+            g.ignored_among(self.repo, [".claude/settings.local.json"]), set()
+        )
 
     def test_a_path_git_cannot_check_is_asked_alone(self):
         os.symlink(self.work, os.path.join(self.repo, "link"))
-        self.assertEqual(g.ignored_among(self.repo, ["link/x", "GEMINI.md"]), {"GEMINI.md"})
+        self.assertEqual(
+            g.ignored_among(self.repo, ["link/x", "GEMINI.md"]), {"GEMINI.md"}
+        )
 
 
 class PerCommandTest(GitRepoTest):
@@ -154,7 +178,12 @@ class PerCommandTest(GitRepoTest):
         def command() -> list:
             first = g.remotes(repo)
             first.append("changed by a caller")
-            return [g.toplevel(repo), g.toplevel(repo), g.remotes(repo), g.remotes(repo)]
+            return [
+                g.toplevel(repo),
+                g.toplevel(repo),
+                g.remotes(repo),
+                g.remotes(repo),
+            ]
 
         with mock.patch.object(g, "run", wraps=g.run) as run:
             self.assertEqual(command(), [repo, repo, ["origin"], ["origin"]])
@@ -183,4 +212,7 @@ class FreshAnswersTest(GitRepoTest):
 
         with mock.patch.object(g, "run", wraps=g.run) as run:
             command()
-        self.assertEqual([c.args[0][0] for c in run.call_args_list], ["remote", "rev-parse", "remote"])
+        self.assertEqual(
+            [c.args[0][0] for c in run.call_args_list],
+            ["remote", "rev-parse", "remote"],
+        )

@@ -19,9 +19,17 @@ class LocateTest(RepoTestCase):
     def fake_ghq(self, listed):
         exe = os.path.join(self.tmp, "bin", "ghq")
         lines = "\\n".join(listed)
-        write_executable(exe, f'#!/bin/sh\ncase "$1" in root) echo "{self.ghq_root}";; list) printf "{lines}\\n";; esac\n')
+        write_executable(
+            exe,
+            f'#!/bin/sh\ncase "$1" in root) echo "{self.ghq_root}";; list) printf "{lines}\\n";; esac\n',
+        )
         real_which = shutil.which
-        patcher = mock.patch("oss_sidecar.locate.shutil.which", side_effect=lambda n, *a, **k: exe if n == "ghq" else real_which(n, *a, **k))
+        patcher = mock.patch(
+            "oss_sidecar.locate.shutil.which",
+            side_effect=lambda n, *a, **k: (
+                exe if n == "ghq" else real_which(n, *a, **k)
+            ),
+        )
         self.enterContext(patcher)
 
     def clone_under_ghq(self, url="https://github.com/example/foo.git"):
@@ -50,7 +58,9 @@ class LocateTest(RepoTestCase):
 
     def test_a_clone_found_twice_counts_once(self):
         clone = self.clone_under_ghq()
-        self.store = self.make_sidecar(parent=os.path.dirname(clone))  # beside the clone, under the ghq root
+        self.store = self.make_sidecar(
+            parent=os.path.dirname(clone)
+        )  # beside the clone, under the ghq root
         self.fake_ghq([clone, self.store])
         found, _ = self.find()
         self.assertEqual(found, [clone])
@@ -104,8 +114,13 @@ class LocateTest(RepoTestCase):
     def test_search_notes_are_shown_once_when_asking(self):
         checkout = self.make_checkout("elsewhere")
         report = Report()
-        with mock.patch("builtins.input", return_value=checkout), mock.patch("sys.stderr"):
-            found = locate.find_checkout(self.store, mf.load(self.store), report, interactive=True)
+        with (
+            mock.patch("builtins.input", return_value=checkout),
+            mock.patch("sys.stderr"),
+        ):
+            found = locate.find_checkout(
+                self.store, mf.load(self.store), report, interactive=True
+            )
         self.assertEqual(found, checkout)
         self.assertEqual(report.lines, [])
 

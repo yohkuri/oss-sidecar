@@ -44,12 +44,16 @@ def _hold(state: dict, key: str, messages: list[str]) -> None:
         return
     held = state.get(key)
     held = held if isinstance(held, list) else []
-    state[key] = held[len(messages) - HELD_MAX:] + messages
+    state[key] = held[len(messages) - HELD_MAX :] + messages
 
 
 def _take(state: dict, key: str) -> list[str]:
     held = state.pop(key, None)
-    return [readable(m) for m in held if isinstance(m, str)] if isinstance(held, list) else []
+    return (
+        [readable(m) for m in held if isinstance(m, str)]
+        if isinstance(held, list)
+        else []
+    )
 
 
 def _same(a: str, b: str | None) -> bool:
@@ -57,7 +61,9 @@ def _same(a: str, b: str | None) -> bool:
     case-insensitive file system or through a symlinked directory."""
     if b is None:
         return False
-    if a == b or os.path.realpath(a) == os.path.realpath(b):  # also for a path just deleted
+    if a == b or os.path.realpath(a) == os.path.realpath(
+        b
+    ):  # also for a path just deleted
         return True
     try:
         return os.path.samefile(a, b)
@@ -74,7 +80,9 @@ def _other_note(path: str, ref: str | None, current: str | None) -> str:
     )
 
 
-def _post_tool_use(state: dict, store: str, worktree: str, notes: list[str]) -> list[str]:
+def _post_tool_use(
+    state: dict, store: str, worktree: str, notes: list[str]
+) -> list[str]:
     """Remember the version of this branch's note the session wrote; a note
     of another branch gets a notice."""
     ref = handoff.current_branch(worktree)
@@ -107,7 +115,9 @@ def _handoff_at_stop(state: dict, store: str, worktree: str) -> list[str]:
         if start_ref != ref or head not in (None, start_head):
             found = handoff.verdict(path, ref, worktree, lambda: head)
             key = [ref, head, found]
-            if found in (handoff.MISSING, handoff.STALE) and key != state.get("noticed"):
+            if found in (handoff.MISSING, handoff.STALE) and key != state.get(
+                "noticed"
+            ):
                 messages.append(
                     f"{PREFIX}the branch or HEAD changed in this session, and the handoff note for "
                     f"{handoff.branch_name(ref)} is {found}: {path}."
@@ -133,7 +143,9 @@ def _uncommitted_at_stop(state: dict, store: str) -> list[str]:
         if state.get("uncommitted") == STATUS_FAILED:
             return []
         state["uncommitted"] = STATUS_FAILED
-        return [f"{PREFIX}`git status` failed in the sidecar {store}, so its uncommitted changes are unknown; run `sidecar doctor`."]
+        return [
+            f"{PREFIX}`git status` failed in the sidecar {store}, so its uncommitted changes are unknown; run `sidecar doctor`."
+        ]
     if not proc.stdout:
         state.pop("uncommitted", None)
         return []
@@ -150,7 +162,9 @@ def _uncommitted_at_stop(state: dict, store: str) -> list[str]:
         return []
     state["uncommitted"] = version
     more = f" and {count - SHOWN} more" if count > SHOWN else ""
-    return [f"{PREFIX}the sidecar {store} has uncommitted changes: {', '.join(paths)}{more}."]
+    return [
+        f"{PREFIX}the sidecar {store} has uncommitted changes: {', '.join(paths)}{more}."
+    ]
 
 
 def _next_note(state: dict, store: str, worktree: str, shown: str | None) -> str | None:
@@ -190,12 +204,19 @@ def _translations_on(store: str) -> bool:
         return False
     try:
         return mf.load(store).translations is not None
-    except (mf.ManifestError, OSError):
+    except mf.ManifestError, OSError:
         return False
 
 
 @git.per_command
-def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env: Mapping[str, str]) -> None:
+def run(
+    call,
+    payload: dict,
+    candidates: list,
+    cwd: str,
+    written: list[str],
+    env: Mapping[str, str],
+) -> None:
     """Fill the call's context and notices after updating the session state."""
     agent, event = call.agent, call.event
     session_id = agent.session_id(payload)
@@ -209,7 +230,9 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env
     watch = event in agent.CODEX_WATCH
     # Without starting Git: Claude Code runs this after every tool call. The
     # link names the sidecar whose content .codex/ should hold.
-    drifted = watch and repair.codex_drifted(worktree, os.path.realpath(linked) if os.path.isabs(linked) else None)
+    drifted = watch and repair.codex_drifted(
+        worktree, os.path.realpath(linked) if os.path.isabs(linked) else None
+    )
     writes = None
     post_tool = event == "PostToolUse"
     if post_tool:
@@ -218,10 +241,18 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env
 
             root = os.path.realpath(worktree)
             base = next((c for c in candidates if isinstance(c, str) and c), cwd)
-            paths = dict.fromkeys(os.path.realpath(os.path.join(base, path)) for path in written)
+            paths = dict.fromkeys(
+                os.path.realpath(os.path.join(base, path)) for path in written
+            )
             docs, set_files = translation_hooks.written_paths(paths, root, linked)
-            writes = _Writes(handoff.written_notes(paths, linked), root, docs, set_files)
-        if not drifted and (writes is None or writes.empty() or not (writes.notes or _translations_on(linked))):
+            writes = _Writes(
+                handoff.written_notes(paths, linked), root, docs, set_files
+            )
+        if not drifted and (
+            writes is None
+            or writes.empty()
+            or not (writes.notes or _translations_on(linked))
+        ):
             return  # neither a watched write nor a possible repair: no link check
     target = verify(call, worktree, linked)
     if target is None:
@@ -232,7 +263,8 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env
         result = repair.run(target)
         problems = None if result is None else result.problems
         if result is not None:
-            call.notices += result.done  # what was restored stays told, whatever follows
+            # what was restored stays told, whatever follows
+            call.notices += result.done
     store, shown = target.store, target.manifest.handoff_note
     settings = target.manifest.translations
     if writes is not None:
@@ -241,18 +273,28 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env
         if settings is None:
             writes.docs.clear()
             writes.set_files.clear()
-    if post_tool and (writes is None or writes.empty()) and (not drifted or problems is None):
+    if (
+        post_tool
+        and (writes is None or writes.empty())
+        and (not drifted or problems is None)
+    ):
         return  # nothing to keep: a repair-only call that did not look writes no state
     # A branch switched within the turn shows here, whatever repair saw.
     tracked = codex_warnings(target.checkout, env) if event == "Stop" else None
     if not state_usable(store):
-        call.notices += (problems or []) + (tracked or [])  # without state, told each time
+        call.notices += (problems or []) + (
+            tracked or []
+        )  # without state, told each time
         return
     given = len(call.notices), len(call.context)
     try:
         with session.update(store, agent.NAME, session_id, saved=call.finish) as state:
             if post_tool:
-                context, notices = _after_write(state, agent, payload, target, writes) if writes is not None else ([], [])
+                context, notices = (
+                    _after_write(state, agent, payload, target, writes)
+                    if writes is not None
+                    else ([], [])
+                )
             elif event == "Stop":
                 context = []
                 # Among Stop's notices, so that they are also held for the next turn.
@@ -267,7 +309,9 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env
             if problems is not None:
                 # Problems a repair leaves are told when they change. Stop
                 # looks every turn, so one that cleared is told again later.
-                notices = notices + session.fresh_notices(state, repair.TOLD, target.checkout, problems)
+                notices = notices + session.fresh_notices(
+                    state, repair.TOLD, target.checkout, problems
+                )
             # Given before the state is saved: a deadline during the save gives
             # them now and may give them again, but never loses them. It gives
             # no block, since a failure decides nothing.
@@ -277,13 +321,19 @@ def run(call, payload: dict, candidates: list, cwd: str, written: list[str], env
     except Exception:
         # The save failed outright and the state keeps what was held: give
         # nothing now. A deadline, which is no Exception, still gives it.
-        del call.notices[given[0]:], call.context[given[1]:]
+        del call.notices[given[0] :], call.context[given[1] :]
         call.prepared = False
         raise
 
 
-def _after_write(state: dict, agent, payload: dict, target: Target, writes: _Writes) -> tuple[list[str], list[str]]:
-    notices = _post_tool_use(state, target.store, target.checkout, writes.notes) if writes.notes else []
+def _after_write(
+    state: dict, agent, payload: dict, target: Target, writes: _Writes
+) -> tuple[list[str], list[str]]:
+    notices = (
+        _post_tool_use(state, target.store, target.checkout, writes.notes)
+        if writes.notes
+        else []
+    )
     context = notices.copy()
     if writes.docs or writes.set_files:
         from . import translation_hooks
@@ -293,7 +343,14 @@ def _after_write(state: dict, agent, payload: dict, target: Target, writes: _Wri
         turn = translation_hooks.turn(state, agent, payload) if writes.docs else None
         try:
             more_context, more_notices = translation_hooks.after_write(
-                state, target.checkout, target.store, settings, writes.root, writes.docs, writes.set_files, turn,
+                state,
+                target.checkout,
+                target.store,
+                settings,
+                writes.root,
+                writes.docs,
+                writes.set_files,
+                turn,
             )
         except OSError as e:
             # The handoff's update above is still saved.
@@ -306,28 +363,44 @@ def _after_write(state: dict, agent, payload: dict, target: Target, writes: _Wri
     return [readable(m) for m in context], notices
 
 
-def _at_stop(state: dict, agent, payload: dict, target: Target, tracked: list[str] | None) -> tuple[str | None, list[str]]:
+def _at_stop(
+    state: dict, agent, payload: dict, target: Target, tracked: list[str] | None
+) -> tuple[str | None, list[str]]:
     store, worktree = target.store, target.checkout
-    notices = [] if tracked is None else session.fresh_notices(state, codex_access.TOLD, worktree, tracked)
-    notices += _handoff_at_stop(state, store, worktree) if target.manifest.handoff_note == mf.NOTE_WITH_FRESHNESS else []
+    notices = (
+        []
+        if tracked is None
+        else session.fresh_notices(state, codex_access.TOLD, worktree, tracked)
+    )
+    notices += (
+        _handoff_at_stop(state, store, worktree)
+        if target.manifest.handoff_note == mf.NOTE_WITH_FRESHNESS
+        else []
+    )
     notices += _uncommitted_at_stop(state, store)
     block = None
     if (settings := target.manifest.translations) is not None:
         from . import translation_hooks
 
         # Last, so that the documents are read as close to the decision as can be.
-        block, more = translation_hooks.at_stop(state, worktree, store, settings, agent.continued(payload))
+        block, more = translation_hooks.at_stop(
+            state, worktree, store, settings, agent.continued(payload)
+        )
         notices += more
     _hold(state, NEXT_TURN, notices)
     return block, notices
 
 
-def _next_context(state: dict, target: Target, turn_start: bool) -> tuple[list[str], list[str]]:
+def _next_context(
+    state: dict, target: Target, turn_start: bool
+) -> tuple[list[str], list[str]]:
     context = _take(state, NEXT_CALL)
     if not turn_start:
         return context, []
     context += _take(state, NEXT_TURN)
-    line = _next_note(state, target.store, target.checkout, target.manifest.handoff_note)
+    line = _next_note(
+        state, target.store, target.checkout, target.manifest.handoff_note
+    )
     if line is None:
         return context, []
     if utf8(line):

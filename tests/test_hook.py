@@ -13,7 +13,21 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from helpers import HANDOFF_MANIFEST, MANIFEST, SRC, RepoTestCase, call_hook, git, handoff_note, hook_context, read, sh, write, write_executable, write_launcher
+from helpers import (
+    HANDOFF_MANIFEST,
+    MANIFEST,
+    SRC,
+    RepoTestCase,
+    call_hook,
+    git,
+    handoff_note,
+    hook_context,
+    read,
+    sh,
+    write,
+    write_executable,
+    write_launcher,
+)
 
 from oss_sidecar import agents, cli, deadline, entry, hook, link, prelude, session_start
 from oss_sidecar.agents import antigravity, claude, codex
@@ -23,11 +37,16 @@ from oss_sidecar.modules import handoff
 class NoteNameTest(unittest.TestCase):
     def test_plain_names(self):
         self.assertEqual(handoff.note_name("refs/heads/main"), "main")
-        self.assertEqual(handoff.note_name("refs/heads/feature/login"), "feature%2Flogin")
+        self.assertEqual(
+            handoff.note_name("refs/heads/feature/login"), "feature%2Flogin"
+        )
 
     def test_other_names_take_a_digest(self):
         # The example in docs/design.md.
-        self.assertEqual(handoff.note_name("refs/heads/Feature/Login"), "_eature_ogin+4d5585f571b4ae18")
+        self.assertEqual(
+            handoff.note_name("refs/heads/Feature/Login"),
+            "_eature_ogin+4d5585f571b4ae18",
+        )
         self.assertRegex(handoff.note_name("refs/heads/café"), r"^caf_\+[0-9a-f]{16}$")
 
     def test_long_names_are_cut(self):
@@ -40,12 +59,24 @@ class NoteNameTest(unittest.TestCase):
     def test_compare(self):
         ref, head = "refs/heads/main", "a" * 40
         self.assertEqual(handoff.compare(None, ref, head), handoff.MISSING)
-        self.assertEqual(handoff.compare({"branch": ref, "head": head}, ref, head), handoff.FRESH)
-        self.assertEqual(handoff.compare({"branch": ref, "head": "b" * 40}, ref, head), handoff.STALE)
-        self.assertEqual(handoff.compare({"branch": "refs/heads/x", "head": head}, ref, head), handoff.STALE)
+        self.assertEqual(
+            handoff.compare({"branch": ref, "head": head}, ref, head), handoff.FRESH
+        )
+        self.assertEqual(
+            handoff.compare({"branch": ref, "head": "b" * 40}, ref, head), handoff.STALE
+        )
+        self.assertEqual(
+            handoff.compare({"branch": "refs/heads/x", "head": head}, ref, head),
+            handoff.STALE,
+        )
         self.assertEqual(handoff.compare({}, ref, head), handoff.STALE)
-        self.assertEqual(handoff.compare({"branch": ref, "head": "unborn"}, ref, None), handoff.UNKNOWN)
-        self.assertEqual(handoff.compare({"branch": ref, "head": head}, ref, None), handoff.STALE)
+        self.assertEqual(
+            handoff.compare({"branch": ref, "head": "unborn"}, ref, None),
+            handoff.UNKNOWN,
+        )
+        self.assertEqual(
+            handoff.compare({"branch": ref, "head": head}, ref, None), handoff.STALE
+        )
 
 
 class BranchTest(RepoTestCase):
@@ -63,7 +94,10 @@ class BranchTest(RepoTestCase):
         git_dir = os.path.join(self.repo, ".git")
         write(os.path.join(git_dir, "BISECT_START"), "main\n")
         self.assertEqual(handoff.current_branch(self.repo), "refs/heads/main")
-        write(os.path.join(git_dir, "BISECT_START"), git(self.repo, "rev-parse", "HEAD") + "\n")
+        write(
+            os.path.join(git_dir, "BISECT_START"),
+            git(self.repo, "rev-parse", "HEAD") + "\n",
+        )
         self.assertIsNone(handoff.current_branch(self.repo))
         write(os.path.join(git_dir, "rebase-merge", "head-name"), "refs/heads/topic\n")
         self.assertEqual(handoff.current_branch(self.repo), "refs/heads/topic")
@@ -98,10 +132,16 @@ class HookTest(RepoTestCase):
         self.checkout, self.store = self.make_linked(HANDOFF_MANIFEST)
         self.note = os.path.join(self.store, "handoff", "main.md")
 
-    def call(self, agent="claude", event="SessionStart", payload=None, env=None, cwd=None):
+    def call(
+        self, agent="claude", event="SessionStart", payload=None, env=None, cwd=None
+    ):
         cwd = cwd or self.checkout
         if payload is None:
-            payload = {"cwd": cwd, "workspacePaths": [cwd]} if agent == "antigravity" else {"cwd": cwd}
+            payload = (
+                {"cwd": cwd, "workspacePaths": [cwd]}
+                if agent == "antigravity"
+                else {"cwd": cwd}
+            )
         return call_hook(agent, event, payload, cwd, env)
 
     def context(self, out):
@@ -117,7 +157,9 @@ class HookTest(RepoTestCase):
         self.assertEqual(
             self.context(out),
             [
-                session_start.POINTER.format(config=os.path.join(self.store, "config.md")),
+                session_start.POINTER.format(
+                    config=os.path.join(self.store, "config.md")
+                ),
                 f"The handoff note for this branch is {self.note} (fresh).",
             ],
         )
@@ -143,7 +185,13 @@ class HookTest(RepoTestCase):
         self.assertNotIn("hook failed", out.get("systemMessage", ""))
 
     def test_relative_link_does_not_check_out(self):
-        git(self.checkout, "config", "--local", "oss-sidecar.store", os.path.relpath(self.store, self.checkout))
+        git(
+            self.checkout,
+            "config",
+            "--local",
+            "oss-sidecar.store",
+            os.path.relpath(self.store, self.checkout),
+        )
         out = self.call()
         self.assertEqual(list(out), ["systemMessage"])
         self.assertIn("does not check out", out["systemMessage"])
@@ -158,7 +206,10 @@ class HookTest(RepoTestCase):
         self.assertEqual(len(self.context(self.call())), 1)
 
     def test_invalid_module_is_off_not_a_failure(self):
-        write(os.path.join(self.store, ".sidecar", "manifest.toml"), MANIFEST + "\n[handoff]\nsections = []\n")
+        write(
+            os.path.join(self.store, ".sidecar", "manifest.toml"),
+            MANIFEST + "\n[handoff]\nsections = []\n",
+        )
         out = self.call()
         self.assertEqual(len(self.context(out)), 1)
         self.assertIn("manifest.toml; review them", out["systemMessage"])
@@ -177,7 +228,13 @@ class HookTest(RepoTestCase):
     def test_codex_gets_config_content_wrapped_and_the_grant(self):
         self.assertEqual(
             self.codex_context(),
-            "\n".join([self.inlined(), f"The handoff note for this branch is {self.note} (missing).", codex.GRANT]),
+            "\n".join(
+                [
+                    self.inlined(),
+                    f"The handoff note for this branch is {self.note} (missing).",
+                    codex.GRANT,
+                ]
+            ),
         )
 
     def test_codex_gets_the_pointer_when_config_bytes_cannot_go_inline(self):
@@ -193,11 +250,15 @@ class HookTest(RepoTestCase):
                 config.write_bytes(data)
                 self.assertEqual(self.codex_context().splitlines()[0], pointer)
         config.write_bytes(b"x" * codex.INLINE_LIMIT)
-        self.assertTrue(self.codex_context().startswith("# AGENTS.md instructions for "))
+        self.assertTrue(
+            self.codex_context().startswith("# AGENTS.md instructions for ")
+        )
         # The limit counts bytes, not characters: each of these takes three.
         wide = "\u3042" * (codex.INLINE_LIMIT // 3)
         config.write_text(wide, encoding="utf-8")
-        self.assertTrue(self.codex_context().startswith("# AGENTS.md instructions for "))
+        self.assertTrue(
+            self.codex_context().startswith("# AGENTS.md instructions for ")
+        )
         config.write_text(wide + "x", encoding="utf-8")
         self.assertEqual(self.codex_context().splitlines()[0], pointer)
 
@@ -215,37 +276,70 @@ class HookTest(RepoTestCase):
         self.assertEqual(self.codex_context().splitlines()[0], pointer)
 
     def test_codex_context_stays_within_the_limit(self):
-        unknown = "\n".join([self.inlined(), f"The handoff note for this branch is {self.note} (unknown).", codex.GRANT])
+        unknown = "\n".join(
+            [
+                self.inlined(),
+                f"The handoff note for this branch is {self.note} (unknown).",
+                codex.GRANT,
+            ]
+        )
         limit = len(unknown.encode())
         with mock.patch.object(codex, "CONTEXT_LIMIT", limit):
-            self.assertTrue(self.codex_context().startswith("# AGENTS.md instructions for "))
+            self.assertTrue(
+                self.codex_context().startswith("# AGENTS.md instructions for ")
+            )
             # Out of time while reading the note's freshness: the line still says unknown.
             with mock.patch.object(handoff, "verdict", side_effect=deadline.Expired()):
                 out = self.call("codex")
             self.assertEqual(out["hookSpecificOutput"]["additionalContext"], unknown)
         with mock.patch.object(codex, "CONTEXT_LIMIT", limit - 1):
             lines = self.codex_context().splitlines()
-        self.assertEqual(lines[0], session_start.POINTER.format(config=os.path.join(self.store, "config.md")))
-        self.assertEqual(lines[1:], [f"The handoff note for this branch is {self.note} (missing).", codex.GRANT])
+        self.assertEqual(
+            lines[0],
+            session_start.POINTER.format(config=os.path.join(self.store, "config.md")),
+        )
+        self.assertEqual(
+            lines[1:],
+            [
+                f"The handoff note for this branch is {self.note} (missing).",
+                codex.GRANT,
+            ],
+        )
 
     def test_codex_keeps_the_pointer_when_reading_config_runs_out_of_time(self):
         with mock.patch.object(codex, "read_inline", side_effect=deadline.Expired()):
             out = self.call("codex")
-        self.assertEqual(self.context(out), [
-            session_start.POINTER.format(config=os.path.join(self.store, "config.md")),
-            f"The handoff note for this branch is {self.note} (unknown).",
-            codex.GRANT,
-        ])
+        self.assertEqual(
+            self.context(out),
+            [
+                session_start.POINTER.format(
+                    config=os.path.join(self.store, "config.md")
+                ),
+                f"The handoff note for this branch is {self.note} (unknown).",
+                codex.GRANT,
+            ],
+        )
 
     def test_codex_keeps_the_pointer_for_a_checkout_path_that_is_not_utf8(self):
         config = os.path.join(self.store, "config.md")
         target = link.resolve_existing(self.store, self.checkout)
-        with mock.patch.object(link, "resolve_existing", return_value=replace(target, checkout=target.checkout + "\udcff")):
-            self.assertEqual(self.codex_context().splitlines()[0], session_start.POINTER.format(config=config))
+        with mock.patch.object(
+            link,
+            "resolve_existing",
+            return_value=replace(target, checkout=target.checkout + "\udcff"),
+        ):
+            self.assertEqual(
+                self.codex_context().splitlines()[0],
+                session_start.POINTER.format(config=config),
+            )
 
     def test_codex_warns_for_a_sidecar_path_that_is_not_utf8(self):
         target = link.resolve_existing(self.store, self.checkout)
-        with mock.patch.object(link, "resolve_existing", return_value=replace(target, store=target.store + "\udcff")):
+        with mock.patch.object(
+            link,
+            "resolve_existing",
+            return_value=replace(target, store=target.store + "\udcff"),
+        ):
             out = self.call("codex")
         self.assertNotIn("hookSpecificOutput", out)
         self.assertIn(hook.NOT_UTF8, out["systemMessage"])
@@ -253,33 +347,58 @@ class HookTest(RepoTestCase):
     def test_antigravity_gets_the_pointer_only_without_its_gemini(self):
         out = self.call("antigravity")
         [text] = [step["systemMessage"]["systemMessage"] for step in out["injectSteps"]]
-        self.assertEqual(text.splitlines(), [f"The handoff note for this branch is {self.note} (missing)."])
+        self.assertEqual(
+            text.splitlines(),
+            [f"The handoff note for this branch is {self.note} (missing)."],
+        )
         os.unlink(os.path.join(self.checkout, "GEMINI.md"))
-        text = self.call("antigravity")["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertTrue(text.startswith("This checkout is linked to a private sidecar."))
+        text = self.call("antigravity")["injectSteps"][0]["systemMessage"][
+            "systemMessage"
+        ]
+        self.assertTrue(
+            text.startswith("This checkout is linked to a private sidecar.")
+        )
 
     def test_antigravity_uses_the_payload_not_its_cwd(self):
         out = self.call("antigravity", payload={"cwd": self.checkout}, cwd=self.home)
         self.assertIn("injectSteps", out)
-        self.assertEqual(self.call("antigravity", payload={"cwd": self.home, "workspacePaths": [self.home]}), {})
+        self.assertEqual(
+            self.call(
+                "antigravity", payload={"cwd": self.home, "workspacePaths": [self.home]}
+            ),
+            {},
+        )
 
     def test_claude_falls_back_to_the_project_dir(self):
-        out = self.call(payload={"cwd": self.home}, env={"CLAUDE_PROJECT_DIR": self.checkout}, cwd=self.home)
+        out = self.call(
+            payload={"cwd": self.home},
+            env={"CLAUDE_PROJECT_DIR": self.checkout},
+            cwd=self.home,
+        )
         self.assertIn("hookSpecificOutput", out)
         self.assertEqual(self.call(payload={"cwd": self.home}, cwd=self.home), {})
 
     def test_claude_prefers_a_linked_cwd(self):
         other = self.make_checkout("bar", remote="https://github.com/example/bar.git")
-        other_store = self.make_sidecar("bar-local", manifest=MANIFEST.replace("example/foo", "example/bar"))
+        other_store = self.make_sidecar(
+            "bar-local", manifest=MANIFEST.replace("example/foo", "example/bar")
+        )
         link.run(other, other_store, interactive=False)
-        out = self.call(payload={"cwd": self.checkout}, env={"CLAUDE_PROJECT_DIR": other})
+        out = self.call(
+            payload={"cwd": self.checkout}, env={"CLAUDE_PROJECT_DIR": other}
+        )
         self.assertIn(self.store + os.sep, self.context(out)[0])
-        out = self.call(payload={"cwd": self.home}, env={"CLAUDE_PROJECT_DIR": other}, cwd=self.home)
+        out = self.call(
+            payload={"cwd": self.home}, env={"CLAUDE_PROJECT_DIR": other}, cwd=self.home
+        )
         self.assertIn(other_store + os.sep, self.context(out)[0])
 
     def test_inherited_git_variables_do_not_choose_the_repository(self):
         plain = self.make_checkout("bar")
-        linked = {"GIT_DIR": os.path.join(self.checkout, ".git"), "GIT_WORK_TREE": self.checkout}
+        linked = {
+            "GIT_DIR": os.path.join(self.checkout, ".git"),
+            "GIT_WORK_TREE": self.checkout,
+        }
         with mock.patch.dict(os.environ, linked):
             self.assertEqual(self.call(cwd=plain), {})
 
@@ -295,7 +414,13 @@ class HookTest(RepoTestCase):
         self.assertEqual(self.call(agent="nobody"), {})
 
     def test_failed_check_gives_a_notice_and_no_context(self):
-        git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/other.git")
+        git(
+            self.checkout,
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/example/other.git",
+        )
         out = self.call()
         self.assertEqual(list(out), ["systemMessage"])
         self.assertIn("sidecar doctor", out["systemMessage"])
@@ -316,9 +441,15 @@ class HookTest(RepoTestCase):
 
     def test_newer_manifest_keeps_the_note_with_unknown_freshness(self):
         self.write_note(git(self.checkout, "rev-parse", "HEAD"))
-        write(os.path.join(self.store, ".sidecar", "manifest.toml"), HANDOFF_MANIFEST.replace("version = 1", "version = 2"))
+        write(
+            os.path.join(self.store, ".sidecar", "manifest.toml"),
+            HANDOFF_MANIFEST.replace("version = 1", "version = 2"),
+        )
         git(self.store, "commit", "-qam", "newer")
-        self.assertEqual(self.context(self.call())[1], f"The handoff note for this branch is {self.note} (unknown).")
+        self.assertEqual(
+            self.context(self.call())[1],
+            f"The handoff note for this branch is {self.note} (unknown).",
+        )
 
     def test_uncommitted_check_starts_no_fsmonitor(self):
         marker = os.path.join(self.work, "fsmonitor-ran")
@@ -329,11 +460,18 @@ class HookTest(RepoTestCase):
         self.assertFalse(os.path.exists(marker))
 
     def test_slow_branch_lookup_keeps_the_pointer_and_grant(self):
-        with mock.patch.object(handoff, "current_branch", side_effect=deadline.Expired()):
+        with mock.patch.object(
+            handoff, "current_branch", side_effect=deadline.Expired()
+        ):
             out = self.call("codex")
         self.assertEqual(
             self.context(out),
-            [session_start.POINTER.format(config=os.path.join(self.store, "config.md")), codex.GRANT],
+            [
+                session_start.POINTER.format(
+                    config=os.path.join(self.store, "config.md")
+                ),
+                codex.GRANT,
+            ],
         )
         self.assertIn("ran out of time", out["systemMessage"])
 
@@ -356,7 +494,9 @@ class HookTest(RepoTestCase):
         self.assertIn("ran out of time", out["systemMessage"])
 
     def test_error_before_the_pointer_is_a_notice_and_a_log(self):
-        with mock.patch.object(antigravity, "wants_pointer", side_effect=OSError("boom")):
+        with mock.patch.object(
+            antigravity, "wants_pointer", side_effect=OSError("boom")
+        ):
             out = self.call("antigravity")
         self.assertEqual(out, {})
         log = read(os.path.join(self.store, hook.ERROR_LOG))
@@ -368,7 +508,9 @@ class HookTest(RepoTestCase):
         self.assertEqual(hook.STATE, connection.STATE)
 
     def test_log_keeps_one_failure_per_line(self):
-        with mock.patch.object(antigravity, "wants_pointer", side_effect=OSError("first\nsecond")):
+        with mock.patch.object(
+            antigravity, "wants_pointer", side_effect=OSError("first\nsecond")
+        ):
             self.call("antigravity")
         log = read(os.path.join(self.store, hook.ERROR_LOG))
         self.assertEqual(log.count("\n"), 1)
@@ -378,14 +520,18 @@ class HookTest(RepoTestCase):
         readme = os.path.join(self.checkout, "README.md")
         os.makedirs(os.path.join(self.store, hook.STATE))
         os.symlink(readme, os.path.join(self.store, hook.ERROR_LOG))
-        with mock.patch.object(session_start, "uncommitted", side_effect=OSError("boom")):
+        with mock.patch.object(
+            session_start, "uncommitted", side_effect=OSError("boom")
+        ):
             out = self.call()
         self.assertIn("OSError: boom", out["systemMessage"])
         self.assertEqual(read(readme), "# foo\n")
 
     def test_logging_past_the_deadline_leaves_nothing_armed(self):
         def expire(*args):
-            deadline.STARTED -= hook.budget("SessionStart")  # arming for the log now raises at once
+            deadline.STARTED -= hook.budget(
+                "SessionStart"
+            )  # arming for the log now raises at once
             raise deadline.Expired()
 
         with mock.patch.object(handoff, "verdict", expire):
@@ -396,7 +542,9 @@ class HookTest(RepoTestCase):
     def test_no_log_where_state_is_not_ignored(self):
         write(os.path.join(self.store, ".gitignore"), "translations/\n")
         git(self.store, "commit", "-qam", "track state")
-        with mock.patch.object(session_start, "uncommitted", side_effect=OSError("boom")):
+        with mock.patch.object(
+            session_start, "uncommitted", side_effect=OSError("boom")
+        ):
             out = self.call()
         self.assertIn("OSError: boom", out["systemMessage"])
         self.assertFalse(os.path.exists(os.path.join(self.store, hook.STATE)))
@@ -427,7 +575,9 @@ class EntrypointTest(unittest.TestCase):
             def write(self, data):
                 raise BrokenPipeError()
 
-        self.assertEqual(hook.main(["nobody", "Stop"], stdin=io.BytesIO(b"{}"), stdout=Closed()), 0)
+        self.assertEqual(
+            hook.main(["nobody", "Stop"], stdin=io.BytesIO(b"{}"), stdout=Closed()), 0
+        )
 
     def test_entry_routes_hook_before_argparse(self):
         with mock.patch.object(hook, "main", return_value=0) as main:
@@ -436,9 +586,15 @@ class EntrypointTest(unittest.TestCase):
 
     def test_hook_path_imports_only_light_modules(self):
         code = "import json, sys; from oss_sidecar import entry, hook; print(json.dumps([m for m in sys.modules if m.startswith('oss_sidecar')]))"
-        out = sh([sys.executable, "-c", code], os.getcwd(), env={**os.environ, "PYTHONPATH": SRC})
+        out = sh(
+            [sys.executable, "-c", code],
+            os.getcwd(),
+            env={**os.environ, "PYTHONPATH": SRC},
+        )
         loaded = set(json.loads(out.stdout))
-        self.assertFalse(loaded & {"oss_sidecar.link", "oss_sidecar.git", "oss_sidecar.cli"}, loaded)
+        self.assertFalse(
+            loaded & {"oss_sidecar.link", "oss_sidecar.git", "oss_sidecar.cli"}, loaded
+        )
 
     def test_stray_prints_go_to_stderr(self):
         def noisy(*args, **kwargs):
@@ -446,7 +602,10 @@ class EntrypointTest(unittest.TestCase):
             return {}
 
         stdout = io.BytesIO()
-        with mock.patch.object(hook, "run", noisy), mock.patch("sys.stderr", io.StringIO()) as err:
+        with (
+            mock.patch.object(hook, "run", noisy),
+            mock.patch("sys.stderr", io.StringIO()) as err,
+        ):
             hook.main(["claude", "Stop"], stdin=io.BytesIO(b"{}"), stdout=stdout)
         self.assertEqual(stdout.getvalue(), b"{}\n")
         self.assertEqual(err.getvalue(), "noise\n")
@@ -476,11 +635,16 @@ class DeadlineTest(unittest.TestCase):
         def popen(*args, **kwargs):
             proc = real(*args, **kwargs)
             spawned.append(proc)
-            deadline._fire(signal.SIGALRM, None)  # as if the alarm came before Popen returned
+            deadline._fire(
+                signal.SIGALRM, None
+            )  # as if the alarm came before Popen returned
             return proc
 
         deadline.start(time.monotonic() - deadline.STARTED + 30)
-        with mock.patch.object(subprocess, "Popen", popen), self.assertRaises(deadline.Expired):
+        with (
+            mock.patch.object(subprocess, "Popen", popen),
+            self.assertRaises(deadline.Expired),
+        ):
             deadline.run(["sleep", "30"])
         self.assertIsNotNone(spawned[0].poll())
 
@@ -494,7 +658,10 @@ class DeadlineTest(unittest.TestCase):
             spawned.append(real(*args, **kwargs))
             return spawned[-1]
 
-        with mock.patch.object(subprocess, "Popen", popen), mock.patch.object(deadline, "GRACE", 0.5):
+        with (
+            mock.patch.object(subprocess, "Popen", popen),
+            mock.patch.object(deadline, "GRACE", 0.5),
+        ):
             with self.assertRaises(deadline.Expired):
                 deadline.run(["sh", "-c", "trap '' TERM; sleep 30"], timeout=0.1)
         self.assertEqual(spawned[0].poll(), -signal.SIGKILL)
@@ -510,13 +677,18 @@ class DeadlineTest(unittest.TestCase):
     def test_an_unarmed_timeout_kills_the_whole_group(self):
         pidfile = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "pid")
         with self.assertRaises(subprocess.TimeoutExpired):
-            deadline.run(["sh", "-c", 'sleep 30 & echo $! > "$1"; wait', "sh", pidfile], timeout=0.5)
+            deadline.run(
+                ["sh", "-c", 'sleep 30 & echo $! > "$1"; wait', "sh", pidfile],
+                timeout=0.5,
+            )
         with open(pidfile) as f:
             grandchild = int(f.read())
         time.sleep(0.1)
         with self.assertRaises(ProcessLookupError):
             os.kill(grandchild, 0)
-        self.assertEqual(deadline.run(["sh", "-c", "echo hi"], timeout=5).stdout, b"hi\n")
+        self.assertEqual(
+            deadline.run(["sh", "-c", "echo hi"], timeout=5).stdout, b"hi\n"
+        )
 
 
 class SetupTest(RepoTestCase):
@@ -550,7 +722,9 @@ class SetupTest(RepoTestCase):
     def test_codex(self):
         hooks = self.setup("codex")["hooks"]
         self.assertEqual(list(hooks), list(codex.EVENTS))
-        self.assertTrue(all("matcher" not in e for entries in hooks.values() for e in entries))
+        self.assertTrue(
+            all("matcher" not in e for entries in hooks.values() for e in entries)
+        )
 
     def test_antigravity(self):
         named = self.setup("antigravity")[antigravity.ENTRY]
@@ -563,7 +737,10 @@ class SetupTest(RepoTestCase):
         )
 
     def test_no_executable(self):
-        with mock.patch("oss_sidecar.cli.shutil.which", return_value=None), mock.patch("sys.stderr", io.StringIO()) as err:
+        with (
+            mock.patch("oss_sidecar.cli.shutil.which", return_value=None),
+            mock.patch("sys.stderr", io.StringIO()) as err,
+        ):
             self.assertEqual(cli.main(["setup", "codex"]), 2)
         self.assertIn("pass --exe", err.getvalue())
 
@@ -574,7 +751,9 @@ class SetupTest(RepoTestCase):
             self.assertIn("sidecr", err.getvalue())
         with mock.patch("oss_sidecar.cli.shutil.which", return_value=self.exe):
             # A bare name is looked up on PATH.
-            command = self.setup("codex", "sidecar")["hooks"]["Stop"][0]["hooks"][0]["command"]
+            command = self.setup("codex", "sidecar")["hooks"]["Stop"][0]["hooks"][0][
+                "command"
+            ]
             self.assertIn(f"exec {prelude.word(self.exe)} hook", command)
 
     def test_timeout_rounds_a_fractional_budget_up(self):
@@ -582,7 +761,10 @@ class SetupTest(RepoTestCase):
             self.assertEqual(agents.timeout("SessionStart"), 7)
 
     def test_word(self):
-        self.assertEqual(prelude.word(os.path.join(self.home, "my bin", "sidecar")), "\"$HOME\"/'my bin/sidecar'")
+        self.assertEqual(
+            prelude.word(os.path.join(self.home, "my bin", "sidecar")),
+            "\"$HOME\"/'my bin/sidecar'",
+        )
         self.assertEqual(prelude.word("/opt/bin/sidecar"), "/opt/bin/sidecar")
         self.assertEqual(prelude.word(self.home + "x/sidecar"), f"{self.home}x/sidecar")
 
@@ -600,14 +782,23 @@ class EndToEndTest(RepoTestCase):
 
     def session_start(self, shell):
         command = prelude.agent("codex", "SessionStart", self.exe)
-        payload = json.dumps({"cwd": self.checkout, "hook_event_name": "SessionStart", "source": "startup"}).encode()
+        payload = json.dumps(
+            {
+                "cwd": self.checkout,
+                "hook_event_name": "SessionStart",
+                "source": "startup",
+            }
+        ).encode()
         # An inherited GIT_DIR names an unlinked repository; the lookup ignores it.
         plain = self.make_checkout("bar")
         env = {**os.environ, "GIT_DIR": os.path.join(plain, ".git")}
         proc = sh([shell, "-c", command], self.checkout, input=payload, env=env)
         self.assertEqual(proc.stderr, b"")
         out = json.loads(proc.stdout)
-        self.assertIn(os.path.join(self.store, "config.md"), out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn(
+            os.path.join(self.store, "config.md"),
+            out["hookSpecificOutput"]["additionalContext"],
+        )
 
     def test_codex_session_start(self):
         self.session_start("/bin/sh")
@@ -622,15 +813,21 @@ class EndToEndTest(RepoTestCase):
         write(plain, "#!/bin/sh\n")
         for exe in (plain, os.path.join(self.tmp, "bin", "missing")):
             command = prelude.agent("codex", "Stop", exe)
-            proc = sh(["/bin/sh", "-c", command], self.checkout, check=False, input=b"{}")
+            proc = sh(
+                ["/bin/sh", "-c", command], self.checkout, check=False, input=b"{}"
+            )
             self.assertEqual((proc.returncode, proc.stdout), (0, b""), exe)
 
     def test_the_tool_replaces_the_shell(self):
         # The agent's timeout kills the process it started; that must be the tool, not a shell around it.
         pidfile = os.path.join(self.tmp, "pid")
-        write_executable(self.exe, f"#!/bin/sh\necho $$ > {shlex.quote(pidfile)}\nexec sleep 30\n")
+        write_executable(
+            self.exe, f"#!/bin/sh\necho $$ > {shlex.quote(pidfile)}\nexec sleep 30\n"
+        )
         command = prelude.agent("codex", "Stop", self.exe)
-        proc = subprocess.Popen(["/bin/sh", "-c", command], cwd=self.checkout, stdin=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", command], cwd=self.checkout, stdin=subprocess.DEVNULL
+        )
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         for _ in range(100):

@@ -11,3 +11,9 @@ sidecar = "oss_sidecar.entry:main"
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["ruff==0.17.6"]
+
+[tool.ruff]
+line-length = 88

@@ -82,7 +82,9 @@ def child_env(env: Mapping[str, str]) -> dict[str, str]:
         if child.get(name):
             child[name] = anchored(child[name])
     if "PATH" in child:
-        child["PATH"] = os.pathsep.join(anchored(entry or ".") for entry in child["PATH"].split(os.pathsep))
+        child["PATH"] = os.pathsep.join(
+            anchored(entry or ".") for entry in child["PATH"].split(os.pathsep)
+        )
     return child
 
 
@@ -126,8 +128,12 @@ def _exchange(proc: subprocess.Popen, cwd: str, until: float) -> object:
         while True:
             message = reader.next()
             # A response, not a request from the server that happens to share the id.
-            if isinstance(message, dict) and message.get("id") == id_ and "method" not in message \
-                    and ("result" in message or "error" in message):
+            if (
+                isinstance(message, dict)
+                and message.get("id") == id_
+                and "method" not in message
+                and ("result" in message or "error" in message)
+            ):
                 if "error" in message:
                     raise LiveError(f"{method} failed: {message['error']}")
                 return message.get("result")
@@ -136,7 +142,12 @@ def _exchange(proc: subprocess.Popen, cwd: str, until: float) -> object:
         fd = proc.stdout.fileno()
         selector.register(fd, selectors.EVENT_READ)
         reader = _Lines(selector, fd, until)
-        call(reader, 1, "initialize", {"clientInfo": {"name": "oss-sidecar", "version": "0"}})
+        call(
+            reader,
+            1,
+            "initialize",
+            {"clientInfo": {"name": "oss-sidecar", "version": "0"}},
+        )
         _send(proc, {"method": "initialized"})
         return call(reader, 2, "hooks/list", {"cwds": [cwd]})
 
@@ -144,23 +155,47 @@ def _exchange(proc: subprocess.Popen, cwd: str, until: float) -> object:
 def _hook_list(result: object) -> HookList:
     data = result.get("data") if isinstance(result, dict) else None
     entry = data[0] if isinstance(data, list) and len(data) == 1 else None
-    if not isinstance(entry, dict) or not all(isinstance(entry.get(k), list) for k in ("hooks", "warnings", "errors")):
+    if not isinstance(entry, dict) or not all(
+        isinstance(entry.get(k), list) for k in ("hooks", "warnings", "errors")
+    ):
         raise LiveError("hooks/list gave a reply of an unexpected shape")
     if errors := entry["errors"]:
-        return HookList({}, [], [str(error.get("message") if isinstance(error, dict) else error) for error in errors])
+        return HookList(
+            {},
+            [],
+            [
+                str(error.get("message") if isinstance(error, dict) else error)
+                for error in errors
+            ],
+        )
     by_position: dict[tuple[str, str], list[Hook]] = {}
     for value in entry["hooks"]:
         if not isinstance(value, dict) or value.get("source") != "user":
             continue
-        event, key, path = value.get("eventName"), value.get("key"), value.get("sourcePath")
-        if not (isinstance(event, str) and isinstance(key, str) and isinstance(path, str) and key.startswith(path + ":")):
+        event, key, path = (
+            value.get("eventName"),
+            value.get("key"),
+            value.get("sourcePath"),
+        )
+        if not (
+            isinstance(event, str)
+            and isinstance(key, str)
+            and isinstance(path, str)
+            and key.startswith(path + ":")
+        ):
             continue
-        position = key[len(path) + 1:]  # the event and indexes, after the file's path
+        position = key[len(path) + 1 :]  # the event and indexes, after the file's path
         if position.count(":") == 2:
             enabled, trust = value.get("enabled"), value.get("trustStatus")
-            hook = Hook(path, enabled if isinstance(enabled, bool) else None, trust if isinstance(trust, str) else None)
+            hook = Hook(
+                path,
+                enabled if isinstance(enabled, bool) else None,
+                trust if isinstance(trust, str) else None,
+            )
             by_position.setdefault((event, position), []).append(hook)
-    return HookList(by_position, [w for w in entry["warnings"] if isinstance(w, str)], [])
+    return HookList(
+        by_position, [w for w in entry["warnings"] if isinstance(w, str)], []
+    )
 
 
 def _send(proc: subprocess.Popen, message: dict) -> None:
@@ -195,7 +230,7 @@ class _Lines:
     def _line(self) -> bytearray:
         end = self.buffer.find(b"\n", self.start)
         if end < 0:
-            del self.buffer[:self.start]
+            del self.buffer[: self.start]
             self.start = 0
         while end < 0:
             left = self.until - time.monotonic()

@@ -1,0 +1,19 @@
+#!/bin/sh
+# The checks CI runs, with the tool versions pinned in uv.lock. They only
+# report: run `uv run --only-group dev ruff format .` to fix formatting.
+# With --staged, they check what the index holds rather than the working
+# tree, so that a pre-commit hook checks what the commit gets.
+set -e
+CDPATH= cd -- "$(dirname -- "$0")/.."
+root=$(pwd)
+case $# in
+0) ;;
+1) [ "$1" = --staged ] || { echo "usage: $0 [--staged]" >&2; exit 2; }
+   staged=$(mktemp -d)
+   trap 'rm -rf "$staged"' EXIT
+   trap 'exit 1' HUP INT TERM
+   git checkout-index --all --prefix="$staged/"
+   cd "$staged" ;;
+*) echo "usage: $0 [--staged]" >&2; exit 2 ;;
+esac
+uv run --project "$root" --locked --only-group dev ruff format --check .

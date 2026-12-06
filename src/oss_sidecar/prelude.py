@@ -60,8 +60,8 @@ def agent(agent: str, event: str, exe: str = "sidecar") -> str:
     run = f"[ -x {path} ] || exit 0; exec {path} hook {agent} {shlex.quote(event)}"
     if agent == "claude":
         return (
-            f"{_GIT} {_LOOKUP} || {{ [ -n \"${{CLAUDE_PROJECT_DIR:-}}\" ] && "
-            f"{_GIT} -C \"$CLAUDE_PROJECT_DIR\" {_LOOKUP}; }} || exit 0; {run}"
+            f'{_GIT} {_LOOKUP} || {{ [ -n "${{CLAUDE_PROJECT_DIR:-}}" ] && '
+            f'{_GIT} -C "$CLAUDE_PROJECT_DIR" {_LOOKUP}; }} || exit 0; {run}'
         )
     if agent == "codex":
         return f"{_GIT} {_LOOKUP} || exit 0; {run}"
@@ -98,7 +98,7 @@ def git_guard_script(hook: str, exe: str) -> str:
 
 def chained_pre_push(exe: str) -> str:
     """Run a renamed pre-push hook first, with the same stdin as the guard."""
-    copy = '''in=$(mktemp) || exit
+    copy = """in=$(mktemp) || exit
 cat >"$in" && "$(dirname "$0")"/pre-push.orig "$@" <"$in" || {
     s=$?
     rm -f "$in"
@@ -106,7 +106,7 @@ cat >"$in" && "$(dirname "$0")"/pre-push.orig "$@" <"$in" || {
 }
 exec <"$in"
 rm -f "$in"
-'''
+"""
     return copy + git_guard_script("pre-push", exe)
 
 

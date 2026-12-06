@@ -4,7 +4,16 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from helpers import RepoTestCase, call_hook, git, hook_payload, read, stage_codex_rule, write, write_codex_trust as trust
+from helpers import (
+    RepoTestCase,
+    call_hook,
+    git,
+    hook_payload,
+    read,
+    stage_codex_rule,
+    write,
+    write_codex_trust as trust,
+)
 
 from oss_sidecar import codex_access
 from oss_sidecar import connection as conn
@@ -29,7 +38,10 @@ class DecideTest(RepoTestCase):
 
     def test_codex_home_is_followed(self):
         other = os.path.join(self.tmp, "codex-home")
-        write(os.path.join(other, "config.toml"), f'[projects."{self.checkout}"]\ntrust_level = "trusted"\n')
+        write(
+            os.path.join(other, "config.toml"),
+            f'[projects."{self.checkout}"]\ntrust_level = "trusted"\n',
+        )
         config = codex_access.load({"CODEX_HOME": other})
         self.assertEqual(config.projects, {self.checkout: "trusted"})
 
@@ -38,9 +50,15 @@ class DecideTest(RepoTestCase):
         not_utf8 = os.fsdecode(os.path.join(os.fsencode(self.tmp), b"\xff"))
         for value in ("", not_utf8):  # Codex counts either as unset
             env = {"HOME": self.home, "CODEX_HOME": value}
-            self.assertEqual((codex_access.home(env), codex_access.runtime_home(env)), (default, default), repr(value))
+            self.assertEqual(
+                (codex_access.home(env), codex_access.runtime_home(env)),
+                (default, default),
+                repr(value),
+            )
             self.assertIsNone(codex_access.home_problem(env))
-            self.assertIsNone(codex_access.load_for_trust(env))  # no ~/.codex yet: not an error
+            self.assertIsNone(
+                codex_access.load_for_trust(env)
+            )  # no ~/.codex yet: not an error
 
     def test_an_empty_home_falls_back_to_the_account(self):
         account = os.path.join(self.tmp, "account")
@@ -48,12 +66,22 @@ class DecideTest(RepoTestCase):
         with mock.patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=account)):
             env = {"HOME": ""}
             self.assertEqual(codex_access.home(env), os.path.join(account, ".codex"))
-            self.assertEqual(codex_access.load_for_trust(env).projects, {self.checkout: "trusted"})
+            self.assertEqual(
+                codex_access.load_for_trust(env).projects, {self.checkout: "trusted"}
+            )
 
     def test_no_home_at_all(self):
-        lookups = ({"side_effect": KeyError("uid")}, {"return_value": SimpleNamespace(pw_dir="")})
-        for lookup, env in [(lookup, env) for lookup in lookups for env in ({"HOME": ""}, {})]:
-            with mock.patch("pwd.getpwuid", **lookup), mock.patch.dict(os.environ, clear=False) as environ:
+        lookups = (
+            {"side_effect": KeyError("uid")},
+            {"return_value": SimpleNamespace(pw_dir="")},
+        )
+        for lookup, env in [
+            (lookup, env) for lookup in lookups for env in ({"HOME": ""}, {})
+        ]:
+            with (
+                mock.patch("pwd.getpwuid", **lookup),
+                mock.patch.dict(os.environ, clear=False) as environ,
+            ):
                 environ.pop("HOME", None)
                 self.assertIn("finds no home directory", codex_access.home_problem(env))
                 with self.assertRaises(codex_access.InvalidHome):
@@ -62,10 +90,15 @@ class DecideTest(RepoTestCase):
                     codex_access.load_for_trust(env)
                 other = os.path.join(self.tmp, "codex-home")
                 os.makedirs(other, exist_ok=True)
-                self.assertIsNone(codex_access.home_problem({"HOME": "", "CODEX_HOME": other}))
+                self.assertIsNone(
+                    codex_access.home_problem({"HOME": "", "CODEX_HOME": other})
+                )
 
     def test_a_relative_home_is_made_absolute_from_here(self):
-        self.assertEqual(codex_access.home({"HOME": "rel/../me"}), os.path.join(os.getcwd(), "me", ".codex"))
+        self.assertEqual(
+            codex_access.home({"HOME": "rel/../me"}),
+            os.path.join(os.getcwd(), "me", ".codex"),
+        )
 
     def test_a_malformed_config_is_an_error(self):
         write(os.path.join(self.home, ".codex", "config.toml"), "projects = [\n")
@@ -120,7 +153,12 @@ class DecideTest(RepoTestCase):
     def test_no_main_root_for_a_separate_git_dir(self):
         separate = os.path.join(self.tmp, "separate")
         os.makedirs(separate)
-        git(separate, "init", "-q", f"--separate-git-dir={os.path.join(self.tmp, 'sep.git')}")
+        git(
+            separate,
+            "init",
+            "-q",
+            f"--separate-git-dir={os.path.join(self.tmp, 'sep.git')}",
+        )
         self.assertIsNone(codex_access.main_root(separate))
 
     def test_a_moved_worktree_inherits_nothing(self):
@@ -129,9 +167,13 @@ class DecideTest(RepoTestCase):
         os.rename(wt, moved)
         self.assertIsNone(codex_access.main_root(moved))
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS spells canonical paths as the file system does")
+    @unittest.skipUnless(
+        sys.platform == "darwin", "macOS spells canonical paths as the file system does"
+    )
     def test_the_canonical_spelling_follows_the_file_system(self):
-        upper = os.path.join(os.path.dirname(self.checkout), os.path.basename(self.checkout).upper())
+        upper = os.path.join(
+            os.path.dirname(self.checkout), os.path.basename(self.checkout).upper()
+        )
         if not os.path.exists(upper):
             self.skipTest("a case-sensitive file system")
         self.assertEqual(codex_access.canonical(upper), self.checkout)
@@ -139,16 +181,29 @@ class DecideTest(RepoTestCase):
         self.assertEqual(self.decide(worktree=upper).level, "untrusted")
 
     def test_deep_nesting_is_a_config_error(self):
-        write(os.path.join(self.home, ".codex", "config.toml"), "x = " + "[" * 100_000 + "]" * 100_000 + "\n")
+        write(
+            os.path.join(self.home, ".codex", "config.toml"),
+            "x = " + "[" * 100_000 + "]" * 100_000 + "\n",
+        )
         with self.assertRaises(codex_access.ConfigError):
             codex_access.load(self.env)
 
     def test_relative_roots_are_relative_to_the_config(self):
-        write(os.path.join(self.home, ".codex", "config.toml"), '[sandbox_workspace_write]\nwritable_roots = ["../work"]\n')
-        self.assertEqual(codex_access.load(self.env).writable_roots, (os.path.join(self.home, "work"),))
+        write(
+            os.path.join(self.home, ".codex", "config.toml"),
+            '[sandbox_workspace_write]\nwritable_roots = ["../work"]\n',
+        )
+        self.assertEqual(
+            codex_access.load(self.env).writable_roots,
+            (os.path.join(self.home, "work"),),
+        )
 
     def test_a_projects_table_codex_refuses_is_an_error(self):
-        for text in ("projects = []\n", '[projects]\n"/a" = 1\n', '[projects."/a"]\ntrust_level = "maybe"\n'):
+        for text in (
+            "projects = []\n",
+            '[projects]\n"/a" = 1\n',
+            '[projects."/a"]\ntrust_level = "maybe"\n',
+        ):
             write(os.path.join(self.home, ".codex", "config.toml"), text)
             with self.assertRaises(codex_access.ConfigError, msg=text):
                 codex_access.load(self.env)
@@ -164,28 +219,48 @@ class DecideTest(RepoTestCase):
         self.assertIsNone(codex_access.main_root(wt))
 
     def test_roots_from_home_and_a_canonical_codex_home(self):
-        write(os.path.join(self.home, ".codex", "config.toml"), '[sandbox_workspace_write]\nwritable_roots = ["~/a", "~"]\n')
-        self.assertEqual(codex_access.load(self.env).writable_roots, (os.path.join(self.home, "a"), self.home))
+        write(
+            os.path.join(self.home, ".codex", "config.toml"),
+            '[sandbox_workspace_write]\nwritable_roots = ["~/a", "~"]\n',
+        )
+        self.assertEqual(
+            codex_access.load(self.env).writable_roots,
+            (os.path.join(self.home, "a"), self.home),
+        )
         real = os.path.join(self.tmp, "real", "codex")
-        write(os.path.join(real, "config.toml"), '[sandbox_workspace_write]\nwritable_roots = ["../b"]\n')
+        write(
+            os.path.join(real, "config.toml"),
+            '[sandbox_workspace_write]\nwritable_roots = ["../b"]\n',
+        )
         alias = os.path.join(self.tmp, "alias-home")
         os.symlink(real, alias)
-        roots = codex_access.load({"HOME": self.home, "CODEX_HOME": alias}).writable_roots
+        roots = codex_access.load(
+            {"HOME": self.home, "CODEX_HOME": alias}
+        ).writable_roots
         self.assertEqual(roots, (os.path.join(self.tmp, "real", "b"),))
 
     def test_a_tilde_root_with_a_relative_home_resolves_against_codex_home(self):
         # Codex expands `~` with HOME as written, then resolves the result
         # against the directory of the config file (source).
         other = os.path.join(self.tmp, "codex-home")
-        write(os.path.join(other, "config.toml"), '[sandbox_workspace_write]\nwritable_roots = ["~/a"]\n')
+        write(
+            os.path.join(other, "config.toml"),
+            '[sandbox_workspace_write]\nwritable_roots = ["~/a"]\n',
+        )
         roots = codex_access.load({"HOME": "me", "CODEX_HOME": other}).writable_roots
         self.assertEqual(roots, (os.path.join(other, "me", "a"),))
 
     def test_roots_from_the_accounts_home_when_home_is_empty(self):
         account = os.path.join(self.tmp, "account")
-        write(os.path.join(account, ".codex", "config.toml"), '[sandbox_workspace_write]\nwritable_roots = ["~/a"]\n')
+        write(
+            os.path.join(account, ".codex", "config.toml"),
+            '[sandbox_workspace_write]\nwritable_roots = ["~/a"]\n',
+        )
         with mock.patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=account)):
-            self.assertEqual(codex_access.load({"HOME": ""}).writable_roots, (os.path.join(account, "a"),))
+            self.assertEqual(
+                codex_access.load({"HOME": ""}).writable_roots,
+                (os.path.join(account, "a"),),
+            )
 
     def test_writable_roots_and_markers(self):
         write(
@@ -224,7 +299,10 @@ class TrackedWarningTest(RepoTestCase):
         trust(self.home, {self.checkout: "trusted"})
         told = self.warning(wt)
         self.assertEqual(len(told), 1, told)
-        self.assertIn(f"tracks {os.path.join(wt, '.codex')}/, and Codex trusts {self.checkout}", told[0])
+        self.assertIn(
+            f"tracks {os.path.join(wt, '.codex')}/, and Codex trusts {self.checkout}",
+            told[0],
+        )
         self.assertEqual(len(self.warning(wt)), 1)  # every session start
 
     def test_a_file_that_became_tracked_unchanged_is_warned(self):
@@ -279,14 +357,29 @@ class TrackedWarningTest(RepoTestCase):
         trust(self.home, {self.checkout: "trusted"})
         git(self.checkout, "add", "-f", ".codex/config.toml")
         self.call(agent="antigravity")
-        self.call("Stop", agent="antigravity", terminationReason="NO_TOOL_CALL", executionNum=0)
-        out = call_hook(
-            "antigravity", "PreInvocation", hook_payload("antigravity", self.checkout, SESSION, invocationNum=0), self.checkout
+        self.call(
+            "Stop",
+            agent="antigravity",
+            terminationReason="NO_TOOL_CALL",
+            executionNum=0,
         )
-        self.assertIn("the current branch tracks", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+        out = call_hook(
+            "antigravity",
+            "PreInvocation",
+            hook_payload("antigravity", self.checkout, SESSION, invocationNum=0),
+            self.checkout,
+        )
+        self.assertIn(
+            "the current branch tracks",
+            out["injectSteps"][0]["systemMessage"]["systemMessage"],
+        )
 
     def test_markers_give_no_warning(self):
-        trust(self.home, {self.checkout: "trusted"}, extra='project_root_markers = [".git"]\n')
+        trust(
+            self.home,
+            {self.checkout: "trusted"},
+            extra='project_root_markers = [".git"]\n',
+        )
         git(self.checkout, "add", "-f", ".codex/config.toml")
         self.assertEqual(self.warning(self.checkout), [])
 
@@ -294,9 +387,17 @@ class TrackedWarningTest(RepoTestCase):
         trust(self.home, {self.checkout: "trusted"})
         self.call(agent="antigravity")
         git(self.checkout, "add", "-f", ".codex/config.toml")
-        self.call("Stop", agent="antigravity", terminationReason="NO_TOOL_CALL", executionNum=0)
+        self.call(
+            "Stop",
+            agent="antigravity",
+            terminationReason="NO_TOOL_CALL",
+            executionNum=0,
+        )
         out = call_hook(
-            "antigravity", "PreInvocation", hook_payload("antigravity", self.checkout, SESSION, invocationNum=0), self.checkout
+            "antigravity",
+            "PreInvocation",
+            hook_payload("antigravity", self.checkout, SESSION, invocationNum=0),
+            self.checkout,
         )
         context = out["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("the current branch tracks", context)
@@ -304,4 +405,8 @@ class TrackedWarningTest(RepoTestCase):
     def test_no_warning_for_the_tools_own_codex(self):
         trust(self.home, {self.checkout: "trusted"})
         self.assertEqual(self.warning(self.checkout), [])
-        self.assertTrue(os.path.isfile(os.path.join(self.checkout, conn.CODEX_DIR, conn.CODEX_CONFIG)))
+        self.assertTrue(
+            os.path.isfile(
+                os.path.join(self.checkout, conn.CODEX_DIR, conn.CODEX_CONFIG)
+            )
+        )

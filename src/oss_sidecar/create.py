@@ -24,7 +24,14 @@ from . import manifest as mf
 from . import template as tpl
 from .public import RepoId, matching_remote, parse_public, portable_id, ssh_hostname
 from .report import Report
-from .state_paths import PRIVATE_DIRS, open_dir, open_regular, path_mode, single_component, temporary_file
+from .state_paths import (
+    PRIVATE_DIRS,
+    open_dir,
+    open_regular,
+    path_mode,
+    single_component,
+    temporary_file,
+)
 
 COMMIT_MESSAGE = "chore: initialize sidecar"
 GITIGNORE = tpl.GITIGNORE
@@ -45,7 +52,9 @@ def _checkout(path: str) -> link.Checkout:
         raise CreateError(str(e)) from None
 
 
-def _check_first_link(clone: link.Checkout, store: str, provisional: str | None) -> None:
+def _check_first_link(
+    clone: link.Checkout, store: str, provisional: str | None
+) -> None:
     try:
         link.check_first_link(clone, store, provisional)
     except link.LinkError as e:
@@ -65,7 +74,9 @@ def _writable(repo: RepoId) -> bool:
 def _ask(choices: list[RepoId], interactive: bool) -> RepoId:
     if not interactive:
         listed = ", ".join(map(str, choices))
-        raise CreateError(f"the remotes name {len(choices)} repositories ({listed}); pass --public with one of them")
+        raise CreateError(
+            f"the remotes name {len(choices)} repositories ({listed}); pass --public with one of them"
+        )
     print("The remotes name several repositories:", file=sys.stderr)
     numbered = {str(number): choice for number, choice in enumerate(choices, start=1)}
     for number, choice in numbered.items():
@@ -76,7 +87,9 @@ def _ask(choices: list[RepoId], interactive: bool) -> RepoId:
     raise CreateError(f"no repository chosen among {', '.join(map(str, choices))}")
 
 
-def find_public(top: str, given: str | None, interactive: bool) -> tuple[RepoId, str | None]:
+def find_public(
+    top: str, given: str | None, interactive: bool
+) -> tuple[RepoId, str | None]:
     """The public ID and the provisional binding to record, if needed."""
     public = parse_public(given) if given is not None else None
     if given is not None and public is None:
@@ -97,10 +110,16 @@ def find_public(top: str, given: str | None, interactive: bool) -> tuple[RepoId,
     for name in names:
         # A remote with no fetch URL, such as a push-only one, names no repository.
         url = git.remote_fetch_url(top, name)
-        if url is not None and (repo := portable_id(url, resolve_ssh=resolve_ssh)) is not None and _writable(repo):
+        if (
+            url is not None
+            and (repo := portable_id(url, resolve_ssh=resolve_ssh)) is not None
+            and _writable(repo)
+        ):
             found.setdefault(repo.key(), repo)
     if not found:
-        raise CreateError(f"no remote URL of {top} names a repository the tool can match; pass --public <host/owner/name>")
+        raise CreateError(
+            f"no remote URL of {top} names a repository the tool can match; pass --public <host/owner/name>"
+        )
     choices = list(found.values())
     return (choices[0] if len(choices) == 1 else _ask(choices, interactive)), None
 
@@ -173,7 +192,9 @@ def _require_private_dirs(root: str) -> None:
     usable = conn.usable_private_dirs(root, list(PRIVATE_DIRS))
     for name in PRIVATE_DIRS:
         if name not in usable:
-            raise CreateError(f"{os.path.join(root, name)}/: Git does not ignore it in the sidecar, even with the rules added")
+            raise CreateError(
+                f"{os.path.join(root, name)}/: Git does not ignore it in the sidecar, even with the rules added"
+            )
 
 
 # --- new ---------------------------------------------------------------------------
@@ -185,14 +206,18 @@ def _build(store: str, template: tpl.Template, manifest: str) -> None:
     for directory in template.empty_dirs:
         os.close(open_dir(store, *directory.split("/")))
     files = {**template.files, tpl.MANIFEST: manifest.encode()}
-    for directory, entries in groupby(files.items(), key=lambda entry: os.path.dirname(entry[0])):
+    for directory, entries in groupby(
+        files.items(), key=lambda entry: os.path.dirname(entry[0])
+    ):
         fd = open_dir(store, *directory.split("/")) if directory else open_dir(store)
         try:
             for path, data in entries:
                 _create_at(fd, os.path.basename(path), data)
         finally:
             os.close(fd)
-    rules = _missing_rules(store) if GITIGNORE in files else list(tpl.IGNORE_RULES.values())
+    rules = (
+        _missing_rules(store) if GITIGNORE in files else list(tpl.IGNORE_RULES.values())
+    )
     if rules:
         existed = GITIGNORE in files
         files[GITIGNORE] = with_rules(files.get(GITIGNORE, b""), rules)
@@ -208,15 +233,30 @@ def _build(store: str, template: tpl.Template, manifest: str) -> None:
 def _check_commit(store: str, files: dict[str, bytes]) -> None:
     """Every written file is a regular file in HEAD, and the ones the tool reads hold what was written."""
     with git.stored_objects():  # as a clone sees them, without replace refs
-        entries = {path: (mode, oid) for path, mode, oid in git.tree_entries(store, head=True)}
-        contents = git.blobs(store, list(dict.fromkeys(entries[path][1] for path in _VERIFY_CONTENTS if path in entries)))
+        entries = {
+            path: (mode, oid) for path, mode, oid in git.tree_entries(store, head=True)
+        }
+        contents = git.blobs(
+            store,
+            list(
+                dict.fromkeys(
+                    entries[path][1] for path in _VERIFY_CONTENTS if path in entries
+                )
+            ),
+        )
     if missing := [path for path in files if path not in entries]:
-        raise CreateError(f"the first commit lacks {', '.join(missing)}; an ignore rule or a Git hook left them out")
+        raise CreateError(
+            f"the first commit lacks {', '.join(missing)}; an ignore rule or a Git hook left them out"
+        )
     if odd := [path for path in files if entries[path][0] not in git.REGULAR_MODES]:
-        raise CreateError(f"the first commit holds {', '.join(odd)} as something other than a regular file")
+        raise CreateError(
+            f"the first commit holds {', '.join(odd)} as something other than a regular file"
+        )
     for path in _VERIFY_CONTENTS:
         if contents.get(entries[path][1]) != files[path]:
-            raise CreateError(f"the first commit holds another {path} than the one written; a Git hook or filter changed it")
+            raise CreateError(
+                f"the first commit holds another {path} than the one written; a Git hook or filter changed it"
+            )
 
 
 def _check_live(store: str, files: dict[str, bytes]) -> None:
@@ -224,7 +264,9 @@ def _check_live(store: str, files: dict[str, bytes]) -> None:
     for path in _VERIFY_CONTENTS:
         with _in_dir(store, path, create=False) as (fd, name):
             if _read_at(fd, name) != files[path]:
-                raise CreateError(f"{os.path.join(store, path)} changed after the first commit; a Git hook changed it")
+                raise CreateError(
+                    f"{os.path.join(store, path)} changed after the first commit; a Git hook changed it"
+                )
 
 
 def _remove_made(path: str, made: os.stat_result) -> None:
@@ -239,8 +281,16 @@ def _remove_made(path: str, made: os.stat_result) -> None:
 def _link(store: str, top: str, report: Report) -> None:
     try:
         link.link_first(store, top, report)
-    except (link.LinkError, git.GitError, ownership.RecordError, conn.ConflictError, OSError) as e:
-        raise CreateError(f"{e}; the sidecar {store} stays, and sidecar link {shlex.quote(top)} run there resumes") from None
+    except (
+        link.LinkError,
+        git.GitError,
+        ownership.RecordError,
+        conn.ConflictError,
+        OSError,
+    ) as e:
+        raise CreateError(
+            f"{e}; the sidecar {store} stays, and sidecar link {shlex.quote(top)} run there resumes"
+        ) from None
 
 
 @git.path_repositories()
@@ -269,14 +319,18 @@ def new(
     clone = _checkout(checkout)
     top, main = clone.checkout, clone.main
     if main is None:
-        raise CreateError(f"the main checkout's root is unknown from {top}; run sidecar new in the main checkout")
+        raise CreateError(
+            f"the main checkout's root is unknown from {top}; run sidecar new in the main checkout"
+        )
     store_name = os.path.basename(main) + "-local" if name is None else name
     if not single_component(store_name):
         raise CreateError(f"--name {store_name!r}: not a single directory name")
     parent = os.path.dirname(main)
     store = os.path.join(parent, store_name)
     if os.path.lexists(store):
-        raise CreateError(f"{store} already exists; sidecar adopt takes an existing sidecar")
+        raise CreateError(
+            f"{store} already exists; sidecar adopt takes an existing sidecar"
+        )
     repo, provisional = find_public(top, public, interactive)
     real = os.path.join(os.path.realpath(parent), store_name)
     paths = git.candidate_paths([w.path for w in clone.worktrees] + [main, top])
@@ -298,9 +352,13 @@ def new(
     except BaseException:
         _remove_made(real, made)
         raise
-    report.add("created", f"{real}, from the {chosen.name} template, with its first commit")
+    report.add(
+        "created", f"{real}, from the {chosen.name} template, with its first commit"
+    )
     if remote:
-        rm.publish(real, plan, report)  # a failure needs attention, and the link still follows
+        rm.publish(
+            real, plan, report
+        )  # a failure needs attention, and the link still follows
     _link(real, top, report)
     return real
 
@@ -314,7 +372,9 @@ def _check_visibility(store: str, report: Report) -> None:
 
     findings = visibility.check(store)
     if not_private := [f.message for f in findings if f.state == "not-private"]:
-        raise CreateError("; ".join(not_private) + "; adopt links only a private sidecar")
+        raise CreateError(
+            "; ".join(not_private) + "; adopt links only a private sidecar"
+        )
     for finding in findings:
         report.add("ok" if finding.state == "private" else "note", finding.message)
 
@@ -334,10 +394,14 @@ def _adoptable(store: str) -> str:
         raise CreateError(f"{sidecar_dir}: not a directory")
     config = os.path.join(real, conn.CONFIG_MD)
     if not stat.S_ISREG(path_mode(config)):
-        raise CreateError(f"{config}: adopt needs the sidecar's own config.md, as a regular file")
+        raise CreateError(
+            f"{config}: adopt needs the sidecar's own config.md, as a regular file"
+        )
 
     if tracked := sorted(git.tracked_among(real, list(PRIVATE_DIRS))):
-        raise CreateError(f"{', '.join(f'{name}/' for name in tracked)} tracked in {real}; untrack it first, since it holds per-machine files")
+        raise CreateError(
+            f"{', '.join(f'{name}/' for name in tracked)} tracked in {real}; untrack it first, since it holds per-machine files"
+        )
     for name in PRIVATE_DIRS:
         path = os.path.join(real, name)
         if (mode := path_mode(path)) and not stat.S_ISDIR(mode):
@@ -379,14 +443,24 @@ def adopt(
     if rules := _missing_rules(store):
         with _in_dir(store, GITIGNORE, create=False) as (fd, name):
             content = _read_at(fd, name)
-            _write_at(fd, name, with_rules(content or b"", rules), existed=content is not None)
+            _write_at(
+                fd, name, with_rules(content or b"", rules), existed=content is not None
+            )
         report.add("updated", f"{os.path.join(store, GITIGNORE)}: {', '.join(rules)}")
         to_commit.append(GITIGNORE)
     _require_private_dirs(store)
     with _in_dir(store, tpl.MANIFEST) as (fd, name):
         _create_at(fd, name, manifest.encode())
-    report.add("created", os.path.join(store, mf.MANIFEST_PATH) + (f", with the {chosen.name} template's modules" if chosen is not None else ""))
+    report.add(
+        "created",
+        os.path.join(store, mf.MANIFEST_PATH)
+        + (
+            f", with the {chosen.name} template's modules" if chosen is not None else ""
+        ),
+    )
     to_commit.append(tpl.MANIFEST)
-    report.add("note", f"adopt commits nothing; commit {' and '.join(to_commit)} in {store}")
+    report.add(
+        "note", f"adopt commits nothing; commit {' and '.join(to_commit)} in {store}"
+    )
     _link(store, top, report)
     return store

@@ -38,8 +38,13 @@ SSH_PORT = 22
 SSH_TIMEOUT = 5.0
 
 # A path that cannot be a file: even /dev/null triggers Git's graft warning.
-_STORED_OBJECTS_ENV = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
-_stored_env: ContextVar[dict[str, str] | None] = ContextVar("stored_objects_env", default=None)
+_STORED_OBJECTS_ENV = {
+    "GIT_NO_REPLACE_OBJECTS": "1",
+    "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts"),
+}
+_stored_env: ContextVar[dict[str, str] | None] = ContextVar(
+    "stored_objects_env", default=None
+)
 _answers: ContextVar[dict | None] = ContextVar("answers", default=None)
 _path_repositories = ContextVar("path_repositories", default=False)
 
@@ -110,7 +115,11 @@ def child_env() -> dict[str, str] | None:
 
 
 def ssh_hostname(
-    alias: str, user: str | None = None, port: int | None = None, *, timeout: float = SSH_TIMEOUT
+    alias: str,
+    user: str | None = None,
+    port: int | None = None,
+    *,
+    timeout: float = SSH_TIMEOUT,
 ) -> tuple[str, int] | None:
     """The hostname and port ssh would use for the remote, if it resolves."""
     args = ["ssh", "-G"]
@@ -121,7 +130,7 @@ def ssh_hostname(
     try:
         # A Match exec must not see the variables path_repositories strips.
         proc = deadline.run([*args, "--", alias], timeout=timeout, env=child_env())
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return None
     if proc.returncode != 0:
         return None
@@ -150,26 +159,43 @@ def _command_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
 
 
 def invoke(
-    args: list[str], cwd: str, *, input: bytes | None = None, env: dict[str, str] | None = None,
+    args: list[str],
+    cwd: str,
+    *,
+    input: bytes | None = None,
+    env: dict[str, str] | None = None,
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Run Git, leaving process startup errors and the exit status to the caller."""
     return deadline.run(
         ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
-        cwd=cwd, input=input, env=_command_env(env), timeout=timeout,
+        cwd=cwd,
+        input=input,
+        env=_command_env(env),
+        timeout=timeout,
     )
 
 
 def run(
-    args: list[str], cwd: str, *, check: bool = True, input: bytes | None = None,
-    env: dict[str, str] | None = None, timeout: float | None = None,
+    args: list[str],
+    cwd: str,
+    *,
+    check: bool = True,
+    input: bytes | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     try:
         proc = invoke(args, cwd, input=input, env=env, timeout=timeout)
-    except (OSError, ValueError) as e:  # also E2BIG, for an argument list too long, and a NUL in an argument
+    except (
+        OSError,
+        ValueError,
+    ) as e:  # also E2BIG, for an argument list too long, and a NUL in an argument
         if not check:
             return subprocess.CompletedProcess(args, 128, b"", str(e).encode())
-        raise GitError(f"git {' '.join(args)} in {cwd}: {getattr(e, 'strerror', None) or e}") from None
+        raise GitError(
+            f"git {' '.join(args)} in {cwd}: {getattr(e, 'strerror', None) or e}"
+        ) from None
     if check and proc.returncode != 0:
         msg = proc.stderr.decode(errors="replace").strip()
         raise GitError(f"git {' '.join(args)}: {msg or 'exit ' + str(proc.returncode)}")
@@ -250,7 +276,11 @@ def common_dir(cwd: str) -> str:
 
 def worktree_directories(cwd: str) -> tuple[str, str] | None:
     """Read the common and worktree Git directories together, when unambiguous."""
-    proc = run(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], cwd, check=False)
+    proc = run(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"],
+        cwd,
+        check=False,
+    )
     lines = decode(proc.stdout).removesuffix("\n").split("\n")
     if proc.returncode == 0 and len(lines) == 2:
         return lines[0], lines[1]
@@ -291,7 +321,9 @@ def nearest_dot_git(directory: str) -> str | None:
 
 def candidate_paths(candidates: list) -> Iterator[str]:
     """The non-empty path candidates, in order and without repeats."""
-    return iter(dict.fromkeys(path for path in candidates if isinstance(path, str) and path))
+    return iter(
+        dict.fromkeys(path for path in candidates if isinstance(path, str) and path)
+    )
 
 
 def config_get(cwd: str, key: str) -> str | None:
@@ -302,7 +334,9 @@ def config_get(cwd: str, key: str) -> str | None:
     return decode(proc.stdout).rstrip("\n")
 
 
-def config_get_any(cwd: str, key: str, *, env: dict[str, str] | None = None) -> str | None:
+def config_get_any(
+    cwd: str, key: str, *, env: dict[str, str] | None = None
+) -> str | None:
     """A value as Git itself reads it, from every scope; the last one wins.
     A value may span lines."""
     proc = run(["config", "-z", "--get", key], cwd, check=False, env=env)
@@ -327,11 +361,21 @@ def config_set(cwd: str, key: str, value: str) -> None:
 
 
 def config_keys(
-    cwd: str, pattern: str | None = None, *, env: dict[str, str] | None = None, timeout: float | None = None
+    cwd: str,
+    pattern: str | None = None,
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
 ) -> list[str]:
     """List local config keys. A full listing must succeed."""
     options = ["--list"] if pattern is None else ["--get-regexp", pattern]
-    proc = run(["config", "--local", "-z", "--name-only", *options], cwd, check=pattern is None, env=env, timeout=timeout)
+    proc = run(
+        ["config", "--local", "-z", "--name-only", *options],
+        cwd,
+        check=pattern is None,
+        env=env,
+        timeout=timeout,
+    )
     if proc.returncode != 0:
         return []
     # A subsection may hold spaces, so split on NUL only.
@@ -342,7 +386,9 @@ def config_unset_all(cwd: str, key: str) -> None:
     proc = run(["config", "--local", "--unset-all", key], cwd, check=False)
     # Exit 5 means the key was already absent.
     if proc.returncode not in (0, 5):
-        raise GitError(f"git config --unset-all {key}: {proc.stderr.decode(errors='replace').strip()}")
+        raise GitError(
+            f"git config --unset-all {key}: {proc.stderr.decode(errors='replace').strip()}"
+        )
 
 
 def config_bool(cwd: str, key: str) -> bool:
@@ -354,7 +400,9 @@ def ignore_case(cwd: str) -> bool:
     return config_bool(cwd, "core.ignorecase")
 
 
-def remotes(cwd: str, *, check: bool = False, timeout: float | None = None) -> list[str]:
+def remotes(
+    cwd: str, *, check: bool = False, timeout: float | None = None
+) -> list[str]:
     return list(_remote_names(cwd, check, timeout))
 
 
@@ -365,12 +413,18 @@ def _remote_names(cwd: str, check: bool, timeout: float | None) -> tuple[str, ..
 
 
 def _remote_lines(data: bytes) -> tuple[str, ...]:
-    return tuple(line for line in decode(data).split("\n") if line)  # a name may hold U+2028
+    return tuple(
+        line for line in decode(data).split("\n") if line
+    )  # a name may hold U+2028
 
 
 @_remembered
-def _remote_urls(cwd: str, name: str, *options: str, timeout: float | None = None) -> tuple[str, ...] | None:
-    proc = run(["remote", "get-url", *options, "--", name], cwd, check=False, timeout=timeout)  # a name may start with -
+def _remote_urls(
+    cwd: str, name: str, *options: str, timeout: float | None = None
+) -> tuple[str, ...] | None:
+    proc = run(
+        ["remote", "get-url", *options, "--", name], cwd, check=False, timeout=timeout
+    )  # a name may start with -
     return _remote_lines(proc.stdout) if proc.returncode == 0 else None
 
 
@@ -386,7 +440,9 @@ def remote_push_urls(cwd: str, name: str) -> list[str]:
     return list(push_urls_checked(cwd, name) or ())
 
 
-def push_urls_checked(cwd: str, name: str, *, timeout: float | None = None) -> list[str] | None:
+def push_urls_checked(
+    cwd: str, name: str, *, timeout: float | None = None
+) -> list[str] | None:
     """remote_push_urls, or None when Git could not list them, as for a
     remote that only a global config names, without a URL."""
     urls = _remote_urls(cwd, name, "--push", "--all", timeout=timeout)
@@ -404,7 +460,9 @@ def _parse_fetch_refspec(refspec: str) -> tuple[str, str, bool]:
 def tracking_refs(cwd: str, remote: str) -> list[str]:
     """The destination refspecs of a remote's fetch, with the default
     tracking namespace when no destination is configured."""
-    refspecs = out(["config", "--get-all", f"remote.{remote}.fetch"], cwd, check=False).split("\n")
+    refspecs = out(
+        ["config", "--get-all", f"remote.{remote}.fetch"], cwd, check=False
+    ).split("\n")
     found = []
     for refspec in refspecs:
         _, dst, _ = _parse_fetch_refspec(refspec)
@@ -429,7 +487,11 @@ def _ref_prefixes(patterns: list[str]) -> list[str]:
 
 
 def _matches_wildcard(ref: str, before: str, after: str) -> bool:
-    return len(ref) >= len(before) + len(after) and ref.startswith(before) and ref.endswith(after)
+    return (
+        len(ref) >= len(before) + len(after)
+        and ref.startswith(before)
+        and ref.endswith(after)
+    )
 
 
 def ref_matcher(patterns: list[str]):
@@ -437,15 +499,27 @@ def ref_matcher(patterns: list[str]):
     matches only itself. `for-each-ref` reads both differently."""
     exact = {p for p in patterns if "*" not in p}
     globs = [tuple(p.split("*", 1)) for p in patterns if "*" in p]
-    return lambda ref: ref in exact or any(_matches_wildcard(ref, a, b) for a, b in globs)
+    return lambda ref: (
+        ref in exact or any(_matches_wildcard(ref, a, b) for a, b in globs)
+    )
 
 
-def matching_refs(cwd: str, patterns: list[str], *, contains: str | None = None) -> Iterator[tuple[str, str]]:
+def matching_refs(
+    cwd: str, patterns: list[str], *, contains: str | None = None
+) -> Iterator[tuple[str, str]]:
     """(object id, name) of each ref matching the destination refspecs, and
     holding the given commit, when specified. Raises GitError."""
     if patterns:
         query = ["--contains", contains] if contains else []
-        output = run(["for-each-ref", "--format=%(objectname) %(refname)", *query, *_ref_prefixes(patterns)], cwd).stdout
+        output = run(
+            [
+                "for-each-ref",
+                "--format=%(objectname) %(refname)",
+                *query,
+                *_ref_prefixes(patterns),
+            ],
+            cwd,
+        ).stdout
         match = ref_matcher(patterns)
         for line in decode(output).split("\n"):  # not splitlines: a ref may hold U+2028
             oid, _, ref = line.partition(" ")
@@ -482,7 +556,11 @@ def branch_refs(cwd: str, worktrees: list[Worktree]) -> set[str]:
     negative: dict[str, list[str]] = {}
     patterns = ["refs/heads/*"]
     fetch_keys = {f"remote.{remote}.fetch" for remote in remotes(cwd)}
-    config = out(["config", "-z", "--get-regexp", r"^remote\..+\.fetch$"], cwd, check=False) if fetch_keys else ""
+    config = (
+        out(["config", "-z", "--get-regexp", r"^remote\..+\.fetch$"], cwd, check=False)
+        if fetch_keys
+        else ""
+    )
     for entry in config.split("\0"):
         key, _, value = entry.partition("\n")
         if key not in fetch_keys:
@@ -494,7 +572,11 @@ def branch_refs(cwd: str, worktrees: list[Worktree]) -> set[str]:
                 continue
             src = _fetch_source(src)
             stars = src.count("*")
-            if not (src.startswith("refs/") and dst) or stars > 1 or stars != dst.count("*"):
+            if (
+                not (src.startswith("refs/") and dst)
+                or stars > 1
+                or stars != dst.count("*")
+            ):
                 continue
             if stars:
                 dst_before, dst_after = dst.split("*", 1)
@@ -508,7 +590,9 @@ def branch_refs(cwd: str, worktrees: list[Worktree]) -> set[str]:
     # A prunable worktree is gone but for its administrative files.
     branches = {w.branch for w in worktrees if w.branch and not w.prunable}
     remote_branches = set()
-    output = out(["for-each-ref", "--format=%(symref) %(refname)", *_ref_prefixes(patterns)], cwd)
+    output = out(
+        ["for-each-ref", "--format=%(symref) %(refname)", *_ref_prefixes(patterns)], cwd
+    )
     for line in output.split("\n"):
         symref, _, ref = line.partition(" ")
         if ref.startswith("refs/heads/"):
@@ -523,7 +607,10 @@ def branch_refs(cwd: str, worktrees: list[Worktree]) -> set[str]:
                 remote_branches.add((src_before + middle + src_after, key))
     excluded = {key: ref_matcher(patterns) for key, patterns in negative.items()}
     branches.update(
-        ref for ref, key in remote_branches if ref.startswith("refs/heads/") and not (key in excluded and excluded[key](ref))
+        ref
+        for ref, key in remote_branches
+        if ref.startswith("refs/heads/")
+        and not (key in excluded and excluded[key](ref))
     )
     return branches
 
@@ -532,8 +619,14 @@ def rev_list_parents(cwd: str, tip: str, exclude: list[str]) -> dict[str, list[s
     """Commits reachable from tip and from none of exclude, with their
     parents as seen by the walk."""
     revisions = [tip, *(f"^{oid}" for oid in exclude)]
-    data = run(["rev-list", "--parents", "--stdin"], cwd, input=_batch_input(revisions)).stdout
-    return {fields[0]: fields[1:] for line in decode(data).splitlines() if (fields := line.split())}
+    data = run(
+        ["rev-list", "--parents", "--stdin"], cwd, input=_batch_input(revisions)
+    ).stdout
+    return {
+        fields[0]: fields[1:]
+        for line in decode(data).splitlines()
+        if (fields := line.split())
+    }
 
 
 @dataclass
@@ -605,7 +698,9 @@ def main_root(cwd: str, common: str, listed: list[Worktree]) -> str | None:
     return None
 
 
-def worktree_git_dir(path: str, common: str, expected_git_dir: str | None = None) -> tuple[str | None, str | None]:
+def worktree_git_dir(
+    path: str, common: str, expected_git_dir: str | None = None
+) -> tuple[str | None, str | None]:
     """(its Git directory, None) when path is a usable worktree of the clone
     with this common directory, or (None, why it is not)."""
     if not os.path.isdir(path):
@@ -621,13 +716,20 @@ def worktree_git_dir(path: str, common: str, expected_git_dir: str | None = None
     return dirs[1], None
 
 
-def worktree_problem(path: str, common: str, expected_git_dir: str | None = None) -> str | None:
+def worktree_problem(
+    path: str, common: str, expected_git_dir: str | None = None
+) -> str | None:
     """Why path is not a usable worktree of the clone with this common directory, or None."""
     return worktree_git_dir(path, common, expected_git_dir)[1]
 
 
 def has_head(cwd: str, *, env: dict[str, str] | None = None) -> bool:
-    return run(["rev-parse", "--verify", "--quiet", "HEAD"], cwd, check=False, env=env).returncode == 0
+    return (
+        run(
+            ["rev-parse", "--verify", "--quiet", "HEAD"], cwd, check=False, env=env
+        ).returncode
+        == 0
+    )
 
 
 def _at_or_below(name: str, path: str) -> bool:
@@ -639,7 +741,12 @@ def _names(data: bytes) -> list[str]:
 
 
 # Settings that change how Git reads pathspecs.
-PATHSPEC_ENV = ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS")
+PATHSPEC_ENV = (
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_LITERAL_PATHSPECS",
+)
 
 
 def own_pathspecs_env(*, literal: bool = False) -> dict[str, str]:
@@ -671,7 +778,9 @@ def ls_files(cwd: str, *args: str) -> list[str]:
 _TRACKED_LISTINGS = (["ls-files", "-z"], ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
 
 
-def _tracked_listing(args: list[str], cwd: str, specs: list[str], env: dict[str, str]) -> list[str]:
+def _tracked_listing(
+    args: list[str], cwd: str, specs: list[str], env: dict[str, str]
+) -> list[str]:
     return _listing([*args, "--", *specs] if specs else args, cwd, env)
 
 
@@ -698,7 +807,11 @@ def tracked_among(cwd: str, paths: list[str]) -> set[str]:
     found: set[str] = set()
     for args in _TRACKED_LISTINGS:
         names = [fold(name) for name in _tracked_listing(args, cwd, specs, env)]
-        found.update(path for path, name in asked.items() if any(_at_or_below(n, name) for n in names))
+        found.update(
+            path
+            for path, name in asked.items()
+            if any(_at_or_below(n, name) for n in names)
+        )
         if len(found) == len(wanted):
             break
         if specs:
@@ -722,7 +835,11 @@ def tracked_entries(cwd: str, roots: list[str], paths: list[str]) -> set[str]:
     env = own_pathspecs_env(literal=True)
     for args in _TRACKED_LISTINGS:
         listed = map(fold, _tracked_listing(args, cwd, specs, env))
-        names = {name for name in listed if any(_at_or_below(name, root) for root in folded_roots)}
+        names = {
+            name
+            for name in listed
+            if any(_at_or_below(name, root) for root in folded_roots)
+        }
         files.update(path for path, name in exact.items() if name in names)
         if len(files) == len(exact):
             break
@@ -738,12 +855,16 @@ def _batch_input(names: list[str]) -> bytes:
     return "".join(f"{name}\n" for name in dict.fromkeys(names)).encode()
 
 
-def object_info(cwd: str, ids: list[str], *, env: dict[str, str] | None = None) -> dict[str, tuple[str, int]]:
+def object_info(
+    cwd: str, ids: list[str], *, env: dict[str, str] | None = None
+) -> dict[str, tuple[str, int]]:
     """(type, size) of each object among ids, without reading its body.
     A missing object is left out. Raises GitError."""
     if not ids:
         return {}
-    data = run(["cat-file", "--batch-check"], cwd, input=_batch_input(ids), env=env).stdout
+    data = run(
+        ["cat-file", "--batch-check"], cwd, input=_batch_input(ids), env=env
+    ).stdout
     found = {}
     for line in decode(data).splitlines():
         fields = line.split()
@@ -753,7 +874,9 @@ def object_info(cwd: str, ids: list[str], *, env: dict[str, str] | None = None) 
     return found
 
 
-def objects(cwd: str, ids: list[str], *, env: dict[str, str] | None = None) -> dict[str, tuple[str, bytes]]:
+def objects(
+    cwd: str, ids: list[str], *, env: dict[str, str] | None = None
+) -> dict[str, tuple[str, bytes]]:
     """(type, content) of each object among ids, as stored. A missing object
     is left out. Raises GitError."""
     if not ids:
@@ -764,7 +887,9 @@ def objects(cwd: str, ids: list[str], *, env: dict[str, str] | None = None) -> d
     while pos < len(data):
         end = data.index(b"\n", pos)
         header = data[pos:end].decode(errors="replace").split()
-        if len(header) != 3 or not header[2].isdigit():  # "<name> missing", where the name may hold spaces
+        if (
+            len(header) != 3 or not header[2].isdigit()
+        ):  # "<name> missing", where the name may hold spaces
             pos = end + 1
             continue
         oid, kind, size = header
@@ -775,19 +900,48 @@ def objects(cwd: str, ids: list[str], *, env: dict[str, str] | None = None) -> d
     return found
 
 
-def blobs(cwd: str, ids: list[str], *, max_size: int | None = None, env: dict[str, str] | None = None) -> dict[str, bytes]:
+def blobs(
+    cwd: str,
+    ids: list[str],
+    *,
+    max_size: int | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, bytes]:
     """The content of each blob among ids, as stored; with max_size, only
     those no larger. A missing object is left out. Raises GitError."""
     if max_size is not None:
-        ids = [oid for oid, (kind, size) in object_info(cwd, ids, env=env).items() if kind == "blob" and size <= max_size]
-    return {oid: content for oid, (kind, content) in objects(cwd, ids, env=env).items() if kind == "blob"}
+        ids = [
+            oid
+            for oid, (kind, size) in object_info(cwd, ids, env=env).items()
+            if kind == "blob" and size <= max_size
+        ]
+    return {
+        oid: content
+        for oid, (kind, content) in objects(cwd, ids, env=env).items()
+        if kind == "blob"
+    }
 
 
 def blob_head(cwd: str, oid: str, size: int) -> bytes:
     """The first size bytes of a blob, without reading the rest. Raises
     GitError when the blob cannot be read."""
-    argv = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "cat-file", "blob", oid]
-    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_command_env()) as proc:
+    argv = [
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "cat-file",
+        "blob",
+        oid,
+    ]
+    with subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_command_env(),
+    ) as proc:
         assert proc.stdout is not None and proc.stderr is not None
         head = proc.stdout.read(size)
         if len(head) == size:
@@ -795,7 +949,9 @@ def blob_head(cwd: str, oid: str, size: int) -> bytes:
             return head
         error = proc.stderr.read()
         if proc.wait() != 0:
-            raise GitError(f"git cat-file blob {oid}: {decode(error).strip() or 'exit ' + str(proc.returncode)}")
+            raise GitError(
+                f"git cat-file blob {oid}: {decode(error).strip() or 'exit ' + str(proc.returncode)}"
+            )
     return head
 
 
@@ -806,8 +962,13 @@ NO_LAZY_FETCH = (2, 44, 1)
 def no_lazy_fetch(cwd: str) -> dict[str, str]:
     """An environment in which Git fetches no missing object of a partial
     clone. Raises GitError in a partial clone whose Git would fetch anyway."""
-    if version() < NO_LAZY_FETCH and config_get(cwd, "extensions.partialClone") is not None:
-        raise LazyFetchUnavailable(f"this partial clone would fetch missing objects, which Git {'.'.join(map(str, version()))} cannot be told not to")
+    if (
+        version() < NO_LAZY_FETCH
+        and config_get(cwd, "extensions.partialClone") is not None
+    ):
+        raise LazyFetchUnavailable(
+            f"this partial clone would fetch missing objects, which Git {'.'.join(map(str, version()))} cannot be told not to"
+        )
     return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
 
 
@@ -825,7 +986,9 @@ def present_objects(cwd: str, ids: list[str]) -> set[str]:
     return set(object_info(cwd, ids, env=env))
 
 
-def tree_entries(cwd: str, *, head: bool, env: dict[str, str] | None = None) -> list[tuple[str, str, str]]:
+def tree_entries(
+    cwd: str, *, head: bool, env: dict[str, str] | None = None
+) -> list[tuple[str, str, str]]:
     """(path, mode, object id) of every file at HEAD, or in the index."""
     listing = ["ls-tree", "-r", "-z", "HEAD"] if head else ["ls-files", "-s", "-z"]
     entries = []
@@ -857,7 +1020,11 @@ def plain_attributes(cwd: str, object_format: str | None = None) -> list[str]:
     no attribute can pass a text file off as binary or convert it."""
     if version() < ATTR_SOURCE:
         return []
-    return ["-c", "core.attributesFile=/dev/null", f"--attr-source={empty_tree(cwd, object_format)}"]
+    return [
+        "-c",
+        "core.attributesFile=/dev/null",
+        f"--attr-source={empty_tree(cwd, object_format)}",
+    ]
 
 
 def ignored(cwd: str, path: str, *, directory: bool = False) -> bool:
@@ -867,9 +1034,13 @@ def ignored(cwd: str, path: str, *, directory: bool = False) -> bool:
     return run(["check-ignore", "-q", "--", path], cwd, check=False).returncode == 0
 
 
-def _check_ignore(cwd: str, paths: list[str], *options: str) -> subprocess.CompletedProcess:
+def _check_ignore(
+    cwd: str, paths: list[str], *options: str
+) -> subprocess.CompletedProcess:
     data = "".join(path + "\0" for path in paths).encode("utf-8", "surrogateescape")
-    return run(["check-ignore", *options, "-z", "--stdin"], cwd, check=False, input=data)
+    return run(
+        ["check-ignore", *options, "-z", "--stdin"], cwd, check=False, input=data
+    )
 
 
 def ignored_among(cwd: str, paths: list[str]) -> set[str]:
@@ -893,18 +1064,25 @@ def _ignore_matches(cwd: str, names: list[str]) -> list[tuple[str, str] | None] 
     if proc.returncode not in (0, 1) or len(fields) != 4 * len(names) + 1:
         return None
     # Each answer contains source, line number, pattern and path.
-    return [(fields[i], fields[i + 2]) if fields[i] else None for i in range(0, 4 * len(names), 4)]
+    return [
+        (fields[i], fields[i + 2]) if fields[i] else None
+        for i in range(0, 4 * len(names), 4)
+    ]
 
 
 def _ignore_result(matches: list[tuple[str, str] | None]) -> IgnoreStatus:
     first = matches[0]
     if first is not None and not first[1].startswith("!"):
         return True, first
-    negation = next((m for m in matches if m is not None and m[1].startswith("!")), None)
+    negation = next(
+        (m for m in matches if m is not None and m[1].startswith("!")), None
+    )
     return False, negation or first
 
 
-def ignore_status(cwd: str, path: str, *, directory: bool = False) -> IgnoreStatus | None:
+def ignore_status(
+    cwd: str, path: str, *, directory: bool = False
+) -> IgnoreStatus | None:
     """Whether path is ignored, as `ignored` decides it, and the file and
     pattern behind that, as `git check-ignore -v` names them. The file is
     relative to the worktree for its own `.gitignore` files, and absolute or
@@ -920,7 +1098,9 @@ def ignore_status(cwd: str, path: str, *, directory: bool = False) -> IgnoreStat
 
 def directory_ignore_statuses(cwd: str, paths: list[str]) -> list[IgnoreStatus | None]:
     """Each directory's ignore status, batching both spellings per directory."""
-    names = [name for path in paths for name in (path.rstrip("/") + "/", path.rstrip("/"))]
+    names = [
+        name for path in paths for name in (path.rstrip("/") + "/", path.rstrip("/"))
+    ]
     matches = _ignore_matches(cwd, names)
     if matches is None:
         return [ignore_status(cwd, path, directory=True) for path in paths]
@@ -939,7 +1119,11 @@ def would_ignore(cwd: str, path: str, pattern: str, *, directory: bool = False) 
     with tempfile.NamedTemporaryFile(prefix="oss-sidecar-", suffix=".ignore") as f:
         f.write(pattern.encode("utf-8", "surrogateescape") + b"\n")
         f.flush()
-        proc = run(["-c", f"core.excludesFile={f.name}", "check-ignore", "-q", "--", path], cwd, check=False)
+        proc = run(
+            ["-c", f"core.excludesFile={f.name}", "check-ignore", "-q", "--", path],
+            cwd,
+            check=False,
+        )
     return proc.returncode == 0
 
 

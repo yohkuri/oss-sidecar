@@ -131,7 +131,9 @@ def run(
     output = subprocess.DEVNULL if discard_stdout else subprocess.PIPE
     if _until is None and timeout is None:
         feed = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
-        return subprocess.run(argv, cwd=cwd, stdout=output, stderr=subprocess.PIPE, env=env, **feed)
+        return subprocess.run(
+            argv, cwd=cwd, stdout=output, stderr=subprocess.PIPE, env=env, **feed
+        )
     if _until is None:
         proc = subprocess.Popen(
             argv,
@@ -144,7 +146,9 @@ def run(
         )
         try:
             stdout, stderr = proc.communicate(input, timeout)
-        except BaseException:  # the timeout, or an interrupt the child's own group does not get
+        except (
+            BaseException
+        ):  # the timeout, or an interrupt the child's own group does not get
             kill_group(proc)
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 if pipe:

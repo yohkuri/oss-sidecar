@@ -33,7 +33,9 @@ def verify(call, worktree: str, linked: str) -> link.Target | None:
     try:
         target = link.resolve_existing(linked, worktree)
     except link.LinkError:
-        call.notices.append(f"{PREFIX}the link of this checkout does not check out; run `sidecar doctor`.")
+        call.notices.append(
+            f"{PREFIX}the link of this checkout does not check out; run `sidecar doctor`."
+        )
         return None
     call.store = target.store
     return target

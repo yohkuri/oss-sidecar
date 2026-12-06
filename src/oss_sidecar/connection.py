@@ -34,7 +34,11 @@ CONFIG_MD = "config.md"
 # Antigravity truncates rule files, including config.md through GEMINI.md.
 RULE_LIMIT = 24_000  # docs bundled with Antigravity 1.5.18
 
-PATTERNS = {GEMINI: "/GEMINI.md", CODEX_DIR: "/.codex/", SETTINGS: "/.claude/settings.local.json"}
+PATTERNS = {
+    GEMINI: "/GEMINI.md",
+    CODEX_DIR: "/.codex/",
+    SETTINGS: "/.claude/settings.local.json",
+}
 EXCLUDE_BEGIN = "# >>> oss-sidecar: connection files >>>"
 EXCLUDE_END = "# <<< oss-sidecar <<<"
 
@@ -55,7 +59,9 @@ def rule_size_problem(path: str, size: int) -> str | None:
 
 
 def codex_config(store: str) -> bytes:
-    return f"[sandbox_workspace_write]\nwritable_roots = [{toml_string(store)}]\n".encode()
+    return (
+        f"[sandbox_workspace_write]\nwritable_roots = [{toml_string(store)}]\n".encode()
+    )
 
 
 def folded_name(name: str) -> str:
@@ -95,7 +101,9 @@ def read_bytes(path: str) -> bytes | None:
         return None
 
 
-def replace_if_unchanged(path: str, original: bytes | None, content: bytes | None) -> bool:
+def replace_if_unchanged(
+    path: str, original: bytes | None, content: bytes | None
+) -> bool:
     """Replace path by one rename (or delete it when content is None), only if
     it still holds original. Returns False when it changed meanwhile."""
     if read_bytes(path) != original:
@@ -138,12 +146,22 @@ class _Exclude:
         if EXCLUDE_BEGIN not in bare:
             return cls(lines, None, [], eol, final_newline)
         start = bare.index(EXCLUDE_BEGIN)
-        end = bare.index(EXCLUDE_END, start + 1) if EXCLUDE_END in bare[start + 1 :] else len(lines)
-        return cls(lines[:start], bare[start + 1 : end], lines[end + 1 :], eol, final_newline)
+        end = (
+            bare.index(EXCLUDE_END, start + 1)
+            if EXCLUDE_END in bare[start + 1 :]
+            else len(lines)
+        )
+        return cls(
+            lines[:start], bare[start + 1 : end], lines[end + 1 :], eol, final_newline
+        )
 
     def render(self, block: list[str] | None) -> bytes:
         cr = "\r" if self.eol == "\r\n" else ""
-        middle = [] if block is None else [f"{line}{cr}" for line in (EXCLUDE_BEGIN, *block, EXCLUDE_END)]
+        middle = (
+            []
+            if block is None
+            else [f"{line}{cr}" for line in (EXCLUDE_BEGIN, *block, EXCLUDE_END)]
+        )
         lines = self.before + middle + self.after
         if not lines:
             return b""
@@ -155,7 +173,9 @@ def read_exclude_block(common_dir: str) -> list[str]:
     return _Exclude.parse(read_bytes(exclude_path(common_dir))).block or []
 
 
-def _edit_exclude(common_dir: str, change: Callable[[_Exclude], list[str] | None]) -> None:
+def _edit_exclude(
+    common_dir: str, change: Callable[[_Exclude], list[str] | None]
+) -> None:
     path = exclude_path(common_dir)
     for _ in range(5):
         original = read_bytes(path)
@@ -169,7 +189,9 @@ def _edit_exclude(common_dir: str, change: Callable[[_Exclude], list[str] | None
     raise ConflictError(f"{path}: kept changing while the tool edited it")
 
 
-def edit_exclude_block(common_dir: str, change: Callable[[list[str]], list[str]]) -> None:
+def edit_exclude_block(
+    common_dir: str, change: Callable[[list[str]], list[str]]
+) -> None:
     """Rewrite the marked block from its latest content; an empty block removes
     the markers too. Lines outside the block are kept byte for byte."""
 
@@ -216,7 +238,9 @@ def settings_per_worktree(main: str) -> bool:
     return False
 
 
-def _settings_objects(path: str, original: bytes | None, *, shape_error: str | None = None) -> tuple[dict, dict]:
+def _settings_objects(
+    path: str, original: bytes | None, *, shape_error: str | None = None
+) -> tuple[dict, dict]:
     try:
         data = json.loads(original) if original and original.strip() else {}
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -278,7 +302,11 @@ def merge_settings(
         result = (original is not None, added, removed, deleted)
         if not write or not (added or removed or deleted):
             return result
-        content = None if deleted else (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+        content = (
+            None
+            if deleted
+            else (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+        )
         if replace_if_unchanged(path, original, content):
             return result
     raise SettingsError(f"{path}: kept changing while the tool edited it")
@@ -286,7 +314,11 @@ def merge_settings(
 
 def settings_missing(path: str, wanted: dict[str, list[str]]) -> dict[str, list[str]]:
     """The wanted entries the file does not hold yet. Raises SettingsError."""
-    _, perms = _settings_objects(path, read_bytes(path), shape_error="not a JSON object with a permissions object")
+    _, perms = _settings_objects(
+        path,
+        read_bytes(path),
+        shape_error="not a JSON object with a permissions object",
+    )
     missing = {}
     for key, values in wanted.items():
         current = perms.get(key, [])
@@ -349,11 +381,17 @@ def settings_path_problem(root: str) -> tuple[str, str] | None:
     path = os.path.join(root, SETTINGS)
     claude_dir = os.path.dirname(path)
     if os.path.islink(claude_dir):
-        return "skipped", f"{claude_dir} is a symlink; Claude Code holds its rules until you trust the folder, and the tool does not go through it"
+        return (
+            "skipped",
+            f"{claude_dir} is a symlink; Claude Code holds its rules until you trust the folder, and the tool does not go through it",
+        )
     if os.path.lexists(claude_dir) and not os.path.isdir(claude_dir):
         return "foreign", f"{claude_dir} is not a directory; left alone"
     if os.path.islink(path) or os.path.lexists(path) and not os.path.isfile(path):
-        return "skipped", f"{path} is not a regular file; the tool does not go through it"
+        return (
+            "skipped",
+            f"{path} is not a regular file; the tool does not go through it",
+        )
     return None
 
 

@@ -17,21 +17,39 @@ import re
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "src"))
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "src")
+)
 
 from oss_sidecar import codex_launch as cl  # noqa: E402
 
 # Each level whose options apply. Only the top level and `exec` may be followed by a subcommand.
-LEVELS = [(), ("exec",), ("resume",), ("fork",), ("exec", "resume"), ("exec", "fork"), ("exec", "review")]
+LEVELS = [
+    (),
+    ("exec",),
+    ("resume",),
+    ("fork",),
+    ("exec", "resume"),
+    ("exec", "fork"),
+    ("exec", "review"),
+]
 ENTRY = re.compile(r"^ {2,6}\S")
 OPTION = re.compile(r"^\s*(?:-(\w)(?:,\s*|(?=\s|$|[<\[=])))?(?:--([\w-]+))?(.*)$")
 ALIASES = re.compile(r"\[(?:short )?alias(?:es)?: ([^\]]+)\]")
 # How an option takes values, as clap shows it after the name.
-NONE, ATTACHED, ONE, MANY, OTHER = "no value", "a value given with =", "one value", "one or more values", "values"
+NONE, ATTACHED, ONE, MANY, OTHER = (
+    "no value",
+    "a value given with =",
+    "one value",
+    "one or more values",
+    "values",
+)
 
 
 def help_text(codex: str, level: tuple[str, ...]) -> str:
-    return subprocess.run([codex, *level, "--help"], capture_output=True, text=True, check=True).stdout
+    return subprocess.run(
+        [codex, *level, "--help"], capture_output=True, text=True, check=True
+    ).stdout
 
 
 def sections(text: str) -> dict[str, list[str]]:
@@ -53,7 +71,12 @@ def sections(text: str) -> dict[str, list[str]]:
 
 
 def aliases(entry: str) -> list[str]:
-    return [a.strip() for found in ALIASES.findall(entry) for a in found.split(",") if a.strip()]
+    return [
+        a.strip()
+        for found in ALIASES.findall(entry)
+        for a in found.split(",")
+        if a.strip()
+    ]
 
 
 def commands(entries: list[str]) -> set[str]:
@@ -66,7 +89,9 @@ def commands(entries: list[str]) -> set[str]:
 
 
 def value_kind(suffix: str) -> str:
-    spec = suffix.split("  ", 1)[0].strip()  # two spaces or a line break come before the description
+    spec = suffix.split("  ", 1)[
+        0
+    ].strip()  # two spaces or a line break come before the description
     if not spec:
         return NONE
     if spec.startswith(("=", "[=")):
@@ -89,9 +114,15 @@ def options(entries: list[str]) -> dict[str, str]:
         if not m or not (m.group(1) or m.group(2)):
             continue
         kind = value_kind(m.group(3))
-        names = [f"-{m.group(1)}"] * bool(m.group(1)) + [f"--{m.group(2)}"] * bool(m.group(2))
+        names = [f"-{m.group(1)}"] * bool(m.group(1)) + [f"--{m.group(2)}"] * bool(
+            m.group(2)
+        )
         for alias in aliases(entry):
-            names.append(alias if alias.startswith("-") else (f"-{alias}" if len(alias) == 1 else f"--{alias}"))
+            names.append(
+                alias
+                if alias.startswith("-")
+                else (f"-{alias}" if len(alias) == 1 else f"--{alias}")
+            )
         for name in names:
             found[name] = kind
     return found
@@ -115,7 +146,9 @@ def expected(option: str) -> set[str] | None:
 
 def main() -> int:
     codex = sys.argv[1] if len(sys.argv) > 1 else "codex"
-    version = subprocess.run([codex, "--version"], capture_output=True, text=True).stdout.strip()
+    version = subprocess.run(
+        [codex, "--version"], capture_output=True, text=True
+    ).stdout.strip()
     print(f"{version}; the tables follow codex-cli {cl.KNOWN_VERSION}")
     problems = []
     for level in LEVELS:

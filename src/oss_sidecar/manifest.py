@@ -33,7 +33,9 @@ _IRREGULAR = (
     "en-gb-oed|i-ami|i-bnn|i-default|i-enochian|i-hak|i-klingon|i-lux|i-mingo|i-navajo|i-pwn|i-tao|i-tay|i-tsu"
     "|sgn-be-fr|sgn-be-nl|sgn-ch-de"
 )
-_BCP47 = re.compile(f"(?:{_LANGTAG}|{_PRIVATEUSE}|{_IRREGULAR})", re.IGNORECASE | re.ASCII)
+_BCP47 = re.compile(
+    f"(?:{_LANGTAG}|{_PRIVATEUSE}|{_IRREGULAR})", re.IGNORECASE | re.ASCII
+)
 
 
 class ManifestError(Exception):
@@ -118,12 +120,19 @@ def _check_handoff(table: object) -> tuple[dict | None, str | None]:
     if not isinstance(table, dict):
         return None, "must be a table"
     sections = table.get("sections")
-    if not (isinstance(sections, list) and len(sections) == 3 and all(_one_line(s) and s.strip() for s in sections)):
+    if not (
+        isinstance(sections, list)
+        and len(sections) == 3
+        and all(_one_line(s) and s.strip() for s in sections)
+    ):
         return None, "sections must be three non-empty, one-line strings"
     if len(set(sections)) != 3:
         return None, "sections must be distinct"
     if any(heading_title(s) != s for s in sections):
-        return None, "sections must read the same as `## ` headings: no surrounding space or tab, and no closing #s"
+        return (
+            None,
+            "sections must read the same as `## ` headings: no surrounding space or tab, and no closing #s",
+        )
     limit = table.get("max_section_lines")
     if limit is not None and not _positive_integer(limit):
         return None, "max_section_lines must be a positive integer"
@@ -132,7 +141,12 @@ def _check_handoff(table: object) -> tuple[dict | None, str | None]:
 
 def valid_suffix(value: object) -> bool:
     """A translation suffix: non-empty, with no path separator or control character."""
-    return isinstance(value, str) and bool(value) and not any(c in value for c in "/\\") and not _has_control(value)
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and not any(c in value for c in "/\\")
+        and not _has_control(value)
+    )
 
 
 def _check_translations(table: object) -> tuple[dict | None, str | None]:
@@ -142,7 +156,10 @@ def _check_translations(table: object) -> tuple[dict | None, str | None]:
     if not (isinstance(lang, str) and _BCP47.fullmatch(lang)):
         return None, "lang must be a BCP 47 language tag"
     if not valid_suffix(suffix):
-        return None, "suffix must be non-empty, with no path separator or control character"
+        return (
+            None,
+            "suffix must be non-empty, with no path separator or control character",
+        )
     return {"lang": lang, "suffix": suffix}, None
 
 
@@ -180,7 +197,12 @@ def validate(data: dict, path: str) -> Manifest:
     if public is None:
         raise ManifestError(f"{path}: public must look like host/owner/name")
 
-    m = Manifest(path=path, version=version, public=public, has_handoff=isinstance(data.get("handoff"), dict))
+    m = Manifest(
+        path=path,
+        version=version,
+        public=public,
+        has_handoff=isinstance(data.get("handoff"), dict),
+    )
     for table, known in _KNOWN.items():
         section = data if table == "" else data.get(table)
         if isinstance(section, dict):

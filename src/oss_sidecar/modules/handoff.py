@@ -87,7 +87,10 @@ def current_branch(worktree: str) -> str | None:
     if not name or git.OBJECT_ID.fullmatch(name):
         return None
     ref = f"refs/heads/{name}"
-    if git.run(["show-ref", "--verify", "-q", ref], worktree, check=False).returncode != 0:
+    if (
+        git.run(["show-ref", "--verify", "-q", ref], worktree, check=False).returncode
+        != 0
+    ):
         return None
     return ref
 
@@ -95,7 +98,9 @@ def current_branch(worktree: str) -> str | None:
 def head_commit(worktree: str) -> str | None:
     """The full commit id of HEAD, or None before the first commit. Raises
     GitError when HEAD names an object that is no readable commit."""
-    proc = git.run(["rev-parse", "-q", "--verify", "HEAD^{commit}"], worktree, check=False)
+    proc = git.run(
+        ["rev-parse", "-q", "--verify", "HEAD^{commit}"], worktree, check=False
+    )
     if proc.returncode == 0 and (head := git.decode(proc.stdout).strip()):
         return head
     if git.has_head(worktree):
@@ -123,7 +128,7 @@ def _open_regular(path: str) -> int | None:
     there. Raises OSError for anything else; a FIFO does not block."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         return None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -204,7 +209,10 @@ def remember_note(state: dict, told: dict, *, checked: bool) -> None:
 
 
 def verdict(
-    path: str, ref: str, worktree: str, read_head: Callable[[], str | None] | None = None
+    path: str,
+    ref: str,
+    worktree: str,
+    read_head: Callable[[], str | None] | None = None,
 ) -> str:
     """Fresh, stale, unknown or missing: the note's header against the
     worktree. HEAD is read only when the branch matches."""
@@ -227,7 +235,9 @@ def check(worktree: str, store: str, report: Report) -> None:
     """The verdict for the worktree's note, as SessionStart and Stop give it."""
     ref = current_branch(worktree)
     if ref is None:
-        report.add("detached", f"{worktree}: HEAD is detached, so no branch's note applies")
+        report.add(
+            "detached", f"{worktree}: HEAD is detached, so no branch's note applies"
+        )
         return
     path = note_path(store, ref)
     try:
@@ -249,7 +259,9 @@ def check(worktree: str, store: str, report: Report) -> None:
     state = compare(header, ref, head)
     if state == STALE:
         written = f"{header.get('branch', '(no branch)')} at {header.get('head', '(no head)')}"
-        report.problem(STALE, f"{path}: written for {written}; the worktree is on {ref} at {shown}")
+        report.problem(
+            STALE, f"{path}: written for {written}; the worktree is on {ref} at {shown}"
+        )
     elif state == UNKNOWN:
         report.add(UNKNOWN, f"{path}: the note and {ref} are both unborn")
     else:
@@ -265,12 +277,16 @@ def notes(store: str) -> list[str]:
     directory = os.path.join(store, DIR)
     try:
         with os.scandir(directory) as entries:
-            return sorted(e.path for e in entries if e.name.endswith(".md") and e.is_file())
-    except (FileNotFoundError, NotADirectoryError):
+            return sorted(
+                e.path for e in entries if e.name.endswith(".md") and e.is_file()
+            )
+    except FileNotFoundError, NotADirectoryError:
         return []
 
 
-def _sections(lines: Iterable[str], first: int) -> tuple[list[tuple[int, str, int]], int | None, int | None]:
+def _sections(
+    lines: Iterable[str], first: int
+) -> tuple[list[tuple[int, str, int]], int | None, int | None]:
     """(line number, title, line count) of each `## ` heading outside fenced
     code; the number of the first other non-blank line
     before the first of them, if any; and the number of the line that opens
@@ -306,12 +322,16 @@ def _sections(lines: Iterable[str], first: int) -> tuple[list[tuple[int, str, in
     return found, stray, fence_start if fence is not None else None
 
 
-def lint(path: str, sections: list[str], report: Report, max_lines: int | None = None) -> None:
+def lint(
+    path: str, sections: list[str], report: Report, max_lines: int | None = None
+) -> None:
     """The header's form, the file's name against `branch:`, the sections
     against the manifest's, and, given `max_lines`, each section's length."""
     try:
         with open(path, encoding="utf-8", newline="\n") as f:
-            header = [_header_pair(markdown.line_text(f.readline())) for _ in _HEADER_KEYS]
+            header = [
+                _header_pair(markdown.line_text(f.readline())) for _ in _HEADER_KEYS
+            ]
             found, stray, unclosed = _sections(f, len(_HEADER_KEYS) + 1)
     except UnicodeDecodeError as e:
         report.problem("invalid", f"{path}: not valid UTF-8: {e}")
@@ -322,33 +342,61 @@ def lint(path: str, sections: list[str], report: Report, max_lines: int | None =
     before = len(report.lines)
     values: dict[str, str] = {}
     for n, (key, pair) in enumerate(zip(_HEADER_KEYS, header), 1):
-        if pair is None or pair[0] != key or not pair[1].startswith(" ") or not pair[1].strip():
+        if (
+            pair is None
+            or pair[0] != key
+            or not pair[1].startswith(" ")
+            or not pair[1].strip()
+        ):
             report.problem("header", f"{path}: line {n} must be `{key}: ...`")
         else:
             values[key] = pair[1][1:]
     branch, head = values.get("branch"), values.get("head")
     if branch is not None:
-        valid = branch.startswith("refs/heads/") and git.run(["check-ref-format", branch], os.path.dirname(path), check=False).returncode == 0
+        valid = (
+            branch.startswith("refs/heads/")
+            and git.run(
+                ["check-ref-format", branch], os.path.dirname(path), check=False
+            ).returncode
+            == 0
+        )
         if not valid:
-            report.problem("header", f"{path}: line 1: {branch!r} is not a full branch ref, refs/heads/...")
+            report.problem(
+                "header",
+                f"{path}: line 1: {branch!r} is not a full branch ref, refs/heads/...",
+            )
         elif (expected := note_name(branch) + ".md") != os.path.basename(path):
             report.problem("name", f"{path}: the note of {branch} is {expected}")
     if head is not None and head != UNBORN and not git.OBJECT_ID.fullmatch(head):
-        report.problem("header", f"{path}: line 2: {head!r} is neither a full commit id nor {UNBORN}")
+        report.problem(
+            "header",
+            f"{path}: line 2: {head!r} is neither a full commit id nor {UNBORN}",
+        )
 
     if stray is not None:
-        report.problem("outside", f"{path}: line {stray}: text before the first section")
+        report.problem(
+            "outside", f"{path}: line {stray}: text before the first section"
+        )
     if unclosed is not None:
-        report.problem("fence", f"{path}: line {unclosed}: a fence never closed, so the rest is not read for sections")
+        report.problem(
+            "fence",
+            f"{path}: line {unclosed}: a fence never closed, so the rest is not read for sections",
+        )
     seen: set[str] = set()
     for n, title, count in found:
         if title not in sections:
-            report.problem("section", f"{path}: line {n}: section {title!r} is not one of {', '.join(map(repr, sections))}")
+            report.problem(
+                "section",
+                f"{path}: line {n}: section {title!r} is not one of {', '.join(map(repr, sections))}",
+            )
         elif title in seen:
             report.problem("section", f"{path}: line {n}: section {title!r} again")
         seen.add(title)
         if max_lines is not None and count > max_lines:
-            report.problem("too-long", f"{path}: line {n}: section {title!r} has {count} lines; at most {max_lines}")
+            report.problem(
+                "too-long",
+                f"{path}: line {n}: section {title!r} has {count} lines; at most {max_lines}",
+            )
     if len(report.lines) == before:
         report.add("ok", path)
 
@@ -374,20 +422,28 @@ def branch_note_names(top: str, worktrees: list[git.Worktree]) -> set[str]:
     return {note_name(ref) for ref in git.branch_refs(top, worktrees)}
 
 
-def report_unmatched(store: str, branch_names: Callable[[], set[str]], report: Report) -> None:
+def report_unmatched(
+    store: str, branch_names: Callable[[], set[str]], report: Report
+) -> None:
     """The notes no branch of the clone derives, each with the branch its
     header names. The tool never parses a file name back into a branch."""
     try:
         paths = notes(store)
     except OSError as e:
-        report.unchecked("unreadable", f"{os.path.join(store, DIR)}/: {e}; its notes were not checked against the branches")
+        report.unchecked(
+            "unreadable",
+            f"{os.path.join(store, DIR)}/: {e}; its notes were not checked against the branches",
+        )
         return
     if not paths:
         return
     try:
         names = branch_names()
     except git.GitError as e:
-        report.unchecked("unchecked", f"{os.path.join(store, DIR)}/: the clone's branches could not be listed: {e}")
+        report.unchecked(
+            "unchecked",
+            f"{os.path.join(store, DIR)}/: the clone's branches could not be listed: {e}",
+        )
         return
     for path in paths:
         if os.path.basename(path).removesuffix(".md") in names:

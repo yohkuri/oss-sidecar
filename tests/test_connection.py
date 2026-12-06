@@ -12,13 +12,23 @@ class MergeSettingsTest(RepoTestCase):
         path = os.path.join(self.tmp, "settings.json")
         write(path, json.dumps({"permissions": {"deny": [], "ask": []}}))
         conn.merge_settings(path, {"additionalDirectories": ["/s"]}, {})
-        self.assertEqual(json.loads(read(path)), {"permissions": {"deny": [], "ask": [], "additionalDirectories": ["/s"]}})
+        self.assertEqual(
+            json.loads(read(path)),
+            {"permissions": {"deny": [], "ask": [], "additionalDirectories": ["/s"]}},
+        )
         conn.merge_settings(path, {}, {"additionalDirectories": ["/s"]})
-        self.assertEqual(json.loads(read(path)), {"permissions": {"deny": [], "ask": []}})
+        self.assertEqual(
+            json.loads(read(path)), {"permissions": {"deny": [], "ask": []}}
+        )
 
     def test_a_permissions_object_the_tool_emptied_goes(self):
         path = os.path.join(self.tmp, "settings.json")
-        write(path, json.dumps({"model": "x", "permissions": {"additionalDirectories": ["/s"]}}))
+        write(
+            path,
+            json.dumps(
+                {"model": "x", "permissions": {"additionalDirectories": ["/s"]}}
+            ),
+        )
         conn.merge_settings(path, {}, {"additionalDirectories": ["/s"]})
         self.assertEqual(json.loads(read(path)), {"model": "x"})
 
@@ -33,11 +43,17 @@ class MergeSettingsTest(RepoTestCase):
 class ExcludeBlockTest(RepoTestCase):
     def test_lines_outside_and_inside_from_others_stay(self):
         common = os.path.join(self.tmp, "git")
-        write(conn.exclude_path(common), f"*.log\n{conn.EXCLUDE_BEGIN}\nmine\n{conn.EXCLUDE_END}\n/tail\n")
+        write(
+            conn.exclude_path(common),
+            f"*.log\n{conn.EXCLUDE_BEGIN}\nmine\n{conn.EXCLUDE_END}\n/tail\n",
+        )
         conn.edit_exclude_block(common, lambda b: b + ["/GEMINI.md"])
         self.assertEqual(conn.read_exclude_block(common), ["mine", "/GEMINI.md"])
         conn.edit_exclude_block(common, lambda b: [x for x in b if x != "/GEMINI.md"])
-        self.assertEqual(read(conn.exclude_path(common)), f"*.log\n{conn.EXCLUDE_BEGIN}\nmine\n{conn.EXCLUDE_END}\n/tail\n")
+        self.assertEqual(
+            read(conn.exclude_path(common)),
+            f"*.log\n{conn.EXCLUDE_BEGIN}\nmine\n{conn.EXCLUDE_END}\n/tail\n",
+        )
         conn.edit_exclude_block(common, lambda b: [])
         self.assertEqual(read(conn.exclude_path(common)), "*.log\n/tail\n")
 
@@ -55,7 +71,10 @@ class ExcludeBlockTest(RepoTestCase):
 
     def test_hand_over_keeps_the_lines_and_drops_the_markers(self):
         common = os.path.join(self.tmp, "git")
-        write(conn.exclude_path(common), f"*.log\n{conn.EXCLUDE_BEGIN}\n/GEMINI.md\n{conn.EXCLUDE_END}\n")
+        write(
+            conn.exclude_path(common),
+            f"*.log\n{conn.EXCLUDE_BEGIN}\n/GEMINI.md\n{conn.EXCLUDE_END}\n",
+        )
         conn.hand_over_exclude_block(common)
         self.assertEqual(read(conn.exclude_path(common)), "*.log\n/GEMINI.md\n")
 

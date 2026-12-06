@@ -35,7 +35,9 @@ UNCHECKED = "unchecked"  # worktree root -> why Stop could not check its transla
 BLOCKED, TOLD = "blocked", "told"
 
 
-def written_paths(paths: Iterable[str], root: str, store: str) -> tuple[dict[str, str], list[tuple[str, str]]]:
+def written_paths(
+    paths: Iterable[str], root: str, store: str
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
     """The written Markdown paths by worktree-relative name, and the written
     (real path, set name) pairs under translations."""
     sets = os.path.realpath(os.path.join(store, TRANSLATIONS))
@@ -45,7 +47,10 @@ def written_paths(paths: Iterable[str], root: str, store: str) -> tuple[dict[str
         if (rel := relative_inside(real, sets)) is not None:
             if "/" in rel:
                 set_files.append((real, rel.split("/", 1)[0]))
-        elif real[-3:].lower() == ".md" and (rel := relative_inside(real, root)) is not None:
+        elif (
+            real[-3:].lower() == ".md"
+            and (rel := relative_inside(real, root)) is not None
+        ):
             docs[rel] = real
     return docs, set_files
 
@@ -102,7 +107,11 @@ def _reminded(state: dict, now: object) -> tuple[list, list | None]:
     turn was seen between them. So a session without turn ids is reminded
     once per document."""
     held = state.get(REMINDED)
-    if not isinstance(held, dict) or not _turn_value(held.get("turn")) or not isinstance(held.get("docs"), list):
+    if (
+        not isinstance(held, dict)
+        or not _turn_value(held.get("turn"))
+        or not isinstance(held.get("docs"), list)
+    ):
         held = {"turn": now, "docs": []}
     elif not isinstance(held.get("unnamed", []), list):
         held["unnamed"] = []
@@ -170,7 +179,9 @@ def _digest_kept(worktree: str, rel: str) -> str | None:
     return None if data is None else sha256(data)
 
 
-def _listed(worktree: str, root: str, docs: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+def _listed(
+    worktree: str, root: str, docs: dict[str, str]
+) -> tuple[list[str], dict[str, str]]:
     """The names Git lists, and the written documents by the listed name of
     each, with the real path that name gives."""
     from .modules import translations as tr
@@ -189,8 +200,14 @@ def unchecked(reason: str) -> str:
 
 
 def after_write(
-    state: dict, worktree: str, store: str, settings: dict, root: str, docs: dict[str, str],
-    set_files: list[tuple[str, str]], now: object,
+    state: dict,
+    worktree: str,
+    store: str,
+    settings: dict,
+    root: str,
+    docs: dict[str, str],
+    set_files: list[tuple[str, str]],
+    now: object,
 ) -> tuple[list[str], list[str]]:
     """The context for the model and the notices for you after a write,
     keeping the digest each write to a public document left."""
@@ -216,7 +233,9 @@ def after_write(
                 if (digest := _digest_kept(worktree, rel)) is not None:
                     written[real] = {"sha": digest, "worktree": root}
                 else:
-                    written.pop(real, None)  # no digest of this write: an older one must not stand for it
+                    written.pop(
+                        real, None
+                    )  # no digest of this write: an older one must not stand for it
             message = unchecked(str(e))
             context.append(message)
             notices.append(message)
@@ -274,7 +293,9 @@ def after_write(
     return context, notices
 
 
-def at_stop(state: dict, worktree: str, store: str, settings: dict, continued: bool | None) -> tuple[str | None, list[str]]:
+def at_stop(
+    state: dict, worktree: str, store: str, settings: dict, continued: bool | None
+) -> tuple[str | None, list[str]]:
     """Why the turn should go on, for the model, and the notices for you.
     It goes on only for documents the session wrote, still as its last write
     left them and with no matching translation, each once per write, only
@@ -283,8 +304,10 @@ def at_stop(state: dict, worktree: str, store: str, settings: dict, continued: b
     written = _written(state)
     root = os.path.realpath(worktree)
     here = {
-        rel: real for real, entry in written.items()
-        if entry["worktree"] == root and (rel := relative_inside(real, root)) is not None
+        rel: real
+        for real, entry in written.items()
+        if entry["worktree"] == root
+        and (rel := relative_inside(real, root)) is not None
     }
     if not here:
         _keep(state, written)
@@ -309,7 +332,9 @@ def at_stop(state: dict, worktree: str, store: str, settings: dict, continued: b
             del written[real]
             continue
         if doc.state == tr.UNREADABLE or doc.digest is None:
-            notices.append(f"{PREFIX}{shown}, which this session wrote, could not be read to check its translation: {doc.reason}.")
+            notices.append(
+                f"{PREFIX}{shown}, which this session wrote, could not be read to check its translation: {doc.reason}."
+            )
         elif doc.digest != entry["sha"]:
             notices.append(
                 f"{PREFIX}{shown} changed after this session wrote it, and has no matching translation; `sidecar tr status` lists it."
@@ -319,19 +344,25 @@ def at_stop(state: dict, worktree: str, store: str, settings: dict, continued: b
             continue
         elif (why := _no_command(cat, doc, shown)) is not None:
             if why != entry.get("reason"):
-                notices.append(f"{PREFIX}{shown}, which this session wrote, has no matching translation, but {why}.")
+                notices.append(
+                    f"{PREFIX}{shown}, which this session wrote, has no matching translation, but {why}."
+                )
         else:
             stop = entry.get("stop")
             if stop == TOLD and continued is not False:
                 continue
             hint = _record_hint(cat, doc, shown)
             if stop == BLOCKED:
-                notices.append(f"{PREFIX}{shown} still has no matching translation after the turn went on for it: {hint}.")
+                notices.append(
+                    f"{PREFIX}{shown} still has no matching translation after the turn went on for it: {hint}."
+                )
             elif continued is False:
                 candidates.append((rel, real, f"- {shown}: {hint}"))
                 continue
             else:
-                notices.append(f"{PREFIX}{shown}, which this session wrote, has no matching translation: {hint}.")
+                notices.append(
+                    f"{PREFIX}{shown}, which this session wrote, has no matching translation: {hint}."
+                )
                 entry["stop"] = TOLD
                 continue
         del written[real]
@@ -345,7 +376,9 @@ def at_stop(state: dict, worktree: str, store: str, settings: dict, continued: b
             blocking.append(line)
         elif now is None:
             # Kept as it is, for the next Stop to check again.
-            notices.append(f"{PREFIX}{shown} could not be read again to confirm its translation is missing; the next stop checks it again.")
+            notices.append(
+                f"{PREFIX}{shown} could not be read again to confirm its translation is missing; the next stop checks it again."
+            )
         else:
             notices.append(
                 f"{PREFIX}{shown} changed after this session wrote it, and has no matching translation; `sidecar tr status` lists it."
@@ -360,7 +393,8 @@ def at_stop(state: dict, worktree: str, store: str, settings: dict, continued: b
         return None, notices
     reason = (
         f"{PREFIX}before you finish, update the translations of these public documents this session wrote, "
-        "or say why you leave them as they are. The turn goes on for this only once.\n" + "\n".join(blocking)
+        "or say why you leave them as they are. The turn goes on for this only once.\n"
+        + "\n".join(blocking)
     )
     return reason, notices
 

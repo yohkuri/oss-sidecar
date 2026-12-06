@@ -24,8 +24,10 @@ class NotFound(Exception):
 
 def _ghq(exe: str, *args: str) -> list[str] | None:
     try:
-        proc = subprocess.run([exe, *args], capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.run(
+            [exe, *args], capture_output=True, timeout=10, stdin=subprocess.DEVNULL
+        )
+    except OSError, subprocess.TimeoutExpired:
         return None
     if proc.returncode != 0:
         return None
@@ -69,7 +71,10 @@ def matching(store: str, manifest: mf.Manifest, report: Report) -> list[str]:
         if real in seen:
             continue
         if not git.remotes(top):
-            report.add("note", f"{top}: no remote, so it cannot be checked against public; pass its path")
+            report.add(
+                "note",
+                f"{top}: no remote, so it cannot be checked against public; pass its path",
+            )
             continue
         if check_checkout(manifest.public, top).ok:
             seen[real] = top
@@ -81,14 +86,20 @@ def _notes(report: Report) -> str:
     return f" ({'; '.join(notes)})" if notes else ""
 
 
-def find_checkout(store: str, manifest: mf.Manifest, report: Report, *, interactive: bool) -> str:
+def find_checkout(
+    store: str, manifest: mf.Manifest, report: Report, *, interactive: bool
+) -> str:
     first = len(report.lines)
     found = matching(store, manifest, report)
     if len(found) == 1:
         return found[0]
-    what = "no checkout" if not found else f"{len(found)} checkouts ({', '.join(found)})"
+    what = (
+        "no checkout" if not found else f"{len(found)} checkouts ({', '.join(found)})"
+    )
     if not interactive:
-        raise NotFound(f"found {what} of {manifest.public}{_notes(report)}; pass the checkout's path")
+        raise NotFound(
+            f"found {what} of {manifest.public}{_notes(report)}; pass the checkout's path"
+        )
     # Show the search notes before asking, and only there.
     notes = Report(lines=report.lines[first:])
     del report.lines[first:]

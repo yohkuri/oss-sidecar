@@ -4,7 +4,18 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import FakeGh, RepoTestCase, found, git, read, repo_json, run_cli, sh, write, write_executable
+from helpers import (
+    FakeGh,
+    RepoTestCase,
+    found,
+    git,
+    read,
+    repo_json,
+    run_cli,
+    sh,
+    write,
+    write_executable,
+)
 
 from oss_sidecar import create, github, remote
 from oss_sidecar.remote import Plan, RemoteError, name_problem
@@ -18,8 +29,20 @@ REPO = {
     "clone_url": URL,
     "ssh_url": "git@github.com:me/foo-local.git",
 }
-CREATE = ("api", "--hostname", "github.com", "--method", "POST", "user/repos",
-          "-f", "name=foo-local", "-F", "private=true", "-F", "auto_init=false")
+CREATE = (
+    "api",
+    "--hostname",
+    "github.com",
+    "--method",
+    "POST",
+    "user/repos",
+    "-f",
+    "name=foo-local",
+    "-F",
+    "private=true",
+    "-F",
+    "auto_init=false",
+)
 READ = ("api", "--hostname", "github.com", "repos/me/foo-local")
 USER = ("api", "--hostname", "github.com", "user")
 PROTOCOL = ("config", "get", "git_protocol", "--host", "github.com")
@@ -31,7 +54,17 @@ class NameTest(unittest.TestCase):
     def test_names(self):
         for good in ("foo-local", "a", "a.b_c-d", "x" * 100):
             self.assertIsNone(name_problem(good), good)
-        for bad in ("", ".", "..", "x" * 101, "foo local", "föo", "foo.git", "foo.WIKI", "a/b"):
+        for bad in (
+            "",
+            ".",
+            "..",
+            "x" * 101,
+            "foo local",
+            "föo",
+            "foo.git",
+            "foo.WIKI",
+            "a/b",
+        ):
             self.assertIsNotNone(name_problem(bad), bad)
 
 
@@ -46,7 +79,9 @@ class RemoteTestCase(RepoTestCase):
 class PublishTestCase(RemoteTestCase):
     gh_answers = {
         **RemoteTestCase.gh_answers,
-        CREATE: REPO, READ: REPO, CREDENTIAL: "username=me\npassword=token\n",
+        CREATE: REPO,
+        READ: REPO,
+        CREDENTIAL: "username=me\npassword=token\n",
     }
 
     def setUp(self):
@@ -64,16 +99,20 @@ class PublishTestCase(RemoteTestCase):
                 env = {**env, "GIT_EXEC_PATH": os.path.join(self.tmp, "exec-path")}
             return invoke(args, cwd, env=env, **options)
 
-        self.enterContext(mock.patch.object(remote.git, "invoke", side_effect=invoke_with_transport))
+        self.enterContext(
+            mock.patch.object(remote.git, "invoke", side_effect=invoke_with_transport)
+        )
 
     def fake_transport(self, fail: bool = False) -> None:
         """A fake HTTPS helper that serves the local bare repository."""
         path = os.path.join(self.tmp, "exec-path")
         helper = os.path.join(path, "git-remote-https")
-        write_executable(helper, f"""#!/bin/sh
+        write_executable(
+            helper,
+            f"""#!/bin/sh
 {{ echo "remote $1"; echo "url $2"; echo "params $GIT_CONFIG_PARAMETERS"; git config --list --show-scope | grep -v '^local'
    env | grep -E '^(GIT_ASKPASS|SSH_ASKPASS|GIT_TRACE[A-Z_]*|GIT_CURL_VERBOSE|GH_TOKEN|GH_ENTERPRISE_TOKEN)=' | sed 's/=.*/ was set/'; }} >> {self.helper_log}
-{'exit 1' if fail else ''}
+{"exit 1" if fail else ""}
 while read line; do
   case "$line" in
     capabilities) printf 'connect\\n\\n' ;;
@@ -81,12 +120,22 @@ while read line; do
     *) exit 0 ;;
   esac
 done
-""")
+""",
+        )
 
     def new(self, checkout, *, interactive=True, answer="y", **options):
         self.report = Report()
-        with mock.patch("builtins.input", return_value=answer), contextlib.redirect_stderr(io.StringIO()):
-            return create.new(checkout, remote=True, interactive=interactive, report=self.report, **options)
+        with (
+            mock.patch("builtins.input", return_value=answer),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            return create.new(
+                checkout,
+                remote=True,
+                interactive=interactive,
+                report=self.report,
+                **options,
+            )
 
     def server_refs(self):
         return git(self.bare, "for-each-ref", "--format=%(refname) %(objectname)")
@@ -94,11 +143,25 @@ done
 
 class PrepareTest(RemoteTestCase):
     def test_settles_host_owner_and_protocol(self):
-        self.assertEqual(remote.prepare("foo-local", os.environ, True), Plan(self.gh.path, TARGET, "https"))
+        self.assertEqual(
+            remote.prepare("foo-local", os.environ, True),
+            Plan(self.gh.path, TARGET, "https"),
+        )
         self.gh.answer(("api", "--hostname", "ghe.example", "user"), {"login": "me2"})
-        self.gh.answer(("config", "get", "git_protocol", "--host", "ghe.example"), "ssh\n")
-        plan = remote.prepare("foo-local", {**os.environ, "GH_HOST": "GHE.example"}, True)
-        self.assertEqual(plan, Plan(self.gh.path, github.Repository("ghe.example", "me2", "foo-local"), "ssh"))
+        self.gh.answer(
+            ("config", "get", "git_protocol", "--host", "ghe.example"), "ssh\n"
+        )
+        plan = remote.prepare(
+            "foo-local", {**os.environ, "GH_HOST": "GHE.example"}, True
+        )
+        self.assertEqual(
+            plan,
+            Plan(
+                self.gh.path,
+                github.Repository("ghe.example", "me2", "foo-local"),
+                "ssh",
+            ),
+        )
 
     def test_refusals(self):
         cases = [
@@ -127,14 +190,18 @@ class PublishTest(PublishTestCase):
         self.assertEqual(self.server_refs(), f"refs/heads/main {head}")
         self.assertEqual(git(store, "remote", "get-url", "origin"), URL)
         self.assertEqual(git(store, "rev-parse", "refs/remotes/origin/main"), head)
-        self.assertEqual(git(store, "rev-parse", "--abbrev-ref", "main@{upstream}"), "origin/main")
+        self.assertEqual(
+            git(store, "rev-parse", "--abbrev-ref", "main@{upstream}"), "origin/main"
+        )
         self.assertEqual(git(checkout, "config", "oss-sidecar.store"), store)
         self.assertFalse(self.report.attention, self.report.lines)
         calls = [tuple(call["args"]) for call in self.gh.calls()]
         self.assertEqual(calls[0], USER)
         self.assertEqual(calls.count(CREATE), 1)
         log = read(self.helper_log)
-        self.assertIn(f"remote {URL}", log)  # the checked URL itself, not the name origin
+        self.assertIn(
+            f"remote {URL}", log
+        )  # the checked URL itself, not the name origin
         self.assertIn(f"url {URL}", log)
         self.assertIn("credential.https://github.com.helper", log)
         self.assertIn("http.followredirects=false", log.lower())
@@ -145,17 +212,30 @@ class PublishTest(PublishTestCase):
         git(self.tmp, "init", "-q", "--bare", elsewhere)
         with open(self.global_config, "a", encoding="utf-8") as f:
             f.write(f'[url "{elsewhere}"]\n\tinsteadOf = https://github.com/me/\n')
-            f.write(f'[includeIf "hasconfig:remote.*.url:https://github.com/me/**"]\n\tpath = {os.path.join(self.tmp, "inc")}\n')
-            f.write(f"[remote \"origin\"]\n\tpushurl = {elsewhere}\n")
+            f.write(
+                f'[includeIf "hasconfig:remote.*.url:https://github.com/me/**"]\n\tpath = {os.path.join(self.tmp, "inc")}\n'
+            )
+            f.write(f'[remote "origin"]\n\tpushurl = {elsewhere}\n')
             f.write(f'[url "{elsewhere}"]\n\tpushInsteadOf = https://github.com/me/\n')
         # What an include activated by origin's URL could do to an HTTPS push.
-        write(os.path.join(self.tmp, "inc"), f'[http]\n\tfollowRedirects = true\n[url "{elsewhere}"]\n\tpushInsteadOf = {URL}\n')
+        write(
+            os.path.join(self.tmp, "inc"),
+            f'[http]\n\tfollowRedirects = true\n[url "{elsewhere}"]\n\tpushInsteadOf = {URL}\n',
+        )
         checkout = self.make_checkout()
-        variables = {"GIT_EXEC_PATH": self.tmp, "GIT_ASKPASS": "/bin/false", "SSH_ASKPASS": "/bin/false",
-                     "GIT_TRACE_PACKET": os.path.join(self.tmp, "trace"), "GIT_CURL_VERBOSE": "1", "GH_TOKEN": "t"}
+        variables = {
+            "GIT_EXEC_PATH": self.tmp,
+            "GIT_ASKPASS": "/bin/false",
+            "SSH_ASKPASS": "/bin/false",
+            "GIT_TRACE_PACKET": os.path.join(self.tmp, "trace"),
+            "GIT_CURL_VERBOSE": "1",
+            "GH_TOKEN": "t",
+        }
         with mock.patch.dict(os.environ, variables):
             store = self.new(checkout)
-        self.assertNotIn("was set", read(self.helper_log).replace("GH_TOKEN was set", ""))  # github.com keeps GH_TOKEN
+        self.assertNotIn(
+            "was set", read(self.helper_log).replace("GH_TOKEN was set", "")
+        )  # github.com keeps GH_TOKEN
         self.assertNotIn("followredirects=true", read(self.helper_log).lower())
         self.assertIn("refs/heads/main", self.server_refs())
         self.assertEqual(git(elsewhere, "for-each-ref"), "")
@@ -164,24 +244,34 @@ class PublishTest(PublishTestCase):
     def test_ssh_protocol_switches_origin_after_the_push(self):
         self.gh.answer(PROTOCOL, "ssh\n")
         store = self.new(self.make_checkout())
-        self.assertEqual(git(store, "config", "--local", "remote.origin.url"), REPO["ssh_url"])
+        self.assertEqual(
+            git(store, "config", "--local", "remote.origin.url"), REPO["ssh_url"]
+        )
         self.assertIn("refs/heads/main", self.server_refs())
 
     def test_an_unexpected_ssh_url_keeps_https(self):
         self.gh.answer(PROTOCOL, "ssh\n")
-        self.gh.answer(READ, {**REPO, "ssh_url": "git@elsewhere.example:me/foo-local.git"})
+        self.gh.answer(
+            READ, {**REPO, "ssh_url": "git@elsewhere.example:me/foo-local.git"}
+        )
         store = self.new(self.make_checkout())
         self.assertEqual(git(store, "config", "--local", "remote.origin.url"), URL)
-        self.assertTrue(any("unexpected SSH URL" in m for m in found(self.report, "not-published")))
+        self.assertTrue(
+            any("unexpected SSH URL" in m for m in found(self.report, "not-published"))
+        )
 
     def assert_not_pushed(self, store, checkout, message):
         self.assertEqual(self.server_refs(), "")
-        self.assertIsNone(git(store, "config", "--local", "remote.origin.url", check=False) or None)
+        self.assertIsNone(
+            git(store, "config", "--local", "remote.origin.url", check=False) or None
+        )
         problems = found(self.report, "not-published")
         self.assertEqual(len(problems), 1, self.report.lines)
         self.assertIn(message, problems[0])
         self.assertTrue(self.report.attention)
-        self.assertEqual(git(checkout, "config", "oss-sidecar.store"), store)  # still linked
+        self.assertEqual(
+            git(checkout, "config", "oss-sidecar.store"), store
+        )  # still linked
 
     def test_not_private_is_not_pushed_and_not_deleted(self):
         self.gh.answer(READ, {**REPO, "private": False, "visibility": "public"})
@@ -195,7 +285,10 @@ class PublishTest(PublishTestCase):
         cases = (
             ({**REPO, "id": 8}, "another repository"),
             ({**REPO, "full_name": "me/other"}, "another repository"),
-            ({**REPO, "clone_url": "https://elsewhere.example/me/foo-local.git"}, "clone URL"),
+            (
+                {**REPO, "clone_url": "https://elsewhere.example/me/foo-local.git"},
+                "clone URL",
+            ),
             ({**REPO, "visibility": None}, "not private"),
         )
         for number, (answer, message) in enumerate(cases, 1):
@@ -209,7 +302,14 @@ class PublishTest(PublishTestCase):
         cases = (
             ({**REPO, "id": 7.0}, "another repository"),
             ({**REPO, "id": True}, "another repository"),
-            ({**REPO, "full_name": "ME/foo-local", "clone_url": "https://github.com/ME/foo-local.git"}, "another repository"),
+            (
+                {
+                    **REPO,
+                    "full_name": "ME/foo-local",
+                    "clone_url": "https://github.com/ME/foo-local.git",
+                },
+                "another repository",
+            ),
             ("[" * 100000 + "]" * 100000, "could not be read"),
         )
         for number, (answer, message) in enumerate(cases, 1):
@@ -240,7 +340,11 @@ class PublishTest(PublishTestCase):
         self.assertEqual(self.gh.called(READ), [])
 
     def test_a_server_error_may_have_created_it(self):
-        self.gh.answer(CREATE, rc=1, err="gh: upstream said (HTTP 422) earlier; Server Error (HTTP 502)")
+        self.gh.answer(
+            CREATE,
+            rc=1,
+            err="gh: upstream said (HTTP 422) earlier; Server Error (HTTP 502)",
+        )
         checkout = self.make_checkout()
         store = self.new(checkout)
         self.assert_not_pushed(store, checkout, "may exist now")
@@ -251,7 +355,9 @@ class PublishTest(PublishTestCase):
         def add_push_url(args, cwd, **options):
             proc = invoke(args, cwd, **options)
             if args[:2] == ["remote", "add"]:
-                invoke(["config", "remote.origin.pushurl", "/elsewhere"], cwd, **options)
+                invoke(
+                    ["config", "remote.origin.pushurl", "/elsewhere"], cwd, **options
+                )
             return proc
 
         checkout = self.make_checkout()
@@ -267,7 +373,9 @@ class PublishTest(PublishTestCase):
         git(self.tmp, "config", "--global", "init.defaultBranch", "main\u00a0")
         store = self.new(self.make_checkout())
         self.assertIn("refs/heads/main\u00a0 ", self.server_refs())
-        upstream = sh(["git", "rev-parse", "--abbrev-ref", "main\u00a0@{upstream}"], store).stdout  # git() would strip the space
+        upstream = sh(
+            ["git", "rev-parse", "--abbrev-ref", "main\u00a0@{upstream}"], store
+        ).stdout  # git() would strip the space
         self.assertEqual(upstream, "origin/main\u00a0\n".encode())
 
     def test_a_failed_upstream_says_what_is_left(self):
@@ -285,19 +393,32 @@ class PublishTest(PublishTestCase):
         self.assertIn("origin/main holds it", problem)
         self.assertIn("--set-upstream-to=origin/main", problem)
         self.assertIn("refs/heads/main", self.server_refs())
-        self.assertEqual(git(store, "rev-parse", "refs/remotes/origin/main"), git(store, "rev-parse", "HEAD"))
+        self.assertEqual(
+            git(store, "rev-parse", "refs/remotes/origin/main"),
+            git(store, "rev-parse", "HEAD"),
+        )
 
     def test_push_env_keeps_only_the_hosts_own_token(self):
-        with mock.patch.dict(os.environ, {"GH_TOKEN": "t", "GH_ENTERPRISE_TOKEN": "e", "GIT_CONFIG_COUNT": "1"}):
+        with mock.patch.dict(
+            os.environ,
+            {"GH_TOKEN": "t", "GH_ENTERPRISE_TOKEN": "e", "GIT_CONFIG_COUNT": "1"},
+        ):
             self.assertEqual(remote.push_env("github.com")["GH_TOKEN"], "t")
             other = remote.push_env("ghe.example")
         self.assertNotIn("GH_TOKEN", other)
         self.assertNotIn("GH_ENTERPRISE_TOKEN", other)
         self.assertNotIn("GIT_CONFIG_COUNT", other)
-        self.assertEqual((other["GIT_CONFIG_GLOBAL"], other["GIT_CONFIG_NOSYSTEM"]), (os.devnull, "1"))
+        self.assertEqual(
+            (other["GIT_CONFIG_GLOBAL"], other["GIT_CONFIG_NOSYSTEM"]),
+            (os.devnull, "1"),
+        )
 
     def test_a_refused_creation(self):
-        self.gh.answer(CREATE, rc=1, err="gh: name already exists on this account, see https://u:secret@x.example/ (HTTP 422)")
+        self.gh.answer(
+            CREATE,
+            rc=1,
+            err="gh: name already exists on this account, see https://u:secret@x.example/ (HTTP 422)",
+        )
         checkout = self.make_checkout()
         store = self.new(checkout)
         self.assert_not_pushed(store, checkout, "refused to create")
@@ -313,7 +434,11 @@ class PublishTest(PublishTestCase):
         self.assert_not_pushed(store, checkout, "may exist now")
 
     def test_config_a_hook_added_stops_before_creation(self):
-        self.install_hook(self.tmp, "post-commit", "#!/bin/sh\ngit config remote.origin.pushurl /elsewhere\n")
+        self.install_hook(
+            self.tmp,
+            "post-commit",
+            "#!/bin/sh\ngit config remote.origin.pushurl /elsewhere\n",
+        )
         checkout = self.make_checkout()
         self.new(checkout)
         self.assertIn("remote.origin.pushurl", found(self.report, "not-published")[0])
@@ -328,20 +453,32 @@ class PublishTest(PublishTestCase):
         problem = found(self.report, "not-published")[0]
         self.assertIn("unknown", problem)
         head = git(store, "rev-parse", "HEAD")
-        self.assertIn(f"push origin {head}:refs/heads/main", problem)  # the recorded commit, not the branch
+        self.assertIn(
+            f"push origin {head}:refs/heads/main", problem
+        )  # the recorded commit, not the branch
         self.assertIn(f"prints only {URL}", problem)
 
     def test_gh_gives_credentials_for_that_host_alone(self):
         store = self.make_sidecar()
         plan = Plan(self.gh.path, TARGET, "https")
-        for host, has_token in (("github.com", True), ("elsewhere.example", False), ("github.com:8443", False)):
+        for host, has_token in (
+            ("github.com", True),
+            ("elsewhere.example", False),
+            ("github.com:8443", False),
+        ):
             with self.subTest(host):
                 proc = sh(
                     ["git", *remote.transport_config(plan), "credential", "fill"],
-                    store, check=False, input=f"protocol=https\nhost={host}\n\n".encode(), env=remote.push_env("github.com"),
+                    store,
+                    check=False,
+                    input=f"protocol=https\nhost={host}\n\n".encode(),
+                    env=remote.push_env("github.com"),
                 )
                 self.assertEqual(b"password=token" in proc.stdout, has_token)
-        self.assertEqual([c["stdin"].split("\n")[:2] for c in self.gh.called(CREDENTIAL)], [["protocol=https", "host=github.com"]])
+        self.assertEqual(
+            [c["stdin"].split("\n")[:2] for c in self.gh.called(CREDENTIAL)],
+            [["protocol=https", "host=github.com"]],
+        )
 
     def test_declining_or_no_terminal_writes_nothing(self):
         checkout = self.make_checkout()
@@ -355,18 +492,29 @@ class PublishTest(PublishTestCase):
     def test_the_cli_exits_1_when_publication_fails_and_the_link_succeeds(self):
         self.gh.answer(READ, {**REPO, "visibility": "public", "private": False})
         checkout = self.make_checkout()
-        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="y"):
+        with (
+            mock.patch("sys.stdin.isatty", return_value=True),
+            mock.patch("builtins.input", return_value="y"),
+        ):
             code, out, err = run_cli(self.work, "new", checkout, "--remote")
         self.assertEqual(code, 1, err)
         self.assertIn("not-published", out)
         self.assertIn("created", out)
-        self.assertEqual(git(checkout, "config", "oss-sidecar.store"), os.path.join(self.work, "foo-local"))
+        self.assertEqual(
+            git(checkout, "config", "oss-sidecar.store"),
+            os.path.join(self.work, "foo-local"),
+        )
 
     def test_the_cli_exits_2_when_publication_and_the_link_both_fail(self):
         self.gh.answer(READ, {**REPO, "visibility": "public", "private": False})
         checkout = self.make_checkout()
-        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="y"), \
-                mock.patch("oss_sidecar.link.connect", side_effect=create.link.LinkError("boom")):
+        with (
+            mock.patch("sys.stdin.isatty", return_value=True),
+            mock.patch("builtins.input", return_value="y"),
+            mock.patch(
+                "oss_sidecar.link.connect", side_effect=create.link.LinkError("boom")
+            ),
+        ):
             code, _, err = run_cli(self.work, "new", checkout, "--remote")
         self.assertEqual(code, 2)
         self.assertIn("not-published", err)
