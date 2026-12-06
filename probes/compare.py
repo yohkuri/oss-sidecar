@@ -103,6 +103,7 @@ ON_DEMAND = {
         "codex-pointer-read-reply-strong-high", "codex-pointer-read-reply-open-strong",
         "codex-config-route-live-ja", "codex-config-route-live-long", "codex-config-route-live-fork",
         "codex-config-route-live-compact", "codex-config-rules-path", "codex-config-route-path",
+        "codex-config-hook-path",
         "agy-pointer-read-reply-rules"),
     "a setup, wording or method the tool does not use; run it when reconsidering that choice": (
         "claude-local-preexisting", "claude-pointer-read-inject", "codex-pointer-read-inject",
@@ -561,10 +562,26 @@ def x_codex_config_app(r, f, s):
     injections(f, s, ["content"], lambda shots: {"content": sum(bool(shot.get("content")) for shot in shots)})
 
 
+RULES_KEYS = ("owner", "check", "scripts", "config_read")
+# Per turn: every injected message, then those with each mark; "other" holds
+# the messages of no labelled turn.
+HOOK_INJECTED = ("messages", "pointer", "content", "instructions")
+HOOK_INJECTED_LABELS = (*(f"{turn}.{key}" for turn in ("start", "resume") for key in HOOK_INJECTED),
+                        "other.messages")
+
+
 @summary_extractor
 def x_codex_config_rules(r, f, s):
-    steps_of(f, s, ("owner", "check", "scripts", "config_read"))
+    steps_of(f, s, RULES_KEYS)
     injections(f, s, ["SessionStart"], whole_counts)
+
+
+@summary_extractor
+def x_codex_config_hook(r, f, s):
+    steps_of(f, s, RULES_KEYS)
+    injections(f, s, HOOK_INJECTED_LABELS, lambda shots: Counter(
+        f"{shot.get('turn')}.{key}" for shot in shots for key in HOOK_INJECTED
+        if key == "messages" or shot.get(key)))
 
 
 @summary_extractor
@@ -702,6 +719,7 @@ EXTRACTORS = [
     (r"codex-config-route-.*", x_codex_config_route),
     (r"codex-config-app-.*", x_codex_config_app),
     (r"codex-config-rules-.*", x_codex_config_rules),
+    (r"codex-config-hook-path", x_codex_config_hook),
     (r"codex-write-.*|agy-write-.*", x_files),
     (r"codex-resume-fork", x_codex_resume_fork),
     (r"codex-compact", x_codex_compact),

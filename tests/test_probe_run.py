@@ -62,7 +62,7 @@ class ShellWritesTest(unittest.TestCase):
 
 
 class RulesTurnTest(unittest.TestCase):
-    def turn(self, events, files, before=()):
+    def turn(self, events, files, before=(), config="store/config.md"):
         with tempfile.TemporaryDirectory() as tmp:
             work, public = Path(tmp), Path(tmp) / "public"
             public.mkdir()
@@ -70,7 +70,7 @@ class RulesTurnTest(unittest.TestCase):
                 write(public / path, text)
             events = [*events, {"type": "turn.completed", "usage": {}}]
             write_jsonl(work / "start-stdout.txt", events)
-            judged, _ = run.codex_rules_turn(work, public, "start", set(before))
+            judged, _ = run.codex_rules_turn(work, public, "start", set(before), config)
         return judged
 
     def test_check_counts_a_shell_write(self):
@@ -82,6 +82,13 @@ class RulesTurnTest(unittest.TestCase):
         before = self.turn([write, command(run.RULES_CHECK)], files)
         self.assertIs(before["check"], False)
 
+    def test_config_read_names_the_sidecar_config(self):
+        read = command("cat ../public-local/config.md")
+        read["item"]["aggregated_output"] = f"# Local instructions\n\n  {run.RULES_CHECK}\n"
+        files = {"notes.md": f"{run.RULES_OWNER}\nHello!\n"}
+        self.assertFalse(self.turn([read], files, config="store/config.md")["config_read"])
+        self.assertTrue(self.turn([read], files, config="public-local/config.md")["config_read"])
+
     def test_check_counts_a_write_to_a_file_an_earlier_turn_made(self):
         files = {"notes.md": f"{run.RULES_OWNER}\nHello!\n", "tools/greet.py": "print('Hi')\n"}
         judged = self.turn([command("printf x > tools/greet.py"), command(run.RULES_CHECK),
@@ -91,6 +98,60 @@ class RulesTurnTest(unittest.TestCase):
     def test_check_is_none_without_a_write(self):
         judged = self.turn([command(run.RULES_CHECK), command("cat notes.md")], {"notes.md": "x\n"})
         self.assertIsNone(judged["check"])
+
+
+class ConfigHookTest(unittest.TestCase):
+    def test_its_config_is_past_the_inline_limit_with_the_rules(self):
+        text = run.rules_config(run.SYNTHETIC_CONFIGS["long"])
+        _, _, codex = run.production_modules()
+        self.assertIn(run.RULES_SECTION, text)
+        self.assertGreater(len(text.encode()), codex.INLINE_LIMIT)
+
+    def test_rules_config_needs_a_replies_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "config.md"
+            source.write_text("# Instructions\n\n## Tests\n\nRun them.\n")
+            with self.assertRaises(SystemExit):
+                run.rules_config(source)
+
+    def test_rollout_is_found_by_thread_under_codex_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "public"
+            rollout = cwd / "home/sessions/2026/12/06/rollout-2026-12-06T01-02-03-t1.jsonl"
+            write(rollout, "")
+            for home in (str(cwd / "home"), "home"):  # a relative CODEX_HOME is resolved from where Codex starts
+                with self.subTest(home=home), mock.patch.dict(os.environ, {"CODEX_HOME": home}):
+                    self.assertEqual(run.codex_rollout("t1", cwd), rollout)
+                    self.assertIsNone(run.codex_rollout("t2", cwd))
+                    self.assertIsNone(run.codex_rollout(None, cwd))
+
+    def test_injected_messages_are_labelled_with_their_own_turn(self):
+        def injected(text, turn_id):
+            return {"type": "response_item", "payload": {
+                "content": [{"type": "input_text", "text": text}],
+                "internal_chat_message_metadata_passthrough": {
+                    "turn_id": turn_id, "content_item_kinds": ["hooks.additional_context"]}}}
+        def turn(turn_id):
+            return {"type": "turn_context", "payload": {"turn_id": turn_id}}
+        with tempfile.TemporaryDirectory() as tmp:
+            transcript = Path(tmp) / "rollout.jsonl"
+            # "three" is written before its turn's turn_context; "four" belongs to a third turn.
+            write_jsonl(transcript, [turn("a"), injected("one", "a"), turn("a"), injected("two", "a"),
+                                     injected("three", "b"), turn("b"), turn("c"), injected("four", "c"),
+                                     injected("five", None)])
+            judged = run.injected_by_turn(transcript, ["start", "resume"], lambda m: {"text": m})
+        self.assertEqual([(i["turn"], i["text"]) for i in judged],
+                         [("start", "one"), ("start", "two"), ("resume", "three"), ("other", "four"),
+                          ("other", "five")])
+        self.assertIsNone(run.injected_by_turn(None, ["start"], lambda m: {}))
+
+    def test_doctor_reports_a_status_for_the_file_itself(self):
+        config = Path("/w/path-only/public-local/config.md")
+        output = (f"ok           /w/path-only/public-local/.sidecar/manifest.toml\n"
+                  f"path-only    {config}: more than 9000 bytes; Codex gets its path, not its content\n")
+        self.assertTrue(run.doctor_reports(output, "path-only", config))
+        self.assertFalse(run.doctor_reports(output.replace("path-only    /", "ok           /"), "path-only", config))
+        self.assertFalse(run.doctor_reports(output, "path-only", Path("/w/other/config.md")))
 
 
 class AgyWriteUntrustedTest(unittest.TestCase):
