@@ -28,6 +28,32 @@ def command(script):
     }
 
 
+class GitSetupTest(unittest.TestCase):
+    def test_the_setup_takes_no_user_git_config_or_repository(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        hooks, marker = tmp / "hooks", tmp / "hook-ran"
+        write_executable(str(hooks / "post-commit"), f"#!/bin/sh\ntouch '{marker}'\n")
+        write(
+            str(tmp / "gitconfig"),
+            f"[init]\n\tdefaultBranch = trunk\n[core]\n\thooksPath = {hooks}\n",
+        )
+        other = tmp / "other"
+        other.mkdir()
+        run.subprocess.run(
+            ["git", "init", "-q", str(other)], env=run.git_env(), check=True
+        )
+        env = {
+            "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"),
+            "GIT_DIR": str(other / ".git"),
+        }
+        with mock.patch.dict(os.environ, env):
+            _, public = run.public_checkout(tmp / "out", "probe")
+        head = (public / ".git" / "HEAD").read_text()
+        self.assertEqual(head, "ref: refs/heads/main\n")
+        self.assertFalse(marker.exists())
+        self.assertEqual(list((other / ".git" / "refs" / "heads").iterdir()), [])
+
+
 class ShellWritesTest(unittest.TestCase):
     def test_redirects_and_tee_into_a_target(self):
         for script, written in [

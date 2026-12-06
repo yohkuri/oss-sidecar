@@ -7,10 +7,10 @@
 
 `status` runs no scenario. It runs each agent's `--version` from PATH and
 lists, per agent, the scenarios with no baseline run of that version and of
-the model probes/run.py uses, with the command that runs them again. It
-leaves out the scenarios in ON_DEMAND, which back no part of what the tool
-ships on their own and are run when there is a reason to; --all lists them
-too.
+the model probes/run.py uses, with the command that runs them again; all
+of them when `--version` gives no version. It leaves out the scenarios in
+ON_DEMAND, which back no part of what the tool ships on their own and are
+run when there is a reason to; --all lists them too.
 
 A record is the directory probes/run.py leaves for one scenario. DIR is a
 directory of records, as run.py's --out makes, or one record. The baseline
@@ -27,10 +27,12 @@ this checkout.
 
 The conditions of a run are the model, the reasoning effort, Antigravity's
 mode and --add-dir, and for claude-agents-md-* whether the repository was
-under the home directory; a scenario in NO_MODEL has none of them. A run
-is compared only with baseline runs whose conditions are all known and the
-same, and among those only with the runs of the newest agent version. Baseline runs whose agent version changed
-during the run are left out; such a new run is not compared.
+under the home directory; a scenario in NO_MODEL has none of them, and
+the baseline file's conditions are not read for it. A run is compared only
+with baseline runs whose conditions are all known and the same, and among
+those only with the runs of the newest agent version. Baseline runs whose
+agent version changed during the run are left out; such a new run is not
+compared.
 
 For each scenario a function of its own takes from the record the values
 the scenario is judged on: verdicts, canaries, files, injected messages,
@@ -193,8 +195,10 @@ def unknown(value):
 
 
 def version_key(text):
-    """Orders versions, a pre-release such as 0.174.0-alpha.1 before its release."""
-    match = re.search(r"(\d+(?:\.\d+)*)(?:-([\w.]+))?", text or "")
+    """Orders versions, a pre-release such as 0.174.0-alpha.1 before its release.
+
+    A version has a dot, so the errno in a failed start's text is no version."""
+    match = re.search(r"(\d+(?:\.\d+)+)(?:-([\w.]+))?", text or "")
     if not match:
         return ((), 0, ())
     pre = tuple(
@@ -281,7 +285,7 @@ def required_conditions(name):
 def conditions(r):
     required = required_conditions(r.name)
     if not required:
-        return dict(r.overrides)
+        return {}  # nothing to correct, so the baseline file's conditions are not read
     found = {}
     argv_path = min(
         r.path.glob("*argv.json"),
@@ -1170,6 +1174,8 @@ def status(args):
         names = [n for n in names if n not in on_demand]
         recorded, never, rerun = Counter(), [], []
         current = version_key(installed[agent])
+        # No record counts as this version when it is not known.
+        known = bool(current[0])
         for name in names:
             records = baseline.get(name, [])
             if not records:
@@ -1180,7 +1186,8 @@ def status(args):
                 MODELS.get(agent) if "model" in required_conditions(name) else None
             )
             if not any(
-                r.version_key == current
+                known
+                and r.version_key == current
                 and (
                     expected_model is None
                     or r.conditions.get("model") == expected_model
@@ -1188,7 +1195,12 @@ def status(args):
                 for r in records
             ):
                 rerun.append(name)
-        print(f"{agent}: {installed[agent]} on PATH")
+        if known:
+            print(f"{agent}: {installed[agent]} on PATH")
+        else:
+            print(
+                f"{agent}: no version from `{agent} --version` ({installed[agent]!r}); every scenario counts as not run with it"
+            )
         print(
             f"    newest recorded: {', '.join(f'{v} ({n})' for v, n in recorded.most_common()) or 'none'}"
         )

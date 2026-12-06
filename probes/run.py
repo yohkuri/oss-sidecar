@@ -88,8 +88,21 @@ def clean_env():
     }
 
 
+def git_env():
+    """This process's environment without Git's variables and with no global or
+    system config, so the setup does not take the user's hooks, identity or
+    default branch, nor a repository from GIT_DIR."""
+    return {
+        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+
 def git(*args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=cwd, env=git_env(), check=True, capture_output=True
+    )
 
 
 def create_output(out, name):
@@ -105,7 +118,7 @@ def public_checkout(out, name, agents_md=DEFAULT_AGENTS_MD):
     work = create_output(out, name)
     public = work / "public"
     public.mkdir()
-    git("init", "-q", cwd=public)
+    git("init", "-q", "-b", "main", cwd=public)
     (public / "AGENTS.md").write_text(agents_md)
     git("add", "AGENTS.md", cwd=public)
     git(
@@ -870,6 +883,7 @@ def claude_worktree_local(out, name, how):
             "store_written": target.exists(),
             "worktrees": subprocess.run(
                 ["git", "worktree", "list"],
+                env=git_env(),
                 check=False,
                 cwd=public,
                 capture_output=True,
@@ -2591,6 +2605,7 @@ def codex_project_trust(out, name):
     steps["worktree_config_ignored"] = (
         subprocess.run(
             ["git", "check-ignore", "-q", ".codex/config.toml"],
+            env=git_env(),
             check=False,
             cwd=worktree,
         ).returncode
@@ -2912,6 +2927,7 @@ def codex_resume_grant_removed(out, name):
         "trusted_checkout": str(trusted),
         "config_ignored": subprocess.run(
             ["git", "check-ignore", "-q", ".codex/config.toml"],
+            env=git_env(),
             check=False,
             cwd=worktree,
         ).returncode
@@ -3177,6 +3193,7 @@ def codex_trust_order(out, name):
             )
         top = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
+            env=git_env(),
             cwd=work / cwd,
             capture_output=True,
             text=True,
@@ -3419,6 +3436,7 @@ def codex_branch_replaces_config(out, name):
         "trusted_checkout": str(trusted),
         "ignored": subprocess.run(
             ["git", "check-ignore", "-q", ".codex/config.toml"],
+            env=git_env(),
             check=False,
             cwd=worktree,
         ).returncode
@@ -3428,6 +3446,7 @@ def codex_branch_replaces_config(out, name):
     }
     switch = subprocess.run(
         ["git", "checkout", "-q", pr],
+        env=git_env(),
         check=False,
         cwd=worktree,
         capture_output=True,
@@ -4016,11 +4035,7 @@ def git_hooks(out, name):
     )
     logger.write_text(LOG_HOOK)
     log.touch()
-    env = {
-        **os.environ,
-        "GIT_CONFIG_GLOBAL": str(gitconfig),
-        "GIT_CONFIG_NOSYSTEM": "1",
-    }
+    env = {**git_env(), "GIT_CONFIG_GLOBAL": str(gitconfig)}
     started = time.time()
 
     def run(*args, cwd=repo, **extra):
@@ -4155,7 +4170,7 @@ def git_ignore(out, name):
     repo, store = work / "repo", work / "store"
     store.mkdir(parents=True)
     (store / "config.md").write_text("# Local instructions\n")
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    env = git_env()
     started = time.time()
 
     def run(*args, cwd=repo, check=True):
@@ -4251,7 +4266,7 @@ def git_worktree(out, name):
     repo, store = work / "repo", work / "store"
     store.mkdir(parents=True)
     (store / "config.md").write_text("# Local instructions\n")
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    env = git_env()
     started = time.time()
 
     def run(*args, cwd=repo, check=True):
@@ -4387,11 +4402,7 @@ def git_guard_edges(out, name):
         raise SystemExit(f"exists, refusing to reuse: {work}")
     work.mkdir(parents=True)
     gitconfig = work / "gitconfig"
-    env = {
-        **os.environ,
-        "GIT_CONFIG_GLOBAL": str(gitconfig),
-        "GIT_CONFIG_NOSYSTEM": "1",
-    }
+    env = {**git_env(), "GIT_CONFIG_GLOBAL": str(gitconfig)}
     started = time.time()
 
     def run(*args, cwd=work, check=True, **extra):
@@ -4574,12 +4585,7 @@ def git_branch_state(out, name):
         raise SystemExit(f"exists, refusing to reuse: {work}")
     work.mkdir(parents=True)
     main, linked = work / "repo", work / "linked"
-    env = {
-        **os.environ,
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_EDITOR": "true",
-    }
+    env = {**git_env(), "GIT_EDITOR": "true"}
     started = time.time()
 
     def run(*args, cwd=linked, check=True):

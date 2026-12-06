@@ -61,6 +61,7 @@ class ScenarioTest(unittest.TestCase):
         self.assertLess(key("codex-cli 0.173.0"), key("codex-cli 0.174.0-alpha.1"))
         self.assertEqual(key("2.1.337 (Claude Code)"), key("2.1.337"))
         self.assertLess(key("0.174.0-alpha.2"), key("0.174.0-alpha.10"))
+        self.assertEqual(key("FileNotFoundError(2, 'No such file')"), key(""))
 
 
 class RecordTestCase(unittest.TestCase):
@@ -835,6 +836,23 @@ class CommandTest(RecordTestCase):
             self.baseline([record]), codex=CODEX, scenarios=[record.name]
         )
         self.assertIn("all 1 scenarios recorded with this version and model", out)
+
+    def test_status_with_no_version_lists_every_scenario(self):
+        failed = "FileNotFoundError(2, 'No such file or directory')"
+        for empty in ("", "codex-cli", failed):
+            unknown = self.record(True, version=empty)
+            code, out = self.status(self.baseline([unknown]), codex=empty)
+            self.assertEqual(code, 1)
+            self.assertIn(f"codex: no version from `codex --version` ({empty!r})", out)
+            self.assertIn("2 of 2 scenarios to run", out)
+
+    def test_conditions_from_the_baseline_file_left_out_with_no_model(self):
+        old = self.trust_order([])
+        baseline = self.baseline([old], conditions={old: {"model": "gpt-6.2-sol"}})
+        [loaded] = compare.load_baseline(baseline)["codex-trust-order"]
+        self.assertEqual(loaded.conditions, {})
+        status, _ = compare.compare(self.trust_order([]), [loaded])
+        self.assertEqual(status, "same")
 
     def test_status_leaves_out_scenarios_run_on_demand(self):
         baseline = self.baseline([self.record(True)])
