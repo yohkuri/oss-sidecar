@@ -25,7 +25,10 @@ class LinesTest(unittest.TestCase):
             self.assertEqual(reader.next(), "abcdef")
 
     def test_a_line_over_the_limit(self):
-        for data in (b'"abcdefgh"\n', b'[1]\n"abcdefgh"\n'):  # alone, and behind a line from the same read
+        for data in (
+            b'"abcdefgh"\n',
+            b'[1]\n"abcdefgh"\n',
+        ):  # alone, and behind a line from the same read
             with self.subTest(data=data), mock.patch.object(codex_live, "MAX_LINE", 8):
                 reader = self.lines(data)
                 if data.startswith(b"[1]"):
@@ -35,11 +38,19 @@ class LinesTest(unittest.TestCase):
 
     def test_child_env_anchors_relative_paths(self):
         here = os.getcwd()
-        child = codex_live.child_env({"CODEX_HOME": "link/../home", "HOME": "me", "PATH": "bin::/usr/bin"})
+        child = codex_live.child_env(
+            {"CODEX_HOME": "link/../home", "HOME": "me", "PATH": "bin::/usr/bin"}
+        )
         self.assertEqual(child["CODEX_HOME"], os.path.join(here, "link/../home"))
         self.assertEqual(child["HOME"], os.path.join(here, "me"))
-        self.assertEqual(codex_live.child_env({"HOME": "/abs", "CODEX_HOME": ""}), {"HOME": "/abs", "CODEX_HOME": ""})
-        self.assertEqual(child["PATH"].split(os.pathsep), [os.path.join(here, "bin"), os.path.join(here, "."), "/usr/bin"])
+        self.assertEqual(
+            codex_live.child_env({"HOME": "/abs", "CODEX_HOME": ""}),
+            {"HOME": "/abs", "CODEX_HOME": ""},
+        )
+        self.assertEqual(
+            child["PATH"].split(os.pathsep),
+            [os.path.join(here, "bin"), os.path.join(here, "."), "/usr/bin"],
+        )
 
 
 if __name__ == "__main__":

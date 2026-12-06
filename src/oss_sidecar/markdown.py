@@ -63,7 +63,7 @@ def outline(data: bytes) -> Iterator[Item]:
         marker = fence_after(line, opened)
         if opened is not None:
             if marker is None:
-                yield Item(start, 0, data[offset:raw.end()])
+                yield Item(start, 0, data[offset : raw.end()])
         elif marker is not None:
             start, offset = n, raw.start()
         elif h := heading(line):

@@ -66,7 +66,11 @@ def gemini_owned(item: dict | None, current: str | None, want: str) -> bool:
     if item is None or current is None:
         return False
     pending = item.get("state") == "pending"
-    return item.get("target") == current or pending and current in (want, item.get("previous"))
+    return (
+        item.get("target") == current
+        or pending
+        and current in (want, item.get("previous"))
+    )
 
 
 def config_only(directory: str) -> bool | None:
@@ -82,7 +86,9 @@ def looks_like_ours(directory: str, want: bytes, *, allow_empty: bool) -> bool:
     only_config = config_only(directory)
     if only_config is None:
         return allow_empty
-    return only_config and read_regular(os.path.join(directory, conn.CODEX_CONFIG)) == want
+    return (
+        only_config and read_regular(os.path.join(directory, conn.CODEX_CONFIG)) == want
+    )
 
 
 def config_digest(directory: str) -> str | None:
@@ -93,7 +99,9 @@ def config_digest(directory: str) -> str | None:
     return ownership.sha256_file(path) if _regular(path) else None
 
 
-def codex_owned(directory: str, item: dict | None, want: bytes, previous: bytes | None) -> bool:
+def codex_owned(
+    directory: str, item: dict | None, want: bytes, previous: bytes | None
+) -> bool:
     """Whether the existing .codex/ directory is the tool's: the recorded one,
     or, for a record cut off before done, one holding only what the tool would
     write now or, as previous, for the sidecar the link named before."""
@@ -115,7 +123,9 @@ class GeminiState:
     current: str | None = None  # where an existing symlink points
 
 
-def inspect_gemini(wt: str, record: dict, store: str, ignored: Callable[[], bool]) -> GeminiState:
+def inspect_gemini(
+    wt: str, record: dict, store: str, ignored: Callable[[], bool]
+) -> GeminiState:
     """What the worktree's GEMINI.md is. ignored says whether the path is
     ignored, or will be once link adds its pattern, and is asked only for a
     path the project does not track."""
@@ -150,7 +160,8 @@ class CodexState:
     item: dict | None  # the record's entry, whatever it says
     directory: str
     store: str
-    previous: str | None  # another sidecar whose content counts as the tool's earlier content
+    # another sidecar whose content counts as the tool's earlier content
+    previous: str | None
     extra: tuple[str, ...] = ()  # owned: names in it other than config.toml
     config: str | None = None  # owned: OK, MISSING, STALE or CHANGED
     current: bytes | None = None  # owned: config.toml's content, when a regular file
@@ -169,7 +180,9 @@ def _not_dir(path: str) -> bool:
     return os.path.islink(path) or not os.path.isdir(path)
 
 
-def codex_config_state(directory: str, item: dict, store: str, previous: str | None) -> tuple[str, bytes | None]:
+def codex_config_state(
+    directory: str, item: dict, store: str, previous: str | None
+) -> tuple[str, bytes | None]:
     """The state of config.toml in the tool's .codex/, and its content when
     it is a regular file. A caller that changed the directory since
     `inspect_codex`, as by moving other files out, asks again."""
@@ -184,7 +197,8 @@ def codex_config_state(directory: str, item: dict, store: str, previous: str | N
     if previous is not None:
         earlier.add(ownership.sha256(conn.codex_config(previous)))
     if current is not None and ownership.sha256(current) in earlier:
-        return STALE, current  # the tool's own earlier content, e.g. for a previous sidecar
+        # the tool's own earlier content, e.g. for a previous sidecar
+        return STALE, current
     return CHANGED, current
 
 
@@ -222,6 +236,8 @@ def inspect_codex(
             used = False  # unreadable, so not the tool's content
         return state(USED if used else FOREIGN)
     assert item is not None
-    extra = tuple(sorted(name for name in os.listdir(directory) if name != conn.CODEX_CONFIG))
+    extra = tuple(
+        sorted(name for name in os.listdir(directory) if name != conn.CODEX_CONFIG)
+    )
     config, current = codex_config_state(directory, item, store, previous)
     return CodexState(OWNED, item, directory, store, previous, extra, config, current)

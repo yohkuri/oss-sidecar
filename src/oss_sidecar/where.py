@@ -34,7 +34,9 @@ def checked_link(top: str, linked: str) -> link.Target:
     try:
         return link.resolve_existing(linked, top)
     except link.LinkError as e:
-        raise locate.NotFound(f"the link does not check out: {e}; run sidecar doctor") from None
+        raise locate.NotFound(
+            f"the link does not check out: {e}; run sidecar doctor"
+        ) from None
 
 
 def store(cwd: str) -> str:
@@ -45,7 +47,9 @@ def store(cwd: str) -> str:
     try:
         target, _ = link.resolve(linked, top, explicit=False)
     except link.LinkError as e:
-        raise locate.NotFound(f"the link does not check out: {e}; run sidecar doctor") from None
+        raise locate.NotFound(
+            f"the link does not check out: {e}; run sidecar doctor"
+        ) from None
     return target.store
 
 

@@ -33,7 +33,12 @@ def _creating_item(record: dict, git_dir: str, item: dict):
 def create_gemini(path: str, want: str, record: dict, git_dir: str) -> None:
     """Make the tool's GEMINI.md symlink, recorded as pending before and done after."""
     with deadline.held():
-        item = {"path": conn.GEMINI, "kind": "symlink", "target": want, "state": "pending"}
+        item = {
+            "path": conn.GEMINI,
+            "kind": "symlink",
+            "target": want,
+            "state": "pending",
+        }
         with _creating_item(record, git_dir, item):
             os.symlink(want, path)
         item["state"] = "done"
@@ -44,16 +49,32 @@ def record_codex(record: dict, git_dir: str, fingerprint: dict, digest: str) -> 
     """Record the identity and contents of a finished .codex/ directory."""
     ownership.put_item(
         record,
-        {"path": conn.CODEX_DIR, "kind": "codex", "state": "done", "sha256": digest, **fingerprint},
+        {
+            "path": conn.CODEX_DIR,
+            "kind": "codex",
+            "state": "done",
+            "sha256": digest,
+            **fingerprint,
+        },
     )
     ownership.save(git_dir, record)
 
 
 def _write_config(
-    dir_fd: int, fingerprint: dict, want: bytes, record: dict, git_dir: str, written: Callable[[], None] | None = None,
+    dir_fd: int,
+    fingerprint: dict,
+    want: bytes,
+    record: dict,
+    git_dir: str,
+    written: Callable[[], None] | None = None,
 ) -> None:
     """Create config.toml exclusively in the open directory, then record it."""
-    fd = os.open(conn.CODEX_CONFIG, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=dir_fd)
+    fd = os.open(
+        conn.CODEX_CONFIG,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o666,
+        dir_fd=dir_fd,
+    )
     with os.fdopen(fd, "wb") as f:
         f.write(want)
     if written is not None:
@@ -72,7 +93,9 @@ def create_codex(directory: str, want: bytes, record: dict, git_dir: str) -> Non
             os.mkdir(directory)
         dir_fd = open_dir(directory)
         try:
-            _write_config(dir_fd, ownership.dir_fingerprint(dir_fd), want, record, git_dir)
+            _write_config(
+                dir_fd, ownership.dir_fingerprint(dir_fd), want, record, git_dir
+            )
         finally:
             os.close(dir_fd)
 
@@ -104,8 +127,15 @@ def _read_config(dir_fd: int) -> bytes | None:
 
 
 def write_codex_config(
-    directory: str, item: dict, state: str, want: bytes, record: dict, git_dir: str,
-    *, read: bytes | None = None, written: Callable[[], None] | None = None,
+    directory: str,
+    item: dict,
+    state: str,
+    want: bytes,
+    record: dict,
+    git_dir: str,
+    *,
+    read: bytes | None = None,
+    written: Callable[[], None] | None = None,
 ) -> None:
     """Write the tool's config.toml where `items.codex_config_state` found
     state, once a changed file is moved out, and record it. It works inside
@@ -120,7 +150,9 @@ def write_codex_config(
             if state == items.STALE:
                 current = _read_config(dir_fd)
                 if current is not None and current != read:
-                    raise OSError(f"{os.path.join(directory, conn.CODEX_CONFIG)} changed since it was read")
+                    raise OSError(
+                        f"{os.path.join(directory, conn.CODEX_CONFIG)} changed since it was read"
+                    )
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(conn.CODEX_CONFIG, dir_fd=dir_fd)
             _write_config(dir_fd, fingerprint, want, record, git_dir, written)
@@ -132,7 +164,9 @@ class MoveError(Exception):
     """The file itself could not be moved."""
 
 
-def move_aside(src: str, store: str, common_dir: str, git_dir: str, common: dict) -> str | None:
+def move_aside(
+    src: str, store: str, common_dir: str, git_dir: str, common: dict
+) -> str | None:
     """Move foreign content and record its destination for unlink.
 
     Return None if the state directory is unusable. Report failures after

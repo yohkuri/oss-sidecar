@@ -62,7 +62,9 @@ def continued(payload: dict) -> bool | None:
     return active if isinstance(active, bool) else None
 
 
-def render(event: str, context: str | None, notices: list[str], block: str | None = None) -> dict:
+def render(
+    event: str, context: str | None, notices: list[str], block: str | None = None
+) -> dict:
     """`additionalContext` reaches the model; `systemMessage` is shown to you.
     At Stop, `decision: block` continues the turn with `reason` for the model."""
     out: dict = {}
@@ -71,7 +73,10 @@ def render(event: str, context: str | None, notices: list[str], block: str | Non
     if notices:
         out["systemMessage"] = "\n".join(notices)
     if context:
-        out["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": context}
+        out["hookSpecificOutput"] = {
+            "hookEventName": event,
+            "additionalContext": context,
+        }
     return out
 
 

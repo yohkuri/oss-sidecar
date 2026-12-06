@@ -29,19 +29,53 @@ KNOWN_VERSION = "0.173.0"
 VERSION_TOLD = "codex-version-told"  # in the sidecar's .state/: the other Codex version last warned of
 
 _SHORT_VALUE = {
-    "c": "config", "m": "model", "p": "profile", "s": "sandbox", "a": "ask-for-approval",
-    "o": "output-last-message", "i": "image",
+    "c": "config",
+    "m": "model",
+    "p": "profile",
+    "s": "sandbox",
+    "a": "ask-for-approval",
+    "o": "output-last-message",
+    "i": "image",
 }
 # Long options that take a value, at any level. --image takes one or more.
 _VALUE = set(_SHORT_VALUE.values()) | {
-    "enable", "disable", "remote-auth-token-env", "local-provider", "add-dir", "thread-source",
-    "cyber-access-program", "output-schema", "color", "base", "commit", "title",
+    "enable",
+    "disable",
+    "remote-auth-token-env",
+    "local-provider",
+    "add-dir",
+    "thread-source",
+    "cyber-access-program",
+    "output-schema",
+    "color",
+    "base",
+    "commit",
+    "title",
 }
 _FLAGS = {
-    "strict-config", "oss", "approve-for-me", "not-so-yolo", "dangerously-bypass-approvals-and-sandbox", "yolo",
-    "dangerously-bypass-hook-trust", "search", "no-alt-screen", "no-daemon", "help", "version", "last", "all",
-    "include-non-interactive", "skip-git-repo-check", "trust", "ephemeral", "ignore-user-config", "ignore-rules",
-    "json", "experimental-json", "uncommitted",
+    "strict-config",
+    "oss",
+    "approve-for-me",
+    "not-so-yolo",
+    "dangerously-bypass-approvals-and-sandbox",
+    "yolo",
+    "dangerously-bypass-hook-trust",
+    "search",
+    "no-alt-screen",
+    "no-daemon",
+    "help",
+    "version",
+    "last",
+    "all",
+    "include-non-interactive",
+    "skip-git-repo-check",
+    "trust",
+    "ephemeral",
+    "ignore-user-config",
+    "ignore-rules",
+    "json",
+    "experimental-json",
+    "uncommitted",
 }
 _SHORT_FLAGS = set("hV")
 # Options that would start the session elsewhere than the directory checked.
@@ -56,10 +90,37 @@ _PROFILE_SUFFIX = ".config.toml"
 
 # The other top-level subcommands and aliases, hidden ones included.
 _OTHER_TOP = {
-    "agents", "tcp-tunnel", "review", "login", "git-credential", "logout", "mcp", "plugin",
-    "app-server", "remote-control", "app", "completion", "update", "doctor", "sandbox", "debug", "execpolicy",
-    "apply", "a", "queue", "archive", "delete", "migrate-rollouts", "migrate-nfs-db", "unarchive",
-    "cloud", "cloud-tasks", "responses-api-proxy", "exec-server", "features", "help",
+    "agents",
+    "tcp-tunnel",
+    "review",
+    "login",
+    "git-credential",
+    "logout",
+    "mcp",
+    "plugin",
+    "app-server",
+    "remote-control",
+    "app",
+    "completion",
+    "update",
+    "doctor",
+    "sandbox",
+    "debug",
+    "execpolicy",
+    "apply",
+    "a",
+    "queue",
+    "archive",
+    "delete",
+    "migrate-rollouts",
+    "migrate-nfs-db",
+    "unarchive",
+    "cloud",
+    "cloud-tasks",
+    "responses-api-proxy",
+    "exec-server",
+    "features",
+    "help",
 }
 _EXEC = {"exec", "e"}
 _CONTINUING = {"resume", "fork"}
@@ -72,7 +133,8 @@ class Refused(Exception):
 
 @dataclass(frozen=True)
 class Launch:
-    grant_at: int | None  # where `--add-dir <sidecar>` goes, or None to pass the arguments through
+    # where `--add-dir <sidecar>` goes, or None to pass the arguments through
+    grant_at: int | None
     markers: bool = False  # a -c option sets project_root_markers
     profiles: tuple[str, ...] = ()  # every -p/--profile value, at any level
 
@@ -88,7 +150,9 @@ def _refuse_elsewhere(name: str) -> None:
 
 
 def _sets_markers(value: str | None) -> bool:
-    return value is not None and value.split("=", 1)[0].strip() == codex_access.MARKERS_KEY
+    return (
+        value is not None and value.split("=", 1)[0].strip() == codex_access.MARKERS_KEY
+    )
 
 
 def parse(args: list[str]) -> Launch:
@@ -130,7 +194,11 @@ def parse(args: list[str]) -> Launch:
                     continue
                 if name := _SHORT_VALUE.get(letter):
                     rest = arg[at + 1 :]
-                    value = next(values, (0, None))[1] if not rest else rest.removeprefix("=")
+                    value = (
+                        next(values, (0, None))[1]
+                        if not rest
+                        else rest.removeprefix("=")
+                    )
                     # As clap does: `-i x` and `-ix` take more values, `-i=x` takes one.
                     greedy = name == "image" and not rest.startswith("=")
                     markers = markers or name == "config" and _sets_markers(value)
@@ -147,7 +215,9 @@ def parse(args: list[str]) -> Launch:
             elif arg in _CONTINUING:
                 level = "done"
             elif arg in _OTHER_TOP:
-                raise Refused(f"sidecar codex starts sessions; run codex {arg} directly")
+                raise Refused(
+                    f"sidecar codex starts sessions; run codex {arg} directly"
+                )
         elif level == "exec" and arg in _EXEC_SUBCOMMANDS:
             if arg == "help":
                 raise Refused("run codex exec help directly")
@@ -185,27 +255,40 @@ def _entries(directory: str) -> dict[str, bool]:
 
 @dataclass
 class Check:
-    foreign: list[str]  # "<path>: <reason>", what Codex would load that is not the tool's
+    foreign: list[
+        str
+    ]  # "<path>: <reason>", what Codex would load that is not the tool's
     tracked: list[str]  # paths the current branch tracks
 
 
-def _check_checkout(checkout: str, dirs: list[str], want: bytes, result: Check, why: str = "") -> None:
+def _check_checkout(
+    checkout: str, dirs: list[str], want: bytes, result: Check, why: str = ""
+) -> None:
     """The `.codex` in each of dirs, which are in the checkout, compared
     with what Git tracks there by exact name."""
     layers = dict.fromkeys(
-        layer for d in dirs if os.path.lexists(os.path.join(checkout, layer := os.path.join(d, conn.CODEX_DIR)))
+        layer
+        for d in dirs
+        if os.path.lexists(
+            os.path.join(checkout, layer := os.path.join(d, conn.CODEX_DIR))
+        )
     )
     paths: dict[str, bool] = {}
     for layer in layers:
         path = os.path.join(checkout, layer)
         if os.path.isdir(path) and not os.path.islink(path):
             entries = _entries(path)
-            paths.update((os.path.relpath(entry, checkout), empty) for entry, empty in entries.items())
+            paths.update(
+                (os.path.relpath(entry, checkout), empty)
+                for entry, empty in entries.items()
+            )
         else:
             paths[layer] = False
     if not paths:
         return
-    tracked = git.tracked_entries(checkout, list(layers), [rel for rel, empty in paths.items() if not empty])
+    tracked = git.tracked_entries(
+        checkout, list(layers), [rel for rel, empty in paths.items() if not empty]
+    )
     own_config = os.path.join(conn.CODEX_DIR, conn.CODEX_CONFIG)
     for rel, empty in paths.items():
         path = os.path.join(checkout, rel)
@@ -216,11 +299,17 @@ def _check_checkout(checkout: str, dirs: list[str], want: bytes, result: Check, 
         if stat.S_ISLNK(mode):
             if rel in layers and not os.path.isdir(path):
                 continue  # Codex loads no layer from a .codex that is not a directory
-            whose = "the branch tracks it" if rel in tracked else "the tool did not make it"
-            result.foreign.append(f"{path}: a symlink {whose}; Codex loads what it leads to, which sidecar codex cannot check{why}")
+            whose = (
+                "the branch tracks it" if rel in tracked else "the tool did not make it"
+            )
+            result.foreign.append(
+                f"{path}: a symlink {whose}; Codex loads what it leads to, which sidecar codex cannot check{why}"
+            )
         elif stat.S_ISDIR(mode):
             if empty:  # Git tracks no directory, so not even one a tracked file was removed from
-                result.foreign.append(f"{path}/: an empty directory; Codex still takes it as part of a layer{why}")
+                result.foreign.append(
+                    f"{path}/: an empty directory; Codex still takes it as part of a layer{why}"
+                )
         elif rel in layers:
             continue  # not a directory, so Codex loads no layer from it
         elif rel in tracked:
@@ -228,7 +317,9 @@ def _check_checkout(checkout: str, dirs: list[str], want: bytes, result: Check, 
         elif rel == own_config and items.matches_regular(path, want):
             continue  # the tool's own config.toml for this sidecar
         else:
-            result.foreign.append(f"{path}: not written by the tool for this sidecar{why}")
+            result.foreign.append(
+                f"{path}: not written by the tool for this sidecar{why}"
+            )
 
 
 def check(top: str, relative: str, store: str) -> Check:
@@ -242,8 +333,15 @@ def check(top: str, relative: str, store: str) -> Check:
     dirs = _layer_dirs(relative)
     _check_checkout(top, dirs, want, result)
     main = codex_access.main_root(top)
-    if main is not None and main != top and not git.same_path(main, top) and os.path.isdir(main):
-        _check_checkout(main, dirs, want, result, "; Codex takes this worktree's hooks from it")
+    if (
+        main is not None
+        and main != top
+        and not git.same_path(main, top)
+        and os.path.isdir(main)
+    ):
+        _check_checkout(
+            main, dirs, want, result, "; Codex takes this worktree's hooks from it"
+        )
     return result
 
 
@@ -256,11 +354,17 @@ _VERSION = re.compile(r"\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.+-]*)?")
 def _version(exe: str, env: dict[str, str]) -> str | None:
     """Codex's version, from `codex --version` run with the environment Codex will get."""
     try:
-        proc = subprocess.run([exe, "--version"], capture_output=True, env=env, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
+        proc = subprocess.run(
+            [exe, "--version"], capture_output=True, env=env, timeout=10, check=False
+        )
+    except OSError, subprocess.SubprocessError:
         return None
     words = proc.stdout.decode("utf-8", "replace").split()
-    return words[-1] if proc.returncode == 0 and words and _VERSION.fullmatch(words[-1]) else None
+    return (
+        words[-1]
+        if proc.returncode == 0 and words and _VERSION.fullmatch(words[-1])
+        else None
+    )
 
 
 def _first_told(store: str, version: str) -> bool:
@@ -272,17 +376,30 @@ def _first_told(store: str, version: str) -> bool:
         dir_fd = open_dir(store, STATE)
         try:
             try:
-                fd = os.open(VERSION_TOLD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+                fd = os.open(
+                    VERSION_TOLD,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=dir_fd,
+                )
             except FileNotFoundError:
                 told = None
             else:
                 with os.fdopen(fd, "rb") as f:
-                    told = f.read(256) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+                    told = (
+                        f.read(256)
+                        if stat.S_ISREG(os.fstat(f.fileno()).st_mode)
+                        else None
+                    )
             if told == version.encode():
                 return False
             # A new file renamed over the record, so that a hard link there is replaced, not written through.
             tmp = f".{VERSION_TOLD}.{secrets.token_hex(8)}.tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+            fd = os.open(
+                tmp,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=dir_fd,
+            )
             try:
                 with os.fdopen(fd, "wb") as f:
                     f.write(version.encode())
@@ -293,7 +410,7 @@ def _first_told(store: str, version: str) -> bool:
                 raise
         finally:
             os.close(dir_fd)
-    except (OSError, git.GitError, UnicodeError):
+    except OSError, git.GitError, UnicodeError:
         pass
     return True
 
@@ -327,7 +444,9 @@ def _refuse_markers(launch: Launch) -> None:
         if codex_access.MARKERS_KEY in (codex_access.read_config(base) or {}):
             sources.append(base)
     except codex_access.ConfigError as e:
-        raise Refused(f"{e}; sidecar codex cannot tell whether it sets {codex_access.MARKERS_KEY}") from None
+        raise Refused(
+            f"{e}; sidecar codex cannot tell whether it sets {codex_access.MARKERS_KEY}"
+        ) from None
     home = os.path.dirname(base)
     for name in dict.fromkeys(launch.profiles):
         if not _PROFILE_NAME.fullmatch(name):
@@ -337,7 +456,9 @@ def _refuse_markers(launch: Launch) -> None:
             if codex_access.MARKERS_KEY in (codex_access.read_config(path) or {}):
                 sources.append(path)
         except codex_access.ConfigError as e:
-            raise Refused(f"{e}; sidecar codex cannot tell whether --profile {name} sets {codex_access.MARKERS_KEY}") from None
+            raise Refused(
+                f"{e}; sidecar codex cannot tell whether --profile {name} sets {codex_access.MARKERS_KEY}"
+            ) from None
     if sources:
         raise Refused(
             f"{codex_access.MARKERS_KEY} is set in {', '.join(sources)}, "
@@ -389,7 +510,12 @@ def main(args: list[str]) -> int:
     from .report import one_line
 
     def fail(e: Exception) -> int:
-        print(one_line(f"sidecar codex: {e}") if not isinstance(e, Refused) else f"sidecar codex: {e}", file=sys.stderr)
+        print(
+            one_line(f"sidecar codex: {e}")
+            if not isinstance(e, Refused)
+            else f"sidecar codex: {e}",
+            file=sys.stderr,
+        )
         return 2
 
     # Checked without what would point Git at another repository, then

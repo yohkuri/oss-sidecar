@@ -30,7 +30,9 @@ _HOST = rf"(?P<host>{github.HOST_PATTERN})"
 _USER = r"(?:(?P<user>[A-Za-z0-9._-]+)@)?"
 _PATH = r"(?P<owner>[A-Za-z0-9._-]+)/(?P<name>[A-Za-z0-9._-]+)"
 _HTTPS = re.compile(rf"https://{_HOST}/{_PATH}", re.ASCII)
-_SSH = re.compile(rf"ssh://{_USER}{_HOST}(?::(?P<port>[0-9]{{1,5}}))?/{_PATH}", re.ASCII)
+_SSH = re.compile(
+    rf"ssh://{_USER}{_HOST}(?::(?P<port>[0-9]{{1,5}}))?/{_PATH}", re.ASCII
+)
 _SCP = re.compile(rf"{_USER}{_HOST}:{_PATH}", re.ASCII)
 _FULL_NAME = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", re.ASCII)
 
@@ -38,7 +40,9 @@ type SSHResolver = Callable[[str, str | None, int | None], tuple[str, int] | Non
 type State = Literal["private", "not-private", "unchecked"]
 
 
-def parse_target(url: str, *, resolve_ssh: SSHResolver = git.ssh_hostname) -> Target | None:
+def parse_target(
+    url: str, *, resolve_ssh: SSHResolver = git.ssh_hostname
+) -> Target | None:
     """The repository a push URL names, or None for any other form.
 
     An SSH host is resolved with `ssh -G`, given the URL's user and port,
@@ -82,14 +86,20 @@ class _Checker:
         self._auth_problems: dict[str, str | None] = {}
         self._results: dict[tuple[str, str], tuple[State, str]] = {}
 
-    def _call(self, args: list[str], host: str, *, discard_stdout: bool = False) -> subprocess.CompletedProcess:
+    def _call(
+        self, args: list[str], host: str, *, discard_stdout: bool = False
+    ) -> subprocess.CompletedProcess:
         left = _left(self.until)
         assert self.gh is not None
         is_github = host == github.HOST
         if is_github not in self._envs:
             self._envs[is_github] = github.environment(host)
         return github.run(
-            self.gh, args, timeout=min(CALL_TIMEOUT, left), env=self._envs[is_github], discard_stdout=discard_stdout
+            self.gh,
+            args,
+            timeout=min(CALL_TIMEOUT, left),
+            env=self._envs[is_github],
+            discard_stdout=discard_stdout,
         )
 
     def _auth_problem(self, host: str) -> str | None:
@@ -98,7 +108,11 @@ class _Checker:
         if host not in self._auth_problems:
             try:
                 # --no-refresh keeps it local: a refresh would contact the host.
-                proc = self._call(["auth", "token", "--no-refresh", "--hostname", host], host, discard_stdout=True)
+                proc = self._call(
+                    ["auth", "token", "--no-refresh", "--hostname", host],
+                    host,
+                    discard_stdout=True,
+                )
             except (subprocess.TimeoutExpired, OSError) as e:
                 problem = _gh_failure(e)
             else:
@@ -134,8 +148,15 @@ class _Checker:
         full_name, visibility = data.get("full_name"), data.get("visibility")
         if not target.matches(full_name):
             # Only a name of the form GitHub gives is shown; anything else may hold anything.
-            other = f" {full_name}" if isinstance(full_name, str) and _FULL_NAME.fullmatch(full_name) else ""
-            return "unchecked", f"GitHub answered for another repository{other}, as after a rename"
+            other = (
+                f" {full_name}"
+                if isinstance(full_name, str) and _FULL_NAME.fullmatch(full_name)
+                else ""
+            )
+            return (
+                "unchecked",
+                f"GitHub answered for another repository{other}, as after a rename",
+            )
         if visibility == "private":
             return "private", visibility
         if visibility in ("public", "internal"):
@@ -156,15 +177,24 @@ def _left(until: float) -> float:
     return left
 
 
-def _push_targets(store: str, until: float, findings: list[Finding]) -> list[tuple[str, str]]:
+def _push_targets(
+    store: str, until: float, findings: list[Finding]
+) -> list[tuple[str, str]]:
     unknown = "so whether they push to a private repository is unknown"
     try:
         names = git.remotes(store, check=True, timeout=_left(until))
     except subprocess.TimeoutExpired:
-        findings.append(Finding("unchecked", f"{store}: the remotes could not be listed in time, {unknown}"))
+        findings.append(
+            Finding(
+                "unchecked",
+                f"{store}: the remotes could not be listed in time, {unknown}",
+            )
+        )
         return []
     except git.GitError:  # its message holds Git's arguments and output
-        findings.append(Finding("unchecked", f"{store}: the remotes could not be listed, {unknown}"))
+        findings.append(
+            Finding("unchecked", f"{store}: the remotes could not be listed, {unknown}")
+        )
         return []
     targets: list[tuple[str, str]] = []
     for name in names:
@@ -175,7 +205,12 @@ def _push_targets(store: str, until: float, findings: list[Finding]) -> list[tup
             urls = None
             problem = "could not be listed in time"
         if urls is None:
-            findings.append(Finding("unchecked", f"{store}: remote {name}: its push URLs {problem}, so whether it pushes to a private repository is unknown"))
+            findings.append(
+                Finding(
+                    "unchecked",
+                    f"{store}: remote {name}: its push URLs {problem}, so whether it pushes to a private repository is unknown",
+                )
+            )
         else:
             targets.extend((name, url) for url in urls)
     return targets
@@ -192,8 +227,12 @@ def check(store: str, *, timeout: float = CHECK_TIMEOUT) -> list[Finding]:
     checker = _Checker(shutil.which("gh"), until)
 
     @cache
-    def resolve_ssh(host: str, user: str | None, port: int | None) -> tuple[str, int] | None:
-        return git.ssh_hostname(host, user, port, timeout=min(git.SSH_TIMEOUT, _left(until)))
+    def resolve_ssh(
+        host: str, user: str | None, port: int | None
+    ) -> tuple[str, int] | None:
+        return git.ssh_hostname(
+            host, user, port, timeout=min(git.SSH_TIMEOUT, _left(until))
+        )
 
     for name, url in targets:
         shown = f"{store}: remote {name} pushes to {redact(url)}"
@@ -203,10 +242,20 @@ def check(store: str, *, timeout: float = CHECK_TIMEOUT) -> list[Finding]:
             if target is None:
                 _left(until)
         except subprocess.TimeoutExpired:
-            findings.append(Finding("unchecked", f"{shown}: whether it is private is unknown; the check did not finish in time"))
+            findings.append(
+                Finding(
+                    "unchecked",
+                    f"{shown}: whether it is private is unknown; the check did not finish in time",
+                )
+            )
             continue
         if target is None:
-            findings.append(Finding("unchecked", f"{shown}, which is no GitHub repository URL the check reads; whether it is private is unknown"))
+            findings.append(
+                Finding(
+                    "unchecked",
+                    f"{shown}, which is no GitHub repository URL the check reads; whether it is private is unknown",
+                )
+            )
             continue
         state, reason = checker.lookup(target)
         if state == "private":

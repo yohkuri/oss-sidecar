@@ -29,7 +29,8 @@ class Report:
         self.incomplete = True
 
     def print(self, stream: TextIO | None = None) -> None:
-        stream = stream or sys.stdout  # looked up now, so a redirected stdout is followed
+        # looked up now, so a redirected stdout is followed
+        stream = stream or sys.stdout
         width = max((len(s) for s, _ in self.lines), default=0)
         for state, message in self.lines:
             stream.write(f"{state.ljust(width)}  {one_line(message)}\n")
@@ -49,7 +50,9 @@ def one_line(text: str) -> str:
     that a finding stays on one line even when a path or an error holds a
     newline, and prints even when a path is not UTF-8."""
     return "".join(
-        c.encode("unicode_escape", "backslashreplace").decode("ascii") if unicodedata.category(c) in _ESCAPED else c
+        c.encode("unicode_escape", "backslashreplace").decode("ascii")
+        if unicodedata.category(c) in _ESCAPED
+        else c
         for c in text
     )
 

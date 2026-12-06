@@ -27,8 +27,12 @@ TOLD = "repair"  # the session state's key for the problems last told, by worktr
 @dataclass
 class Found:
     done: list[str] = field(default_factory=list)  # what the hook changed
-    problems: list[str] = field(default_factory=list)  # what it leaves for `sidecar link`
-    start_problems: list[str] = field(default_factory=list)  # only SessionStart looks for these, and tells them each time
+    problems: list[str] = field(
+        default_factory=list
+    )  # what it leaves for `sidecar link`
+    start_problems: list[str] = field(
+        default_factory=list
+    )  # only SessionStart looks for these, and tells them each time
 
 
 def _load(worktree: str) -> dict | None:
@@ -42,7 +46,11 @@ def _load(worktree: str) -> dict | None:
 
 
 def _drifted(worktree: str, item: dict, store: str | None) -> bool:
-    if store is not None and utf8(store) and item.get("sha256") != ownership.sha256(conn.codex_config(store)):
+    if (
+        store is not None
+        and utf8(store)
+        and item.get("sha256") != ownership.sha256(conn.codex_config(store))
+    ):
         return True  # written for another sidecar, as by a relink cut off
     directory = os.path.join(worktree, conn.CODEX_DIR)
     if item.get("state") != "done" or not ownership.dir_matches(directory, item):
@@ -72,7 +80,9 @@ def drift_near(candidates: list) -> bool:
     for directory in git.candidate_paths(candidates):
         if not os.path.isabs(directory):
             continue
-        worktree = git.nearest_dot_git(os.path.realpath(directory))  # Git walks up the physical path
+        worktree = git.nearest_dot_git(
+            os.path.realpath(directory)
+        )  # Git walks up the physical path
         if worktree is not None and worktree not in seen:
             seen.add(worktree)
             if codex_drifted(worktree):
@@ -89,7 +99,9 @@ def _deny_status(target) -> tuple[str | None, bool]:
     if conn.settings_path_problem(target.main) is not None:
         return settings, False
     try:
-        return settings, not conn.settings_missing(settings, {"deny": [conn.CODEX_DENY]})
+        return settings, not conn.settings_missing(
+            settings, {"deny": [conn.CODEX_DENY]}
+        )
     except conn.SettingsError:
         return settings, False
 
@@ -121,7 +133,13 @@ def run(target, *, startup_record: dict | None = None) -> Found | None:
         if at_start:
             marker_dir = git.git_dir_from_marker(worktree)
             try:
-                record = ownership.worktree_record(marker_dir, target.common_dir, startup_record) if marker_dir is not None else None
+                record = (
+                    ownership.worktree_record(
+                        marker_dir, target.common_dir, startup_record
+                    )
+                    if marker_dir is not None
+                    else None
+                )
             except ownership.RecordError:
                 record = None
             if record is not None and _settled(target.store, worktree, record):
@@ -138,7 +156,9 @@ def run(target, *, startup_record: dict | None = None) -> Found | None:
         return None  # a later call tries again
     except (OSError, git.GitError) as e:
         # What was done is still told; the rest waits for `sidecar link`.
-        found.problems.append(f"{PREFIX}the hook could not finish repairing {worktree} ({e}); run `sidecar doctor`.")
+        found.problems.append(
+            f"{PREFIX}the hook could not finish repairing {worktree} ({e}); run `sidecar doctor`."
+        )
     return found
 
 
@@ -162,7 +182,9 @@ def _check_deny(target, worktree: str, found: Found) -> None:
     settings, denied = _deny_status(target)
     if settings is not None and not denied:
         where = os.path.join(worktree, conn.CODEX_DIR) + "/"
-        found.start_problems.append(f"{PREFIX}{settings} lacks {conn.CODEX_DENY} for the tool's {where}; `sidecar link` adds it.")
+        found.start_problems.append(
+            f"{PREFIX}{settings} lacks {conn.CODEX_DENY} for the tool's {where}; `sidecar link` adds it."
+        )
 
 
 def _repair(target, worktree: str, at_start: bool, found: Found) -> bool:
@@ -201,7 +223,9 @@ def _repair(target, worktree: str, at_start: bool, found: Found) -> bool:
     return True
 
 
-def _gemini(worktree: str, record: dict, git_dir: str, store: str, found: Found) -> None:
+def _gemini(
+    worktree: str, record: dict, git_dir: str, store: str, found: Found
+) -> None:
     state = items.inspect_writable_gemini(worktree, record, store)
     if state is None:
         return
@@ -211,20 +235,42 @@ def _gemini(worktree: str, record: dict, git_dir: str, store: str, found: Found)
             found.start_problems.append(_gone(path))
             return
         item_writes.create_gemini(path, state.want, record, git_dir)
-        found.done.append(f"{PREFIX}created {path} -> {state.want}; Antigravity reads it from its next session.")
+        found.done.append(
+            f"{PREFIX}created {path} -> {state.want}; Antigravity reads it from its next session."
+        )
     elif state.kind == items.STALE:
-        found.start_problems.append(f"{PREFIX}{path} points at {state.current}, not at this sidecar; `sidecar link` replaces it.")
+        found.start_problems.append(
+            f"{PREFIX}{path} points at {state.current}, not at this sidecar; `sidecar link` replaces it."
+        )
     elif state.kind == items.FOREIGN and state.item is not None:
-        found.start_problems.append(f"{PREFIX}{path} was changed after the tool made it, and is left alone; run `sidecar doctor`.")
+        found.start_problems.append(
+            f"{PREFIX}{path} was changed after the tool made it, and is left alone; run `sidecar doctor`."
+        )
 
 
 def _gone(path: str) -> str:
-    return f"{PREFIX}{path}, which the tool made, is gone; `sidecar link` makes it again."
+    return (
+        f"{PREFIX}{path}, which the tool made, is gone; `sidecar link` makes it again."
+    )
 
 
-def _codex(target, worktree: str, record: dict, git_dir: str, common: dict, at_start: bool, found: Found) -> None:
+def _codex(
+    target,
+    worktree: str,
+    record: dict,
+    git_dir: str,
+    common: dict,
+    at_start: bool,
+    found: Found,
+) -> None:
     store = target.store
-    state = items.inspect_codex(worktree, record, store, None, lambda: git.ignored(worktree, conn.CODEX_DIR, directory=True))
+    state = items.inspect_codex(
+        worktree,
+        record,
+        store,
+        None,
+        lambda: git.ignored(worktree, conn.CODEX_DIR, directory=True),
+    )
     where = state.directory + "/"
     if state.kind == items.ABSENT:
         if state.item is not None:
@@ -235,16 +281,28 @@ def _codex(target, worktree: str, record: dict, git_dir: str, common: dict, at_s
         why = _no_deny(target)
         if why is None:
             item_writes.create_codex(state.directory, state.want, record, git_dir)
-            found.done.append(f"{PREFIX}created {where}{conn.CODEX_CONFIG}; Codex reads it from its next session.")
+            found.done.append(
+                f"{PREFIX}created {where}{conn.CODEX_CONFIG}; Codex reads it from its next session."
+            )
         else:
-            found.start_problems.append(f"{PREFIX}{where} was not created, since {why}; run `sidecar link`.")
+            found.start_problems.append(
+                f"{PREFIX}{where} was not created, since {why}; run `sidecar link`."
+            )
         return
     if state.kind == items.NOT_DIR:
-        found.problems.append(f"{PREFIX}{where} is not a directory the tool made, and Codex loads what it leads to; left alone.")
+        found.problems.append(
+            f"{PREFIX}{where} is not a directory the tool made, and Codex loads what it leads to; left alone."
+        )
         return
     if state.kind == items.FOREIGN:
-        whose = "is no longer the directory the tool made" if state.item is not None else "holds content the tool did not write"
-        found.problems.append(f"{PREFIX}{where} {whose}, and Codex loads it; left alone. Run `sidecar doctor`.")
+        whose = (
+            "is no longer the directory the tool made"
+            if state.item is not None
+            else "holds content the tool did not write"
+        )
+        found.problems.append(
+            f"{PREFIX}{where} {whose}, and Codex loads it; left alone. Run `sidecar doctor`."
+        )
         return
     if state.kind != items.OWNED:
         return  # tracked, not ignored, or used: `link` and `doctor` report these
@@ -252,23 +310,36 @@ def _codex(target, worktree: str, record: dict, git_dir: str, common: dict, at_s
     pending = state.item.get("state") == "pending"
     if pending and (why := _no_deny(target)) is not None:
         # A `link` cut off before it finished: its config.toml may never have taken effect.
-        found.problems.append(f"{PREFIX}{where} was left unfinished, and is not completed, since {why}; run `sidecar link`.")
+        found.problems.append(
+            f"{PREFIX}{where} was left unfinished, and is not completed, since {why}; run `sidecar link`."
+        )
         return
     for name in state.extra:
-        found.problems.append(f"{PREFIX}{where}{name} was not written by the tool; `sidecar link` moves it aside.")
+        found.problems.append(
+            f"{PREFIX}{where}{name} was not written by the tool; `sidecar link` moves it aside."
+        )
     _restore(target, state, record, git_dir, common, found)
     if at_start:
         _check_deny(target, worktree, found)
 
 
-def _restore(target, state: items.CodexState, record: dict, git_dir: str, common: dict, found: Found) -> None:
+def _restore(
+    target,
+    state: items.CodexState,
+    record: dict,
+    git_dir: str,
+    common: dict,
+    found: Found,
+) -> None:
     item, config, kind = state.item, state.config_path, state.config
     assert item is not None and kind is not None
     if kind == items.OK:
         assert state.current is not None
         digest = ownership.sha256(state.current)
         if item.get("state") != "done" or item.get("sha256") != digest:
-            item_writes.record_codex(record, git_dir, ownership.dir_fingerprint(state.directory), digest)
+            item_writes.record_codex(
+                record, git_dir, ownership.dir_fingerprint(state.directory), digest
+            )
         return
     moved = None
     if kind == items.CHANGED:
@@ -277,14 +348,22 @@ def _restore(target, state: items.CodexState, record: dict, git_dir: str, common
         except OSError:
             mode = None
         if mode is not None and not (stat.S_ISLNK(mode) or stat.S_ISREG(mode)):
-            found.problems.append(f"{PREFIX}{config} is not a file; `sidecar link` moves it aside.")
+            found.problems.append(
+                f"{PREFIX}{config} is not a file; `sidecar link` moves it aside."
+            )
             return
         if mode is not None:
-            item_writes.check_owned(state.directory, item)  # raises if .codex/ was swapped meanwhile
+            item_writes.check_owned(
+                state.directory, item
+            )  # raises if .codex/ was swapped meanwhile
             try:
-                moved = item_writes.move_aside(config, target.store, target.common_dir, git_dir, common)
+                moved = item_writes.move_aside(
+                    config, target.store, target.common_dir, git_dir, common
+                )
             except item_writes.MoveError as e:
-                found.problems.append(f"{PREFIX}{config} is not what the tool wrote, and cannot be moved aside: {e}.")
+                found.problems.append(
+                    f"{PREFIX}{config} is not what the tool wrote, and cannot be moved aside: {e}."
+                )
                 return
             if moved is None:
                 found.problems.append(
@@ -292,5 +371,10 @@ def _restore(target, state: items.CodexState, record: dict, git_dir: str, common
                     "untracked directory; run `sidecar doctor`."
                 )
                 return
-    item_writes.write_codex_config(state.directory, item, kind, state.want, record, git_dir, read=state.current)
-    found.done.append(f"{PREFIX}restored {config}" + (f"; the changed file is now {moved}." if moved else "."))
+    item_writes.write_codex_config(
+        state.directory, item, kind, state.want, record, git_dir, read=state.current
+    )
+    found.done.append(
+        f"{PREFIX}restored {config}"
+        + (f"; the changed file is now {moved}." if moved else ".")
+    )

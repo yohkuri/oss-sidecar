@@ -35,7 +35,15 @@ from ..connection import folded_name, private_dir_usable, state_usable
 from ..manifest import valid_suffix
 from ..ownership import sha256, valid_sha256
 from ..report import Report
-from ..state_paths import DIR_FLAGS, STATE, TRANSLATIONS, open_dir, open_regular, relative_inside, temporary_file
+from ..state_paths import (
+    DIR_FLAGS,
+    STATE,
+    TRANSLATIONS,
+    open_dir,
+    open_regular,
+    relative_inside,
+    temporary_file,
+)
 from . import handoff
 
 DIR = TRANSLATIONS
@@ -47,7 +55,13 @@ _DIGEST_FIELDS = ("source_sha256", "translation_sha256")
 _FIELDS = frozenset((*_DIGEST_FIELDS, "lang", "suffix"))
 
 MATCHING, MISSING, STALE, MODIFIED, EXCLUDED, UNPLACEABLE, UNREADABLE = (
-    "matching", "missing", "stale", "modified", "excluded", "unplaceable", "unreadable",
+    "matching",
+    "missing",
+    "stale",
+    "modified",
+    "excluded",
+    "unplaceable",
+    "unreadable",
 )
 NEEDS_WORK = (MISSING, STALE, MODIFIED, UNPLACEABLE)
 
@@ -89,7 +103,9 @@ def _open_file(root: str, *parts: str) -> int | None:
     try:
         dir_fd = open_dir(root, *parts[:-1], mode=None)
         try:
-            return open_regular(parts[-1], dir_fd=dir_fd, shown=os.path.join(root, *parts))
+            return open_regular(
+                parts[-1], dir_fd=dir_fd, shown=os.path.join(root, *parts)
+            )
         finally:
             os.close(dir_fd)
     except FileNotFoundError:
@@ -140,7 +156,11 @@ def _settled_digest(root: str, *parts: str) -> str | None:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
         after = os.fstat(fd)
     now = _lstat(root, *parts)
-    same = (before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+    same = (before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+    )
     return digest if same and now is not None and os.path.samestat(now, after) else None
 
 
@@ -168,7 +188,9 @@ def _mode_of(dir_fd: int, name: str) -> int:
 
 
 @contextlib.contextmanager
-def _temporary(store: str, set_name: str, path: str, data: bytes, mode: int | None = None) -> Iterator[tuple[int, str, str]]:
+def _temporary(
+    store: str, set_name: str, path: str, data: bytes, mode: int | None = None
+) -> Iterator[tuple[int, str, str]]:
     parts = _parts(path)
     name = parts[-1]
     dir_fd = open_dir(store, DIR, set_name, *parts[:-1])
@@ -187,7 +209,9 @@ def _replace_in(store: str, set_name: str, path: str, data: bytes) -> None:
         os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
 
 
-def _create_in(store: str, set_name: str, path: str, data: bytes, mode: int | None = None) -> None:
+def _create_in(
+    store: str, set_name: str, path: str, data: bytes, mode: int | None = None
+) -> None:
     """Place a new file at path in the set, creating the directories it
     needs. Raises FileExistsError when something is there already."""
     with _temporary(store, set_name, path, data, mode) as (dir_fd, tmp, name):
@@ -243,7 +267,13 @@ class _Aside:
             try:
                 held = open_dir(self.store, *self.dir_parts, mode=None)
                 try:
-                    os.link(self.name, self.name, src_dir_fd=held, dst_dir_fd=back, follow_symlinks=False)
+                    os.link(
+                        self.name,
+                        self.name,
+                        src_dir_fd=held,
+                        dst_dir_fd=back,
+                        follow_symlinks=False,
+                    )
                     os.unlink(self.name, dir_fd=held)
                 finally:
                     os.close(held)
@@ -278,7 +308,9 @@ def _move_aside(store: str, set_name: str, path: str) -> _Aside:
             try:
                 source = open_dir(store, DIR, set_name, *parts[:-1], mode=None)
                 try:
-                    os.rename(parts[-1], parts[-1], src_dir_fd=source, dst_dir_fd=destination)
+                    os.rename(
+                        parts[-1], parts[-1], src_dir_fd=source, dst_dir_fd=destination
+                    )
                 finally:
                     os.close(source)
             finally:
@@ -371,8 +403,12 @@ def sources(worktree: str) -> list[str]:
 
 
 def _source_names(worktree: str) -> Iterator[str]:
-    names = git.ls_files(worktree, "--cached", "--others", "--exclude-standard", "--", "*.md")
-    return (name for name in dict.fromkeys(names) if valid_path(name))  # unmerged paths are listed per stage
+    names = git.ls_files(
+        worktree, "--cached", "--others", "--exclude-standard", "--", "*.md"
+    )
+    return (
+        name for name in dict.fromkeys(names) if valid_path(name)
+    )  # unmerged paths are listed per stage
 
 
 def _public_sources(worktree: str, names: Iterable[str]) -> list[str]:
@@ -397,8 +433,14 @@ def untranslated(store: str) -> set[str]:
     Raises OSError when it cannot be read."""
     try:
         with open(os.path.join(store, UNTRANSLATED), "rb") as f:
-            lines = (raw.decode("utf-8", "surrogateescape").strip(" \t\r\n") for raw in f)
-            return {posixpath.normpath(line) for line in lines if line and not line.startswith("#")}
+            lines = (
+                raw.decode("utf-8", "surrogateescape").strip(" \t\r\n") for raw in f
+            )
+            return {
+                posixpath.normpath(line)
+                for line in lines
+                if line and not line.startswith("#")
+            }
     except FileNotFoundError:
         return set()
 
@@ -421,7 +463,7 @@ def name_key(store: str) -> Callable[[str], str]:
 def _name_max(store: str) -> int:
     try:
         limit = os.pathconf(store, "PC_NAME_MAX")
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return 255
     return limit if limit and limit > 0 else 255
 
@@ -433,9 +475,13 @@ def unplaceable(store: str, docs: Iterable[str], suffix: str) -> dict[str, str]:
     return _placement_problems(store, docs, suffix, name_key(store))
 
 
-def _placement_problems(store: str, docs: Iterable[str], suffix: str, key: Callable[[str], str]) -> dict[str, str]:
+def _placement_problems(
+    store: str, docs: Iterable[str], suffix: str, key: Callable[[str], str]
+) -> dict[str, str]:
     targets = {doc: translation_name(doc, suffix) for doc in docs}
-    files: dict[str, str | None] = {key(RECORD): None}  # a set's file -> its document, None for the record
+    files: dict[str, str | None] = {
+        key(RECORD): None
+    }  # a set's file -> its document, None for the record
     reasons: dict[str, str] = {}
     for doc, target in targets.items():
         other = files.setdefault(key(target), doc)
@@ -448,10 +494,20 @@ def _placement_problems(store: str, docs: Iterable[str], suffix: str, key: Calla
         for end in range(1, len(parts)):
             directory = "/".join(parts[:end])
             if (k := key(directory)) in files:
-                held = "the record" if files[k] is None else f"the translation of {files[k]}"
-                reasons.setdefault(doc, f"its translation needs a directory {directory}/ where {held} is")
+                held = (
+                    "the record"
+                    if files[k] is None
+                    else f"the translation of {files[k]}"
+                )
+                reasons.setdefault(
+                    doc,
+                    f"its translation needs a directory {directory}/ where {held} is",
+                )
         if len(os.fsencode(parts[-1])) > limit:
-            reasons.setdefault(doc, f"its translation's name, {parts[-1]}, is longer than {limit} bytes")
+            reasons.setdefault(
+                doc,
+                f"its translation's name, {parts[-1]}, is longer than {limit} bytes",
+            )
     return reasons
 
 
@@ -467,7 +523,11 @@ def set_names(store: str) -> list[str]:
         return []
     try:
         with os.scandir(dir_fd) as entries:
-            names = [e.name for e in entries if not e.name.startswith(".") and e.is_dir(follow_symlinks=False)]
+            names = [
+                e.name
+                for e in entries
+                if not e.name.startswith(".") and e.is_dir(follow_symlinks=False)
+            ]
     finally:
         os.close(dir_fd)
     return sorted(names, key=os.fsencode)
@@ -482,7 +542,9 @@ def _aliases(store: str, names: list[str], own: str) -> list[str]:
     found = []
     for name in names:
         with contextlib.suppress(OSError):
-            if name != own and os.path.samestat(os.stat(os.path.join(store, DIR, name), follow_symlinks=False), here):
+            if name != own and os.path.samestat(
+                os.stat(os.path.join(store, DIR, name), follow_symlinks=False), here
+            ):
                 found.append(name)
     return found
 
@@ -493,10 +555,18 @@ def unmatched_sets(store: str, names: Iterable[str], live: set[str]) -> list[str
     candidates = [n for n in names if n not in live]
     if not candidates:
         return []
-    live_dirs = [st for n in live if (st := _lstat(store, DIR, n)) is not None and stat.S_ISDIR(st.st_mode)]
+    live_dirs = [
+        st
+        for n in live
+        if (st := _lstat(store, DIR, n)) is not None and stat.S_ISDIR(st.st_mode)
+    ]
     return [
-        n for n in candidates
-        if not ((st := _lstat(store, DIR, n)) is not None and any(os.path.samestat(st, d) for d in live_dirs))
+        n
+        for n in candidates
+        if not (
+            (st := _lstat(store, DIR, n)) is not None
+            and any(os.path.samestat(st, d) for d in live_dirs)
+        )
     ]
 
 
@@ -522,7 +592,9 @@ def _valid_entry(source: object, entry: object) -> bool:
         and all(isinstance(entry[k], str) for k in _FIELDS)
         and all(valid_sha256(entry[k]) for k in _DIGEST_FIELDS)
         and valid_suffix(entry["suffix"])
-        and _encodes(entry["suffix"], "strict")  # as the manifest, which is TOML, gives it
+        and _encodes(
+            entry["suffix"], "strict"
+        )  # as the manifest, which is TOML, gives it
     )
 
 
@@ -553,9 +625,18 @@ def load_record(store: str, set_name: str) -> Record:
 
 
 def save_record(store: str, set_name: str, record: Record) -> None:
-    value = {"version": RECORD_VERSION, "ref": record.ref, "translations": record.entries}
+    value = {
+        "version": RECORD_VERSION,
+        "ref": record.ref,
+        "translations": record.entries,
+    }
     # ASCII: json escapes the surrogates that stand for bytes of paths that are not UTF-8.
-    _replace_in(store, set_name, RECORD, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("ascii"))
+    _replace_in(
+        store,
+        set_name,
+        RECORD,
+        (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("ascii"),
+    )
 
 
 def _own_record(store: str, own: str, ref: str) -> Record:
@@ -572,10 +653,14 @@ def _ref_problem(store: str, own: str, ref: str, rec: Record) -> str | None:
     return None
 
 
-def _drop_same_target(rec: Record, source: str, target: str, key: Callable[[str], str]) -> None:
+def _drop_same_target(
+    rec: Record, source: str, target: str, key: Callable[[str], str]
+) -> None:
     """Drop the entries of other sources whose translation is the same file."""
     expected = key(target)
-    for other in [s for s in rec.entries if s != source and key(rec.target(s)) == expected]:
+    for other in [
+        s for s in rec.entries if s != source and key(rec.target(s)) == expected
+    ]:
         del rec.entries[other]
 
 
@@ -587,9 +672,13 @@ def translations_usable(store: str) -> bool:
 
 def _check_usable(store: str) -> None:
     if not translations_usable(store):
-        raise TranslationError(f"{os.path.join(store, DIR)}/ is not an ignored, untracked directory in the sidecar")
+        raise TranslationError(
+            f"{os.path.join(store, DIR)}/ is not an ignored, untracked directory in the sidecar"
+        )
     if not state_usable(store):
-        raise TranslationError(f"{os.path.join(store, STATE)}/ is not an ignored, untracked directory in the sidecar")
+        raise TranslationError(
+            f"{os.path.join(store, STATE)}/ is not an ignored, untracked directory in the sidecar"
+        )
 
 
 @contextlib.contextmanager
@@ -630,7 +719,9 @@ class Doc:
 
     def edited_aside(self, own: str | None) -> bool:
         """The own set's translation was edited, and the state does not say so."""
-        return self.edited is not None and not (self.state == MODIFIED and self.found == own)
+        return self.edited is not None and not (
+            self.state == MODIFIED and self.found == own
+        )
 
     def matches_elsewhere(self, own: str | None) -> bool:
         return own is not None and self.state == MATCHING and self.found != own
@@ -666,13 +757,18 @@ class Catalog:
         return _own_record_problem(self)
 
 
-def _overwrite_problem(store: str, own: str, rec: Record, target: str, digest: str, there: str | None) -> str | None:
+def _overwrite_problem(
+    store: str, own: str, rec: Record, target: str, digest: str, there: str | None
+) -> str | None:
     """Why the file at target in the own set may not become the translation
     with this digest: only a missing file, the same one, or one that still
     matches an entry of the own record for that path may."""
     if there is None or there == digest:
         return None
-    if any(rec.target(s) == target and rec.entries[s]["translation_sha256"] == there for s in rec.entries):
+    if any(
+        rec.target(s) == target and rec.entries[s]["translation_sha256"] == there
+        for s in rec.entries
+    ):
         return None
     return f"{set_path(store, own, target)} differs from its record or has none; move it aside to promote"
 
@@ -702,10 +798,14 @@ def _promotion_problem(cat: Catalog, doc: Doc) -> str | None:
         there = _digest_in(cat.store, own, target)
     except OSError as e:
         return f"{set_path(cat.store, own, target)}: {e}"
-    return _overwrite_problem(cat.store, own, cat.records.get(own) or Record(None), target, digest, there)
+    return _overwrite_problem(
+        cat.store, own, cat.records.get(own) or Record(None), target, digest, there
+    )
 
 
-def _load_records(store: str, names: Iterable[str]) -> tuple[dict[str, Record], dict[str, str]]:
+def _load_records(
+    store: str, names: Iterable[str]
+) -> tuple[dict[str, Record], dict[str, str]]:
     records = {}
     unreadable = {}
     for name in names:
@@ -716,7 +816,9 @@ def _load_records(store: str, names: Iterable[str]) -> tuple[dict[str, Record], 
     return records, unreadable
 
 
-def _sets_by_source(records: dict[str, Record], wanted: set[str] | None = None) -> dict[str, list[str]]:
+def _sets_by_source(
+    records: dict[str, Record], wanted: set[str] | None = None
+) -> dict[str, list[str]]:
     sets: dict[str, list[str]] = defaultdict(list)
     for name, rec in records.items():
         sources = rec.entries.keys() if wanted is None else rec.entries.keys() & wanted
@@ -726,7 +828,11 @@ def _sets_by_source(records: dict[str, Record], wanted: set[str] | None = None) 
 
 
 def _placement_sources(
-    names: Iterable[str], wanted: set[str], excluded: set[str], suffix: str, key: Callable[[str], str]
+    names: Iterable[str],
+    wanted: set[str],
+    excluded: set[str],
+    suffix: str,
+    key: Callable[[str], str],
 ) -> Iterator[str]:
     """Keep wanted sources and those that can occupy their file or a parent."""
     positions = set()
@@ -736,8 +842,11 @@ def _placement_sources(
             positions.add(key(target))
             target = posixpath.dirname(target)
     return (
-        name for name in names
-        if name in wanted or name not in excluded and key(translation_name(name, suffix)) in positions
+        name
+        for name in names
+        if name in wanted
+        or name not in excluded
+        and key(translation_name(name, suffix)) in positions
     )
 
 
@@ -763,7 +872,9 @@ def as_listed(worktree: str, paths: Iterable[str], names: list[str]) -> dict[str
         same = []
         for name in by_fold.get(folded_name(path), ()):
             try:
-                if os.path.samefile(os.path.join(worktree, name), os.path.join(worktree, path)):
+                if os.path.samefile(
+                    os.path.join(worktree, name), os.path.join(worktree, path)
+                ):
                     same.append(name)
             except OSError:
                 continue
@@ -778,7 +889,12 @@ def settled_source_digest(worktree: str, source: str) -> str | None:
 
 
 def catalog(
-    worktree: str, store: str, settings: dict, wanted: Iterable[str] | None = None, *, listed: list[str] | None = None
+    worktree: str,
+    store: str,
+    settings: dict,
+    wanted: Iterable[str] | None = None,
+    *,
+    listed: list[str] | None = None,
 ) -> Catalog:
     """Each public document's state, or only the wanted ones'. listed is
     `listed_names(worktree)` when the caller has it. Raises OSError when
@@ -793,12 +909,19 @@ def catalog(
     if wanted is not None:
         source_names = _placement_sources(source_names, wanted, excluded, suffix, key)
     docs_all = _public_sources(worktree, source_names)
-    placement = _placement_problems(store, (d for d in docs_all if d not in excluded), suffix, key)
+    placement = _placement_problems(
+        store, (d for d in docs_all if d not in excluded), suffix, key
+    )
     physical_names = names = set_names(store)
     if own is not None:
         aliases = _aliases(store, names, own)
         names = [n for n in names if n not in aliases]
-        if aliases or own in names or os.path.isdir(set_path(store, own)) and not os.path.islink(set_path(store, own)):
+        if (
+            aliases
+            or own in names
+            or os.path.isdir(set_path(store, own))
+            and not os.path.islink(set_path(store, own))
+        ):
             names = [own] + [n for n in names if n != own]
     records, unreadable = _load_records(store, names)
     by_source = _sets_by_source(records, wanted)
@@ -821,7 +944,13 @@ def catalog(
             docs.append(Doc(source, UNREADABLE, reason=str(e)))
             continue
         if digest is None:
-            docs.append(Doc(source, UNREADABLE, reason=f"{os.path.join(worktree, source)}: gone while being read"))
+            docs.append(
+                Doc(
+                    source,
+                    UNREADABLE,
+                    reason=f"{os.path.join(worktree, source)}: gone while being read",
+                )
+            )
             continue
         doc = Doc(source, MISSING, digest, reason=placement.get(source, ""))
         docs.append(doc)
@@ -839,7 +968,11 @@ def catalog(
             edited = there != entry["translation_sha256"]
             if edited and name == own:
                 doc.edited = set_path(store, name, path)  # told whatever else applies
-            if (entry["source_sha256"], entry["lang"], entry["suffix"]) != (doc.digest, lang, suffix):
+            if (entry["source_sha256"], entry["lang"], entry["suffix"]) != (
+                doc.digest,
+                lang,
+                suffix,
+            ):
                 doc.stale = doc.stale or set_path(store, name, path)
             elif not edited:
                 doc.found = doc.found or name
@@ -853,7 +986,18 @@ def catalog(
             doc.state, doc.found = MODIFIED, modified
         elif doc.stale is not None:
             doc.state = STALE
-    return Catalog(store, suffix, own, ref, docs, records, unreadable, problems, physical_names, key)
+    return Catalog(
+        store,
+        suffix,
+        own,
+        ref,
+        docs,
+        records,
+        unreadable,
+        problems,
+        physical_names,
+        key,
+    )
 
 
 def record_problem(cat: Catalog, source: str) -> str | None:
@@ -904,7 +1048,9 @@ def record_command(digest: str, path: str) -> str:
     return f"sidecar tr record --source-sha {digest} -- {shlex.quote(path)}"
 
 
-def describe(cat: Catalog, doc: Doc, worktree: str, cwd: str, *, show_digest: bool = False) -> str:
+def describe(
+    cat: Catalog, doc: Doc, worktree: str, cwd: str, *, show_digest: bool = False
+) -> str:
     """One line about the document, for `tr status`."""
     record_here = cat.own is not None and (
         doc.state in (MISSING, STALE) or doc.state == MODIFIED and doc.found == cat.own
@@ -925,7 +1071,8 @@ def describe(cat: Catalog, doc: Doc, worktree: str, cwd: str, *, show_digest: bo
     else:
         where = (
             f"write {cat.translation(cat.own, doc.source)} and run {record_hint}"
-            if record_here else "HEAD is detached, so no set takes a translation here"
+            if record_here
+            else "HEAD is detached, so no set takes a translation here"
         )
         if doc.state == STALE:
             detail = f"translations exist only for other versions of the source, such as {doc.stale}; {where}"
@@ -976,7 +1123,14 @@ def _report_unread(cat: Catalog, report: Report) -> None:
 # --- `sidecar tr status` -------------------------------------------------------------
 
 
-def status(worktree: str, cwd: str, store: str, settings: dict, paths: list[str], report: Report) -> None:
+def status(
+    worktree: str,
+    cwd: str,
+    store: str,
+    settings: dict,
+    paths: list[str],
+    report: Report,
+) -> None:
     wanted = _resolve_sources(worktree, cwd, paths)
     try:
         cat = catalog(worktree, store, settings, wanted)
@@ -985,7 +1139,10 @@ def status(worktree: str, cwd: str, store: str, settings: dict, paths: list[str]
         return
     _report_unknown(cat, wanted, report)
     if cat.own is None:
-        report.add("detached", f"{worktree}: HEAD is detached; translations are recorded per branch, so none is written here")
+        report.add(
+            "detached",
+            f"{worktree}: HEAD is detached; translations are recorded per branch, so none is written here",
+        )
     _report_unread(cat, report)
     for doc in cat.docs:
         message = describe(cat, doc, worktree, cwd, show_digest=wanted is not None)
@@ -994,27 +1151,49 @@ def status(worktree: str, cwd: str, store: str, settings: dict, paths: list[str]
         else:
             report.add(doc.state, message, attention=doc.state in NEEDS_WORK)
         if doc.edited_aside(cat.own):
-            applies = f"so the translation in {doc.found} applies" if doc.state == MATCHING else "and no recorded translation applies"
-            report.problem(MODIFIED, f"{doc.source}: {doc.edited} changed after its record, {applies}")
+            applies = (
+                f"so the translation in {doc.found} applies"
+                if doc.state == MATCHING
+                else "and no recorded translation applies"
+            )
+            report.problem(
+                MODIFIED,
+                f"{doc.source}: {doc.edited} changed after its record, {applies}",
+            )
     for doc in cat.docs:
         if doc.matches_elsewhere(cat.own) and not _promotion_problem(cat, doc):
             hint = f"sidecar tr promote -- {shlex.quote(_argument(worktree, cwd, doc.source))}"
-            report.add("promotable", f"{doc.source}: the translation in {doc.found} matches; {hint} copies it into {cat.own}")
+            report.add(
+                "promotable",
+                f"{doc.source}: the translation in {doc.found} matches; {hint} copies it into {cat.own}",
+            )
 
 
 # --- `sidecar tr record` -------------------------------------------------------------
 
 
-def record(worktree: str, cwd: str, store: str, settings: dict, path: str, source_sha: str, report: Report) -> None:
+def record(
+    worktree: str,
+    cwd: str,
+    store: str,
+    settings: dict,
+    path: str,
+    source_sha: str,
+    report: Report,
+) -> None:
     """Record the translation of path, made for the source bytes whose SHA-256 is source_sha."""
     if not valid_sha256(source_sha):
-        raise TranslationError(f"--source-sha {source_sha}: not a SHA-256 in lowercase hex")
+        raise TranslationError(
+            f"--source-sha {source_sha}: not a SHA-256 in lowercase hex"
+        )
     source = resolve_source(worktree, cwd, path)
     suffix = settings["suffix"]
     with writing(store):
         ref = handoff.current_branch(worktree)
         if ref is None:
-            raise TranslationError("HEAD is detached; translations are recorded per branch, so none is recorded here")
+            raise TranslationError(
+                "HEAD is detached; translations are recorded per branch, so none is recorded here"
+            )
         own = handoff.note_name(ref)
         docs = sources(worktree)
         if source not in docs:
@@ -1033,7 +1212,9 @@ def record(worktree: str, cwd: str, store: str, settings: dict, path: str, sourc
             actual = None if data is None else sha256(data)
             if actual != source_sha:
                 detail = "gone" if actual is None else f"its SHA-256 is now {actual}"
-                raise TranslationError(f"{source}: the source changed since; {detail}. Update the translation to it first")
+                raise TranslationError(
+                    f"{source}: the source changed since; {detail}. Update the translation to it first"
+                )
             assert data is not None
             return data
 
@@ -1047,14 +1228,22 @@ def record(worktree: str, cwd: str, store: str, settings: dict, path: str, sourc
         if translated is None:
             raise TranslationError(f"{shown}: no translation there")
         if mismatch := markdown.structure_mismatch(original, translated):
-            raise TranslationError(f"{shown}: the headings and fenced blocks differ from {source}: {mismatch}")
+            raise TranslationError(
+                f"{shown}: the headings and fenced blocks differ from {source}: {mismatch}"
+            )
         identity = _lstat(store, DIR, own, *_parts(target))
         if identity is not None:
             for other in placed:
                 other_target = translation_name(other, suffix)
-                there = None if other == source else _lstat(store, DIR, own, *_parts(other_target))
+                there = (
+                    None
+                    if other == source
+                    else _lstat(store, DIR, own, *_parts(other_target))
+                )
                 if there is not None and os.path.samestat(identity, there):
-                    raise TranslationError(f"{shown} is the same file as {set_path(store, own, other_target)} on disk")
+                    raise TranslationError(
+                        f"{shown} is the same file as {set_path(store, own, other_target)} on disk"
+                    )
         rec = _own_record(store, own, ref)
         _drop_same_target(rec, source, target, key)
         rec.ref = ref
@@ -1067,7 +1256,9 @@ def record(worktree: str, cwd: str, store: str, settings: dict, path: str, sourc
         # What was checked is still so just before the record says it.
         source_now()
         if handoff.current_branch(worktree) != ref:
-            raise TranslationError("the branch changed meanwhile; run the command again")
+            raise TranslationError(
+                "the branch changed meanwhile; run the command again"
+            )
         if _read_in(store, own, target) != translated:
             raise TranslationError(f"{shown} changed meanwhile; run the command again")
         save_record(store, own, rec)
@@ -1077,7 +1268,9 @@ def record(worktree: str, cwd: str, store: str, settings: dict, path: str, sourc
 # --- `sidecar tr promote` ------------------------------------------------------------
 
 
-def _place(store: str, own: str, target: str, data: bytes, allowed: str | None) -> tuple[str | None, _Aside | None]:
+def _place(
+    store: str, own: str, target: str, data: bytes, allowed: str | None
+) -> tuple[str | None, _Aside | None]:
     """Put data at target in the own set: create it when nothing is there,
     or replace the file whose digest is allowed, which is moved aside first,
     put back when it changed, and otherwise returned for the caller to
@@ -1101,31 +1294,49 @@ def _place(store: str, own: str, target: str, data: bytes, allowed: str | None) 
         _create_in(store, own, target, data, mode)
     except BaseException:
         if not aside.restore():
-            raise TranslationError(f"{shown} could not be replaced, and the former translation is kept at {aside.shown()}") from None
+            raise TranslationError(
+                f"{shown} could not be replaced, and the former translation is kept at {aside.shown()}"
+            ) from None
         raise
     return None, aside
 
 
-def promote(worktree: str, cwd: str, store: str, settings: dict, paths: list[str], report: Report) -> None:
+def promote(
+    worktree: str,
+    cwd: str,
+    store: str,
+    settings: dict,
+    paths: list[str],
+    report: Report,
+) -> None:
     """Copy matching translations from other sets into the branch's set."""
     wanted = _resolve_sources(worktree, cwd, paths)
     with writing(store, dry_run=report.dry_run):
         cat = catalog(worktree, store, settings, wanted)
         if cat.own is None or cat.ref is None:
-            raise TranslationError("HEAD is detached; translations are recorded per branch, so nothing is promoted here")
+            raise TranslationError(
+                "HEAD is detached; translations are recorded per branch, so nothing is promoted here"
+            )
         _report_unknown(cat, wanted, report)
         own = _own_record(store, cat.own, cat.ref)
         if unread := [*cat.unreadable.values(), *cat.problems]:
             # Which translation applies is unknown while one cannot be read.
-            raise TranslationError(f"{unread[0]}; nothing is promoted until it can be read")
+            raise TranslationError(
+                f"{unread[0]}; nothing is promoted until it can be read"
+            )
         if not report.dry_run and handoff.current_branch(worktree) != cat.ref:
-            raise TranslationError("the branch changed meanwhile; run the command again")
+            raise TranslationError(
+                "the branch changed meanwhile; run the command again"
+            )
         changed = False
         asides: list[tuple[_Aside, str]] = []
         for doc in cat.docs:
             if not doc.matches_elsewhere(cat.own):
                 if wanted:
-                    report.add("skipped", f"{doc.source}: {doc.state}, with no translation in another set to promote")
+                    report.add(
+                        "skipped",
+                        f"{doc.source}: {doc.state}, with no translation in another set to promote",
+                    )
                 continue
             if problem := _promotion_block(cat, doc):
                 report.problem("kept", problem)
@@ -1140,16 +1351,23 @@ def promote(worktree: str, cwd: str, store: str, settings: dict, paths: list[str
                 report.problem("kept", str(e))
                 continue
             if data is None or sha256(data) != entry["translation_sha256"]:
-                report.problem("changed", f"{cat.translation(doc.found, doc.source)} changed meanwhile; not promoted")
+                report.problem(
+                    "changed",
+                    f"{cat.translation(doc.found, doc.source)} changed meanwhile; not promoted",
+                )
                 continue
             try:
                 source_now = _digest(worktree, *_parts(doc.source))
             except OSError:
                 source_now = None
             if source_now != doc.digest:
-                report.problem("changed", f"{doc.source} changed meanwhile; not promoted")
+                report.problem(
+                    "changed", f"{doc.source} changed meanwhile; not promoted"
+                )
                 continue
-            if problem := _overwrite_problem(store, cat.own, own, target, entry["translation_sha256"], there):
+            if problem := _overwrite_problem(
+                store, cat.own, own, target, entry["translation_sha256"], there
+            ):
                 report.problem("kept", problem)
                 continue
             if not report.dry_run and there != entry["translation_sha256"]:
@@ -1169,12 +1387,18 @@ def promote(worktree: str, cwd: str, store: str, settings: dict, paths: list[str
                 save_record(store, cat.own, own)
             except BaseException:
                 for aside, _ in asides:
-                    report.problem("kept", f"the former {aside.path} is kept at {aside.shown()}, since the record was not saved")
+                    report.problem(
+                        "kept",
+                        f"the former {aside.path} is kept at {aside.shown()}, since the record was not saved",
+                    )
                 raise
         # The former translations go only once the record no longer names them.
         for aside, digest in asides:
             if problem := aside.delete(digest):
-                report.problem("kept", f"{set_path(store, cat.own, aside.path)}: the former translation {problem}")
+                report.problem(
+                    "kept",
+                    f"{set_path(store, cat.own, aside.path)}: the former translation {problem}",
+                )
 
 
 # --- `sidecar tr prune` --------------------------------------------------------------
@@ -1189,12 +1413,17 @@ def prune(top: str, store: str, report: Report) -> None:
         pruned = unmatched_sets(store, names, branches)
         live = set(names) - set(pruned)
         if not pruned:
-            report.add("ok", f"{os.path.join(store, DIR)}/: every set belongs to a branch of this clone")
+            report.add(
+                "ok",
+                f"{os.path.join(store, DIR)}/: every set belongs to a branch of this clone",
+            )
             return
         records, unreadable = _load_records(store, names)
         for name, why in unreadable.items():
             if name in live:
-                report.unchecked("unreadable", f"{why}; its translations do not count as kept copies")
+                report.unchecked(
+                    "unreadable", f"{why}; its translations do not count as kept copies"
+                )
             else:
                 report.unchecked("unreadable", f"{why}; the set is kept")
         key = name_key(store)
@@ -1205,8 +1434,13 @@ def prune(top: str, store: str, report: Report) -> None:
 
 
 def _prune_set(
-    store: str, name: str, records: dict[str, Record], by_source: dict[str, list[str]],
-    live: set[str], key: Callable[[str], str], report: Report,
+    store: str,
+    name: str,
+    records: dict[str, Record],
+    by_source: dict[str, list[str]],
+    live: set[str],
+    key: Callable[[str], str],
+    report: Report,
 ) -> None:
     rec = records[name]
     unread: list[str] = []
@@ -1233,31 +1467,49 @@ def _prune_set(
             report.problem("kept", str(e))
             continue
         if there is None:
-            report.add("dropped", f"{shown}: gone; its entry in the set's record is dropped")
+            report.add(
+                "dropped", f"{shown}: gone; its entry in the set's record is dropped"
+            )
             removed.add(source)
             continue
         if there != digest:
             report.problem("kept", f"{shown}: changed after its record")
             continue
         if shared[key(target)] > 1:
-            report.problem("kept", f"{shown}: another entry of the set's record names the same file")
+            report.problem(
+                "kept",
+                f"{shown}: another entry of the set's record names the same file",
+            )
             continue
-        peers = [other for other in by_source[source] if other != name and records[other].entries.get(source) == entry]
+        peers = [
+            other
+            for other in by_source[source]
+            if other != name and records[other].entries.get(source) == entry
+        ]
         keepers = [
-            other for other in peers
+            other
+            for other in peers
             if other in live and current(other, target) == digest
         ]
         if not keepers:
             # Names are in byte order. A later unmatched set cannot displace this one.
-            earlier = next((
-                other for other in peers
-                if os.fsencode(other) < name_bytes and current(other, target) == digest
-            ), None)
+            earlier = next(
+                (
+                    other
+                    for other in peers
+                    if os.fsencode(other) < name_bytes
+                    and current(other, target) == digest
+                ),
+                None,
+            )
             if earlier is not None:
                 keepers = [earlier]
         if not keepers:
             if unread:
-                report.unchecked("unreadable", f"{shown}: kept, since {unread[-1]} could not be checked as a copy")
+                report.unchecked(
+                    "unreadable",
+                    f"{shown}: kept, since {unread[-1]} could not be checked as a copy",
+                )
             else:
                 report.problem("kept", f"{shown}: no other set keeps this translation")
             continue
@@ -1275,8 +1527,15 @@ def _prune_set(
             continue
         kept = next((k for k in keepers if current(k, target) == digest), None)
         if kept is None:
-            where = "it is back in place" if aside.restore() else f"it is kept at {aside.shown()}"
-            report.problem("kept", f"{shown}: the copy in {keepers[0]} changed meanwhile, so {where}")
+            where = (
+                "it is back in place"
+                if aside.restore()
+                else f"it is kept at {aside.shown()}"
+            )
+            report.problem(
+                "kept",
+                f"{shown}: the copy in {keepers[0]} changed meanwhile, so {where}",
+            )
             continue
         if problem := aside.delete(digest):
             report.problem("kept", f"{shown}: {problem}")
@@ -1297,9 +1556,14 @@ def _prune_set(
     recorded = {key(rec.target(s)) for s in rec.entries}
     left = [f for f in files if key(f) not in recorded]
     for path in left:
-        report.problem("kept", f"{set_path(store, name, path)}: not in the set's record")
+        report.problem(
+            "kept", f"{set_path(store, name, path)}: not in the set's record"
+        )
     for path in odd:
-        report.problem("kept", f"{set_path(store, name, path)}: not a regular file or directory, or could not be read")
+        report.problem(
+            "kept",
+            f"{set_path(store, name, path)}: not a regular file or directory, or could not be read",
+        )
     if remaining or left or odd:
         if changed:
             save_record(store, name, rec)
@@ -1313,7 +1577,13 @@ def _prune_set(
 # --- `sidecar doctor` ---------------------------------------------------------------
 
 
-def report_doctor(top: str, store: str, settings: dict, branch_names: Callable[[], set[str]], report: Report) -> None:
+def report_doctor(
+    top: str,
+    store: str,
+    settings: dict,
+    branch_names: Callable[[], set[str]],
+    report: Report,
+) -> None:
     """The worktree's documents that need a translation, and sets no branch derives."""
     try:
         cat = catalog(top, store, settings)
@@ -1333,13 +1603,19 @@ def report_doctor(top: str, store: str, settings: dict, branch_names: Callable[[
         listed = ", ".join(f"{n} {state}" for state, n in needing.items())
         report.problem("translations", f"{top}: {listed}; sidecar tr status lists them")
     elif not counts[UNREADABLE]:
-        report.add("ok", f"{top}: every public document has a matching translation or is excluded")
+        report.add(
+            "ok",
+            f"{top}: every public document has a matching translation or is excluded",
+        )
     if not cat.names:
         return
     try:
         live = branch_names()
     except git.GitError as e:
-        report.unchecked("unchecked", f"{os.path.join(store, DIR)}/: the sets were not checked against the branches: {e}")
+        report.unchecked(
+            "unchecked",
+            f"{os.path.join(store, DIR)}/: the sets were not checked against the branches: {e}",
+        )
         return
     for name in unmatched_sets(store, cat.names, live):
         report.problem(

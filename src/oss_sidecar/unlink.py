@@ -26,8 +26,12 @@ class Plan:
     """What is gone (or would be) and what stays, across the clone."""
 
     gone: set[str] = field(default_factory=set)  # absolute paths removed
-    kept: dict[str, set[str]] = field(default_factory=dict)  # worktree root -> item paths left behind
-    unreachable: list[str] = field(default_factory=list)  # worktree roots that could not be checked
+    kept: dict[str, set[str]] = field(
+        default_factory=dict
+    )  # worktree root -> item paths left behind
+    unreachable: list[str] = field(
+        default_factory=list
+    )  # worktree roots that could not be checked
 
 
 def git_dirs(common_dir: str, main: str | None) -> list[tuple[str, str | None]]:
@@ -46,7 +50,9 @@ def git_dirs(common_dir: str, main: str | None) -> list[tuple[str, str | None]]:
                 found.append((gd, None))
                 continue
             # `git worktree add --relative-paths` records it relative to this directory.
-            found.append((gd, os.path.dirname(os.path.normpath(os.path.join(gd, target)))))
+            found.append(
+                (gd, os.path.dirname(os.path.normpath(os.path.join(gd, target))))
+            )
     return found
 
 
@@ -70,7 +76,9 @@ def _remove_gemini(wt: str, item: dict, plan: Plan, report: Report) -> bool:
     return True
 
 
-def _pending_codex_is_ours(directory: str, store: str | None) -> tuple[bool, str | None]:
+def _pending_codex_is_ours(
+    directory: str, store: str | None
+) -> tuple[bool, str | None]:
     """A .codex/ left by a call cut off before it was recorded as done is the
     tool's only if it holds nothing but what the tool writes. Returns
     (ours, the expected sha256 of config.toml)."""
@@ -80,33 +88,56 @@ def _pending_codex_is_ours(directory: str, store: str | None) -> tuple[bool, str
     if names != [conn.CODEX_CONFIG] or store is None:
         return False, None
     expected = ownership.sha256(conn.codex_config(store))
-    return ownership.sha256_file(os.path.join(directory, conn.CODEX_CONFIG)) == expected, expected
+    return ownership.sha256_file(
+        os.path.join(directory, conn.CODEX_CONFIG)
+    ) == expected, expected
 
 
-def _remove_codex(wt: str, item: dict, store: str | None, plan: Plan, report: Report) -> bool:
+def _remove_codex(
+    wt: str, item: dict, store: str | None, plan: Plan, report: Report
+) -> bool:
     directory = os.path.join(wt, conn.CODEX_DIR)
     if not os.path.lexists(directory):
         return True
-    if not os.path.islink(directory) and os.path.isdir(directory) and item.get("state") == "pending":
+    if (
+        not os.path.islink(directory)
+        and os.path.isdir(directory)
+        and item.get("state") == "pending"
+    ):
         ours, expected = _pending_codex_is_ours(directory, store)
-        item = {**item, "sha256": expected, **ownership.dir_fingerprint(directory)} if ours else item
+        item = (
+            {**item, "sha256": expected, **ownership.dir_fingerprint(directory)}
+            if ours
+            else item
+        )
     if os.path.islink(directory) or not ownership.dir_matches(directory, item):
-        report.problem("changed", f"{directory}/: replaced since the tool made it; left alone")
+        report.problem(
+            "changed", f"{directory}/: replaced since the tool made it; left alone"
+        )
         return False
     if not git.ignored_untracked(wt, conn.CODEX_DIR, directory=True):
-        report.problem("skipped", f"{directory}/: tracked or not ignored now; left alone")
+        report.problem(
+            "skipped", f"{directory}/: tracked or not ignored now; left alone"
+        )
         return False
     config = os.path.join(directory, conn.CODEX_CONFIG)
     others = [n for n in os.listdir(directory) if n != conn.CODEX_CONFIG]
     if os.path.lexists(config):
-        if os.path.islink(config) or ownership.sha256_file(config) != item.get("sha256"):
-            report.problem("changed", f"{config}: changed since the tool wrote it; left alone")
+        if os.path.islink(config) or ownership.sha256_file(config) != item.get(
+            "sha256"
+        ):
+            report.problem(
+                "changed", f"{config}: changed since the tool wrote it; left alone"
+            )
             return False
         if not report.dry_run:
             os.unlink(config)
         report.add("removed", config)
     if others:
-        report.problem("kept", f"{directory}/: holds files the tool did not write ({', '.join(sorted(others))})")
+        report.problem(
+            "kept",
+            f"{directory}/: holds files the tool did not write ({', '.join(sorted(others))})",
+        )
         return False
     if not report.dry_run:
         os.rmdir(directory)
@@ -125,11 +156,21 @@ def _settings_root(entry: dict, roots: dict[str, str | None]) -> str | None:
     return None
 
 
-def _clean_settings(entry: dict, root: str | None, common_dir: str, keep_deny: bool, plan: Plan, report: Report) -> dict | None:
+def _clean_settings(
+    entry: dict,
+    root: str | None,
+    common_dir: str,
+    keep_deny: bool,
+    plan: Plan,
+    report: Report,
+) -> dict | None:
     """Remove the tool's entries from one settings file. Returns what stays recorded."""
     label = entry.get("file", "settings.local.json")
     if root is None:
-        report.problem("kept", f"{label}: its worktree cannot be found; the record keeps the entries")
+        report.problem(
+            "kept",
+            f"{label}: its worktree cannot be found; the record keeps the entries",
+        )
         return entry
     why = git.worktree_problem(root, common_dir, entry.get("git_dir"))
     if why:
@@ -143,12 +184,16 @@ def _clean_settings(entry: dict, root: str | None, common_dir: str, keep_deny: b
                 os.rmdir(claude_dir)
         return None
     if os.path.islink(claude_dir) or os.path.islink(path) or not os.path.isfile(path):
-        report.problem("kept", f"{path}: a symlink or not a regular file now; left alone")
+        report.problem(
+            "kept", f"{path}: a symlink or not a regular file now; left alone"
+        )
         return entry
     if not git.ignored_untracked(root, conn.SETTINGS):
         report.problem("kept", f"{path}: tracked or not ignored now; left alone")
         return entry
-    remove = {key: list(values) for key, values in entry.get("added", {}).items() if values}
+    remove = {
+        key: list(values) for key, values in entry.get("added", {}).items() if values
+    }
     left = {}
     if keep_deny and conn.CODEX_DENY in remove.get("deny", []):
         deny = remove["deny"]
@@ -158,7 +203,11 @@ def _clean_settings(entry: dict, root: str | None, common_dir: str, keep_deny: b
             del remove["deny"]
     try:
         _, _, removed, deleted = conn.merge_settings(
-            path, {}, remove, delete_if_empty=bool(entry.get("created_file")) and not left, write=not report.dry_run
+            path,
+            {},
+            remove,
+            delete_if_empty=bool(entry.get("created_file")) and not left,
+            write=not report.dry_run,
         )
     except conn.SettingsError as e:
         report.problem("error", str(e))
@@ -203,7 +252,9 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
         # before it changes anything.
         common = ownership.load(common_dir)
         records = git_dirs(common_dir, main)
-        loaded = {gd: common if gd == common_dir else ownership.load(gd) for gd, _ in records}
+        loaded = {
+            gd: common if gd == common_dir else ownership.load(gd) for gd, _ in records
+        }
 
         # 1. The link and the clone's other oss-sidecar.* keys go first.
         for key in git.config_keys(top, r"^oss-sidecar\."):
@@ -216,12 +267,19 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
         # 2. Owned items in each worktree whose directory exists and is that worktree.
         for git_dir, path in records:
             record = loaded[git_dir]
-            why = "its root is unknown from here" if path is None else git.worktree_problem(path, common_dir, git_dir)
+            why = (
+                "its root is unknown from here"
+                if path is None
+                else git.worktree_problem(path, common_dir, git_dir)
+            )
             roots[git_dir] = path if why is None else None
             if not record["items"]:
                 continue
             if why is not None:
-                report.problem("kept", f"{path or git_dir}: {why}; its record keeps {len(record['items'])} item(s)")
+                report.problem(
+                    "kept",
+                    f"{path or git_dir}: {why}; its record keeps {len(record['items'])} item(s)",
+                )
                 plan.kept[path or git_dir] = {i["path"] for i in record["items"]}
                 plan.unreachable.append(path or git_dir)
                 continue
@@ -243,12 +301,18 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
                     ownership.save(git_dir, record)
 
         # 3. The tool's entries in each settings file it edited.
-        removed = {entry["id"] for entry in link.removed_worktree_settings(common, common_dir)}
+        removed = {
+            entry["id"] for entry in link.removed_worktree_settings(common, common_dir)
+        }
         for entry_id in removed if not dry_run else ():
             ownership.drop_shared(common, entry_id)
         shared_file = main is not None and not conn.settings_per_worktree(main)
         settings_open = []
-        for entry in [e for e in common.get("shared", []) if e.get("kind") == "settings" and e["id"] not in removed]:
+        for entry in [
+            e
+            for e in common.get("shared", [])
+            if e.get("kind") == "settings" and e["id"] not in removed
+        ]:
             root = _settings_root(entry, roots)
             # The deny for .codex/ stays while a .codex/ it protects remains.
             if shared_file:
@@ -269,11 +333,17 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
         still: set[str] = set()
         for name, pattern in conn.PATTERNS.items():
             for root, items in plan.kept.items():
-                if name in items or (name == conn.SETTINGS and root in plan.unreachable):
+                if name in items or (
+                    name == conn.SETTINGS and root in plan.unreachable
+                ):
                     still.add(pattern)
             for root in filter(None, roots.values()):
                 path = os.path.join(root, name)
-                if os.path.lexists(path) and path not in plan.gone and not git.tracked(root, name):
+                if (
+                    os.path.lexists(path)
+                    and path not in plan.gone
+                    and not git.tracked(root, name)
+                ):
                     still.add(pattern)
                     owned = name in plan.kept.get(root, set())
                     if not owned and name != conn.SETTINGS:
@@ -290,9 +360,14 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
                     report.add("dropped", f"{pattern} from {entry['file']}")
             hand_over = bool(remaining) and not others_open
             for pattern in [p for p in remaining if p in block] if hand_over else []:
-                report.add("note", f"{pattern} stays in {entry['file']}, outside the tool's block, since it hides a file left behind")
+                report.add(
+                    "note",
+                    f"{pattern} stays in {entry['file']}, outside the tool's block, since it hides a file left behind",
+                )
             if not dry_run:
-                conn.edit_exclude_block(common_dir, lambda b: [line for line in b if line not in ours])
+                conn.edit_exclude_block(
+                    common_dir, lambda b: [line for line in b if line not in ours]
+                )
                 if hand_over:
                     conn.hand_over_exclude_block(common_dir)
                 if remaining and not hand_over:
@@ -312,8 +387,16 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
         report.add("note", f"moved aside earlier, still in the sidecar: {path}")
     connection_paths = {conn.GEMINI, conn.SETTINGS}
     for ref in git.stash_refs(top):
-        held = [p for p in git.stash_paths(top, ref) if p in connection_paths or p.startswith(conn.CODEX_DIR + "/")]
+        held = [
+            p
+            for p in git.stash_paths(top, ref)
+            if p in connection_paths or p.startswith(conn.CODEX_DIR + "/")
+        ]
         if held:
-            report.problem("stash", f"{ref} holds {', '.join(held)}; popping it brings them back")
-    report.add("note", "Codex sessions resumed later keep the sidecar grant they started with")
+            report.problem(
+                "stash", f"{ref} holds {', '.join(held)}; popping it brings them back"
+            )
+    report.add(
+        "note", "Codex sessions resumed later keep the sidecar grant they started with"
+    )
     return report

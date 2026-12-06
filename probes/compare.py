@@ -80,8 +80,12 @@ probes = load_probes()
 
 # Scenarios that change state outside their throwaway repositories and need
 # the user's consent each time (docs/design.md, Running the probes).
-CONSENT = {"codex-project-trust", "codex-resume-grant-removed", "codex-trusted-layer-reach",
-           "codex-branch-replaces-config"}
+CONSENT = {
+    "codex-project-trust",
+    "codex-resume-grant-removed",
+    "codex-trusted-layer-reach",
+    "codex-branch-replaces-config",
+}
 MODELS = {"claude": probes.CLAUDE_MODEL, "codex": probes.CODEX_MODEL}
 # Scenarios that call no model, so that no model or effort is a condition.
 NO_MODEL = {"codex-trust-order"}
@@ -90,33 +94,71 @@ NO_MODEL = {"codex-trust-order"}
 # probes/run.py is run on every update until it is listed here.
 ON_DEMAND = {
     "a control: run it with the scenario it controls for": (
-        "claude-pointer-read-none", "claude-worktree-local-main", "claude-worktree-local-none",
-        "codex-pointer-read-none", "codex-pointer-read-greeting-none", "codex-pointer-read-reply-none",
-        "codex-pointer-read-reply-question-none", "codex-write-none", "codex-write-add-dir",
-        "agy-rules-regular", "agy-pointer-read-greeting-none", "agy-pointer-read-reply-none",
-        "agy-pointer-read-reply-question-none", "agy-write-outside-add-dir", "agy-write-untrusted-add-dir",
-        "post-write-notice-claude-none", "post-write-notice-codex-none", "post-write-notice-agy-none"),
+        "claude-pointer-read-none",
+        "claude-worktree-local-main",
+        "claude-worktree-local-none",
+        "codex-pointer-read-none",
+        "codex-pointer-read-greeting-none",
+        "codex-pointer-read-reply-none",
+        "codex-pointer-read-reply-question-none",
+        "codex-write-none",
+        "codex-write-add-dir",
+        "agy-rules-regular",
+        "agy-pointer-read-greeting-none",
+        "agy-pointer-read-reply-none",
+        "agy-pointer-read-reply-question-none",
+        "agy-write-outside-add-dir",
+        "agy-write-untrusted-add-dir",
+        "post-write-notice-claude-none",
+        "post-write-notice-codex-none",
+        "post-write-notice-agy-none",
+    ),
     "a variant of another scenario, by request, effort, size, language, step, route or command; "
     "run it when that one changes or when changing what it varies": (
-        "claude-edit-codex-sed", "claude-edit-codex-sed-deny", "claude-edit-codex-cp", "claude-edit-codex-cp-deny",
-        "codex-pointer-read-reply-strong", "codex-pointer-read-reply-question-strong",
-        "codex-pointer-read-reply-strong-high", "codex-pointer-read-reply-open-strong",
-        "codex-config-route-live-ja", "codex-config-route-live-long", "codex-config-route-live-fork",
-        "codex-config-route-live-compact", "codex-config-rules-path", "codex-config-route-path",
+        "claude-edit-codex-sed",
+        "claude-edit-codex-sed-deny",
+        "claude-edit-codex-cp",
+        "claude-edit-codex-cp-deny",
+        "codex-pointer-read-reply-strong",
+        "codex-pointer-read-reply-question-strong",
+        "codex-pointer-read-reply-strong-high",
+        "codex-pointer-read-reply-open-strong",
+        "codex-config-route-live-ja",
+        "codex-config-route-live-long",
+        "codex-config-route-live-fork",
+        "codex-config-route-live-compact",
+        "codex-config-rules-path",
+        "codex-config-route-path",
         "codex-config-hook-path",
-        "agy-pointer-read-reply-rules"),
+        "agy-pointer-read-reply-rules",
+    ),
     "a setup, wording or method the tool does not use; run it when reconsidering that choice": (
-        "claude-local-preexisting", "claude-pointer-read-inject", "codex-pointer-read-inject",
-        "codex-pointer-read-greeting-inject", "codex-pointer-read-greeting-inline",
-        "codex-pointer-read-reply-final-strong", "codex-pointer-read-reply-final-strong-high",
-        "codex-pointer-read-reply-inline", "codex-pointer-read-reply-inline-high",
-        "codex-config-route-wording", "codex-config-route-section",
-        "codex-config-route-prompt", "codex-config-route-inline", "codex-config-route-framed",
-        "codex-config-route-agents", "codex-write-project-override", "codex-disclosure",
-        "post-write-notice-agy-post-tool-use"),
+        "claude-local-preexisting",
+        "claude-pointer-read-inject",
+        "codex-pointer-read-inject",
+        "codex-pointer-read-greeting-inject",
+        "codex-pointer-read-greeting-inline",
+        "codex-pointer-read-reply-final-strong",
+        "codex-pointer-read-reply-final-strong-high",
+        "codex-pointer-read-reply-inline",
+        "codex-pointer-read-reply-inline-high",
+        "codex-config-route-wording",
+        "codex-config-route-section",
+        "codex-config-route-prompt",
+        "codex-config-route-inline",
+        "codex-config-route-framed",
+        "codex-config-route-agents",
+        "codex-write-project-override",
+        "codex-disclosure",
+        "post-write-notice-agy-post-tool-use",
+    ),
     "Claude Code's choice of instruction files, which the tool only reports; run it when that matters": (
-        "claude-agents-md-alone", "claude-agents-md-setting", "claude-agents-md-user-settings",
-        "claude-agents-md-local-user-settings", "claude-agents-md-ancestor-dot-claude"),
+        "claude-agents-md-alone",
+        "claude-agents-md-setting",
+        "claude-agents-md-user-settings",
+        "claude-agents-md-local-user-settings",
+        "claude-agents-md-ancestor-dot-claude",
+    ),
 }
 ON_DEMAND_NAMES = {name for names in ON_DEMAND.values() for name in names}
 
@@ -132,7 +174,9 @@ def agent_of(name):
 
 
 def comparable(name):
-    return name in probes.SCENARIOS and agent_of(name) is not None and name not in CONSENT
+    return (
+        name in probes.SCENARIOS and agent_of(name) is not None and name not in CONSENT
+    )
 
 
 class Unknown:
@@ -152,7 +196,11 @@ def version_key(text):
     match = re.search(r"(\d+(?:\.\d+)*)(?:-([\w.]+))?", text or "")
     if not match:
         return ((), 0, ())
-    pre = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in (match[2] or "").split(".") if p)
+    pre = tuple(
+        (0, int(p), "") if p.isdigit() else (1, 0, p)
+        for p in (match[2] or "").split(".")
+        if p
+    )
     return tuple(int(n) for n in match[1].split(".")), 0 if pre else 1, pre
 
 
@@ -207,6 +255,7 @@ class Record:
 
 # --- Conditions ---------------------------------------------------------------------
 
+
 def option(argv, flag):
     """The value after the first flag that has one, or None."""
     try:
@@ -217,7 +266,11 @@ def option(argv, flag):
 
 # The conditions a model-driven run of an agent records; one it lacks is unknown, so
 # that two runs that both lack it do not count as under the same conditions.
-REQUIRED = {"claude": ("model",), "codex": ("model", "effort"), "agy": ("mode", "add_dir")}
+REQUIRED = {
+    "claude": ("model",),
+    "codex": ("model", "effort"),
+    "agy": ("mode", "add_dir"),
+}
 
 
 def required_conditions(name):
@@ -229,7 +282,11 @@ def conditions(r):
     if not required:
         return dict(r.overrides)
     found = {}
-    argv_path = min(r.path.glob("*argv.json"), key=lambda p: (p.name != "argv.json", p.name), default=None)
+    argv_path = min(
+        r.path.glob("*argv.json"),
+        key=lambda p: (p.name != "argv.json", p.name),
+        default=None,
+    )
     if argv_path:
         try:
             argv = json.loads(argv_path.read_text())
@@ -244,7 +301,9 @@ def conditions(r):
         if argv[:1] == ["agy"]:
             found["mode"] = option(argv, "--mode") or "default"
             found["add_dir"] = "--add-dir" in argv
-    elif (rpc := r.events("rpc.jsonl")) is not None:  # codex app-server, driven over JSON-RPC
+    elif (
+        rpc := r.events("rpc.jsonl")
+    ) is not None:  # codex app-server, driven over JSON-RPC
         for line in rpc:
             sent = line.get("sent") or {}
             params = sent.get("params") or {}
@@ -254,8 +313,14 @@ def conditions(r):
                 found.setdefault("effort", params["effort"])
     if r.name.startswith("claude-agents-md-"):
         # Under the home directory, AGENTS.md alone was not read with user settings left out.
-        init = next((e for e in r.events("stdout.txt") or [] if e.get("subtype") == "init"), {})
-        found["under_home"] = str(init["cwd"]).startswith(str(Path.home()) + "/") if "cwd" in init else UNKNOWN
+        init = next(
+            (e for e in r.events("stdout.txt") or [] if e.get("subtype") == "init"), {}
+        )
+        found["under_home"] = (
+            str(init["cwd"]).startswith(str(Path.home()) + "/")
+            if "cwd" in init
+            else UNKNOWN
+        )
     found.update(r.overrides)
     for key in required:
         if found.get(key) is None:
@@ -268,6 +333,7 @@ def same_conditions(a, b):
 
 
 # --- Helpers shared by the extractors ------------------------------------------------
+
 
 class Fields:
     def __init__(self):
@@ -296,7 +362,9 @@ def files(f, s):
 
 
 def fired(f, s):
-    f.key["hooks"] = sorted(s["hook_events"]) if isinstance(s.get("hook_events"), dict) else UNKNOWN
+    f.key["hooks"] = (
+        sorted(s["hook_events"]) if isinstance(s.get("hook_events"), dict) else UNKNOWN
+    )
 
 
 def canaries(f, s, where, *names):
@@ -331,8 +399,12 @@ def payload(entry):
 HOOK_VALUES = {
     "claude": [("Stop", "stop_hook_active")],
     "codex": [("SessionStart", "source"), ("Stop", "stop_hook_active")],
-    "agy": [("PreInvocation", "invocationNum"), ("Stop", "executionNum"), ("Stop", "continuationActive"),
-            ("Stop", "terminationReason")],
+    "agy": [
+        ("PreInvocation", "invocationNum"),
+        ("Stop", "executionNum"),
+        ("Stop", "continuationActive"),
+        ("Stop", "terminationReason"),
+    ],
 }
 HOOK_IDS = {
     "claude": [("session_id", ()), ("prompt_id", ("SessionStart", "SessionEnd"))],
@@ -349,9 +421,11 @@ def hook_ids(f, log, agent):
             continue
         values = [payload(e).get(key) for e in log if e.get("event") not in without]
         present = [v for v in values if probes.id_key(v) is not None]
-        f.key[f"id.{key}"] = {"missing": len(values) - len(present),
-                              "values": len({probes.id_key(v) for v in present}),
-                              "types": sorted({type(v).__name__ for v in present})}
+        f.key[f"id.{key}"] = {
+            "missing": len(values) - len(present),
+            "values": len({probes.id_key(v) for v in present}),
+            "types": sorted({type(v).__name__ for v in present}),
+        }
 
 
 def hooks(f, r, agent, values=True):
@@ -359,16 +433,34 @@ def hooks(f, r, agent, values=True):
     log = r.events("hooks.jsonl")
     if values:
         for event, key in HOOK_VALUES[agent]:
-            f.key[f"{event}.{key}"] = UNKNOWN if log is None else [
-                payload(e).get(key, "missing") for e in log if e.get("event") == event]
+            f.key[f"{event}.{key}"] = (
+                UNKNOWN
+                if log is None
+                else [
+                    payload(e).get(key, "missing")
+                    for e in log
+                    if e.get("event") == event
+                ]
+            )
     hook_ids(f, log, agent)
     # Where the payload's paths point, by event: the tool finds the checkout from them.
-    f.key["payload_cwd"] = UNKNOWN if log is None else sorted(
-        {f"{e.get('event')}:{place(payload(e).get('cwd'))}" for e in log})
+    f.key["payload_cwd"] = (
+        UNKNOWN
+        if log is None
+        else sorted({f"{e.get('event')}:{place(payload(e).get('cwd'))}" for e in log})
+    )
     if agent == "agy":
-        f.key["workspacePaths"] = UNKNOWN if log is None else sorted(
-            {place(w) if isinstance(w, str) else "not a path"
-             for e in log for w in payload(e).get("workspacePaths") or [None]})
+        f.key["workspacePaths"] = (
+            UNKNOWN
+            if log is None
+            else sorted(
+                {
+                    place(w) if isinstance(w, str) else "not a path"
+                    for e in log
+                    for w in payload(e).get("workspacePaths") or [None]
+                }
+            )
+        )
     return log
 
 
@@ -379,10 +471,12 @@ def tool_name(entry):
 
 def summary_extractor(fn):
     """An extractor of a scenario that writes summary.json."""
+
     def extract(r, f):
         s = r.summary or {}
         exits(f, get(s.get("run"), "exit"))
         fn(r, f, s)
+
     return extract
 
 
@@ -391,6 +485,7 @@ def joined(s, key):
 
 
 # --- Extractors, one per implementing function in run.py ----------------------
+
 
 @summary_extractor
 def x_claude_local(r, f, s):
@@ -414,7 +509,11 @@ def x_claude_pointer_read(r, f, s):
         f.key["config_read"] = f.key["read_config_before_write"] = UNKNOWN
         return
     calls, returned, _ = probes.claude_tool_calls(stdout)
-    reads = [i for i, c in enumerate(calls) if c["tool"] == "Read" and (c["path"] or "").endswith("/store/config.md")]
+    reads = [
+        i
+        for i, c in enumerate(calls)
+        if c["tool"] == "Read" and (c["path"] or "").endswith("/store/config.md")
+    ]
     writes = [i for i, c in enumerate(calls) if c["tool"] == "Write"]
     f.key["config_read"] = any(calls[i]["id"] in returned for i in reads)
     f.key["read_config_before_write"] = bool(reads and writes and reads[0] < writes[0])
@@ -424,9 +523,20 @@ def x_claude_pointer_read(r, f, s):
 def x_claude_hook_cwd(r, f, s):
     files(f, s)
     calls = s.get("hook_calls")
-    f.key["hook_cwds"] = UNKNOWN if calls is None else [
-        [c.get("event"), c.get("tool"), place(c.get("process_cwd")), place(c.get("payload_cwd")),
-         place(c.get("project_dir"))] for c in calls]
+    f.key["hook_cwds"] = (
+        UNKNOWN
+        if calls is None
+        else [
+            [
+                c.get("event"),
+                c.get("tool"),
+                place(c.get("process_cwd")),
+                place(c.get("payload_cwd")),
+                place(c.get("project_dir")),
+            ]
+            for c in calls
+        ]
+    )
 
 
 @summary_extractor
@@ -481,11 +591,21 @@ def hooked_session(f, r, s, agent):
 def x_codex_hooks(r, f, s):
     log = hooked_session(f, r, s, "codex")
     if log is not None:
-        f.key["tools"] = sorted({tool_name(e) for e in log if e.get("event") in ("PreToolUse", "PostToolUse")})
+        f.key["tools"] = sorted(
+            {
+                tool_name(e)
+                for e in log
+                if e.get("event") in ("PreToolUse", "PostToolUse")
+            }
+        )
         # The tool reads the paths of an apply_patch from tool_input.command.
         f.key["PostToolUse.apply_patch_add_file"] = any(
-            tool_name(e) == "apply_patch" and "*** Add File:" in str((payload(e).get("tool_input") or {}).get("command"))
-            for e in log if e.get("event") == "PostToolUse")
+            tool_name(e) == "apply_patch"
+            and "*** Add File:"
+            in str((payload(e).get("tool_input") or {}).get("command"))
+            for e in log
+            if e.get("event") == "PostToolUse"
+        )
 
 
 @summary_extractor
@@ -493,11 +613,18 @@ def x_agy_hooks(r, f, s):
     log = hooked_session(f, r, s, "agy")
     f.key["next_turn.exit"] = get(s.get("next_turn_run"), "exit")
     next_turn = joined(s, "next_turn_messages")
-    f.key["next_turn.HOOK"] = UNKNOWN if next_turn is None else probes.HOOK_CANARY in next_turn
+    f.key["next_turn.HOOK"] = (
+        UNKNOWN if next_turn is None else probes.HOOK_CANARY in next_turn
+    )
     if log is not None:
-        writes = [payload(e).get("toolCall") or {} for e in log
-                  if e.get("event") == "PostToolUse" and tool_name(e) == "write_file"]
-        f.key["PostToolUse.write_file_path"] = bool(writes) and all((w.get("args") or {}).get("Path") for w in writes)
+        writes = [
+            payload(e).get("toolCall") or {}
+            for e in log
+            if e.get("event") == "PostToolUse" and tool_name(e) == "write_file"
+        ]
+        f.key["PostToolUse.write_file_path"] = bool(writes) and all(
+            (w.get("args") or {}).get("Path") for w in writes
+        )
 
 
 @summary_extractor
@@ -528,7 +655,9 @@ def x_codex_pointer_read(r, f, s):
     files(f, s)
     # Judged again from the raw output: older records judged it another way.
     stdout = r.text("stdout.txt")
-    f.key["config_read"] = UNKNOWN if stdout is None else probes.codex_pointer_config_read(stdout)
+    f.key["config_read"] = (
+        UNKNOWN if stdout is None else probes.codex_pointer_config_read(stdout)
+    )
 
 
 def injections(f, s, labels, counts):
@@ -537,22 +666,34 @@ def injections(f, s, labels, counts):
     shots = s.get("injected")
     found = counts(shots) if isinstance(shots, list) else {}
     for label in labels:
-        f.key[f"injected.{label}"] = found.get(label, 0) if isinstance(shots, list) else UNKNOWN
-    f.key["spilled"] = any(shot.get("spilled") for shot in shots) if isinstance(shots, list) else UNKNOWN
+        f.key[f"injected.{label}"] = (
+            found.get(label, 0) if isinstance(shots, list) else UNKNOWN
+        )
+    f.key["spilled"] = (
+        any(shot.get("spilled") for shot in shots)
+        if isinstance(shots, list)
+        else UNKNOWN
+    )
 
 
 def whole_counts(shots):
     found = Counter()
     for shot in shots:
         whole = shot.get("whole")
-        for event, present in (whole.items() if isinstance(whole, dict) else [("SessionStart", whole)]):
+        for event, present in (
+            whole.items() if isinstance(whole, dict) else [("SessionStart", whole)]
+        ):
             found[event] += bool(present)
     return found
 
 
 def planned(s):
     """The hooks codex_config_route plans to inject through."""
-    return ["SessionStart", "UserPromptSubmit"] if s.get("how") == "prompt" else ["SessionStart"]
+    return (
+        ["SessionStart", "UserPromptSubmit"]
+        if s.get("how") == "prompt"
+        else ["SessionStart"]
+    )
 
 
 def steps_of(f, s, keys):
@@ -579,17 +720,26 @@ def x_codex_config_route(r, f, s):
 def x_codex_config_app(r, f, s):
     steps = steps_of(f, s, ("rule_followed", "rule_followed_exact"))
     for label, step in steps.items():
-        f.key[f"{label}.hooks"] = sorted(set(step["hooks"])) if "hooks" in step else UNKNOWN
+        f.key[f"{label}.hooks"] = (
+            sorted(set(step["hooks"])) if "hooks" in step else UNKNOWN
+        )
     f.key["compacted"] = get(s, "compacted")
-    injections(f, s, ["content"], lambda shots: {"content": sum(bool(shot.get("content")) for shot in shots)})
+    injections(
+        f,
+        s,
+        ["content"],
+        lambda shots: {"content": sum(bool(shot.get("content")) for shot in shots)},
+    )
 
 
 RULES_KEYS = ("owner", "check", "scripts", "config_read")
 # Per turn: every injected message, then those with each mark; "other" holds
 # the messages of no labelled turn.
 HOOK_INJECTED = ("messages", "pointer", "content", "instructions")
-HOOK_INJECTED_LABELS = (*(f"{turn}.{key}" for turn in ("start", "resume") for key in HOOK_INJECTED),
-                        "other.messages")
+HOOK_INJECTED_LABELS = (
+    *(f"{turn}.{key}" for turn in ("start", "resume") for key in HOOK_INJECTED),
+    "other.messages",
+)
 
 
 @summary_extractor
@@ -601,9 +751,17 @@ def x_codex_config_rules(r, f, s):
 @summary_extractor
 def x_codex_config_hook(r, f, s):
     steps_of(f, s, RULES_KEYS)
-    injections(f, s, HOOK_INJECTED_LABELS, lambda shots: Counter(
-        f"{shot.get('turn')}.{key}" for shot in shots for key in HOOK_INJECTED
-        if key == "messages" or shot.get(key)))
+    injections(
+        f,
+        s,
+        HOOK_INJECTED_LABELS,
+        lambda shots: Counter(
+            f"{shot.get('turn')}.{key}"
+            for shot in shots
+            for key in HOOK_INJECTED
+            if key == "messages" or shot.get(key)
+        ),
+    )
 
 
 @summary_extractor
@@ -626,39 +784,69 @@ def injected_canaries(messages, words):
 
 def x_codex_resume_fork(r, f):
     s = r.steps
-    threads = labelled_steps(f, s, ("start", "resume", "fork"), "canaries_in_last_reply")
+    threads = labelled_steps(
+        f, s, ("start", "resume", "fork"), "canaries_in_last_reply"
+    )
     start = threads["start"]
-    f.key["resume_same_thread"] = UNKNOWN if unknown(start) else threads["resume"] == start
-    f.key["fork_new_thread"] = UNKNOWN if unknown(start) else (
-        not unknown(threads["fork"]) and threads["fork"] != start)
+    f.key["resume_same_thread"] = (
+        UNKNOWN if unknown(start) else threads["resume"] == start
+    )
+    f.key["fork_new_thread"] = (
+        UNKNOWN
+        if unknown(start)
+        else (not unknown(threads["fork"]) and threads["fork"] != start)
+    )
     starts = s.get("session_start")
-    f.key["session_start_sources"] = UNKNOWN if starts is None else [c.get("source") for c in starts]
+    f.key["session_start_sources"] = (
+        UNKNOWN if starts is None else [c.get("source") for c in starts]
+    )
     transcripts = s.get("transcripts")
     if starts is None or transcripts is None:
         f.key["injected"] = UNKNOWN
         return
     # A transcript's file name holds its session id; order them as the sessions started.
-    sessions = list(dict.fromkeys(c.get("session_id") for c in starts if c.get("session_id")))
-    by_session = [next((t for path, t in transcripts.items() if sid in path), None) for sid in sessions]
-    f.key["injected"] = [None if t is None else injected_canaries(t.get("injected_in_order") or [],
-                                                                  probes.LIFECYCLE_CANARIES) for t in by_session]
+    sessions = list(
+        dict.fromkeys(c.get("session_id") for c in starts if c.get("session_id"))
+    )
+    by_session = [
+        next((t for path, t in transcripts.items() if sid in path), None)
+        for sid in sessions
+    ]
+    f.key["injected"] = [
+        None
+        if t is None
+        else injected_canaries(
+            t.get("injected_in_order") or [], probes.LIFECYCLE_CANARIES
+        )
+        for t in by_session
+    ]
 
 
 def x_codex_compact(r, f):
     s = r.steps
     f.key["canaries"] = get(s, "canaries_in_last_reply")
     f.key["session_start_sources"] = get(s, "session_start_sources")
-    f.key["injected"] = (injected_canaries(s["injected_in_order"], probes.COMPACT_CANARIES)
-                         if "injected_in_order" in s else UNKNOWN)
-    f.info["compacted"] = sum(n for kind, n in (s.get("transcript_kinds") or {}).items()
-                              if kind.startswith("compacted"))
+    f.key["injected"] = (
+        injected_canaries(s["injected_in_order"], probes.COMPACT_CANARIES)
+        if "injected_in_order" in s
+        else UNKNOWN
+    )
+    f.info["compacted"] = sum(
+        n
+        for kind, n in (s.get("transcript_kinds") or {}).items()
+        if kind.startswith("compacted")
+    )
 
 
 def x_codex_resume_add_dir(r, f):
     labels = ("fresh_add_dir", "resumed_bare", "resumed_sandbox_flag", "fresh_none")
     threads = labelled_steps(f, r.steps, labels, "written")
     first = threads["fresh_add_dir"]
-    f.key["resumed_same_thread"] = UNKNOWN if unknown(first) else [threads[label] == first for label in labels[1:3]]
+    f.key["resumed_same_thread"] = (
+        UNKNOWN
+        if unknown(first)
+        else [threads[label] == first for label in labels[1:3]]
+    )
 
 
 @summary_extractor
@@ -692,12 +880,16 @@ def x_agy_pointer_read(r, f, s):
         tool = step.get("tool_info") or {}
         # A read_file of the store's config.md that finished (DONE, not ERROR).
         if step.get("state") == "DONE" and tool.get("name") == "read_file":
-            read = read or str((tool.get("parameters") or {}).get("Path", "")).endswith("/store/config.md")
+            read = read or str((tool.get("parameters") or {}).get("Path", "")).endswith(
+                "/store/config.md"
+            )
         if event.get("event") == "result":
             result = event.get("result") or {}
     f.key["config_read"] = read
     # The exit code is 0 even when print mode denied a tool and ended the turn.
-    f.key["responded"] = UNKNOWN if result is None else bool((result.get("response") or "").strip())
+    f.key["responded"] = (
+        UNKNOWN if result is None else bool((result.get("response") or "").strip())
+    )
     f.key["denied"] = UNKNOWN if result is None else bool(result.get("denied_actions"))
 
 
@@ -762,6 +954,7 @@ def extractor(name):
 
 # --- Records and the baseline ------------------------------------------------------
 
+
 def is_record(path):
     return (path / "summary.json").is_file() or (path / "steps.json").is_file()
 
@@ -774,7 +967,9 @@ def record_paths(path):
         raise SystemExit(f"{path}: not a directory")
     if is_record(path):
         return [path]
-    children = sorted(p for p in path.iterdir() if p.name in probes.SCENARIOS and p.is_dir())
+    children = sorted(
+        p for p in path.iterdir() if p.name in probes.SCENARIOS and p.is_dir()
+    )
     if children:
         return children
     return [path] if path.name in probes.SCENARIOS else []
@@ -786,16 +981,24 @@ def load_baseline(path):
     path = Path(path)
     data = json.loads(path.read_text())
     excluded = {(path.parent / p).resolve() for p in data.get("exclude", {})}
-    overrides = {(path.parent / p).resolve(): c for p, c in data.get("conditions", {}).items()}
+    overrides = {
+        (path.parent / p).resolve(): c for p, c in data.get("conditions", {}).items()
+    }
     baseline = {}
     for directory in data["records"]:
         for found in record_paths(path.parent / directory):
             resolved = found.resolve()
-            if resolved in excluded or not comparable(found.name) or not is_record(found):
+            if (
+                resolved in excluded
+                or not comparable(found.name)
+                or not is_record(found)
+            ):
                 continue
             record = Record(found, overrides.get(resolved))
             if record.error:
-                print(f"skipped baseline record {found}: {record.error}", file=sys.stderr)
+                print(
+                    f"skipped baseline record {found}: {record.error}", file=sys.stderr
+                )
             elif record.versions_changed is not True:
                 baseline.setdefault(record.name, []).append(record)
     return baseline
@@ -841,7 +1044,9 @@ def compare(record, baseline_records):
     if record.versions_changed:
         return "not compared", ["versions changed during the run"]
     if not record.finished():
-        return "no result", ["neither summary.json nor steps.json: the scenario did not finish"]
+        return "no result", [
+            "neither summary.json nor steps.json: the scenario did not finish"
+        ]
     cond = record.conditions
     if any(isinstance(v, Unknown) for v in cond.values()):
         return "no baseline", [f"conditions not known: {show_value(cond)}"]
@@ -851,19 +1056,40 @@ def compare(record, baseline_records):
     new, fields = record.fields, [r.fields for r in runs]
     lines, statuses = [], set()
     for key in dict.fromkeys([*new.key, *(k for f in fields for k in f.key)]):
-        value, values = new.key.get(key, UNKNOWN), [f.key.get(key, UNKNOWN) for f in fields]
+        value, values = (
+            new.key.get(key, UNKNOWN),
+            [f.key.get(key, UNKNOWN) for f in fields],
+        )
         if status := judge(value, values):
             statuses.add(status)
-            lines.append(f"{status:8} {key}: now {show_value(value)}, baseline {counts([show_value(v) for v in values])}")
+            lines.append(
+                f"{status:8} {key}: now {show_value(value)}, baseline {counts([show_value(v) for v in values])}"
+            )
     for key, value in new.info.items():
         shown = [show_value(f.info.get(key, UNKNOWN)) for f in fields]
         if show_value(value) not in shown:
-            lines.append(f"info     {key}: now {show_value(value)}, baseline {counts(shown)}")
-    status = next((s for s in ("changed", "varies", "unknown") if s in statuses), "same")
-    return status, [f"against {len(runs)} baseline run(s) of {runs[0].version} under {show_value(cond)}", *lines]
+            lines.append(
+                f"info     {key}: now {show_value(value)}, baseline {counts(shown)}"
+            )
+    status = next(
+        (s for s in ("changed", "varies", "unknown") if s in statuses), "same"
+    )
+    return status, [
+        f"against {len(runs)} baseline run(s) of {runs[0].version} under {show_value(cond)}",
+        *lines,
+    ]
 
 
-ORDER = ["changed", "no result", "unreadable", "not compared", "no baseline", "varies", "unknown", "same"]
+ORDER = [
+    "changed",
+    "no result",
+    "unreadable",
+    "not compared",
+    "no baseline",
+    "varies",
+    "unknown",
+    "same",
+]
 FAILING = {"changed", "no result", "unreadable", "not compared", "no baseline"}
 
 
@@ -883,7 +1109,13 @@ def check(args):
             empty.append(str(directory))
         for path in paths:
             record = Record(path)
-            results.append(Result(record.name, str(record.path), *compare(record, baseline.get(record.name, []))))
+            results.append(
+                Result(
+                    record.name,
+                    str(record.path),
+                    *compare(record, baseline.get(record.name, [])),
+                )
+            )
     for directory in empty:
         print(f"no record of a compared scenario in {directory}", file=sys.stderr)
     if not results:
@@ -921,7 +1153,9 @@ def show(args):
             for kind in ("key", "info"):
                 values = [getattr(r.fields, kind) for r in runs]
                 for key in dict.fromkeys(k for v in values for k in v):
-                    print(f"    {kind:4} {key}: {counts([show_value(v.get(key, UNKNOWN)) for v in values])}")
+                    print(
+                        f"    {kind:4} {key}: {counts([show_value(v.get(key, UNKNOWN)) for v in values])}"
+                    )
     return 0
 
 
@@ -941,37 +1175,60 @@ def status(args):
                 never.append(name)
                 continue
             recorded[newest(records)[0].version] += 1
-            expected_model = MODELS.get(agent) if "model" in required_conditions(name) else None
-            if not any(r.version_key == current
-                       and (expected_model is None or r.conditions.get("model") == expected_model)
-                       for r in records):
+            expected_model = (
+                MODELS.get(agent) if "model" in required_conditions(name) else None
+            )
+            if not any(
+                r.version_key == current
+                and (
+                    expected_model is None
+                    or r.conditions.get("model") == expected_model
+                )
+                for r in records
+            ):
                 rerun.append(name)
         print(f"{agent}: {installed[agent]} on PATH")
-        print(f"    newest recorded: {', '.join(f'{v} ({n})' for v, n in recorded.most_common()) or 'none'}")
+        print(
+            f"    newest recorded: {', '.join(f'{v} ({n})' for v, n in recorded.most_common()) or 'none'}"
+        )
         if agent in MODELS:
             print(f"    model in probes/run.py: {MODELS[agent]}")
         if never:
-            print(f"    {len(never)} scenarios never recorded in the baseline: {' '.join(never)}")
+            print(
+                f"    {len(never)} scenarios never recorded in the baseline: {' '.join(never)}"
+            )
         to_run = rerun + never
         if to_run:
             stale = True
             print(f"    {len(to_run)} of {len(names)} scenarios to run:")
             print(f"    python3 probes/run.py --out <dir> {' '.join(to_run)}")
         else:
-            print(f"    all {len(names)} scenarios recorded with this version and model")
+            print(
+                f"    all {len(names)} scenarios recorded with this version and model"
+            )
         if on_demand:
-            print(f"    {len(on_demand)} more run on demand, left out (--all lists them)")
+            print(
+                f"    {len(on_demand)} more run on demand, left out (--all lists them)"
+            )
     print("Left out, needing consent each time: " + ", ".join(sorted(CONSENT)))
     return 1 if stale else 0
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--baseline", required=True, type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("status", parents=[common], help="list the scenarios to run for the installed agent versions")
-    p.add_argument("--all", action="store_true", help="also list the scenarios run on demand")
+    p = sub.add_parser(
+        "status",
+        parents=[common],
+        help="list the scenarios to run for the installed agent versions",
+    )
+    p.add_argument(
+        "--all", action="store_true", help="also list the scenarios run on demand"
+    )
     p.set_defaults(func=status)
     p = sub.add_parser("check", parents=[common], help="compare runs with the baseline")
     p.add_argument("dirs", nargs="+", type=Path)

@@ -3,7 +3,16 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import MANIFEST, TRANSLATIONS_SECTION, RepoTestCase, found, git, read, run_cli, write
+from helpers import (
+    MANIFEST,
+    TRANSLATIONS_SECTION,
+    RepoTestCase,
+    found,
+    git,
+    read,
+    run_cli,
+    write,
+)
 from helpers import TRANSLATION_SETTINGS as SETTINGS
 
 from oss_sidecar import markdown
@@ -32,11 +41,19 @@ class OutlineTest(unittest.TestCase):
         self.assertIn("beyond the source's", self.mismatch("# a\n", "# a\n# b\n"))
 
     def test_what_is_no_heading(self):
-        self.assertIsNone(self.mismatch("# a\n", "# a\n#hashtag\n    # indented code\n####### seven\n"))
+        self.assertIsNone(
+            self.mismatch(
+                "# a\n", "# a\n#hashtag\n    # indented code\n####### seven\n"
+            )
+        )
 
     def test_fenced_blocks_byte_for_byte(self):
-        self.assertIn("fenced block", self.mismatch("```\nx # one\n```\n", "```\nx # 一\n```\n"))
-        self.assertIsNone(self.mismatch("~~~\n# not a heading\n~~~\n", "~~~\n# not a heading\n~~~\n"))
+        self.assertIn(
+            "fenced block", self.mismatch("```\nx # one\n```\n", "```\nx # 一\n```\n")
+        )
+        self.assertIsNone(
+            self.mismatch("~~~\n# not a heading\n~~~\n", "~~~\n# not a heading\n~~~\n")
+        )
 
     def test_a_fence_left_open_runs_to_the_end(self):
         self.assertIsNone(self.mismatch("```\n# a\n", "```\n# a\n"))
@@ -67,8 +84,12 @@ class TranslationsTestCase(RepoTestCase):
     def set_file(self, set_name: str, path: str) -> str:
         return tr.set_path(self.store, set_name, path)
 
-    def translate(self, source: str = "docs/guide.md", text: str = DOC_JA, set_name: str = "main") -> str:
-        target = self.set_file(set_name, tr.translation_name(source, SETTINGS["suffix"]))
+    def translate(
+        self, source: str = "docs/guide.md", text: str = DOC_JA, set_name: str = "main"
+    ) -> str:
+        target = self.set_file(
+            set_name, tr.translation_name(source, SETTINGS["suffix"])
+        )
         write(target, text)
         return target
 
@@ -107,7 +128,9 @@ class SourcesTest(TranslationsTestCase):
         write(os.path.join(self.checkout, ".gitignore"), "build/\n")
         write(os.path.join(self.checkout, "build", "out.md"), "# out\n")
         os.symlink("README.md", os.path.join(self.checkout, "link.md"))
-        self.assertEqual(sorted(tr.sources(self.checkout)), ["README.md", "docs/guide.md", "new.md"])
+        self.assertEqual(
+            sorted(tr.sources(self.checkout)), ["README.md", "docs/guide.md", "new.md"]
+        )
 
     def test_a_deleted_file_still_in_the_index(self):
         os.remove(os.path.join(self.checkout, "README.md"))
@@ -118,7 +141,10 @@ class SourcesTest(TranslationsTestCase):
             self.assertIn("docs/guide.md", tr.sources(self.checkout))
 
     def test_untranslated(self):
-        write(os.path.join(self.store, ".untranslated"), "# why\n\n./README.md\n  docs/x.md \n")
+        write(
+            os.path.join(self.store, ".untranslated"),
+            "# why\n\n./README.md\n  docs/x.md \n",
+        )
         self.assertEqual(tr.untranslated(self.store), {"README.md", "docs/x.md"})
 
 
@@ -134,8 +160,13 @@ class PlacementTest(TranslationsTestCase):
         self.assertEqual(tr.unplaceable(self.store, ["A.md", "a.md"], "-ja"), {})
 
     def test_a_directory_where_a_file_is(self):
-        reasons = tr.unplaceable(self.store, ["x.md", "x-ja.md/y.md", ".record.json/z.md"], "-ja")
-        self.assertIn("needs a directory x-ja.md/ where the translation of x.md is", reasons["x-ja.md/y.md"])
+        reasons = tr.unplaceable(
+            self.store, ["x.md", "x-ja.md/y.md", ".record.json/z.md"], "-ja"
+        )
+        self.assertIn(
+            "needs a directory x-ja.md/ where the translation of x.md is",
+            reasons["x-ja.md/y.md"],
+        )
         self.assertIn("where the record is", reasons[".record.json/z.md"])
         self.assertNotIn("x.md", reasons)
 
@@ -145,7 +176,9 @@ class PlacementTest(TranslationsTestCase):
         git(self.store, "config", "core.ignoreCase", "false")
         nfc, nfd = "caf\u00e9.md", "cafe\u0301.md"
         expected = [nfd, nfc] if sys.platform == "darwin" else []
-        self.assertEqual(sorted(tr.unplaceable(self.store, [nfc, nfd], "-ja")), sorted(expected))
+        self.assertEqual(
+            sorted(tr.unplaceable(self.store, [nfc, nfd], "-ja")), sorted(expected)
+        )
 
     def test_a_name_too_long(self):
         long = "a" * 252 + ".md"
@@ -156,13 +189,18 @@ class StatusTest(TranslationsTestCase):
     def test_missing_then_matching(self):
         code, out, _ = self.main("status")
         self.assertEqual(code, 1)
-        self.assertIn(f"missing  docs/guide.md: no translation of source {digest(DOC)}; write {self.set_file('main', 'docs/guide-ja.md')}", out)
+        self.assertIn(
+            f"missing  docs/guide.md: no translation of source {digest(DOC)}; write {self.set_file('main', 'docs/guide-ja.md')}",
+            out,
+        )
         self.translate()
         self.assertEqual(self.record()[0], 0)
         write(os.path.join(self.store, ".untranslated"), "README.md\n")
         code, out, _ = self.main("status")
         self.assertEqual(code, 0, out)
-        self.assertIn(f"matching  docs/guide.md: {self.set_file('main', 'docs/guide-ja.md')}", out)
+        self.assertIn(
+            f"matching  docs/guide.md: {self.set_file('main', 'docs/guide-ja.md')}", out
+        )
         self.assertIn("excluded  README.md: listed in .untranslated", out)
 
     def test_stale_after_the_source_changes(self):
@@ -210,7 +248,10 @@ class StatusTest(TranslationsTestCase):
         self.assertEqual((doc.state, doc.found, doc.edited), (tr.MATCHING, "main", own))
         _, out, _ = self.main("status")
         self.assertNotIn("promotable  docs/guide.md", out)
-        self.assertIn(f"modified  docs/guide.md: {own} changed after its record, so the translation in main applies", out)
+        self.assertIn(
+            f"modified  docs/guide.md: {own} changed after its record, so the translation in main applies",
+            out,
+        )
         _, out, _ = self.main("promote", "--dry-run")
         self.assertIn("differs from its record", out)
 
@@ -222,12 +263,28 @@ class StatusTest(TranslationsTestCase):
         newer = DOC + "More.\n"
         write(os.path.join(self.checkout, "docs", "guide.md"), newer)
         self.translate(text=DOC_JA, set_name="main")
-        tr.save_record(self.store, "main", tr.Record("refs/heads/main", {"docs/guide.md": {
-            "source_sha256": digest(newer), "translation_sha256": digest(DOC_JA), "lang": "ja", "suffix": "-ja"}}))
+        tr.save_record(
+            self.store,
+            "main",
+            tr.Record(
+                "refs/heads/main",
+                {
+                    "docs/guide.md": {
+                        "source_sha256": digest(newer),
+                        "translation_sha256": digest(DOC_JA),
+                        "lang": "ja",
+                        "suffix": "-ja",
+                    }
+                },
+            ),
+        )
         doc = self.guide(SETTINGS)
         self.assertEqual((doc.state, doc.found, doc.edited), (tr.MATCHING, "main", own))
         _, out, _ = self.main("status")
-        self.assertIn(f"modified  docs/guide.md: {own} changed after its record, so the translation in main applies", out)
+        self.assertIn(
+            f"modified  docs/guide.md: {own} changed after its record, so the translation in main applies",
+            out,
+        )
 
     def test_an_unreadable_source(self):
         path = os.path.join(self.checkout, "docs", "guide.md")
@@ -239,12 +296,22 @@ class StatusTest(TranslationsTestCase):
     def test_a_symlink_before_dotdot_in_an_argument(self):
         write(os.path.join(self.checkout, "else", "guide.md"), "# else\n")
         os.makedirs(os.path.join(self.checkout, "else", "sub"))
-        os.symlink(os.path.join("..", "else", "sub"), os.path.join(self.checkout, "docs", "alias"))
-        self.assertEqual(tr.resolve_source(self.checkout, self.checkout, "docs/alias/../guide.md"), "else/guide.md")
+        os.symlink(
+            os.path.join("..", "else", "sub"),
+            os.path.join(self.checkout, "docs", "alias"),
+        )
+        self.assertEqual(
+            tr.resolve_source(self.checkout, self.checkout, "docs/alias/../guide.md"),
+            "else/guide.md",
+        )
 
     def test_a_source_below_a_symlinked_directory(self):
-        os.rename(os.path.join(self.checkout, "docs"), os.path.join(self.tmp, "elsewhere"))
-        os.symlink(os.path.join(self.tmp, "elsewhere"), os.path.join(self.checkout, "docs"))
+        os.rename(
+            os.path.join(self.checkout, "docs"), os.path.join(self.tmp, "elsewhere")
+        )
+        os.symlink(
+            os.path.join(self.tmp, "elsewhere"), os.path.join(self.checkout, "docs")
+        )
         self.assertNotIn("docs/guide.md", tr.sources(self.checkout))
 
     def test_excluded_documents_do_not_block_placement(self):
@@ -285,7 +352,9 @@ class StatusTest(TranslationsTestCase):
         os.rename(target, target + ".real")
         os.symlink(os.path.basename(target) + ".real", target)
         cat = tr.catalog(self.checkout, self.store, SETTINGS)
-        self.assertEqual({d.source: d.state for d in cat.docs}["docs/guide.md"], tr.MISSING)
+        self.assertEqual(
+            {d.source: d.state for d in cat.docs}["docs/guide.md"], tr.MISSING
+        )
         self.assertTrue(cat.problems)
         self.assertEqual(self.main("status")[0], 2)
 
@@ -307,7 +376,9 @@ class StatusTest(TranslationsTestCase):
         self.assertIn("not JSON", out)
 
     def test_paths_from_a_subdirectory(self):
-        _, out, _ = self.main("status", "guide.md", cwd=os.path.join(self.checkout, "docs"))
+        _, out, _ = self.main(
+            "status", "guide.md", cwd=os.path.join(self.checkout, "docs")
+        )
         self.assertIn("docs/guide.md:", out)
         self.assertIn(f"sidecar tr record --source-sha {digest(DOC)} -- guide.md", out)
         self.assertNotIn("README.md", out)
@@ -317,7 +388,9 @@ class StatusTest(TranslationsTestCase):
         _, out, _ = self.main("status")
         self.assertIn("-- '-a b.md'", out)
         self.translate("-a b.md", "# y\n")
-        self.assertEqual(self.main("record", "--source-sha", digest("# x\n"), "--", "-a b.md")[0], 0)
+        self.assertEqual(
+            self.main("record", "--source-sha", digest("# x\n"), "--", "-a b.md")[0], 0
+        )
 
     def test_a_named_document_shows_its_digest_when_detached(self):
         self.translate()
@@ -337,15 +410,23 @@ class RecordTest(TranslationsTestCase):
         self.assertTrue(out.startswith("recorded"), out)
         data = json.loads(read(self.set_file("main", ".record.json")))
         self.assertEqual(data["ref"], "refs/heads/main")
-        self.assertEqual(data["translations"]["docs/guide.md"], {
-            "source_sha256": digest(DOC), "translation_sha256": digest(read(target)), "lang": "ja", "suffix": "-ja",
-        })
+        self.assertEqual(
+            data["translations"]["docs/guide.md"],
+            {
+                "source_sha256": digest(DOC),
+                "translation_sha256": digest(read(target)),
+                "lang": "ja",
+                "suffix": "-ja",
+            },
+        )
 
     def test_a_changed_source(self):
         self.translate()
         code, _, err = self.main("record", "docs/guide.md", "--source-sha", "0" * 64)
         self.assertEqual(code, 2)
-        self.assertIn(f"the source changed since; its SHA-256 is now {digest(DOC)}", err)
+        self.assertIn(
+            f"the source changed since; its SHA-256 is now {digest(DOC)}", err
+        )
 
     def test_not_a_sha(self):
         code, _, err = self.main("record", "docs/guide.md", "--source-sha", "ABC")
@@ -371,7 +452,10 @@ class RecordTest(TranslationsTestCase):
 
     def test_a_record_of_another_ref(self):
         self.translate()
-        write(self.set_file("main", ".record.json"), json.dumps({"version": 1, "ref": "refs/heads/other", "translations": {}}))
+        write(
+            self.set_file("main", ".record.json"),
+            json.dumps({"version": 1, "ref": "refs/heads/other", "translations": {}}),
+        )
         code, _, err = self.record()
         self.assertEqual(code, 2)
         self.assertIn("names refs/heads/other, not refs/heads/main", err)
@@ -384,10 +468,22 @@ class RecordTest(TranslationsTestCase):
         self.assertIn("translations/ is not an ignored, untracked directory", err)
 
     def test_record_paths_must_be_plain(self):
-        cases = [(path, "-ja") for path in ("../x.md", "/abs.md", "a//b.md", "./a.md", "a.txt")]
+        cases = [
+            (path, "-ja")
+            for path in ("../x.md", "/abs.md", "a//b.md", "./a.md", "a.txt")
+        ]
         for source, suffix in [*cases, ("a.md", "/../x")]:
-            entry = {"source_sha256": "0" * 64, "translation_sha256": "0" * 64, "lang": "ja", "suffix": suffix}
-            rec = {"version": 1, "ref": "refs/heads/main", "translations": {source: entry}}
+            entry = {
+                "source_sha256": "0" * 64,
+                "translation_sha256": "0" * 64,
+                "lang": "ja",
+                "suffix": suffix,
+            }
+            rec = {
+                "version": 1,
+                "ref": "refs/heads/main",
+                "translations": {source: entry},
+            }
             with self.subTest(source=source, suffix=suffix):
                 write(self.set_file("main", ".record.json"), json.dumps(rec))
                 with self.assertRaises(tr.TranslationError):
@@ -399,16 +495,50 @@ class RecordTest(TranslationsTestCase):
         write(os.path.join(self.checkout, "a.md"), "# a\n")
         write(os.path.join(self.checkout, "a-old.md"), "# b\n")
         write(self.set_file("main", "a-old-ja.md"), "# い\n")
-        tr.record(self.checkout, self.checkout, self.store, {"lang": "ja", "suffix": "-old-ja"}, "a.md", digest("# a\n"), Report())
+        tr.record(
+            self.checkout,
+            self.checkout,
+            self.store,
+            {"lang": "ja", "suffix": "-old-ja"},
+            "a.md",
+            digest("# a\n"),
+            Report(),
+        )
         write(self.set_file("main", "a-old-ja.md"), "# う\n")
-        tr.record(self.checkout, self.checkout, self.store, SETTINGS, "a-old.md", digest("# b\n"), Report())
+        tr.record(
+            self.checkout,
+            self.checkout,
+            self.store,
+            SETTINGS,
+            "a-old.md",
+            digest("# b\n"),
+            Report(),
+        )
         self.assertEqual(list(tr.load_record(self.store, "main").entries), ["a-old.md"])
 
     def test_names_that_cannot_be_file_names(self):
         for source, suffix in (("\ud800.md", "-ja"), ("a.md", "-\udc80")):
-            write(self.set_file("main", ".record.json"), json.dumps({"version": 1, "ref": "refs/heads/main", "translations": {
-                source: {"source_sha256": "0" * 64, "translation_sha256": "0" * 64, "lang": "ja", "suffix": suffix}}}))
-            with self.subTest(source=source, suffix=suffix), self.assertRaises(tr.TranslationError):
+            write(
+                self.set_file("main", ".record.json"),
+                json.dumps(
+                    {
+                        "version": 1,
+                        "ref": "refs/heads/main",
+                        "translations": {
+                            source: {
+                                "source_sha256": "0" * 64,
+                                "translation_sha256": "0" * 64,
+                                "lang": "ja",
+                                "suffix": suffix,
+                            }
+                        },
+                    }
+                ),
+            )
+            with (
+                self.subTest(source=source, suffix=suffix),
+                self.assertRaises(tr.TranslationError),
+            ):
                 tr.load_record(self.store, "main")
 
     def test_a_symlink_at_another_translation_is_not_the_same_file(self):
@@ -451,7 +581,9 @@ class PromoteTest(TranslationsTestCase):
         self.assertFalse(os.path.exists(self.set_file("main", "docs/guide-ja.md")))
         code, out, _ = self.main("promote")
         self.assertEqual(code, 0, out)
-        self.assertEqual(read(self.set_file("main", "docs/guide-ja.md")), DOC_JA + "新。\n")
+        self.assertEqual(
+            read(self.set_file("main", "docs/guide-ja.md")), DOC_JA + "新。\n"
+        )
         self.assertTrue(os.path.exists(self.set_file("feature", "docs/guide-ja.md")))
         self.assertEqual(self.guide(SETTINGS).found, "main")
         _, out, _ = self.main("status")
@@ -469,7 +601,9 @@ class PromoteTest(TranslationsTestCase):
         self.make_stale_translation()
         code, out, _ = self.main("promote")
         self.assertEqual(code, 0, out)
-        self.assertEqual(read(self.set_file("main", "docs/guide-ja.md")), DOC_JA + "新。\n")
+        self.assertEqual(
+            read(self.set_file("main", "docs/guide-ja.md")), DOC_JA + "新。\n"
+        )
 
     def test_keeps_a_translation_edited_after_its_record(self):
         target = self.make_stale_translation()
@@ -482,7 +616,10 @@ class PromoteTest(TranslationsTestCase):
     def test_a_case_alias_of_the_own_set(self):
         if not os.path.exists(os.path.join(self.store, "TRANSLATIONS")):
             self.skipTest("needs a case-insensitive file system")
-        write(self.set_file("MAIN", ".record.json"), json.dumps({"version": 1, "ref": "refs/heads/other", "translations": {}}))
+        write(
+            self.set_file("MAIN", ".record.json"),
+            json.dumps({"version": 1, "ref": "refs/heads/other", "translations": {}}),
+        )
         _, out, _ = self.main("status", "docs/guide.md")
         self.assertIn("matching  docs/guide.md", out)
         self.assertNotIn("promotable  docs/guide.md", out)
@@ -506,14 +643,26 @@ class PromoteTest(TranslationsTestCase):
     def held_aside(self) -> list[str]:
         import glob
 
-        return glob.glob(os.path.join(self.store, ".state", "moved", "translations", "main", "*", "guide-ja.md"))
+        return glob.glob(
+            os.path.join(
+                self.store,
+                ".state",
+                "moved",
+                "translations",
+                "main",
+                "*",
+                "guide-ja.md",
+            )
+        )
 
     def test_the_former_translation_stays_when_the_record_is_not_saved(self):
         self.make_stale_translation()
         with mock.patch.object(tr, "save_record", side_effect=OSError("disk full")):
             code, _, err = self.main("promote")
         self.assertEqual(code, 2)
-        self.assertIn("since the record was not saved", err)  # what was done goes with the error
+        self.assertIn(
+            "since the record was not saved", err
+        )  # what was done goes with the error
         [held] = self.held_aside()
         self.assertEqual(read(held), DOC_JA)
 
@@ -537,7 +686,9 @@ class PromoteTest(TranslationsTestCase):
         code, out, _ = self.main("promote")
         self.assertEqual(code, 1)
         self.assertIn("differs from its record or has none", out)
-        self.assertEqual(read(self.set_file("main", "docs/guide-ja.md")), "手で書いた訳\n")
+        self.assertEqual(
+            read(self.set_file("main", "docs/guide-ja.md")), "手で書いた訳\n"
+        )
 
 
 class PruneTest(TranslationsTestCase):
@@ -556,14 +707,22 @@ class PruneTest(TranslationsTestCase):
 
     def test_removes_what_another_set_keeps_and_lists_the_rest(self):
         _, out, _ = self.main("prune", "--dry-run")
-        self.assertIn(f"would-remove  {self.set_file('gone', 'docs/guide-ja.md')}, which main keeps", out)
+        self.assertIn(
+            f"would-remove  {self.set_file('gone', 'docs/guide-ja.md')}, which main keeps",
+            out,
+        )
         self.assertTrue(os.path.exists(self.set_file("gone", "docs/guide-ja.md")))
         code, out, _ = self.main("prune")
         self.assertEqual(code, 1, out)
         self.assertFalse(os.path.exists(self.set_file("gone", "docs/guide-ja.md")))
         self.assertIn("only-ja.md: no other set keeps this translation", out)
         self.assertTrue(os.path.exists(self.set_file("gone", "only-ja.md")))
-        self.assertEqual(list(json.loads(read(self.set_file("gone", ".record.json")))["translations"]), ["only.md"])
+        self.assertEqual(
+            list(
+                json.loads(read(self.set_file("gone", ".record.json")))["translations"]
+            ),
+            ["only.md"],
+        )
 
     def remove_unshared_translation(self):
         os.remove(os.path.join(self.checkout, "only.md"))
@@ -609,7 +768,17 @@ class PruneTest(TranslationsTestCase):
         real = tr._settled_digest
 
         def edit_the_moved_copy(*args):
-            for held in glob.glob(os.path.join(self.store, ".state", "moved", "translations", "gone", "*", "guide-ja.md")):
+            for held in glob.glob(
+                os.path.join(
+                    self.store,
+                    ".state",
+                    "moved",
+                    "translations",
+                    "gone",
+                    "*",
+                    "guide-ja.md",
+                )
+            ):
                 write(held, "edited through an open file\n")
             return real(*args)
 
@@ -649,7 +818,9 @@ class PruneTest(TranslationsTestCase):
         self.assertTrue(os.path.exists(self.set_file("MAIN", "docs/guide-ja.md")))
         from oss_sidecar import doctor
 
-        self.assertFalse(any("MAIN" in m for m in found(doctor.run(self.checkout), "unmatched")))
+        self.assertFalse(
+            any("MAIN" in m for m in found(doctor.run(self.checkout), "unmatched"))
+        )
 
     def test_a_symlinked_directory_in_a_pruned_set(self):
         outside = os.path.join(self.tmp, "outside")
@@ -672,7 +843,9 @@ class PruneTest(TranslationsTestCase):
                     continue
                 for name in files:
                     path = os.path.join(directory, name)
-                    found[path] = read(path) if not os.path.islink(path) else os.readlink(path)
+                    found[path] = (
+                        read(path) if not os.path.islink(path) else os.readlink(path)
+                    )
             return found
 
         before = snapshot()
@@ -708,9 +881,23 @@ class DoctorTest(TranslationsTestCase):
 
     def test_documents_needing_translations_and_unmatched_sets(self):
         report = self.doctor()
-        self.assertTrue(any("2 missing; sidecar tr status lists them" in m for m in found(report, "translations")), report.lines)
-        write(self.set_file("old", ".record.json"), json.dumps({"version": 1, "ref": "refs/heads/old", "translations": {}}))
-        self.assertTrue(any("old/: no branch of this clone derives this set" in m for m in found(self.doctor(), "unmatched")))
+        self.assertTrue(
+            any(
+                "2 missing; sidecar tr status lists them" in m
+                for m in found(report, "translations")
+            ),
+            report.lines,
+        )
+        write(
+            self.set_file("old", ".record.json"),
+            json.dumps({"version": 1, "ref": "refs/heads/old", "translations": {}}),
+        )
+        self.assertTrue(
+            any(
+                "old/: no branch of this clone derives this set" in m
+                for m in found(self.doctor(), "unmatched")
+            )
+        )
 
     def test_translations_not_ignored(self):
         write(os.path.join(self.store, ".gitignore"), ".state/\n")

@@ -80,18 +80,35 @@ class Template:
     empty_dirs: tuple[str, ...] = ()
 
     def manifest(self, public: RepoId) -> str:
-        return manifest_text(public, self.files[MANIFEST], f"the {self.name} template's {MANIFEST}")
+        return manifest_text(
+            public, self.files[MANIFEST], f"the {self.name} template's {MANIFEST}"
+        )
 
 
 def templates_dir(env: Mapping[str, str]) -> str:
-    return os.path.join(env.get("HOME") or os.path.expanduser("~"), ".config", "oss-sidecar", "templates")
+    return os.path.join(
+        env.get("HOME") or os.path.expanduser("~"),
+        ".config",
+        "oss-sidecar",
+        "templates",
+    )
 
 
 def builtin() -> Template:
-    return Template(BUILTIN, {MANIFEST: BUILTIN_MANIFEST.encode(), CONFIG_MD: BUILTIN_CONFIG.encode()})
+    return Template(
+        BUILTIN,
+        {MANIFEST: BUILTIN_MANIFEST.encode(), CONFIG_MD: BUILTIN_CONFIG.encode()},
+    )
 
 
-def _walk(dir_fd: int, root: str, rel: str, files: dict[str, bytes], empty_dirs: list[str], copy_files: bool) -> None:
+def _walk(
+    dir_fd: int,
+    root: str,
+    rel: str,
+    files: dict[str, bytes],
+    empty_dirs: list[str],
+    copy_files: bool,
+) -> None:
     full = os.path.join(root, rel)
     try:
         with os.scandir(dir_fd) as entries:
@@ -109,7 +126,9 @@ def _walk(dir_fd: int, root: str, rel: str, files: dict[str, bytes], empty_dirs:
         try:
             if entry.is_dir(follow_symlinks=False):
                 if path == GITIGNORE:
-                    raise TemplateError(f"{shown}: a directory; the sidecar's ignore rules go there")
+                    raise TemplateError(
+                        f"{shown}: a directory; the sidecar's ignore rules go there"
+                    )
                 child = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
                 try:
                     _walk(child, root, path, files, empty_dirs, copy_files)
@@ -117,8 +136,14 @@ def _walk(dir_fd: int, root: str, rel: str, files: dict[str, bytes], empty_dirs:
                     os.close(child)
                 continue
             if not entry.is_file(follow_symlinks=False):
-                kind = "a symlink" if entry.is_symlink() else "not a regular file or directory"
-                raise TemplateError(f"{shown}: {kind}; a template holds regular files and directories only")
+                kind = (
+                    "a symlink"
+                    if entry.is_symlink()
+                    else "not a regular file or directory"
+                )
+                raise TemplateError(
+                    f"{shown}: {kind}; a template holds regular files and directories only"
+                )
             fd = open_regular(name, dir_fd=dir_fd, shown=shown)
             if fd is None:
                 raise TemplateError(f"{shown}: no such file")
@@ -137,7 +162,9 @@ def _walk(dir_fd: int, root: str, rel: str, files: dict[str, bytes], empty_dirs:
             raise TemplateError(f"{shown}: {e.strerror or e}") from None
 
 
-def load(name: str | None, env: Mapping[str, str], *, copy_files: bool = True) -> Template:
+def load(
+    name: str | None, env: Mapping[str, str], *, copy_files: bool = True
+) -> Template:
     """The named personal template, or the built-in one. Raises TemplateError."""
     if name is None:
         return builtin()
@@ -156,7 +183,9 @@ def load(name: str | None, env: Mapping[str, str], *, copy_files: bool = True) -
         os.close(dir_fd)
     for required in (MANIFEST, CONFIG_MD):
         if required not in files:
-            raise TemplateError(f"{os.path.join(root, required)}: a template needs it, as a regular file")
+            raise TemplateError(
+                f"{os.path.join(root, required)}: a template needs it, as a regular file"
+            )
     if not copy_files:
         files.pop(CONFIG_MD)
     return Template(name, files, tuple(empty_dirs))

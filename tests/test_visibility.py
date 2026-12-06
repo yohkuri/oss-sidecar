@@ -26,8 +26,13 @@ READ_OPEN = ("api", "--hostname", "github.com", "repos/me/open")
 
 class ParseTargetTest(unittest.TestCase):
     def test_https(self):
-        self.assertEqual(parse_target("https://github.com/Me/foo-local.git"), Target("github.com", "Me", "foo-local"))
-        self.assertEqual(parse_target("https://GitHub.com/me/foo"), Target("github.com", "me", "foo"))
+        self.assertEqual(
+            parse_target("https://github.com/Me/foo-local.git"),
+            Target("github.com", "Me", "foo-local"),
+        )
+        self.assertEqual(
+            parse_target("https://GitHub.com/me/foo"), Target("github.com", "me", "foo")
+        )
 
     def test_other_forms_are_not_read(self):
         for url in (
@@ -47,24 +52,48 @@ class ParseTargetTest(unittest.TestCase):
             "../foo",
             "ext::sh -c foo",
         ):
-            self.assertIsNone(parse_target(url, resolve_ssh=resolver(("github.com", 22))), url)
+            self.assertIsNone(
+                parse_target(url, resolve_ssh=resolver(("github.com", 22))), url
+            )
 
     def test_ssh_passes_user_and_port(self):
         calls = []
         self.assertEqual(
-            parse_target("ssh://git@work:2222/me/foo.git", resolve_ssh=resolver(("github.com", 22), calls)),
+            parse_target(
+                "ssh://git@work:2222/me/foo.git",
+                resolve_ssh=resolver(("github.com", 22), calls),
+            ),
             Target("github.com", "me", "foo"),
         )
-        self.assertEqual(parse_target("work:me/foo", resolve_ssh=resolver(("GitHub.com", 22), calls)), Target("github.com", "me", "foo"))
+        self.assertEqual(
+            parse_target(
+                "work:me/foo", resolve_ssh=resolver(("GitHub.com", 22), calls)
+            ),
+            Target("github.com", "me", "foo"),
+        )
         self.assertEqual(calls, [("work", "git", 2222), ("work", None, None)])
 
     def test_ssh_must_reach_port_22_or_githubs_443_route(self):
-        self.assertEqual(parse_target("git@github.com:me/foo", resolve_ssh=resolver(("ssh.github.com", 443))), Target("github.com", "me", "foo"))
-        self.assertIsNone(parse_target("git@github.com:me/foo", resolve_ssh=resolver(("github.com", 2222))))
-        self.assertIsNone(parse_target("git@github.com:me/foo", resolve_ssh=resolver(None)))
+        self.assertEqual(
+            parse_target(
+                "git@github.com:me/foo", resolve_ssh=resolver(("ssh.github.com", 443))
+            ),
+            Target("github.com", "me", "foo"),
+        )
+        self.assertIsNone(
+            parse_target(
+                "git@github.com:me/foo", resolve_ssh=resolver(("github.com", 2222))
+            )
+        )
+        self.assertIsNone(
+            parse_target("git@github.com:me/foo", resolve_ssh=resolver(None))
+        )
 
     def test_redact(self):
-        self.assertEqual(redact("see https://u:tok@h.example/x and ssh://git@h/y"), "see https://h.example/x and ssh://h/y")
+        self.assertEqual(
+            redact("see https://u:tok@h.example/x and ssh://git@h/y"),
+            "see https://h.example/x and ssh://h/y",
+        )
 
 
 class CheckTest(RepoTestCase):
@@ -86,25 +115,62 @@ class CheckTest(RepoTestCase):
         git(self.store, "remote", "add", "org", "https://github.com/co/inner")
         self.gh.answer(READ, repo_json("me/foo-local"))
         self.gh.answer(READ_OPEN, repo_json("me/open", "public"))
-        self.gh.answer(("api", "--hostname", "github.com", "repos/co/inner"), repo_json("CO/Inner", "internal"))
+        self.gh.answer(
+            ("api", "--hostname", "github.com", "repos/co/inner"),
+            repo_json("CO/Inner", "internal"),
+        )
         states = {re.search(r"remote (\S+) pushes", m)[1]: s for s, m in self.check()}
-        self.assertEqual(states, {"origin": "private", "pub": "not-private", "org": "not-private"})
+        self.assertEqual(
+            states, {"origin": "private", "pub": "not-private", "org": "not-private"}
+        )
 
     def test_every_push_url_counts_and_each_repository_is_asked_once(self):
         git(self.store, "remote", "add", "origin", URL)
-        git(self.store, "remote", "set-url", "--add", "--push", "origin", URL.removesuffix(".git"))
-        git(self.store, "remote", "set-url", "--add", "--push", "origin", "https://github.com/ME/Foo-Local")
-        git(self.store, "remote", "set-url", "--add", "--push", "origin", "https://github.com/me/open")
+        git(
+            self.store,
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            URL.removesuffix(".git"),
+        )
+        git(
+            self.store,
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            "https://github.com/ME/Foo-Local",
+        )
+        git(
+            self.store,
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            "https://github.com/me/open",
+        )
         self.gh.answer(READ, repo_json("me/foo-local"))
         self.gh.answer(READ_OPEN, repo_json("me/open", "public"))
         findings = self.check()
-        self.assertEqual([s for s, _ in findings], ["private", "private", "not-private"])
+        self.assertEqual(
+            [s for s, _ in findings], ["private", "private", "not-private"]
+        )
         self.assertIn("github.com/ME/Foo-Local is private", findings[1][1])
         self.assertEqual([tuple(c["args"]) for c in self.gh.calls()], [READ, READ_OPEN])
 
     def test_rewrites_apply(self):
         git(self.store, "remote", "add", "origin", URL)
-        git(self.store, "config", "--global", "url.https://github.com/me/open.insteadOf", URL.removesuffix(".git"))
+        git(
+            self.store,
+            "config",
+            "--global",
+            "url.https://github.com/me/open.insteadOf",
+            URL.removesuffix(".git"),
+        )
         self.gh.answer(READ_OPEN, repo_json("me/open", "public"))
         self.assertEqual([s for s, _ in self.check()], ["not-private"])
 
@@ -112,10 +178,18 @@ class CheckTest(RepoTestCase):
         git(self.store, "remote", "add", "origin", "https://github.com/me/renamed")
         git(self.store, "remote", "add", "odd", "https://github.com/me/odd")
         git(self.store, "remote", "add", "gone", "https://github.com/me/gone")
-        git(self.store, "remote", "add", "lab", "https://u:secret@gitlab.example/me/foo")
+        git(
+            self.store, "remote", "add", "lab", "https://u:secret@gitlab.example/me/foo"
+        )
         git(self.store, "remote", "add", "disk", "/srv/backup.git")
-        self.gh.answer(("api", "--hostname", "github.com", "repos/me/renamed"), repo_json("me/new-name"))
-        self.gh.answer(("api", "--hostname", "github.com", "repos/me/odd"), repo_json("me/odd", "secret"))
+        self.gh.answer(
+            ("api", "--hostname", "github.com", "repos/me/renamed"),
+            repo_json("me/new-name"),
+        )
+        self.gh.answer(
+            ("api", "--hostname", "github.com", "repos/me/odd"),
+            repo_json("me/odd", "secret"),
+        )
         findings = self.check()
         self.assertEqual([s for s, _ in findings], ["unchecked"] * 5)
         text = "\n".join(m for _, m in findings)
@@ -125,9 +199,14 @@ class CheckTest(RepoTestCase):
 
     def test_odd_answers_show_nothing_unchecked(self):
         git(self.store, "remote", "add", "origin", URL)
-        self.gh.answer(READ, {"full_name": "https://u:secret@x.example/", "visibility": "private"})
+        self.gh.answer(
+            READ, {"full_name": "https://u:secret@x.example/", "visibility": "private"}
+        )
         git(self.store, "remote", "add", "pub", "https://github.com/me/open")
-        self.gh.answer(READ_OPEN, {"full_name": "me/open", "visibility": "https://u:secret2@x.example/"})
+        self.gh.answer(
+            READ_OPEN,
+            {"full_name": "me/open", "visibility": "https://u:secret2@x.example/"},
+        )
         findings = self.check()
         self.assertEqual([s for s, _ in findings], ["unchecked", "unchecked"])
         self.assertNotIn("secret", "\n".join(m for _, m in findings))
@@ -147,33 +226,69 @@ class CheckTest(RepoTestCase):
         git(self.store, "remote", "add", "first", "one:me/foo")
         git(self.store, "remote", "add", "second", "two:me/foo")
         clock = iter((0.0, 0.0, 0.25, 0.5, 0.75, 0.75, 1.25, 1.25))
-        with mock.patch.object(visibility.time, "monotonic", side_effect=lambda: next(clock)), \
-                mock.patch.object(visibility.git, "ssh_hostname", return_value=None) as ssh:
+        with (
+            mock.patch.object(
+                visibility.time, "monotonic", side_effect=lambda: next(clock)
+            ),
+            mock.patch.object(visibility.git, "ssh_hostname", return_value=None) as ssh,
+        ):
             findings = self.check(timeout=1.0)
         ssh.assert_called_once_with("one", None, None, timeout=0.25)
         self.assertEqual([state for state, _ in findings], ["unchecked", "unchecked"])
-        self.assertTrue(all("did not finish in time" in message for _, message in findings))
+        self.assertTrue(
+            all("did not finish in time" in message for _, message in findings)
+        )
         self.assertEqual(self.gh.calls(), [])
 
     def test_a_remote_whose_urls_cannot_be_listed(self):
-        git(self.store, "config", "--global", "remote.ghost.fetch", "+refs/heads/*:refs/remotes/ghost/*")
+        git(
+            self.store,
+            "config",
+            "--global",
+            "remote.ghost.fetch",
+            "+refs/heads/*:refs/remotes/ghost/*",
+        )
         findings = self.check()
         self.assertEqual(findings[0][0], "unchecked")
         self.assertIn("remote ghost", findings[0][1])
 
     def test_another_host_needs_stored_credentials_and_gets_no_environment_token(self):
         git(self.store, "remote", "add", "origin", "https://ghe.example/me/foo-local")
-        git(self.store, "remote", "add", "other", "https://elsewhere.example/me/foo-local")
-        tokens = {"GH_TOKEN": "t1", "GITHUB_TOKEN": "t2", "GH_ENTERPRISE_TOKEN": "t3", "GITHUB_ENTERPRISE_TOKEN": "t4", "GH_HOST": "ghe.example"}
+        git(
+            self.store,
+            "remote",
+            "add",
+            "other",
+            "https://elsewhere.example/me/foo-local",
+        )
+        tokens = {
+            "GH_TOKEN": "t1",
+            "GITHUB_TOKEN": "t2",
+            "GH_ENTERPRISE_TOKEN": "t3",
+            "GITHUB_ENTERPRISE_TOKEN": "t4",
+            "GH_HOST": "ghe.example",
+        }
         os.environ.update(tokens)
-        self.gh.answer(("auth", "token", "--no-refresh", "--hostname", "ghe.example"), "stored\n")
-        self.gh.answer(("api", "--hostname", "ghe.example", "repos/me/foo-local"), repo_json("me/foo-local"))
+        self.gh.answer(
+            ("auth", "token", "--no-refresh", "--hostname", "ghe.example"), "stored\n"
+        )
+        self.gh.answer(
+            ("api", "--hostname", "ghe.example", "repos/me/foo-local"),
+            repo_json("me/foo-local"),
+        )
         findings = self.check()
         self.assertEqual([s for s, _ in findings], ["private", "unchecked"])
         self.assertIn("no stored credentials for elsewhere.example", findings[1][1])
-        self.assertEqual(self.gh.called(("api", "--hostname", "elsewhere.example", "repos/me/foo-local")), [])
+        self.assertEqual(
+            self.gh.called(
+                ("api", "--hostname", "elsewhere.example", "repos/me/foo-local")
+            ),
+            [],
+        )
         for call in self.gh.calls():
-            self.assertEqual([k for k, present in call["env"].items() if k in tokens and present], [])
+            self.assertEqual(
+                [k for k, present in call["env"].items() if k in tokens and present], []
+            )
             self.assertTrue(call["env"]["GH_PROMPT_DISABLED"])
 
     def test_github_keeps_the_environment_token(self):
@@ -185,7 +300,11 @@ class CheckTest(RepoTestCase):
 
     def test_a_gh_that_cannot_skip_refreshing_reads_no_credentials(self):
         git(self.store, "remote", "add", "origin", "https://ghe.example/me/foo-local")
-        self.gh.answer(("auth", "token", "--no-refresh", "--hostname", "ghe.example"), rc=1, err="unknown flag: --no-refresh")
+        self.gh.answer(
+            ("auth", "token", "--no-refresh", "--hostname", "ghe.example"),
+            rc=1,
+            err="unknown flag: --no-refresh",
+        )
         findings = self.check()
         self.assertEqual(findings[0][0], "unchecked")
         self.assertIn("no auth token --no-refresh", findings[0][1])
@@ -200,7 +319,10 @@ class CheckTest(RepoTestCase):
         checkout = self.make_checkout()  # its origin is a public repository
         git(self.store, "remote", "add", "origin", URL)
         self.gh.answer(READ, repo_json("me/foo-local", "public"))
-        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(checkout, ".git"), "GIT_WORK_TREE": checkout}):
+        with mock.patch.dict(
+            os.environ,
+            {"GIT_DIR": os.path.join(checkout, ".git"), "GIT_WORK_TREE": checkout},
+        ):
             findings = self.check()
         self.assertEqual([s for s, _ in findings], ["not-private"])
         self.assertIn("me/foo-local", findings[0][1])
@@ -231,7 +353,9 @@ class DoctorTest(RepoTestCase):
         code, out, _ = run_cli(checkout, "doctor")
         self.assertEqual(code, 2)
         self.assertIn("remote origin pushes to https://github.com/me/foo-local", out)
-        write(ownership.record_path(git(checkout, "rev-parse", "--absolute-git-dir")), "{")
+        write(
+            ownership.record_path(git(checkout, "rev-parse", "--absolute-git-dir")), "{"
+        )
         code, out, _ = run_cli(checkout, "doctor")
         self.assertEqual(code, 2)
         self.assertIn("unreadable", out)

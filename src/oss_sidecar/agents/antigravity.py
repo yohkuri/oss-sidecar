@@ -26,10 +26,13 @@ turn_id = None
 def wants_pointer(worktree: str, config: str) -> bool:
     """Antigravity reads GEMINI.md, so the pointer is needed only when that is
     not the tool's symlink to config.md."""
-    from ..connection import GEMINI  # not at the top: this module is on the light hook path
+    # not at the top: this module is on the light hook path
+    from ..connection import GEMINI
 
     path = os.path.join(worktree, GEMINI)
-    return not (os.path.islink(path) and os.path.realpath(path) == os.path.realpath(config))
+    return not (
+        os.path.islink(path) and os.path.realpath(path) == os.path.realpath(config)
+    )
 
 
 def workspaces(payload: dict, env: Mapping[str, str], cwd: str) -> list:
@@ -71,7 +74,9 @@ def continued(payload: dict) -> bool | None:
     return num > 0 if type(num) is int and num >= 0 else None
 
 
-def render(event: str, context: str | None, notices: list[str], block: str | None = None) -> dict:
+def render(
+    event: str, context: str | None, notices: list[str], block: str | None = None
+) -> dict:
     """Context goes to the model as a `systemMessage` step, and at Stop
     `decision: continue` continues the turn with `reason`. Antigravity has no
     channel for notices to you at these events, so they are left out."""
@@ -86,7 +91,9 @@ def render(event: str, context: str | None, notices: list[str], block: str | Non
 def snippet(handler: Callable[[str], dict]) -> dict:
     """The named entry to add to `~/.gemini/config/hooks.json`."""
     hooks = {
-        event: [{"matcher": "*", "hooks": [handler(event)]}] if event in GROUPED else [handler(event)]
+        event: [{"matcher": "*", "hooks": [handler(event)]}]
+        if event in GROUPED
+        else [handler(event)]
         for event in EVENTS
     }
     return {ENTRY: hooks}

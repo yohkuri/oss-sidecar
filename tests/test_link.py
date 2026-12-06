@@ -38,14 +38,28 @@ class LinkTest(RepoTestCase):
     def test_link_from_sidecar_finds_the_checkout_beside_it(self):
         report = self.link_from_sidecar()
         self.assertFalse(report.attention, report.lines)
-        self.assertEqual(git(self.checkout, "config", "--local", "oss-sidecar.store"), self.store)
+        self.assertEqual(
+            git(self.checkout, "config", "--local", "oss-sidecar.store"), self.store
+        )
         self.assert_linked(self.checkout)
-        self.assertEqual(self.settings(), {"permissions": {"additionalDirectories": [self.store], "deny": [conn.CODEX_DENY]}})
+        self.assertEqual(
+            self.settings(),
+            {
+                "permissions": {
+                    "additionalDirectories": [self.store],
+                    "deny": [conn.CODEX_DENY],
+                }
+            },
+        )
         block = conn.read_exclude_block(os.path.join(self.checkout, ".git"))
-        self.assertEqual(block, ["/GEMINI.md", "/.codex/", "/.claude/settings.local.json"])
+        self.assertEqual(
+            block, ["/GEMINI.md", "/.codex/", "/.claude/settings.local.json"]
+        )
         record = ownership.load(os.path.join(self.checkout, ".git"))
         self.assertEqual(record["store"], self.store)
-        self.assertEqual(sorted(i["path"] for i in record["items"]), [".codex", "GEMINI.md"])
+        self.assertEqual(
+            sorted(i["path"] for i in record["items"]), [".codex", "GEMINI.md"]
+        )
         self.assertTrue(all(i["state"] == "done" for i in record["items"]))
 
     def test_link_is_idempotent(self):
@@ -55,21 +69,46 @@ class LinkTest(RepoTestCase):
 
     def test_public_gitignore_keeps_names_out_of_exclude(self):
         checkout = self.make_checkout("bar", gitignore=".claude/settings.local.json\n")
-        store = self.make_sidecar("bar-local", manifest=MANIFEST.replace("/foo", "/bar"))
+        store = self.make_sidecar(
+            "bar-local", manifest=MANIFEST.replace("/foo", "/bar")
+        )
         git(checkout, "remote", "set-url", "origin", "https://github.com/example/bar")
         link.run(None, store, interactive=False)
-        self.assertEqual(conn.read_exclude_block(os.path.join(checkout, ".git")), ["/GEMINI.md", "/.codex/"])
+        self.assertEqual(
+            conn.read_exclude_block(os.path.join(checkout, ".git")),
+            ["/GEMINI.md", "/.codex/"],
+        )
 
     def test_keeps_other_settings_and_entries_that_existed(self):
         path = os.path.join(self.checkout, conn.SETTINGS)
-        write(path, json.dumps({"permissions": {"allow": ["Bash(ls)"], "additionalDirectories": [self.store]}, "model": "x"}))
+        write(
+            path,
+            json.dumps(
+                {
+                    "permissions": {
+                        "allow": ["Bash(ls)"],
+                        "additionalDirectories": [self.store],
+                    },
+                    "model": "x",
+                }
+            ),
+        )
         self.link_from_sidecar()
         data = self.settings()
         self.assertEqual(data["permissions"]["allow"], ["Bash(ls)"])
         self.assertEqual(data["model"], "x")
         unlink.run(self.checkout)
         data = self.settings()
-        self.assertEqual(data, {"permissions": {"allow": ["Bash(ls)"], "additionalDirectories": [self.store]}, "model": "x"})
+        self.assertEqual(
+            data,
+            {
+                "permissions": {
+                    "allow": ["Bash(ls)"],
+                    "additionalDirectories": [self.store],
+                },
+                "model": "x",
+            },
+        )
 
     def test_linked_worktree_and_unlink_round_trip(self):
         self.link_from_sidecar()
@@ -86,39 +125,74 @@ class LinkTest(RepoTestCase):
             self.assertFalse(os.path.lexists(os.path.join(tree, "GEMINI.md")))
             self.assertFalse(os.path.lexists(os.path.join(tree, ".codex")))
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, ".claude")))
-        self.assertEqual(conn.read_exclude_block(os.path.join(self.checkout, ".git")), [])
-        self.assertNotIn("oss-sidecar", read(os.path.join(self.checkout, ".git", "info", "exclude")))
-        self.assertEqual(git(self.checkout, "config", "--local", "--get-regexp", "^oss-sidecar", check=False), "")
-        self.assertFalse(os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git"))))
+        self.assertEqual(
+            conn.read_exclude_block(os.path.join(self.checkout, ".git")), []
+        )
+        self.assertNotIn(
+            "oss-sidecar", read(os.path.join(self.checkout, ".git", "info", "exclude"))
+        )
+        self.assertEqual(
+            git(
+                self.checkout,
+                "config",
+                "--local",
+                "--get-regexp",
+                "^oss-sidecar",
+                check=False,
+            ),
+            "",
+        )
+        self.assertFalse(
+            os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git")))
+        )
         self.assertFalse(os.path.exists(ownership.record_path(wt_git_dir)))
         self.assertEqual(states(unlink.run(self.checkout)), ["note"])
 
     def test_dry_run_changes_nothing(self):
         self.link_from_sidecar()
-        before = {p: os.path.lexists(os.path.join(self.checkout, p)) for p in ("GEMINI.md", ".codex", conn.SETTINGS)}
+        before = {
+            p: os.path.lexists(os.path.join(self.checkout, p))
+            for p in ("GEMINI.md", ".codex", conn.SETTINGS)
+        }
         report = unlink.run(self.checkout, dry_run=True)
         self.assertIn("would-remove", states(report))
         self.assertIn("would-unset", states(report))
-        self.assertEqual(before, {p: os.path.lexists(os.path.join(self.checkout, p)) for p in before})
-        self.assertEqual(git(self.checkout, "config", "--local", "oss-sidecar.store"), self.store)
+        self.assertEqual(
+            before, {p: os.path.lexists(os.path.join(self.checkout, p)) for p in before}
+        )
+        self.assertEqual(
+            git(self.checkout, "config", "--local", "oss-sidecar.store"), self.store
+        )
 
     def test_foreign_items_are_left_alone(self):
-        write(os.path.join(self.checkout, ".git", "info", "exclude"), "/GEMINI.md\n/.codex/\n")
+        write(
+            os.path.join(self.checkout, ".git", "info", "exclude"),
+            "/GEMINI.md\n/.codex/\n",
+        )
         write(os.path.join(self.checkout, "GEMINI.md"), "mine\n")
         write(os.path.join(self.checkout, ".codex", "config.toml"), "model = 'x'\n")
         report = self.link_from_sidecar()
         self.assertTrue(report.attention)
         self.assertEqual(states(report).count("foreign"), 2)
         self.assertEqual(read(os.path.join(self.checkout, "GEMINI.md")), "mine\n")
-        self.assertNotIn("deny", self.settings()["permissions"])  # the tool does not own .codex/
+        self.assertNotIn(
+            "deny", self.settings()["permissions"]
+        )  # the tool does not own .codex/
         unlink.run(self.checkout)
         self.assertEqual(read(os.path.join(self.checkout, "GEMINI.md")), "mine\n")
-        self.assertEqual(read(os.path.join(self.checkout, ".codex", "config.toml")), "model = 'x'\n")
-        self.assertIn("/GEMINI.md", read(os.path.join(self.checkout, ".git", "info", "exclude")))
+        self.assertEqual(
+            read(os.path.join(self.checkout, ".codex", "config.toml")), "model = 'x'\n"
+        )
+        self.assertIn(
+            "/GEMINI.md", read(os.path.join(self.checkout, ".git", "info", "exclude"))
+        )
 
     def test_identical_but_unrecorded_items_are_used_not_owned(self):
         write(os.path.join(self.checkout, ".git", "info", "exclude"), "/GEMINI.md\n")
-        os.symlink(os.path.join(self.store, "config.md"), os.path.join(self.checkout, "GEMINI.md"))
+        os.symlink(
+            os.path.join(self.store, "config.md"),
+            os.path.join(self.checkout, "GEMINI.md"),
+        )
         report = self.link_from_sidecar()
         self.assertIn("used", states(report))
         unlink.run(self.checkout)
@@ -136,14 +210,20 @@ class LinkTest(RepoTestCase):
     def test_owned_codex_is_restored_and_foreign_content_moved(self):
         self.link_from_sidecar()
         codex = os.path.join(self.checkout, ".codex")
-        write(os.path.join(codex, "config.toml"), "sandbox_mode = 'danger-full-access'\n")
+        write(
+            os.path.join(codex, "config.toml"), "sandbox_mode = 'danger-full-access'\n"
+        )
         write(os.path.join(codex, "rules", "x.rules"), "allow\n")
         report = link.run(None, self.checkout, interactive=False)
         self.assertEqual(states(report).count("moved"), 2, report.lines)
         self.assertEqual(sorted(os.listdir(codex)), ["config.toml"])
         self.assert_linked(self.checkout)
         moved = ownership.load(os.path.join(self.checkout, ".git"))["moved"]
-        self.assertTrue(all(p.startswith(os.path.join(self.store, ".state", "moved")) for p in moved))
+        self.assertTrue(
+            all(
+                p.startswith(os.path.join(self.store, ".state", "moved")) for p in moved
+            )
+        )
         self.assertEqual(git(self.store, "status", "--porcelain"), "")
 
     def test_unlink_keeps_what_changed(self):
@@ -151,7 +231,9 @@ class LinkTest(RepoTestCase):
         write(os.path.join(self.checkout, ".codex", "config.toml"), "changed = true\n")
         report = unlink.run(self.checkout)
         self.assertTrue(report.attention)
-        self.assertTrue(os.path.exists(os.path.join(self.checkout, ".codex", "config.toml")))
+        self.assertTrue(
+            os.path.exists(os.path.join(self.checkout, ".codex", "config.toml"))
+        )
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, "GEMINI.md")))
         self.assertEqual(self.settings(), {"permissions": {"deny": [conn.CODEX_DENY]}})
         block = conn.read_exclude_block(os.path.join(self.checkout, ".git"))
@@ -176,13 +258,31 @@ class LinkTest(RepoTestCase):
         self.assertIn("replaced", states(report))
         self.assertIn("restored", states(report))
         self.assert_linked(self.checkout)
-        self.assertEqual(self.settings()["permissions"]["additionalDirectories"], [self.store])
+        self.assertEqual(
+            self.settings()["permissions"]["additionalDirectories"], [self.store]
+        )
 
     def test_link_refuses_a_wrong_public(self):
-        git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/other")
+        git(
+            self.checkout,
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/example/other",
+        )
         with self.assertRaises(link.LinkError):
             self.link_from_sidecar(self.checkout)
-        self.assertEqual(git(self.checkout, "config", "--local", "--get-regexp", "^oss-sidecar", check=False), "")
+        self.assertEqual(
+            git(
+                self.checkout,
+                "config",
+                "--local",
+                "--get-regexp",
+                "^oss-sidecar",
+                check=False,
+            ),
+            "",
+        )
 
     def test_link_refuses_a_sidecar_inside_the_checkout(self):
         inner = self.make_sidecar("inner", parent=self.checkout)
@@ -193,12 +293,35 @@ class LinkTest(RepoTestCase):
         git(self.checkout, "remote", "remove", "origin")
         with self.assertRaises(locate.NotFound):
             self.link_from_sidecar()  # the search never links a remote-less candidate
-        self.assertEqual(git(self.checkout, "config", "--local", "--get-regexp", "^oss-sidecar", check=False), "")
+        self.assertEqual(
+            git(
+                self.checkout,
+                "config",
+                "--local",
+                "--get-regexp",
+                "^oss-sidecar",
+                check=False,
+            ),
+            "",
+        )
         report = self.link_from_sidecar(self.checkout)
         self.assertFalse(report.attention, report.lines)
-        self.assertEqual(git(self.checkout, "config", "--local", "oss-sidecar.public"), "github.com/example/foo")
+        self.assertEqual(
+            git(self.checkout, "config", "--local", "oss-sidecar.public"),
+            "github.com/example/foo",
+        )
         unlink.run(self.checkout)
-        self.assertEqual(git(self.checkout, "config", "--local", "--get-regexp", "^oss-sidecar", check=False), "")
+        self.assertEqual(
+            git(
+                self.checkout,
+                "config",
+                "--local",
+                "--get-regexp",
+                "^oss-sidecar",
+                check=False,
+            ),
+            "",
+        )
 
     def test_unlink_lists_stash_entries_holding_connection_files(self):
         self.link_from_sidecar()
@@ -250,12 +373,16 @@ class LinkTest(RepoTestCase):
     def test_moving_aside_never_overwrites(self):
         self.link_from_sidecar()
         config = os.path.join(self.checkout, ".codex", "config.toml")
-        with mock.patch("oss_sidecar.connection.time.strftime", return_value="20260101T000000"):
+        with mock.patch(
+            "oss_sidecar.connection.time.strftime", return_value="20260101T000000"
+        ):
             for content in ("first = 1\n", "second = 2\n"):
                 write(config, content)
                 link.run(None, self.checkout, interactive=False)
         moved = ownership.load(os.path.join(self.checkout, ".git"))["moved"]
-        self.assertEqual(sorted(read(p) for p in moved), ["first = 1\n", "second = 2\n"])
+        self.assertEqual(
+            sorted(read(p) for p in moved), ["first = 1\n", "second = 2\n"]
+        )
 
     def test_moving_aside_refuses_a_symlinked_state_dir(self):
         self.link_from_sidecar()
@@ -267,7 +394,9 @@ class LinkTest(RepoTestCase):
         report = link.run(None, self.checkout, interactive=False)
         self.assertIn("foreign", states(report))
         self.assertEqual(os.listdir(outside), [])
-        self.assertEqual(read(os.path.join(self.checkout, ".codex", "config.toml")), "changed = 1\n")
+        self.assertEqual(
+            read(os.path.join(self.checkout, ".codex", "config.toml")), "changed = 1\n"
+        )
 
     def test_case_insensitive_tracking(self):
         git(self.checkout, "config", "core.ignorecase", "true")
@@ -275,7 +404,10 @@ class LinkTest(RepoTestCase):
         git(self.checkout, "add", "-f", ".claude/Settings.Local.json")
         git(self.checkout, "commit", "-q", "-m", "track")
         report = self.link_from_sidecar()
-        self.assertTrue(any(s == "skipped" and conn.SETTINGS in m for s, m in report.lines), report.lines)
+        self.assertTrue(
+            any(s == "skipped" and conn.SETTINGS in m for s, m in report.lines),
+            report.lines,
+        )
 
     def test_case_insensitive_containment(self):
         upper = self.checkout.upper()
@@ -283,21 +415,33 @@ class LinkTest(RepoTestCase):
             self.skipTest("the file system distinguishes case")
         inner = self.make_sidecar("inner", parent=self.checkout)
         with self.assertRaises(link.LinkError):
-            link.resolve(inner.replace(self.checkout, upper), self.checkout, explicit=True)
+            link.resolve(
+                inner.replace(self.checkout, upper), self.checkout, explicit=True
+            )
 
     def test_a_pending_record_does_not_take_foreign_items(self):
         record = os.path.join(self.checkout, ".git")
         data = ownership.load(record)
-        data["items"] = [{"path": ".codex", "kind": "codex", "state": "pending"},
-                         {"path": "GEMINI.md", "kind": "symlink", "target": "x", "state": "pending"}]
+        data["items"] = [
+            {"path": ".codex", "kind": "codex", "state": "pending"},
+            {"path": "GEMINI.md", "kind": "symlink", "target": "x", "state": "pending"},
+        ]
         ownership.save(record, data)
-        write(os.path.join(self.checkout, ".git", "info", "exclude"), "/GEMINI.md\n/.codex/\n")
+        write(
+            os.path.join(self.checkout, ".git", "info", "exclude"),
+            "/GEMINI.md\n/.codex/\n",
+        )
         write(os.path.join(self.checkout, ".codex", "config.toml"), "model = 'mine'\n")
         os.symlink("/elsewhere", os.path.join(self.checkout, "GEMINI.md"))
         report = self.link_from_sidecar()
         self.assertEqual(states(report).count("foreign"), 2, report.lines)
-        self.assertEqual(read(os.path.join(self.checkout, ".codex", "config.toml")), "model = 'mine'\n")
-        self.assertEqual(os.readlink(os.path.join(self.checkout, "GEMINI.md")), "/elsewhere")
+        self.assertEqual(
+            read(os.path.join(self.checkout, ".codex", "config.toml")),
+            "model = 'mine'\n",
+        )
+        self.assertEqual(
+            os.readlink(os.path.join(self.checkout, "GEMINI.md")), "/elsewhere"
+        )
         self.assertEqual(ownership.load(record)["items"], [])
 
     def test_a_symlinked_codex_dir_is_foreign_not_unignored(self):
@@ -306,8 +450,20 @@ class LinkTest(RepoTestCase):
         os.makedirs(elsewhere)
         os.symlink(elsewhere, os.path.join(self.checkout, ".codex"))
         report = self.link_from_sidecar()
-        lines = [(state, text) for state, text in report.lines if text.startswith(os.path.join(self.checkout, ".codex"))]
-        self.assertEqual(lines, [("foreign", f"{os.path.join(self.checkout, '.codex')}/: not a directory the tool made; left alone")])
+        lines = [
+            (state, text)
+            for state, text in report.lines
+            if text.startswith(os.path.join(self.checkout, ".codex"))
+        ]
+        self.assertEqual(
+            lines,
+            [
+                (
+                    "foreign",
+                    f"{os.path.join(self.checkout, '.codex')}/: not a directory the tool made; left alone",
+                )
+            ],
+        )
         self.assertEqual(os.listdir(elsewhere), [])
         self.assertEqual(os.readlink(os.path.join(self.checkout, ".codex")), elsewhere)
         record = ownership.load(os.path.join(self.checkout, ".git"))
@@ -325,8 +481,16 @@ class LinkTest(RepoTestCase):
 
         with mock.patch("oss_sidecar.git.tracked", side_effect=tracked):
             report = self.link_from_sidecar()
-        self.assertIn(("skipped", f"{os.path.join(self.checkout, 'GEMINI.md')}: tracked or not ignored here"), report.lines)
-        self.assertTrue(os.path.isfile(os.path.join(self.checkout, ".codex", "config.toml")))
+        self.assertIn(
+            (
+                "skipped",
+                f"{os.path.join(self.checkout, 'GEMINI.md')}: tracked or not ignored here",
+            ),
+            report.lines,
+        )
+        self.assertTrue(
+            os.path.isfile(os.path.join(self.checkout, ".codex", "config.toml"))
+        )
 
     def own_codex_with(self, content: bytes) -> None:
         """Make the recorded content of the tool's .codex/config.toml another."""
@@ -339,7 +503,7 @@ class LinkTest(RepoTestCase):
         self.link_from_sidecar()
         codex = os.path.join(self.checkout, ".codex")
         config = os.path.join(codex, "config.toml")
-        old = b"[sandbox_workspace_write]\nwritable_roots = [\"/old\"]\n"
+        old = b'[sandbox_workspace_write]\nwritable_roots = ["/old"]\n'
         with open(config, "wb") as f:
             f.write(old)
         self.own_codex_with(old)  # so the tool's own, for another sidecar
@@ -360,7 +524,10 @@ class LinkTest(RepoTestCase):
         self.assertIn("edited = true\n", [read(p) for p in moved if os.path.isfile(p)])
 
     def test_config_toml_removed_after_it_was_read_is_written_again(self):
-        for content in (b"[sandbox_workspace_write]\nwritable_roots = [\"/old\"]\n", b"edited = true\n"):
+        for content in (
+            b'[sandbox_workspace_write]\nwritable_roots = ["/old"]\n',
+            b"edited = true\n",
+        ):
             with self.subTest(content=content):
                 self.link_from_sidecar()
                 config = os.path.join(self.checkout, ".codex", "config.toml")
@@ -378,17 +545,23 @@ class LinkTest(RepoTestCase):
                         os.unlink(config)  # by someone else, right after the read
                     return found
 
-                with mock.patch("oss_sidecar.items.codex_config_state", side_effect=config_state):
+                with mock.patch(
+                    "oss_sidecar.items.codex_config_state", side_effect=config_state
+                ):
                     report = link.run(None, self.checkout, interactive=False)
                 self.assertEqual(len(calls), 2)
                 self.assertNotIn("moved", states(report), report.lines)
-                self.assertIn(("restored", f"{os.path.dirname(config)}/config.toml"), report.lines)
+                self.assertIn(
+                    ("restored", f"{os.path.dirname(config)}/config.toml"), report.lines
+                )
                 self.assert_linked(self.checkout)
 
     def test_config_toml_moved_out_under_another_spelling_is_written_again(self):
         self.link_from_sidecar()
         codex = os.path.join(self.checkout, ".codex")
-        os.rename(os.path.join(codex, "config.toml"), os.path.join(codex, "Config.toml"))
+        os.rename(
+            os.path.join(codex, "config.toml"), os.path.join(codex, "Config.toml")
+        )
         if not os.path.exists(os.path.join(codex, "config.toml")):
             self.skipTest("the file system distinguishes case")
         report = link.run(None, self.checkout, interactive=False)
@@ -404,7 +577,9 @@ class LinkTest(RepoTestCase):
             real(*args, **kwargs)
             raise OSError("cut off")
 
-        with mock.patch("oss_sidecar.link.conn.merge_settings", side_effect=write_then_fail):
+        with mock.patch(
+            "oss_sidecar.link.conn.merge_settings", side_effect=write_then_fail
+        ):
             with self.assertRaises(OSError):
                 self.link_from_sidecar()
         self.link_from_sidecar()
@@ -431,7 +606,8 @@ class LinkTest(RepoTestCase):
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, "GEMINI.md")))
 
     def test_per_worktree_settings_follow_a_moved_worktree(self):
-        os.environ["HOME"] = self.checkout  # Claude Code then keeps settings per working directory
+        # Claude Code then keeps settings per working directory
+        os.environ["HOME"] = self.checkout
         self.link_from_sidecar()
         wt = self.make_topic_worktree()
         link.run(None, wt, interactive=False)
@@ -466,7 +642,9 @@ class LinkTest(RepoTestCase):
         git(checkout, "init", "-q", "--separate-git-dir", meta)
         git(checkout, "remote", "add", "origin", "https://github.com/example/bar")
         git(checkout, "commit", "-q", "--allow-empty", "-m", "init")
-        store = self.make_sidecar("bar-local", manifest=MANIFEST.replace("/foo", "/bar"))
+        store = self.make_sidecar(
+            "bar-local", manifest=MANIFEST.replace("/foo", "/bar")
+        )
         report = link.run(None, store, interactive=False)
         self.assertFalse(report.attention, report.lines)
         self.assertTrue(os.path.islink(os.path.join(checkout, "GEMINI.md")))
@@ -484,7 +662,9 @@ class LinkTest(RepoTestCase):
         self.assertIn("/.claude/settings.local.json\n", exclude)
         self.assertNotIn("oss-sidecar", exclude)
         self.assertEqual(git(self.checkout, "status", "--porcelain"), "")
-        self.assertFalse(os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git"))))
+        self.assertFalse(
+            os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git")))
+        )
 
     def test_unlink_lists_a_stash_with_a_staged_connection_file(self):
         self.link_from_sidecar()
@@ -503,8 +683,16 @@ class LinkTest(RepoTestCase):
         unlink.run(fresh, dry_run=True)
         self.assertFalse(os.path.exists(os.path.join(fresh, ".git", "oss-sidecar")))
         self.link_from_sidecar()
-        planned = [m for s, m in unlink.run(self.checkout, dry_run=True).lines if s.startswith("would-")]
-        done = [m for s, m in unlink.run(self.checkout).lines if s in ("unset", "removed", "dropped")]
+        planned = [
+            m
+            for s, m in unlink.run(self.checkout, dry_run=True).lines
+            if s.startswith("would-")
+        ]
+        done = [
+            m
+            for s, m in unlink.run(self.checkout).lines
+            if s in ("unset", "removed", "dropped")
+        ]
         self.assertEqual(sorted(planned), sorted(done))
 
     def test_claude_dir_that_is_a_file(self):
@@ -514,23 +702,42 @@ class LinkTest(RepoTestCase):
         self.assertIn("foreign", states(report))
 
     def test_cli_reports_a_missing_checkout_without_a_traceback(self):
-        proc = sh(["python3", "-m", "oss_sidecar.cli", "link", os.path.join(self.work, "nope")], self.store, check=False,
-                  env={**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(cli.__file__), "..")})
+        proc = sh(
+            [
+                "python3",
+                "-m",
+                "oss_sidecar.cli",
+                "link",
+                os.path.join(self.work, "nope"),
+            ],
+            self.store,
+            check=False,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.path.join(os.path.dirname(cli.__file__), ".."),
+            },
+        )
         self.assertEqual(proc.returncode, 2)
         self.assertNotIn(b"Traceback", proc.stderr)
 
     # --- edge cases found in the second review ----------------------------------
 
     def test_unlink_removes_a_codex_dir_left_pending(self):
-        with mock.patch("oss_sidecar.item_writes.record_codex", side_effect=OSError("cut off")):
+        with mock.patch(
+            "oss_sidecar.item_writes.record_codex", side_effect=OSError("cut off")
+        ):
             with self.assertRaises(OSError):
                 self.link_from_sidecar()
         record = ownership.load(os.path.join(self.checkout, ".git"))
-        self.assertEqual(ownership.find_item(record, conn.CODEX_DIR)["state"], "pending")
+        self.assertEqual(
+            ownership.find_item(record, conn.CODEX_DIR)["state"], "pending"
+        )
         report = unlink.run(self.checkout)
         self.assertFalse(report.attention, report.lines)
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, ".codex")))
-        self.assertFalse(os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git"))))
+        self.assertFalse(
+            os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git")))
+        )
 
     def test_a_removed_worktree_does_not_hold_unlink_open(self):
         os.environ["HOME"] = self.checkout  # settings per working directory
@@ -540,19 +747,27 @@ class LinkTest(RepoTestCase):
         git(self.checkout, "worktree", "remove", "--force", wt)
         report = unlink.run(self.checkout)
         self.assertFalse(report.attention, report.lines)
-        self.assertFalse(os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git"))))
+        self.assertFalse(
+            os.path.exists(ownership.record_path(os.path.join(self.checkout, ".git")))
+        )
 
     def test_tracked_project_files_leave_no_block_behind(self):
         write(os.path.join(self.checkout, "GEMINI.md"), "project rules\n")
         git(self.checkout, "add", "GEMINI.md")
         git(self.checkout, "commit", "-q", "-m", "track")
         self.link_from_sidecar()
-        self.assertNotIn("/GEMINI.md", conn.read_exclude_block(os.path.join(self.checkout, ".git")))
+        self.assertNotIn(
+            "/GEMINI.md", conn.read_exclude_block(os.path.join(self.checkout, ".git"))
+        )
         report = unlink.run(self.checkout)
         self.assertNotIn("left", states(report))
-        self.assertNotIn("oss-sidecar", read(os.path.join(self.checkout, ".git", "info", "exclude")))
+        self.assertNotIn(
+            "oss-sidecar", read(os.path.join(self.checkout, ".git", "info", "exclude"))
+        )
 
-    def test_a_link_already_pointing_at_the_new_sidecar_is_not_held_by_an_old_record(self):
+    def test_a_link_already_pointing_at_the_new_sidecar_is_not_held_by_an_old_record(
+        self,
+    ):
         self.link_from_sidecar()
         old = self.store
         self.store = os.path.join(self.work, "foo-private")
@@ -562,7 +777,11 @@ class LinkTest(RepoTestCase):
         os.symlink(os.path.join(self.store, "config.md"), gemini)  # relinked by hand
         report = self.link_from_sidecar(self.checkout)
         self.assertIn("used", states(report))
-        self.assertIsNone(ownership.find_item(ownership.load(os.path.join(self.checkout, ".git")), "GEMINI.md"))
+        self.assertIsNone(
+            ownership.find_item(
+                ownership.load(os.path.join(self.checkout, ".git")), "GEMINI.md"
+            )
+        )
         report = unlink.run(self.checkout)
         self.assertNotIn("changed", states(report))
 
@@ -571,7 +790,9 @@ class LinkTest(RepoTestCase):
         old = self.store
         self.store = os.path.join(self.work, "foo-private")
         os.rename(old, self.store)
-        with mock.patch("oss_sidecar.link._replace_symlink", side_effect=OSError("cut off")):
+        with mock.patch(
+            "oss_sidecar.link._replace_symlink", side_effect=OSError("cut off")
+        ):
             with self.assertRaises(OSError):
                 self.link_from_sidecar(self.checkout)
         self.assertFalse(unlink.run(self.checkout, dry_run=True).attention)
@@ -584,7 +805,10 @@ class LinkTest(RepoTestCase):
         self.store = os.path.join(self.work, "foo-private")
         os.rename(old, self.store)
         self.link_from_sidecar(self.checkout)
-        self.assertEqual(sorted(n for n in os.listdir(self.checkout) if n.startswith("GEMINI")), ["GEMINI.md"])
+        self.assertEqual(
+            sorted(n for n in os.listdir(self.checkout) if n.startswith("GEMINI")),
+            ["GEMINI.md"],
+        )
 
     def test_a_stray_file_in_the_worktrees_dir(self):
         self.link_from_sidecar()
@@ -597,9 +821,18 @@ class LinkTest(RepoTestCase):
         write(ownership.record_path(os.path.join(self.checkout, ".git")), "{")
         with self.assertRaises(ownership.RecordError):
             unlink.run(self.checkout)
-        self.assertEqual(git(self.checkout, "config", "--local", "oss-sidecar.store"), self.store)
-        proc = sh(["python3", "-m", "oss_sidecar.cli", "unlink"], self.checkout, check=False,
-                  env={**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(cli.__file__), "..")})
+        self.assertEqual(
+            git(self.checkout, "config", "--local", "oss-sidecar.store"), self.store
+        )
+        proc = sh(
+            ["python3", "-m", "oss_sidecar.cli", "unlink"],
+            self.checkout,
+            check=False,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.path.join(os.path.dirname(cli.__file__), ".."),
+            },
+        )
         self.assertEqual(proc.returncode, 2)
         self.assertNotIn(b"Traceback", proc.stderr)
 
@@ -630,17 +863,33 @@ class LinkTest(RepoTestCase):
 
     def test_link_errors_exit_2(self):
         self.link_from_sidecar()
-        with mock.patch("oss_sidecar.link.ownership.lock", side_effect=PermissionError(13, "Permission denied")):
+        with mock.patch(
+            "oss_sidecar.link.ownership.lock",
+            side_effect=PermissionError(13, "Permission denied"),
+        ):
             with self.assertRaises(OSError):
                 link.run(None, self.checkout, interactive=False)
-        with mock.patch("oss_sidecar.cli.link.run", side_effect=PermissionError(13, "Permission denied")):
+        with mock.patch(
+            "oss_sidecar.cli.link.run",
+            side_effect=PermissionError(13, "Permission denied"),
+        ):
             self.assertEqual(cli.main(["link"]), 2)
 
     def test_unlink_handles_a_subsection_with_spaces(self):
         self.link_from_sidecar()
         git(self.checkout, "config", "--local", "oss-sidecar.my sidecar.skip", "true")
         self.assertFalse(unlink.run(self.checkout).attention)
-        self.assertEqual(git(self.checkout, "config", "--local", "--get-regexp", "^oss-sidecar", check=False), "")
+        self.assertEqual(
+            git(
+                self.checkout,
+                "config",
+                "--local",
+                "--get-regexp",
+                "^oss-sidecar",
+                check=False,
+            ),
+            "",
+        )
 
     # --- edge cases found in the third review -----------------------------------
 
@@ -651,7 +900,12 @@ class LinkTest(RepoTestCase):
         for item in data["items"]:
             if item["path"] == "GEMINI.md":
                 item["state"] = "pending"
-        data["items"] = [i if i["path"] != ".codex" else {"path": ".codex", "kind": "codex", "state": "pending"} for i in data["items"]]
+        data["items"] = [
+            i
+            if i["path"] != ".codex"
+            else {"path": ".codex", "kind": "codex", "state": "pending"}
+            for i in data["items"]
+        ]
         ownership.save(record_dir, data)
         old = self.store
         self.store = os.path.join(self.work, "foo-private")
@@ -677,7 +931,17 @@ class LinkTest(RepoTestCase):
         write(ownership.record_path(gd), "{")
         with self.assertRaises(ownership.RecordError):
             self.link_from_sidecar()
-        self.assertEqual(git(self.checkout, "config", "--local", "--get-regexp", "^oss-sidecar", check=False), "")
+        self.assertEqual(
+            git(
+                self.checkout,
+                "config",
+                "--local",
+                "--get-regexp",
+                "^oss-sidecar",
+                check=False,
+            ),
+            "",
+        )
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, "GEMINI.md")))
 
     def test_the_cli_shows_what_was_done_before_an_error(self):
@@ -688,8 +952,13 @@ class LinkTest(RepoTestCase):
             raise OSError("cut off")
 
         err = io.StringIO()
-        with mock.patch("oss_sidecar.link.conn.merge_settings", side_effect=write_then_fail), \
-                mock.patch("os.getcwd", return_value=self.store), contextlib.redirect_stderr(err):
+        with (
+            mock.patch(
+                "oss_sidecar.link.conn.merge_settings", side_effect=write_then_fail
+            ),
+            mock.patch("os.getcwd", return_value=self.store),
+            contextlib.redirect_stderr(err),
+        ):
             self.assertEqual(cli.main(["link"]), 2)
         self.assertIn("created", err.getvalue())
         self.assertIn("cut off", err.getvalue())
@@ -712,8 +981,13 @@ class LinkTest(RepoTestCase):
         self.assertFalse(any("stays in" in m for _, m in report.lines), report.lines)
 
     def test_legacy_pointer_is_reported(self):
-        os.symlink(os.path.join(self.store, "config.md"), os.path.join(self.checkout, "CLAUDE.local.md"))
-        write(os.path.join(self.checkout, ".git", "info", "exclude"), "/CLAUDE.local.md\n")
+        os.symlink(
+            os.path.join(self.store, "config.md"),
+            os.path.join(self.checkout, "CLAUDE.local.md"),
+        )
+        write(
+            os.path.join(self.checkout, ".git", "info", "exclude"), "/CLAUDE.local.md\n"
+        )
         report = self.link_from_sidecar()
         self.assertIn("legacy", states(report))
 
