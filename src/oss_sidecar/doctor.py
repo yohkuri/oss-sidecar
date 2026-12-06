@@ -633,9 +633,8 @@ def check_unlinked(top: str, report: Report) -> bool:
         _, records = _load_records(git.common_dir(top), None)
     except ownership.RecordError as e:
         report.unchecked("unreadable", f"{e}; {UNREADABLE}")
-        check_git_hooks(
-            top, report, repository=True
-        )  # an unreadable record keeps the guard on
+        # an unreadable record keeps the guard on
+        check_git_hooks(top, report, repository=True)
         return True
     held = [gd for gd, record in records.items() if not ownership.is_empty(record)]
     if held:
@@ -721,9 +720,8 @@ def check_clone(top: str, linked: str, report: Report, env: Mapping[str, str]) -
     worktrees = link.reachable(target, report)
     reached = [gd for _, gd in worktrees]
     others = [path for path, _ in worktrees if not git.same_path(path, top)]
-    if others and git.config_bool(
-        top, "extensions.worktreeConfig"
-    ):  # a worktree's own config may disable a hook
+    # a worktree's own config may disable a hook
+    if others and git.config_bool(top, "extensions.worktreeConfig"):
         for path in others:
             check_git_hooks(path, report, repository=True, labelled=True)
 
@@ -821,9 +819,8 @@ def _check_allowed_name(top: str, store: str, linked: str, report: Report) -> No
         )
 
 
-HOOKDIR = (
-    "hook from hookdir"  # how `git hook list` shows a script in the hook directory
-)
+# how `git hook list` shows a script in the hook directory
+HOOKDIR = "hook from hookdir"
 
 
 @dataclass

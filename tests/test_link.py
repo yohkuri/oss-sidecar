@@ -174,9 +174,8 @@ class LinkTest(RepoTestCase):
         self.assertTrue(report.attention)
         self.assertEqual(states(report).count("foreign"), 2)
         self.assertEqual(read(os.path.join(self.checkout, "GEMINI.md")), "mine\n")
-        self.assertNotIn(
-            "deny", self.settings()["permissions"]
-        )  # the tool does not own .codex/
+        # the tool does not own .codex/
+        self.assertNotIn("deny", self.settings()["permissions"])
         unlink.run(self.checkout)
         self.assertEqual(read(os.path.join(self.checkout, "GEMINI.md")), "mine\n")
         self.assertEqual(

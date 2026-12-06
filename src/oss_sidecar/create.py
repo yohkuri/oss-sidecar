@@ -356,9 +356,8 @@ def new(
         "created", f"{real}, from the {chosen.name} template, with its first commit"
     )
     if remote:
-        rm.publish(
-            real, plan, report
-        )  # a failure needs attention, and the link still follows
+        # a failure needs attention, and the link still follows
+        rm.publish(real, plan, report)
     _link(real, top, report)
     return real
 

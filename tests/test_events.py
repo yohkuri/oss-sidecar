@@ -499,9 +499,8 @@ class StopTest(EventsTest):
         self.write_note(body="## Next\n\n- theirs\n")
         self.commit_store()
         out = self.call("Stop")
-        self.assertEqual(
-            list(out), ["systemMessage"]
-        )  # never a decision or context at Stop
+        # never a decision or context at Stop
+        self.assertEqual(list(out), ["systemMessage"])
         self.assertIn(
             f"the handoff note {self.note} changed since this session last read or wrote it",
             out["systemMessage"],
@@ -985,9 +984,8 @@ class TranslationTest(EventsTest):
     def test_a_call_without_an_id_counts_for_the_turn_named_next(self):
         self.edit(turn="p0")
         write(self.readme, "# foo\n\nOther.\n")
-        self.call(
-            "PostToolUse", **self.write_payload(self.readme)
-        )  # p0's list: no reminder
+        # p0's list: no reminder
+        self.call("PostToolUse", **self.write_payload(self.readme))
         guide = os.path.join(self.checkout, "guide.md")
         write(guide, "# Guide\n")
         self.assertTrue(
@@ -1189,9 +1187,8 @@ class TranslationTest(EventsTest):
 
         def replace_then_fire(*args, **kwargs):
             real(*args, **kwargs)
-            deadline._fire(
-                None, None
-            )  # the timer's signal, deferred until the save is done
+            # the timer's signal, deferred until the save is done
+            deadline._fire(None, None)
 
         self.edit()
         with mock.patch.object(os, "replace", replace_then_fire):

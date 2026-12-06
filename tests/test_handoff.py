@@ -412,9 +412,8 @@ class UnmatchedTest(HandoffTestCase):
     def make_unborn_worktree(self) -> str:
         fresh = os.path.join(self.work, "fresh")
         git(self.checkout, "worktree", "add", "-q", "--detach", fresh)
-        git(
-            fresh, "switch", "-q", "--orphan", "fresh"
-        )  # worktree add --orphan needs Git 2.42
+        # worktree add --orphan needs Git 2.42
+        git(fresh, "switch", "-q", "--orphan", "fresh")
         return fresh
 
     def test_notes_of_the_clones_branches(self):
@@ -424,9 +423,8 @@ class UnmatchedTest(HandoffTestCase):
         git(self.checkout, "update-ref", "refs/remotes/origin/feature/x", self.head)
         self.write_note("refs/heads/feature/x", note("refs/heads/feature/x", self.head))
         self.make_unborn_worktree()
-        link.run(
-            None, self.store, interactive=False
-        )  # the new worktree's connection items
+        # the new worktree's connection items
+        link.run(None, self.store, interactive=False)
         self.write_note("refs/heads/fresh", note("refs/heads/fresh", "unborn"))
         git(self.checkout, "branch", "alpha\u2028beta")
         self.write_note(
@@ -480,9 +478,8 @@ class UnmatchedTest(HandoffTestCase):
         code, out, _ = self.main("doctor")
         self.assertEqual(code, 2)
         self.assertIn(f"unreadable  {directory}/: ", out)
-        self.assertIn(
-            f"ok          {os.path.join(self.checkout, 'GEMINI.md')}", out
-        )  # the rest still checked
+        # the rest still checked
+        self.assertIn(f"ok          {os.path.join(self.checkout, 'GEMINI.md')}", out)
 
     def test_no_handoff_table_no_check(self):
         self.write_note("refs/heads/gone", note("refs/heads/gone", self.head))

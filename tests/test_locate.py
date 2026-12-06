@@ -58,9 +58,8 @@ class LocateTest(RepoTestCase):
 
     def test_a_clone_found_twice_counts_once(self):
         clone = self.clone_under_ghq()
-        self.store = self.make_sidecar(
-            parent=os.path.dirname(clone)
-        )  # beside the clone, under the ghq root
+        # beside the clone, under the ghq root
+        self.store = self.make_sidecar(parent=os.path.dirname(clone))
         self.fake_ghq([clone, self.store])
         found, _ = self.find()
         self.assertEqual(found, [clone])

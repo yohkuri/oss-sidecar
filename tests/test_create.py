@@ -334,9 +334,8 @@ class NewTest(CreateTestCase):
             "pre-commit",
             '#!/bin/sh\nc=$(cat config.md)\nrm config.md\nln -s "$c" config.md\ngit add config.md\n',
         )
-        self.template(
-            "short", {".sidecar/manifest.toml": "", "config.md": "short"}
-        )  # a symlink's target holds the same bytes
+        # a symlink's target holds the same bytes
+        self.template("short", {".sidecar/manifest.toml": "", "config.md": "short"})
         with self.assertRaisesRegex(create.CreateError, "other than a regular file"):
             self.new(checkout, template="short")
         self.assertFalse(os.path.lexists(os.path.join(self.work, "foo-local")))

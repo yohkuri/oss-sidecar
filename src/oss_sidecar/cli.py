@@ -386,9 +386,8 @@ def _command_failed(command: str, error: Exception, report: Report) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == [
-        "hook"
-    ]:  # before argparse, so the hook always exits 0, as through entry.main
+    # before argparse, so the hook always exits 0, as through entry.main
+    if argv[:1] == ["hook"]:
         from . import hook
 
         return hook.main(argv[1:])

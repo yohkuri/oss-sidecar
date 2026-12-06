@@ -413,18 +413,18 @@ def _remote_names(cwd: str, check: bool, timeout: float | None) -> tuple[str, ..
 
 
 def _remote_lines(data: bytes) -> tuple[str, ...]:
-    return tuple(
-        line for line in decode(data).split("\n") if line
-    )  # a name may hold U+2028
+    # a name may hold U+2028
+    return tuple(line for line in decode(data).split("\n") if line)
 
 
 @_remembered
 def _remote_urls(
     cwd: str, name: str, *options: str, timeout: float | None = None
 ) -> tuple[str, ...] | None:
+    # a name may start with -
     proc = run(
         ["remote", "get-url", *options, "--", name], cwd, check=False, timeout=timeout
-    )  # a name may start with -
+    )
     return _remote_lines(proc.stdout) if proc.returncode == 0 else None
 
 
@@ -887,9 +887,8 @@ def objects(
     while pos < len(data):
         end = data.index(b"\n", pos)
         header = data[pos:end].decode(errors="replace").split()
-        if (
-            len(header) != 3 or not header[2].isdigit()
-        ):  # "<name> missing", where the name may hold spaces
+        # "<name> missing", where the name may hold spaces
+        if len(header) != 3 or not header[2].isdigit():
             pos = end + 1
             continue
         oid, kind, size = header

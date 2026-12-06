@@ -58,9 +58,8 @@ class DecideTest(RepoTestCase):
                 repr(value),
             )
             self.assertIsNone(codex_access.home_problem(env))
-            self.assertIsNone(
-                codex_access.load_for_trust(env)
-            )  # no ~/.codex yet: not an error
+            # no ~/.codex yet: not an error
+            self.assertIsNone(codex_access.load_for_trust(env))
 
     def test_an_empty_home_falls_back_to_the_account(self):
         account = os.path.join(self.tmp, "account")

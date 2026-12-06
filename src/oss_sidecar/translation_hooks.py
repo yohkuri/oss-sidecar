@@ -234,9 +234,8 @@ def after_write(
                 if (digest := _digest_kept(worktree, rel)) is not None:
                     written[real] = {"sha": digest, "worktree": root}
                 else:
-                    written.pop(
-                        real, None
-                    )  # no digest of this write: an older one must not stand for it
+                    # no digest of this write: an older one must not stand for it
+                    written.pop(real, None)
             message = unchecked(str(e))
             context.append(message)
             notices.append(message)

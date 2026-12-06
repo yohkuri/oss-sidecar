@@ -526,9 +526,8 @@ class AfterToolsTest(RepairTest):
         ownership.find_item(record, ".codex")["sha256"] = ownership.sha256(old)
         ownership.save(common, record)
         self.assertFalse(repair.codex_drifted(self.checkout))  # as recorded
-        self.assertTrue(
-            repair.codex_drifted(self.checkout, self.store)
-        )  # not for this sidecar
+        # not for this sidecar
+        self.assertTrue(repair.codex_drifted(self.checkout, self.store))
         self.call("Stop", stop_hook_active=False)
         self.assertEqual(read(self.config), self.want)
         self.assertEqual(self.moved(), [])  # the tool's own earlier content goes
