@@ -15,7 +15,7 @@ import os
 import re
 import secrets
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 
 from . import deadline
 from .state_paths import STATE, open_dir
@@ -135,7 +135,7 @@ def _replace(
 @contextlib.contextmanager
 def update(
     store: str, agent: str, session_id: object, saved: Callable[[], None] | None = None
-) -> Iterator[dict | None]:
+) -> Generator[dict | None]:
     """The session's state, to change in place; saved when the block ends
     without an exception. None when the session keeps no state, for an id
     that is no plain name. A file that is not a JSON object starts over.

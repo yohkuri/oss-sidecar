@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 
 from . import deadline
@@ -52,7 +52,7 @@ class HookList:
 
 
 @contextlib.contextmanager
-def probe_dir() -> Iterator[str]:
+def probe_dir() -> Generator[str]:
     """A new, empty directory from Python's tempfile (usually under TMPDIR),
     so that the project doctor runs in does not count; one inside a project
     lets that project's configuration count. Raises LiveError when it cannot

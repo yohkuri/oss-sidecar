@@ -26,7 +26,7 @@ import sys
 import time
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -190,7 +190,7 @@ def _mode_of(dir_fd: int, name: str) -> int:
 @contextlib.contextmanager
 def _temporary(
     store: str, set_name: str, path: str, data: bytes, mode: int | None = None
-) -> Iterator[tuple[int, str, str]]:
+) -> Generator[tuple[int, str, str]]:
     parts = _parts(path)
     name = parts[-1]
     dir_fd = open_dir(store, DIR, set_name, *parts[:-1])
@@ -483,6 +483,7 @@ def _placement_problems(
     reasons: dict[str, str] = {}
     for doc, target in targets.items():
         other = files.setdefault(key(target), doc)
+        assert other is not None  # a translation ends in .md, the record does not
         if other != doc:
             reasons[doc] = f"its translation {target} would meet that of {other}"
             reasons.setdefault(other, f"its translation would meet that of {doc}")
@@ -679,7 +680,7 @@ def _check_usable(store: str) -> None:
 
 
 @contextlib.contextmanager
-def writing(store: str, *, dry_run: bool = False) -> Iterator[None]:
+def writing(store: str, *, dry_run: bool = False) -> Generator[None]:
     """An flock on `.state/translations.lock`, for a command that writes
     translations or records. What it checks is checked again under the
     lock. A dry run takes no lock and creates nothing."""
@@ -1054,14 +1055,17 @@ def describe(
     )
     record_hint = ""
     if record_here:
+        assert doc.digest is not None  # only an unreadable document has none
         record_hint = record_command(doc.digest, _argument(worktree, cwd, doc.source))
     if doc.state == MATCHING:
+        assert doc.found is not None  # a matching document names its set
         detail = cat.translation(doc.found, doc.source)
     elif doc.state == EXCLUDED:
         detail = f"listed in {UNTRANSLATED}"
     elif doc.state in (UNPLACEABLE, UNREADABLE):
         detail = doc.reason
     elif doc.state == MODIFIED:
+        assert doc.found is not None  # a modified document names its set
         detail = f"{cat.translation(doc.found, doc.source)} changed after its record"
         if record_here:
             detail += f"; once it is right, run {record_hint}"
@@ -1338,6 +1342,7 @@ def promote(
             if problem := _promotion_block(cat, doc):
                 report.problem("kept", problem)
                 continue
+            assert doc.found is not None  # a matching document names its set
             entry = cat.records[doc.found].entries[doc.source]
             target = translation_name(doc.source, cat.suffix)
             shown = set_path(store, cat.own, target)

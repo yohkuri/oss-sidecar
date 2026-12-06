@@ -71,6 +71,7 @@ def _record_start(
     if session.file_name(agent.NAME, session_id) is None or not state_usable(store):
         return
     with session.update(store, agent.NAME, session_id) as state:
+        assert state is not None  # file_name checked the id above
         if told is not None:
             if (
                 read_head is not None
@@ -129,7 +130,9 @@ def _fill(
     ):
         replace_pointer(call.context, pointer_at, target.checkout, config)
     if read_head is not None and path is not None:
-        call.context[note_at] = note_context(path, ref, worktree, shown, read_head)
+        call.context[note_at] = note_context(
+            path, ref, worktree, mf.NOTE_WITH_FRESHNESS, read_head
+        )
 
     common = ownership.linked_record(target.common_dir, store)
     result = None

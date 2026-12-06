@@ -6,7 +6,7 @@ import contextlib
 import os
 import secrets
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator
 
 STATE = ".state"
 TRANSLATIONS = "translations"
@@ -82,7 +82,7 @@ def open_regular(
 @contextlib.contextmanager
 def temporary_file(
     dir_fd: int, data: bytes, *, mode: int = 0o666, final_mode: int | None = None
-) -> Iterator[str]:
+) -> Generator[str]:
     """Write bytes to a new sibling and clean up its name on exit."""
     tmp = f".oss-sidecar-{secrets.token_hex(8)}.tmp"
     fd = os.open(

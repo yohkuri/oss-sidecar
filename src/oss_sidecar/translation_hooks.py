@@ -113,7 +113,7 @@ def _reminded(state: dict, now: object) -> tuple[list, list | None]:
         or not _turn_value(held.get("turn"))
         or not isinstance(held.get("docs"), list)
     ):
-        held = {"turn": now, "docs": []}
+        held: dict = {"turn": now, "docs": []}
     elif not isinstance(held.get("unnamed", []), list):
         held["unnamed"] = []
     if now is not None and held["turn"] is None:
@@ -132,6 +132,7 @@ def _record_hint(cat: tr.Catalog, doc: tr.Doc, shown: str) -> str:
     from .modules.translations import record_command
 
     assert cat.own is not None
+    assert doc.digest is not None
     return (
         f"write {cat.translation(cat.own, doc.source)}, then run "
         f"`{record_command(doc.digest, shown)}`"
@@ -162,6 +163,7 @@ def _reminder(cat: tr.Catalog, doc: tr.Doc, shown: str, why: str | None) -> str:
         )
     if why:
         return f"{PREFIX}you changed the public document {shown}, but {why}."
+    assert doc.digest is not None
     return (
         f"{PREFIX}you changed the public document {shown}. In this turn, update its translation "
         f"{cat.translation(cat.own, doc.source)}, and after your last edit to the document run "

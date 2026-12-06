@@ -9,7 +9,9 @@ import os
 import re
 import tomllib
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TypeGuard
 
 from . import git
 from .public import RepoId, parse_public
@@ -98,7 +100,7 @@ def _one_line(value: object) -> bool:
     return isinstance(value, str) and value.splitlines() == [value]
 
 
-def _positive_integer(value: object) -> bool:
+def _positive_integer(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
@@ -209,7 +211,9 @@ def validate(data: dict, path: str) -> Manifest:
             prefix = f"{table}." if table else ""
             m.unknown_keys += [prefix + k for k in section if k not in known]
     # `[guard] forbid` stays fixed across versions, so it is read even from a newer manifest.
-    modules = [("guard", "guard_forbid", _check_guard)]
+    modules: list[tuple[str, str, Callable[[object], tuple[object, str | None]]]] = [
+        ("guard", "guard_forbid", _check_guard)
+    ]
     if not m.newer:
         modules += [
             ("handoff", "handoff", _check_handoff),

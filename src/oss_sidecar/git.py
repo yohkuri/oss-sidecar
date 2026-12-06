@@ -17,7 +17,7 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -58,14 +58,14 @@ class LazyFetchUnavailable(GitError):
 
 
 @contextmanager
-def stored_objects() -> Iterator[None]:
+def stored_objects() -> Generator[None]:
     """Run Git commands without replace refs or grafts for this operation."""
     with _stored_env.set({**os.environ, **_STORED_OBJECTS_ENV}):
         yield
 
 
 @contextmanager
-def fresh_answers() -> Iterator[None]:
+def fresh_answers() -> Generator[None]:
     """Answer `_remembered` lookups anew inside the block, and remember them
     until it ends. Taking a lock starts one, so that what a command checks
     under the lock is read under it."""
@@ -102,7 +102,7 @@ def _remembered[**P, R](lookup: Callable[P, R]) -> Callable[P, R]:
 
 
 @contextmanager
-def path_repositories() -> Iterator[None]:
+def path_repositories() -> Generator[None]:
     """Let explicit working directories select the repositories Git works on."""
     with _path_repositories.set(True):
         yield
