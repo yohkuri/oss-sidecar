@@ -342,15 +342,15 @@ HOOK_IDS = {
 
 
 def hook_ids(f, log, agent):
-    """Per id: how many calls lack it, and how many values it takes."""
+    """Per id: how many calls give none the tool would take, and how many values it takes."""
     for key, without in HOOK_IDS[agent]:
         if log is None:
             f.key[f"id.{key}"] = UNKNOWN
             continue
         values = [payload(e).get(key) for e in log if e.get("event") not in without]
-        present = [v for v in values if v is not None]
+        present = [v for v in values if probes.id_key(v) is not None]
         f.key[f"id.{key}"] = {"missing": len(values) - len(present),
-                              "values": len({json.dumps(v) for v in present}),
+                              "values": len({probes.id_key(v) for v in present}),
                               "types": sorted({type(v).__name__ for v in present})}
 
 
@@ -439,6 +439,28 @@ def x_claude_worktree_local(r, f, s):
 def x_claude_stop_after_tool(r, f, s):
     files(f, s)
     hooks(f, r, "claude")
+
+
+@summary_extractor
+def x_claude_turn_id(r, f, s):
+    files(f, s)
+    log = hooks(f, r, "claude")
+    if log is None:
+        f.key["turn"] = UNKNOWN
+        return
+    # From the hook log, not summary.json: the calls in order, each with its
+    # prompt_id as a letter. One letter throughout is one turn id.
+    turn = []
+    for call in probes.turn_calls(log):
+        parts = [str(call["event"]), call["prompt_id"] or "none"]
+        if "file" in call:
+            parts += [str(call["tool"]), str(call["file"])]
+        if "blocked" in call:
+            parts.append("block" if call["blocked"] else "pass")
+        if call.get("error"):
+            parts.append("error")
+        turn.append(":".join(parts))
+    f.key["turn"] = turn
 
 
 @summary_extractor
@@ -709,6 +731,7 @@ EXTRACTORS = [
     (r"claude-hook-cwd", x_claude_hook_cwd),
     (r"claude-worktree-local-.*", x_claude_worktree_local),
     (r"claude-stop-after-tool", x_claude_stop_after_tool),
+    (r"claude-turn-id", x_claude_turn_id),
     (r"claude-edit-codex-.*", x_claude_edit_codex),
     (r"codex-hooks", x_codex_hooks),
     (r"agy-hooks", x_agy_hooks),

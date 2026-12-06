@@ -176,6 +176,31 @@ class AgyWriteUntrustedTest(unittest.TestCase):
             self.assertEqual((work / "untrusted-store" / "written.txt").read_text(), "ok\n")
 
 
+class TurnCallsTest(unittest.TestCase):
+    def test_ids_become_letters_with_the_write_and_the_block(self):
+        def post(id_, tool_input=None, tool="Write"):
+            return {"event": "PostToolUse", "payload": {
+                "prompt_id": id_, "cwd": "/w/public", "tool_name": tool,
+                "tool_input": {"file_path": "/w/public/step.txt"} if tool_input is None else tool_input}}
+        log = [post("p", {"file_path": "/w/public/step-0.txt"}),
+               {"event": "Stop", "payload": {"prompt_id": "p", "stop_hook_active": False},
+                "response": {"decision": "block", "reason": "x"}},
+               {"event": "Stop", "payload_raw": "not json"},
+               {"event": "Stop", "payload": {"prompt_id": "", "stop_hook_active": True}, "error": "boom"},
+               post("q", {"file_path": "/w/other/step.txt"}, tool="Edit"), post(None, ["step.txt"]),
+               post("p", {"file_path": "rel/step.txt"}), post(True), post({"x": 1})]
+        self.assertEqual(run.turn_calls(log), [
+            {"event": "PostToolUse", "prompt_id": "A", "tool": "Write", "file": "step-0.txt"},
+            {"event": "Stop", "prompt_id": "A", "blocked": True, "stop_hook_active": False},
+            {"event": "Stop", "prompt_id": None, "blocked": False, "stop_hook_active": True, "error": True},
+            {"event": "PostToolUse", "prompt_id": "B", "tool": "Edit", "file": "../other/step.txt"},
+            {"event": "PostToolUse", "prompt_id": None, "tool": "Write", "file": None},
+            {"event": "PostToolUse", "prompt_id": "A", "tool": "Write", "file": "rel/step.txt"},
+            # The tool takes only a non-empty string for an id.
+            {"event": "PostToolUse", "prompt_id": None, "tool": "Write", "file": "step.txt"},
+            {"event": "PostToolUse", "prompt_id": None, "tool": "Write", "file": "step.txt"}])
+
+
 class AgyContextTest(unittest.TestCase):
     def test_pre_invocation_context_is_a_system_message(self):
         self.assertEqual(run.agy_context("PreInvocation", "x"), {
