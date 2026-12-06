@@ -18,7 +18,7 @@ import re
 import stat
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 
 from . import git
 
@@ -163,7 +163,7 @@ class LockBusy(Exception):
 
 
 @contextlib.contextmanager
-def lock(common_dir: str, wait: float | None = None) -> Iterator[None]:
+def lock(common_dir: str, wait: float | None = None) -> Generator[None]:
     """An flock on `oss-sidecar/lock` in the common Git directory. The file is never deleted.
     Git lookups under it are answered anew (`git.fresh_answers`). With wait,
     raises LockBusy when the lock is still taken after that many seconds."""

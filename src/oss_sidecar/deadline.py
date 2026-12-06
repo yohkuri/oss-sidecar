@@ -19,7 +19,7 @@ import os
 import signal
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 
 from . import STARTED
 
@@ -71,7 +71,7 @@ def stop() -> None:
 
 
 @contextlib.contextmanager
-def armed(budget: float) -> Iterator[None]:
+def armed(budget: float) -> Generator[None]:
     """The deadline armed for the block, and stopped after it, even when
     arming itself raises because the time is already up."""
     try:
@@ -82,7 +82,7 @@ def armed(budget: float) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def held() -> Iterator[None]:
+def held() -> Generator[None]:
     """The deadline deferred for a short block that must finish once begun;
     if it passed meanwhile, Expired is raised when the block ends."""
     global _held
@@ -130,15 +130,15 @@ def run(
     global _held
     output = subprocess.DEVNULL if discard_stdout else subprocess.PIPE
     if _until is None and timeout is None:
-        feed = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
         return subprocess.run(
             argv,
             check=False,
             cwd=cwd,
+            input=input,
+            stdin=subprocess.DEVNULL if input is None else None,
             stdout=output,
             stderr=subprocess.PIPE,
             env=env,
-            **feed,
         )
     if _until is None:
         proc = subprocess.Popen(

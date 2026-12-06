@@ -324,12 +324,9 @@ def _verified(plan: Plan, repo_id: int, env: dict[str, str]) -> _Verified:
         raise _Stop(
             f"GitHub answered for another repository than the one created; {keep}"
         )
-    if data.get("private") is not True or data.get("visibility") != "private":
-        shown = (
-            data.get("visibility")
-            if isinstance(data.get("visibility"), str)
-            else "of unknown visibility"
-        )
+    visibility = data.get("visibility")
+    if data.get("private") is not True or visibility != "private":
+        shown = visibility if isinstance(visibility, str) else "of unknown visibility"
         raise _Stop(
             f"GitHub says {plan} is {github.redact(shown)!r}, not private; it is not deleted, since that needs a scope gh does not ask for by default. {keep}"
         )

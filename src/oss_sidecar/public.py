@@ -42,7 +42,7 @@ def valid_components(parts: list[str]) -> bool:
     )
 
 
-def parse_public(value: str) -> RepoId | None:
+def parse_public(value: object) -> RepoId | None:
     """`host/owner/name`, with more path components allowed for nested groups."""
     if (
         not isinstance(value, str)

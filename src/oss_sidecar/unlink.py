@@ -281,6 +281,7 @@ def run(cwd: str, *, dry_run: bool = False, report: Report | None = None) -> Rep
                 plan.kept[path or git_dir] = {i["path"] for i in record["items"]}
                 plan.unreachable.append(path or git_dir)
                 continue
+            assert path is not None  # a worktree with no known root is unreachable
             remaining = []
             for item in record["items"]:
                 if item.get("kind") == "symlink":

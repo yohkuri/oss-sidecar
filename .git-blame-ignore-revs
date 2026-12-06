@@ -4,3 +4,6 @@
 
 # style: format the code with ruff at 88 columns (#38)
 32d07a1b8357f42f54f71580742b87854fe55fb6
+
+# style: put comments that made ruff fold code on their own line (#40)
+96159b06eb05cfc7fa5bd1d9797e8849757916c7

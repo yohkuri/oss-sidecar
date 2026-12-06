@@ -872,7 +872,9 @@ def run(hook: str, args: list[str], cwd: str, stdin: bytes = b"") -> list[str]:
     try:
         with git.stored_objects():
             repo = Repo.find(cwd)
-            rules = policy(repo) if repo is not None else None
+            if repo is None:
+                return []
+            rules = policy(repo)
             if rules is None:
                 return []
             if hook == "pre-push":

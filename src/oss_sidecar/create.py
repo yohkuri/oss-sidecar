@@ -14,7 +14,7 @@ import shutil
 import stat
 import sys
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from functools import cache
 from itertools import groupby
 
@@ -159,7 +159,9 @@ def _read_at(dir_fd: int, name: str) -> bytes | None:
 
 
 @contextlib.contextmanager
-def _in_dir(store: str, path: str, *, create: bool = True) -> Iterator[tuple[int, str]]:
+def _in_dir(
+    store: str, path: str, *, create: bool = True
+) -> Generator[tuple[int, str]]:
     """Open the parent of a slash-separated path without following a symlink."""
     *parts, name = path.split("/")
     dir_fd = open_dir(store, *parts, mode=0o777 if create else None)
