@@ -4,20 +4,25 @@
 # fix formatting, and `uv run --only-group dev ruff check --fix .` for what
 # lint can fix.
 # With --staged, they check what the index holds rather than the working
-# tree, so that a pre-commit hook checks what the commit gets.
+# tree, so that a pre-commit hook checks what the commit gets: the code, and
+# the tool versions its pyproject.toml and uv.lock pin, installed into an
+# environment of their own.
 set -e
 CDPATH= cd -- "$(dirname -- "$0")/.."
-root=$(pwd)
 case $# in
 0) ;;
 1) [ "$1" = --staged ] || { echo "usage: $0 [--staged]" >&2; exit 2; }
    staged=$(mktemp -d)
    trap 'rm -rf "$staged"' EXIT
    trap 'exit 1' HUP INT TERM
-   git checkout-index --all --prefix="$staged/"
-   cd "$staged" ;;
+   git checkout-index --all --prefix="$staged/tree/"
+   export UV_PROJECT_ENVIRONMENT="$staged/venv"
+   cd "$staged/tree"
+   # what uv says while it builds the environment, only when it fails
+   out=$(uv sync --locked --only-group dev 2>&1) ||
+       { printf '%s\n' "$out" >&2; exit 1; } ;;
 *) echo "usage: $0 [--staged]" >&2; exit 2 ;;
 esac
-uv run --project "$root" --locked --only-group dev ruff format --check .
-uv run --project "$root" --locked --only-group dev ruff check .
-uv run --project "$root" --locked --only-group dev ty check src
+uv run --locked --only-group dev ruff format --check .
+uv run --locked --only-group dev ruff check .
+uv run --locked --only-group dev ty check src
