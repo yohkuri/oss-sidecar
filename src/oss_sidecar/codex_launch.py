@@ -20,8 +20,8 @@ import sys
 from dataclasses import dataclass
 from itertools import takewhile
 
-from . import connection as conn
 from . import codex_access, git, items, locate, ownership, where
+from . import connection as conn
 from .manifest import ManifestError
 from .state_paths import STATE, open_dir, relative_inside
 

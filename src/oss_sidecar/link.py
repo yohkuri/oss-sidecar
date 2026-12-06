@@ -11,8 +11,8 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from . import connection as conn
 from . import codex_access, git, item_writes, items, locate, ownership
+from . import connection as conn
 from . import manifest as mf
 from .public import PROVISIONAL_KEY, check_checkout, matches_provisional, parse_public
 from .report import Report

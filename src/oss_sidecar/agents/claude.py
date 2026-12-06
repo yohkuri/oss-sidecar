@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, Mapping
+from collections.abc import Callable, Mapping
 
 NAME = "claude"  # its key in AGENTS, and in its state files' names
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")

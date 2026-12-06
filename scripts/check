@@ -1,6 +1,7 @@
 #!/bin/sh
 # The checks CI runs, with the tool versions pinned in uv.lock. They only
-# report: run `uv run --only-group dev ruff format .` to fix formatting.
+# report: run `uv run --only-group dev ruff format .` to fix formatting, and
+# `uv run --only-group dev ruff check --fix .` for what lint can fix.
 # With --staged, they check what the index holds rather than the working
 # tree, so that a pre-commit hook checks what the commit gets.
 set -e
@@ -17,3 +18,4 @@ case $# in
 *) echo "usage: $0 [--staged]" >&2; exit 2 ;;
 esac
 uv run --project "$root" --locked --only-group dev ruff format --check .
+uv run --project "$root" --locked --only-group dev ruff check .

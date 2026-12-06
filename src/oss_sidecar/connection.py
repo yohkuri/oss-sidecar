@@ -16,8 +16,8 @@ import stat
 import tempfile
 import time
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from . import git
 from .ownership import sha256, write_atomic
@@ -135,7 +135,7 @@ class _Exclude:
     final_newline: bool
 
     @classmethod
-    def parse(cls, data: bytes | None) -> "_Exclude":
+    def parse(cls, data: bytes | None) -> _Exclude:
         text = data.decode("utf-8", "surrogateescape") if data else ""
         lines = text.split("\n")
         final_newline = bool(lines) and lines[-1] == ""
@@ -210,7 +210,6 @@ def hand_over_exclude_block(common_dir: str) -> None:
         if parsed.block is not None:
             cr = "\r" if parsed.eol == "\r\n" else ""
             parsed.before = parsed.before + [f"{line}{cr}" for line in parsed.block]
-        return None
 
     _edit_exclude(common_dir, apply)
 

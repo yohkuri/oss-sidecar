@@ -142,13 +142,12 @@ def _open_regular(path: str) -> int | None:
 def read_header(path: str) -> dict[str, str] | None:
     """The leading `branch:` and `head:` lines, or None when the note is
     missing. Raises OSError when it cannot be read or is no regular file."""
+    header: dict[str, str] = {}
     fd = _open_regular(path)
     if fd is None:
         return None
     # Lines end at LF only: a ref may hold other line separators.
-    f = open(fd, encoding="utf-8", errors="surrogateescape", newline="\n")
-    header: dict[str, str] = {}
-    with f:
+    with open(fd, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
         while prefix := f.readline(_HEADER_PREFIX_LENGTH):
             pair = _header_pair(prefix)
             if pair is None:

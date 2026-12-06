@@ -17,3 +17,7 @@ dev = ["ruff==0.17.6"]
 
 [tool.ruff]
 line-length = 88
+
+[tool.ruff.lint]
+# `from m import x as x` marks a re-export, as type checkers read it.
+ignore = ["PLC0414"]

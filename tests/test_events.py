@@ -62,9 +62,11 @@ class SessionFileTest(unittest.TestCase):
     def test_an_oversized_update_keeps_the_previous_state(self):
         with session.update(self.store, "claude", "s1") as state:
             state["x"] = 1
-        with self.assertRaisesRegex(OSError, "session state exceeds"):
-            with session.update(self.store, "claude", "s1") as state:
-                state["x"] = "x" * session.MAX_BYTES
+        with (
+            self.assertRaisesRegex(OSError, "session state exceeds"),
+            session.update(self.store, "claude", "s1") as state,
+        ):
+            state["x"] = "x" * session.MAX_BYTES
         self.assertEqual(session.peek(self.store, "claude", "s1"), {"x": 1})
 
     def test_a_file_that_is_no_object_starts_over(self):
@@ -81,10 +83,12 @@ class SessionFileTest(unittest.TestCase):
             self.assertEqual(state, {})
 
     def test_an_error_saves_nothing(self):
-        with self.assertRaises(RuntimeError):
-            with session.update(self.store, "claude", "s1") as state:
-                state["x"] = 1
-                raise RuntimeError
+        with (
+            self.assertRaises(RuntimeError),
+            session.update(self.store, "claude", "s1") as state,
+        ):
+            state["x"] = 1
+            raise RuntimeError
         self.assertEqual(session.peek(self.store, "claude", "s1"), {})
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["claude-s1.json"])
 
@@ -93,16 +97,20 @@ class SessionFileTest(unittest.TestCase):
         write(outside, "{}")
         os.makedirs(os.path.dirname(self.path))
         os.symlink(outside, self.path)
-        with self.assertRaises(OSError):
-            with session.update(self.store, "claude", "s1"):
-                pass
+        with (
+            self.assertRaises(OSError),
+            session.update(self.store, "claude", "s1"),
+        ):
+            pass
         self.assertIsNone(session.peek(self.store, "claude", "s1"))
         os.unlink(self.path)
         os.rmdir(os.path.dirname(self.path))
         os.symlink(self.store, os.path.dirname(self.path))
-        with self.assertRaises(OSError):
-            with session.update(self.store, "claude", "s1"):
-                pass
+        with (
+            self.assertRaises(OSError),
+            session.update(self.store, "claude", "s1"),
+        ):
+            pass
 
     def test_concurrent_updates_lose_nothing(self):
         def bump():

@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import os
 import shlex
+from collections.abc import Iterable
 from itertools import chain
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING
 
 from .hook import PREFIX, utf8
 from .modules import handoff

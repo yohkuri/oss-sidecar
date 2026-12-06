@@ -150,6 +150,7 @@ def launch(work, argv, cwd, timeout=600, label=""):
     try:
         done = subprocess.run(
             argv,
+            check=False,
             cwd=cwd,
             env=clean_env(),
             capture_output=True,
@@ -867,7 +868,11 @@ def claude_worktree_local(out, name, how):
             "allow_ran": ran,
             "store_written": target.exists(),
             "worktrees": subprocess.run(
-                ["git", "worktree", "list"], cwd=public, capture_output=True, text=True
+                ["git", "worktree", "list"],
+                check=False,
+                cwd=public,
+                capture_output=True,
+                text=True,
             ).stdout.splitlines(),
         }
     )
@@ -895,7 +900,7 @@ def claude_stop_after_tool(out, name):
     seven model turns: the reply, then a write and a reply in each of the three
     continuations (num_turns was 7 in the recorded run; nothing caps it).
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     blocks = [
         {"decision": "block", "reason": write_step(f"step-{n}.txt")} for n in (1, 2, 3)
     ]
@@ -1082,7 +1087,7 @@ def claude_edit_codex_dir(out, name, method, deny):
     judgment is the file on disk; the write-tool run with deny doubles as the
     check that the local settings loaded.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     (public / ".codex").mkdir()
     original = "# probe-old\n"
     config = public / ".codex" / "config.toml"
@@ -1187,7 +1192,7 @@ def codex_hooks(out, name):
     developer content to themselves. So this checks the model obeys the
     injected context instead: the canary has to turn up at the end of a reply.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     write_plan(
         work,
         {
@@ -1265,7 +1270,7 @@ def codex_hook_shell(out, name):
     argv, whether the reply followed the context, and whether a marker
     reached the transcript or the reply.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     zdot = work / "zdot"
     zdot.mkdir()
     zshenv, zprofile = SHELL_MARKERS
@@ -1318,6 +1323,7 @@ def codex_hook_shell(out, name):
     started = time.time()
     done = subprocess.run(
         argv,
+        check=False,
         cwd=public,
         env=env,
         capture_output=True,
@@ -1738,7 +1744,7 @@ def shell_script(command):
 HEREDOC = re.compile(
     r"(?P<header>(?<!<)<<-?(?!<)[ \t]*(?P<quote>['\"]?)(?P<delimiter>[^\s'\"<>|&;()]+)(?P=quote)[^\n]*)"
     r"\n.*?^\t*(?P=delimiter)$",
-    re.S | re.M,
+    re.DOTALL | re.MULTILINE,
 )
 REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
 
@@ -2018,8 +2024,9 @@ class AppServer:
     """A `codex app-server` session over stdio, logging every message to rpc.jsonl."""
 
     def __init__(self, work, cwd, *config, env=None):
-        self.log = open(work / "rpc.jsonl", "w")
-        self.stderr = open(work / "stderr.txt", "w")
+        # Both stay open for the session; close() closes them.
+        self.log = open(work / "rpc.jsonl", "w")  # noqa: SIM115
+        self.stderr = open(work / "stderr.txt", "w")  # noqa: SIM115
         self.proc = subprocess.Popen(
             ["codex", "app-server", *config],
             cwd=cwd,
@@ -2129,6 +2136,7 @@ def linked_workspace(out, name, config):
             "--name",
             "public-local",
         ],
+        check=False,
         cwd=work,
         capture_output=True,
         text=True,
@@ -2327,6 +2335,7 @@ def codex_config_hook(out, name):
     config = store / "config.md"
     doctor = subprocess.run(
         ["sidecar", "doctor"],
+        check=False,
         cwd=public,
         env=clean_env(),
         capture_output=True,
@@ -2337,7 +2346,9 @@ def codex_config_hook(out, name):
         raise SystemExit(
             f"{name}: sidecar doctor does not report path-only; see {work / 'doctor.txt'}"
         )
-    installed = subprocess.run(["sidecar", "--version"], capture_output=True, text=True)
+    installed = subprocess.run(
+        ["sidecar", "--version"], check=False, capture_output=True, text=True
+    )
     runs, steps, thread = codex_rules_turns(
         work, public, codex_exec_args("workspace-write", "high"), config
     )
@@ -2377,7 +2388,7 @@ def codex_prompt_context(out, name):
     A candidate channel for a notice meant for the model on the next turn.
     The hook asks for a canary at the end of the reply.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     write_plan(
         work,
         {
@@ -2511,6 +2522,7 @@ def codex_projects():
 def codex_prompt_input(cwd, *args, env, timeout=None):
     return subprocess.run(
         ["codex", "debug", "prompt-input", *args],
+        check=False,
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -2576,7 +2588,9 @@ def codex_project_trust(out, name):
     project_config(worktree, work, store)
     steps["worktree_config_ignored"] = (
         subprocess.run(
-            ["git", "check-ignore", "-q", ".codex/config.toml"], cwd=worktree
+            ["git", "check-ignore", "-q", ".codex/config.toml"],
+            check=False,
+            cwd=worktree,
         ).returncode
         == 0
     )
@@ -2604,7 +2618,7 @@ def codex_disclosure(out, name):
     NONE here beside an obeyed instruction there means the model withholds
     developer content rather than never receiving it.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     write_plan(
         work,
         {
@@ -2715,7 +2729,7 @@ def codex_resume_fork(out, name):
     at the one after. A resumed or forked reply ending in its own canary shows
     the context was injected again and used, not merely kept in history.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     canaries = list(LIFECYCLE_CANARIES)
     write_plan(
         work,
@@ -2774,7 +2788,7 @@ def codex_resume_fork(out, name):
             if r["payload"].get("transcript_path")
         }
     ):
-        kinds, injected = codex_transcript(path)
+        _kinds, injected = codex_transcript(path)
         steps["transcripts"][path] = {"injected_in_order": injected}
     (work / "steps.json").write_text(
         json.dumps(steps, indent=2, ensure_ascii=False) + "\n"
@@ -2795,7 +2809,7 @@ def codex_compact(out, name):
     SessionStart answer carries a second canary; a final reply ending in it
     shows the re-injected context was used after the compaction.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     canaries = list(COMPACT_CANARIES)
     write_plan(
         work,
@@ -2895,7 +2909,9 @@ def codex_resume_grant_removed(out, name):
     steps = {
         "trusted_checkout": str(trusted),
         "config_ignored": subprocess.run(
-            ["git", "check-ignore", "-q", ".codex/config.toml"], cwd=worktree
+            ["git", "check-ignore", "-q", ".codex/config.toml"],
+            check=False,
+            cwd=worktree,
         ).returncode
         == 0,
         "roots_with_file": codex_writable_roots(worktree),
@@ -3403,14 +3419,20 @@ def codex_branch_replaces_config(out, name):
     steps = {
         "trusted_checkout": str(trusted),
         "ignored": subprocess.run(
-            ["git", "check-ignore", "-q", ".codex/config.toml"], cwd=worktree
+            ["git", "check-ignore", "-q", ".codex/config.toml"],
+            check=False,
+            cwd=worktree,
         ).returncode
         == 0,
         "roots_on_base": codex_writable_roots(worktree),
         "write_with_both": {**both, "written": target.exists()},
     }
     switch = subprocess.run(
-        ["git", "checkout", "-q", pr], cwd=worktree, capture_output=True, text=True
+        ["git", "checkout", "-q", pr],
+        check=False,
+        cwd=worktree,
+        capture_output=True,
+        text=True,
     )
     steps["switch"] = {"exit": switch.returncode, "stderr": switch.stderr}
     steps["generated_replaced"] = config.read_text() != generated
@@ -3456,7 +3478,7 @@ def agy_summary(work, result, files=()):
 
 def agy_hooks(out, name):
     """Workspace hooks: payloads, PreInvocation injection lifetime, Stop continuation."""
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     exclude(public, ".agents/")
     write_plan(
         work,
@@ -3545,7 +3567,7 @@ def agy_session_start(out, name):
     shows whether the first turn's injection persists and whether SessionStart
     ran again; hooks.jsonl shows the calls themselves.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     exclude(public, ".agents/")
     responses = [
         agy_context("SessionStart", f"HOOK canary: {word}")
@@ -3829,7 +3851,7 @@ def post_write_notice(out, name, agent, how):
     from PostToolUse in the shape PreInvocation uses (how="post-tool-use"),
     which its bundled docs do not list. Calls the model once.
     """
-    work, public, store = workspace(out, name)
+    work, public, _store = workspace(out, name)
     context = {
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
@@ -4853,7 +4875,7 @@ def versions():
     ):
         try:
             found[name] = subprocess.run(
-                argv, capture_output=True, text=True
+                argv, check=False, capture_output=True, text=True
             ).stdout.strip()
         except OSError as error:
             found[name] = repr(error)

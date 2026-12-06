@@ -49,7 +49,10 @@ def next_response(work, key):
     state = os.path.join(work, "state")
     os.makedirs(state, exist_ok=True)
     counter = os.path.join(state, key.replace(":", "-"))
-    calls = int(open(counter).read()) if os.path.exists(counter) else 0
+    calls = 0
+    if os.path.exists(counter):
+        with open(counter) as stream:
+            calls = int(stream.read())
     with open(counter, "w") as stream:
         stream.write(str(calls + 1))
     responses = entry.get("responses", [])

@@ -15,7 +15,7 @@ import os
 import re
 import secrets
 import stat
-from typing import Callable, Iterator
+from collections.abc import Callable, Iterator
 
 from . import deadline
 from .state_paths import STATE, open_dir

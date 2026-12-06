@@ -37,7 +37,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(guard._batches([["x"], ["y"]]), [["x", "y"]])
 
     def test_added_lines_follow_hunk_counts(self):
-        patch = "\n".join(
+        patch = "\n".join(  # noqa: FLY002
             [
                 "diff --git a/a.txt b/a.txt",
                 "--- a/a.txt",

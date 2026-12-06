@@ -2,6 +2,7 @@ import contextlib
 import io
 import os
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 from helpers import (
@@ -69,7 +70,7 @@ class NameTest(unittest.TestCase):
 
 
 class RemoteTestCase(RepoTestCase):
-    gh_answers = {USER: {"login": "me"}, PROTOCOL: "https\n"}
+    gh_answers: ClassVar[dict] = {USER: {"login": "me"}, PROTOCOL: "https\n"}
 
     def setUp(self):
         super().setUp()
@@ -77,7 +78,7 @@ class RemoteTestCase(RepoTestCase):
 
 
 class PublishTestCase(RemoteTestCase):
-    gh_answers = {
+    gh_answers: ClassVar[dict] = {
         **RemoteTestCase.gh_answers,
         CREATE: REPO,
         READ: REPO,

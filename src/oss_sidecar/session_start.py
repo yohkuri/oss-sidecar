@@ -9,9 +9,8 @@ See "Injected context" and "Deadlines and failures" in docs/design.md.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import cache
-from typing import Mapping
 
 from . import codex_access, git, ownership, repair, session
 from . import manifest as mf
