@@ -14,9 +14,9 @@ from helpers import (
 )
 from helpers import handoff_note as note
 
+from oss_sidecar import git as gitmod
 from oss_sidecar import link
 from oss_sidecar.manifest import MANIFEST_PATH, heading_title
-from oss_sidecar import git as gitmod
 from oss_sidecar.modules import handoff
 from oss_sidecar.report import Report
 

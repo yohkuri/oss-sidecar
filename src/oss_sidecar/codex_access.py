@@ -371,6 +371,8 @@ def tracked_warning(worktree: str, env: Mapping[str, str]) -> list[str] | None:
     except git.GitError:
         return None  # `sidecar doctor` says what Git could not
     return [
-        f"the current branch tracks {os.path.join(worktree, CODEX_DIR)}/, and {tracked_loads(decision)}. "
-        "Review it before starting Codex."
+        (
+            f"the current branch tracks {os.path.join(worktree, CODEX_DIR)}/, and {tracked_loads(decision)}. "
+            "Review it before starting Codex."
+        )
     ]

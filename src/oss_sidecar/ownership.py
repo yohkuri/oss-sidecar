@@ -18,7 +18,7 @@ import re
 import stat
 import tempfile
 import time
-from typing import Iterator
+from collections.abc import Iterator
 
 from . import git
 

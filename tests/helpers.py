@@ -39,7 +39,9 @@ def sh(
     input: bytes | None = None,
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
-    proc = subprocess.run(args, cwd=cwd, capture_output=True, input=input, env=env)
+    proc = subprocess.run(
+        args, check=False, cwd=cwd, capture_output=True, input=input, env=env
+    )
     if check and proc.returncode != 0:
         raise AssertionError(
             f"{args} failed in {cwd}:\n{proc.stdout.decode()}\n{proc.stderr.decode()}"
@@ -52,7 +54,9 @@ def git(cwd: str, *args: str, check: bool = True) -> str:
 
 
 def git_version() -> tuple[int, ...]:
-    text = subprocess.run(["git", "--version"], capture_output=True, text=True).stdout
+    text = subprocess.run(
+        ["git", "--version"], check=False, capture_output=True, text=True
+    ).stdout
     return tuple(int(x) for x in text.split()[2].split(".")[:2])
 
 

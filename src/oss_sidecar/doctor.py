@@ -19,14 +19,23 @@ import shutil
 import stat
 import subprocess
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
-from typing import Mapping
 
 from . import agents as ag
-from . import codex_access
+from . import (
+    codex_access,
+    git,
+    items,
+    link,
+    locate,
+    ownership,
+    prelude,
+    session_start,
+    unlink,
+)
 from . import connection as conn
-from . import git, items, link, locate, ownership, prelude, session_start, unlink
 from . import manifest as mf
 from .agents import codex
 from .connection import RULE_LIMIT as RULE_LIMIT
@@ -871,16 +880,18 @@ def _check_old_git(
             ["config", "--show-scope", "--get", "core.hooksPath"], cwd, check=False
         )
         scope, _, own = git.decode(proc.stdout).rstrip("\n").partition("\t")
-        if proc.returncode == 0 and scope in ("local", "worktree"):
-            if own != git.out(
-                ["config", "--global", "--get", "core.hooksPath"], cwd, check=False
-            ):
-                report.problem(
-                    "guard",
-                    f"Git {shown} runs no hooks from the config, and this repository's own core.hooksPath ({own}) "
-                    f"replaces your global one{at}, so the guard does not run here",
-                )
-                return
+        read_global = ["config", "--global", "--get", "core.hooksPath"]
+        if (
+            proc.returncode == 0
+            and scope in ("local", "worktree")
+            and own != git.out(read_global, cwd, check=False)
+        ):
+            report.problem(
+                "guard",
+                f"Git {shown} runs no hooks from the config, and this repository's own core.hooksPath ({own}) "
+                f"replaces your global one{at}, so the guard does not run here",
+            )
+            return
     report.add(
         "note",
         f"Git {shown} runs no hooks from the config; the guard runs only where your global core.hooksPath calls sidecar guard, which doctor does not check",
@@ -928,10 +939,13 @@ def check_git_hooks(
                 hits.append(
                     _GitHook(f"hook.{name}", exe, current, disabled=entry != name)
                 )
-        if not repository and not any(hit.where.startswith("/") for hit in hits):
-            # `git hook list` names no hook directory outside a repository.
-            if (hit := _hookdir_hook(cwd, event, env)) is not None:
-                hits.append(hit)
+        # `git hook list` names no hook directory outside a repository.
+        if (
+            not repository
+            and not any(hit.where.startswith("/") for hit in hits)
+            and (hit := _hookdir_hook(cwd, event, env)) is not None
+        ):
+            hits.append(hit)
         if not hits:
             report.problem(
                 "unregistered",
@@ -1063,7 +1077,7 @@ def _load_json(path: str) -> dict:
     except FileNotFoundError:
         return {}
     if not isinstance(data, dict):
-        raise ValueError("not a JSON object")
+        raise ValueError("not a JSON object")  # noqa: TRY004 - as json.load says
     return data
 
 
@@ -1086,6 +1100,7 @@ def _codex_hooks_feature(
         try:
             proc = subprocess.run(
                 [exe, "features", "list"],
+                check=False,
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=20,
@@ -1406,6 +1421,7 @@ def check_shell(env: Mapping[str, str], report: Report) -> None:
     try:
         proc = subprocess.run(
             [shell, "-c", "true"],
+            check=False,
             capture_output=True,
             stdin=subprocess.DEVNULL,
             timeout=10,

@@ -7,10 +7,9 @@ from unittest import mock
 
 from helpers import MANIFEST, RepoTestCase, git, git_version, read, sh, write
 
-from oss_sidecar import cli, locate
+from oss_sidecar import cli, items, link, locate, ownership, unlink
 from oss_sidecar import connection as conn
 from oss_sidecar import git as git_module
-from oss_sidecar import items, link, ownership, unlink
 
 
 def states(report):
@@ -538,7 +537,8 @@ class LinkTest(RepoTestCase):
                 real = items.codex_config_state
                 calls = []
 
-                def config_state(*args):
+                # Called only inside this iteration, but bound early all the same.
+                def config_state(*args, real=real, calls=calls, config=config):
                     found = real(*args)
                     calls.append(found)
                     if len(calls) == 2:  # link's read, after inspect_codex's
@@ -577,11 +577,13 @@ class LinkTest(RepoTestCase):
             real(*args, **kwargs)
             raise OSError("cut off")
 
-        with mock.patch(
-            "oss_sidecar.link.conn.merge_settings", side_effect=write_then_fail
+        with (
+            mock.patch(
+                "oss_sidecar.link.conn.merge_settings", side_effect=write_then_fail
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                self.link_from_sidecar()
+            self.link_from_sidecar()
         self.link_from_sidecar()
         unlink.run(self.checkout)
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, conn.SETTINGS)))
@@ -600,9 +602,11 @@ class LinkTest(RepoTestCase):
             with real_lock(common_dir):
                 yield
 
-        with mock.patch("oss_sidecar.link.ownership.lock", unlink_first):
-            with self.assertRaises(link.LinkError):
-                link.run(None, self.checkout, interactive=False)
+        with (
+            mock.patch("oss_sidecar.link.ownership.lock", unlink_first),
+            self.assertRaises(link.LinkError),
+        ):
+            link.run(None, self.checkout, interactive=False)
         self.assertFalse(os.path.lexists(os.path.join(self.checkout, "GEMINI.md")))
 
     def test_per_worktree_settings_follow_a_moved_worktree(self):
@@ -673,9 +677,11 @@ class LinkTest(RepoTestCase):
         self.assertIn("stash", states(unlink.run(self.checkout)))
 
     def test_old_git_is_refused(self):
-        with mock.patch("oss_sidecar.git.version", return_value=(2, 35, 0)):
-            with self.assertRaises(Exception) as cm:
-                self.link_from_sidecar()
+        with (
+            mock.patch("oss_sidecar.git.version", return_value=(2, 35, 0)),
+            self.assertRaises(Exception) as cm,
+        ):
+            self.link_from_sidecar()
         self.assertIn("2.36", str(cm.exception))
 
     def test_dry_run_plans_like_the_real_run_and_writes_nothing(self):
@@ -723,11 +729,13 @@ class LinkTest(RepoTestCase):
     # --- edge cases found in the second review ----------------------------------
 
     def test_unlink_removes_a_codex_dir_left_pending(self):
-        with mock.patch(
-            "oss_sidecar.item_writes.record_codex", side_effect=OSError("cut off")
+        with (
+            mock.patch(
+                "oss_sidecar.item_writes.record_codex", side_effect=OSError("cut off")
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                self.link_from_sidecar()
+            self.link_from_sidecar()
         record = ownership.load(os.path.join(self.checkout, ".git"))
         self.assertEqual(
             ownership.find_item(record, conn.CODEX_DIR)["state"], "pending"
@@ -790,11 +798,13 @@ class LinkTest(RepoTestCase):
         old = self.store
         self.store = os.path.join(self.work, "foo-private")
         os.rename(old, self.store)
-        with mock.patch(
-            "oss_sidecar.link._replace_symlink", side_effect=OSError("cut off")
+        with (
+            mock.patch(
+                "oss_sidecar.link._replace_symlink", side_effect=OSError("cut off")
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                self.link_from_sidecar(self.checkout)
+            self.link_from_sidecar(self.checkout)
         self.assertFalse(unlink.run(self.checkout, dry_run=True).attention)
         self.assertIn("replaced", states(self.link_from_sidecar(self.checkout)))
         self.assert_linked(self.checkout)
@@ -863,12 +873,14 @@ class LinkTest(RepoTestCase):
 
     def test_link_errors_exit_2(self):
         self.link_from_sidecar()
-        with mock.patch(
-            "oss_sidecar.link.ownership.lock",
-            side_effect=PermissionError(13, "Permission denied"),
+        with (
+            mock.patch(
+                "oss_sidecar.link.ownership.lock",
+                side_effect=PermissionError(13, "Permission denied"),
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                link.run(None, self.checkout, interactive=False)
+            link.run(None, self.checkout, interactive=False)
         with mock.patch(
             "oss_sidecar.cli.link.run",
             side_effect=PermissionError(13, "Permission denied"),

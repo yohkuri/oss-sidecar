@@ -7,8 +7,8 @@ from unittest import mock
 from helpers import (
     MANIFEST,
     RepoTestCase,
-    git,
     found,
+    git,
     read,
     run_cli,
     sh,
@@ -211,7 +211,7 @@ class NewTest(CreateTestCase):
     def test_a_failed_commit_removes_only_what_it_made(self):
         checkout = self.make_checkout()
         self.install_hook(checkout, "commit-msg", "#!/bin/sh\necho no >&2\nexit 1\n")
-        with self.assertRaises(Exception):
+        with self.assertRaises(link.git.GitError):
             self.new(checkout)
         self.assertFalse(os.path.lexists(os.path.join(self.work, "foo-local")))
         self.assertIsNone(link.git.config_get(checkout, "oss-sidecar.store"))
@@ -295,19 +295,23 @@ class NewTest(CreateTestCase):
 
     def test_the_resume_command_quotes_the_checkout(self):
         checkout = self.make_checkout("my foo")
-        with mock.patch("oss_sidecar.link.connect", side_effect=link.LinkError("boom")):
-            with self.assertRaisesRegex(
+        with (
+            mock.patch("oss_sidecar.link.connect", side_effect=link.LinkError("boom")),
+            self.assertRaisesRegex(
                 create.CreateError, f"sidecar link '{checkout}' run there"
-            ):
-                self.new(checkout)
+            ),
+        ):
+            self.new(checkout)
 
     def test_a_failed_link_keeps_the_sidecar(self):
         checkout = self.make_checkout()
-        with mock.patch("oss_sidecar.link.connect", side_effect=link.LinkError("boom")):
-            with self.assertRaisesRegex(
+        with (
+            mock.patch("oss_sidecar.link.connect", side_effect=link.LinkError("boom")),
+            self.assertRaisesRegex(
                 create.CreateError, "stays, and sidecar link .*foo run there resumes"
-            ):
-                self.new(checkout)
+            ),
+        ):
+            self.new(checkout)
         self.assertTrue(os.path.isdir(os.path.join(self.work, "foo-local", ".git")))
 
     def test_a_hook_that_changes_files_after_the_commit_is_caught(self):
@@ -389,9 +393,9 @@ class NewTest(CreateTestCase):
                 self.subTest(answer),
                 mock.patch("builtins.input", return_value=answer),
                 contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaisesRegex(create.CreateError, "no repository chosen"),
             ):
-                with self.assertRaisesRegex(create.CreateError, "no repository chosen"):
-                    self.new(checkout, interactive=True)
+                self.new(checkout, interactive=True)
 
     def test_the_cli_ignores_inherited_repository_variables(self):
         checkout = self.make_checkout()
@@ -417,7 +421,6 @@ class AdoptTest(CreateTestCase):
 
         def absent_then_saved(fd, name):
             write(gitignore, "saved meanwhile\n")
-            return None
 
         with (
             mock.patch("oss_sidecar.create._read_at", side_effect=absent_then_saved),

@@ -6,8 +6,8 @@ See "Matching `public`" in docs/design.md.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 from urllib.parse import urlsplit
 
 from . import git

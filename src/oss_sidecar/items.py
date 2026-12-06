@@ -9,8 +9,8 @@ own" in docs/design.md.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from . import connection as conn
 from . import git, ownership

@@ -316,7 +316,7 @@ class MainTest(RepoTestCase):
         return code, (execv.call_args.args[1][1:] if execv.called else None), out, err
 
     def test_starts_codex_with_the_grant(self):
-        code, argv, out, err = self.launch("exec", "--json", "go")
+        _code, argv, out, err = self.launch("exec", "--json", "go")
         self.assertEqual(argv, ["exec", "--add-dir", self.store, "--json", "go"])
         self.assertEqual((out, err), ("", ""))
 
@@ -353,7 +353,7 @@ class MainTest(RepoTestCase):
 
     def test_warnings_go_to_stderr(self):
         stage_codex_rule(self.checkout)
-        code, argv, out, err = self.launch("exec", "--json", "go")
+        _code, argv, out, err = self.launch("exec", "--json", "go")
         self.assertIsNotNone(argv)
         self.assertEqual(out, "")
         self.assertIn("tracks", err)
@@ -445,7 +445,7 @@ class MainTest(RepoTestCase):
         env = {"GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other}
         with mock.patch.dict(os.environ, env):
             write(os.path.join(self.checkout, ".codex", "extra"), "")
-            code, argv, _, err = self.launch()
+            code, argv, _, _err = self.launch()
             self.assertEqual(
                 (code, argv), (2, None)
             )  # the checkout it runs in was checked
@@ -463,7 +463,7 @@ class MainTest(RepoTestCase):
 
     def test_an_exec_failure_exits_2(self):
         with mock.patch("os.execv", side_effect=OSError("bad interpreter")):
-            code, out, err = run_cli(self.checkout, "codex")
+            code, _out, err = run_cli(self.checkout, "codex")
         self.assertEqual(code, 2)
         self.assertIn("bad interpreter", err)
 

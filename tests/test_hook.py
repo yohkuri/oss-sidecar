@@ -661,9 +661,9 @@ class DeadlineTest(unittest.TestCase):
         with (
             mock.patch.object(subprocess, "Popen", popen),
             mock.patch.object(deadline, "GRACE", 0.5),
+            self.assertRaises(deadline.Expired),
         ):
-            with self.assertRaises(deadline.Expired):
-                deadline.run(["sh", "-c", "trap '' TERM; sleep 30"], timeout=0.1)
+            deadline.run(["sh", "-c", "trap '' TERM; sleep 30"], timeout=0.1)
         self.assertEqual(spawned[0].poll(), -signal.SIGKILL)
 
     def test_started_late_expires_at_once(self):

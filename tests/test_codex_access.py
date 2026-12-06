@@ -12,6 +12,8 @@ from helpers import (
     read,
     stage_codex_rule,
     write,
+)
+from helpers import (
     write_codex_trust as trust,
 )
 

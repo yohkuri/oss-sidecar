@@ -21,7 +21,7 @@ sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "src")
 )
 
-from oss_sidecar import codex_launch as cl  # noqa: E402
+from oss_sidecar import codex_launch as cl
 
 # Each level whose options apply. Only the top level and `exec` may be followed by a subcommand.
 LEVELS = [
@@ -147,7 +147,7 @@ def expected(option: str) -> set[str] | None:
 def main() -> int:
     codex = sys.argv[1] if len(sys.argv) > 1 else "codex"
     version = subprocess.run(
-        [codex, "--version"], capture_output=True, text=True
+        [codex, "--version"], check=False, capture_output=True, text=True
     ).stdout.strip()
     print(f"{version}; the tables follow codex-cli {cl.KNOWN_VERSION}")
     problems = []

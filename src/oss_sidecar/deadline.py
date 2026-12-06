@@ -19,7 +19,7 @@ import os
 import signal
 import subprocess
 import time
-from typing import Iterator
+from collections.abc import Iterator
 
 from . import STARTED
 
@@ -34,7 +34,7 @@ class Expired(BaseException):
     """The call's deadline passed. A BaseException, so `except Exception` cannot swallow it."""
 
 
-def _fire(signum, frame):  # noqa: ARG001 - signal handler signature
+def _fire(signum, frame):
     global _pending
     if _held:
         _pending = True
@@ -132,7 +132,13 @@ def run(
     if _until is None and timeout is None:
         feed = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
         return subprocess.run(
-            argv, cwd=cwd, stdout=output, stderr=subprocess.PIPE, env=env, **feed
+            argv,
+            check=False,
+            cwd=cwd,
+            stdout=output,
+            stderr=subprocess.PIPE,
+            env=env,
+            **feed,
         )
     if _until is None:
         proc = subprocess.Popen(

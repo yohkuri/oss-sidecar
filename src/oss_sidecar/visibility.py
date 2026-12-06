@@ -18,7 +18,8 @@ from functools import cache
 from typing import Literal
 
 from . import git, github
-from .github import Repository as Target, redact
+from .github import Repository as Target
+from .github import redact
 from .public import valid_components
 
 # GitHub's documented SSH route over the HTTPS port.

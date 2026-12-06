@@ -25,7 +25,11 @@ class NotFound(Exception):
 def _ghq(exe: str, *args: str) -> list[str] | None:
     try:
         proc = subprocess.run(
-            [exe, *args], capture_output=True, timeout=10, stdin=subprocess.DEVNULL
+            [exe, *args],
+            check=False,
+            capture_output=True,
+            timeout=10,
+            stdin=subprocess.DEVNULL,
         )
     except OSError, subprocess.TimeoutExpired:
         return None

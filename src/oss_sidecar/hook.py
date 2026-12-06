@@ -15,7 +15,8 @@ import json
 import os
 import stat
 import sys
-from typing import BinaryIO, Mapping
+from collections.abc import Mapping
+from typing import BinaryIO
 
 # Only light modules here: Antigravity starts this for every model call in
 # every repository. Each event's work imports what it needs.
@@ -131,9 +132,7 @@ def _log(store: str, agent: str, event: str, failure: str) -> None:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return
-        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(
-            timespec="seconds"
-        )
+        stamp = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
         # One failure per line, whatever the error message holds.
         os.write(
             fd,
@@ -168,7 +167,7 @@ def run(
             raw = stdin.read()
             payload = json.loads(raw) if raw.strip() else {}
             if not isinstance(payload, dict):
-                raise ValueError("the payload is not a JSON object")
+                raise ValueError("the payload is not a JSON object")  # noqa: TRY004 - bad input, as json.loads says
             _dispatch(call, payload, env, cwd)
     except deadline.Expired:
         if not call.done:
@@ -181,7 +180,7 @@ def run(
                 budget(event)
             ):  # logging only while the call's time remains
                 _log(call.store, agent_name, event, failure)
-        except deadline.Expired, Exception:  # noqa: BLE001
+        except deadline.Expired, Exception:  # noqa: BLE001, S110
             pass
     return call.output(failure)
 

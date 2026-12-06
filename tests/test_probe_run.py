@@ -385,17 +385,19 @@ class CodexTrustOrderTest(RepoTestCase):
     def trust_order(self, prompt_input):
         write_executable(os.path.join(self.tmp, "bin", "codex"), FAKE_CODEX)
         log = Path(self.tmp, "codex.jsonl")
-        with mock.patch.dict(
-            os.environ,
-            {
-                "PATH": f"{self.tmp}/bin{os.pathsep}{os.environ['PATH']}",
-                "FAKE_CODEX_LOG": str(log),
-                "FAKE_PROMPT_INPUT": prompt_input,
-                "CODEX_SQLITE_HOME": str(Path(self.tmp, "sqlite")),
-            },
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "PATH": f"{self.tmp}/bin{os.pathsep}{os.environ['PATH']}",
+                    "FAKE_CODEX_LOG": str(log),
+                    "FAKE_PROMPT_INPUT": prompt_input,
+                    "CODEX_SQLITE_HOME": str(Path(self.tmp, "sqlite")),
+                },
+            ),
+            self.assertRaises(SystemExit) as stopped,
         ):
-            with self.assertRaises(SystemExit) as stopped:
-                run.codex_trust_order(Path(self.work), "codex-trust-order")
+            run.codex_trust_order(Path(self.work), "codex-trust-order")
         return str(stopped.exception), [
             json.loads(line) for line in log.read_text().splitlines()
         ]

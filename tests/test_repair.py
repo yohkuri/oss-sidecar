@@ -648,7 +648,7 @@ class GitDirTest(RepoTestCase):
         )
 
     def test_drift_is_looked_for_along_the_physical_path(self):
-        checkout, store = self.make_linked()
+        checkout, _store = self.make_linked()
         os.symlink(os.path.join(checkout, "sub"), os.path.join(self.work, "into-sub"))
         os.makedirs(os.path.join(checkout, "sub"))
         write(os.path.join(checkout, ".codex", "config.toml"), "changed = 1\n")
