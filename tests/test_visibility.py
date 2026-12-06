@@ -3,7 +3,17 @@ import re
 import unittest
 from unittest import mock
 
-from helpers import FakeGh, RepoTestCase, found, git, read, repo_json, run_cli, write
+from helpers import (
+    FakeGh,
+    RepoTestCase,
+    found,
+    git,
+    present,
+    read,
+    repo_json,
+    run_cli,
+    write,
+)
 
 from oss_sidecar import create, ownership, visibility
 from oss_sidecar.report import Report
@@ -119,7 +129,9 @@ class CheckTest(RepoTestCase):
             ("api", "--hostname", "github.com", "repos/co/inner"),
             repo_json("CO/Inner", "internal"),
         )
-        states = {re.search(r"remote (\S+) pushes", m)[1]: s for s, m in self.check()}
+        states = {
+            present(re.search(r"remote (\S+) pushes", m))[1]: s for s, m in self.check()
+        }
         self.assertEqual(
             states, {"origin": "private", "pub": "not-private", "org": "not-private"}
         )

@@ -10,6 +10,7 @@ from helpers import RepoTestCase, write, write_executable, write_jsonl
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("probe_run", ROOT / "probes" / "run.py")
+assert spec is not None and spec.loader is not None
 run = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run)
 

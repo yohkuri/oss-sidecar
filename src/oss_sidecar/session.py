@@ -135,16 +135,16 @@ def _replace(
 @contextlib.contextmanager
 def update(
     store: str, agent: str, session_id: object, saved: Callable[[], None] | None = None
-) -> Generator[dict | None]:
+) -> Generator[dict]:
     """The session's state, to change in place; saved when the block ends
-    without an exception. None when the session keeps no state, for an id
-    that is no plain name. A file that is not a JSON object starts over.
+    without an exception. ValueError for an id that is no plain name, which
+    keeps no state: callers check it with file_name first. A file that is not
+    a JSON object starts over.
     `saved` runs once the state is saved, with the deadline deferred across
     the rename and callback so that a deadline never falls between the two."""
     name = file_name(agent, session_id)
     if name is None:
-        yield None
-        return
+        raise ValueError("the session id names no state file")
     dir_fd = open_dir(store, STATE, SESSIONS, mode=0o700)
     try:
         fd, size = _lock(name, dir_fd)

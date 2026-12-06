@@ -9,6 +9,7 @@ from helpers import (
     RepoTestCase,
     found,
     git,
+    present,
     read,
     run_cli,
     write,
@@ -36,9 +37,15 @@ class OutlineTest(unittest.TestCase):
         self.assertIsNone(self.mismatch(DOC, DOC_JA))
 
     def test_heading_levels(self):
-        self.assertIn("level 2 heading", self.mismatch("# a\n## b\n", "# a\n### b\n"))
-        self.assertIn("lacks a level 2 heading", self.mismatch("# a\n## b\n", "# a\n"))
-        self.assertIn("beyond the source's", self.mismatch("# a\n", "# a\n# b\n"))
+        self.assertIn(
+            "level 2 heading", present(self.mismatch("# a\n## b\n", "# a\n### b\n"))
+        )
+        self.assertIn(
+            "lacks a level 2 heading", present(self.mismatch("# a\n## b\n", "# a\n"))
+        )
+        self.assertIn(
+            "beyond the source's", present(self.mismatch("# a\n", "# a\n# b\n"))
+        )
 
     def test_what_is_no_heading(self):
         self.assertIsNone(
@@ -49,7 +56,8 @@ class OutlineTest(unittest.TestCase):
 
     def test_fenced_blocks_byte_for_byte(self):
         self.assertIn(
-            "fenced block", self.mismatch("```\nx # one\n```\n", "```\nx # 一\n```\n")
+            "fenced block",
+            present(self.mismatch("```\nx # one\n```\n", "```\nx # 一\n```\n")),
         )
         self.assertIsNone(
             self.mismatch("~~~\n# not a heading\n~~~\n", "~~~\n# not a heading\n~~~\n")
@@ -64,7 +72,9 @@ class OutlineTest(unittest.TestCase):
         self.assertIsNotNone(self.mismatch("```\nx\n```\n", "```\r\nx\r\n```\r\n"))
 
     def test_cr_alone_ends_a_line(self):
-        self.assertIn("lacks a level 2 heading", self.mismatch("# a\r## b\r", "# a\r"))
+        self.assertIn(
+            "lacks a level 2 heading", present(self.mismatch("# a\r## b\r", "# a\r"))
+        )
 
     def test_a_backtick_in_the_info_string_opens_nothing(self):
         self.assertIsNone(self.mismatch("``` a`b\n# x\n", "``` a`b\n# y\n"))

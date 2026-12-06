@@ -287,7 +287,6 @@ def run(
     given = len(call.notices), len(call.context)
     try:
         with session.update(store, agent.NAME, session_id, saved=call.finish) as state:
-            assert state is not None  # file_name checked the id above
             if post_tool:
                 context, notices = (
                     _after_write(state, agent, payload, target, writes)

@@ -25,4 +25,4 @@ case $# in
 esac
 uv run --locked --only-group dev ruff format --check .
 uv run --locked --only-group dev ruff check .
-uv run --locked --only-group dev ty check src
+uv run --locked --only-group dev ty check

@@ -3,7 +3,7 @@ import json
 import os
 from unittest import mock
 
-from helpers import RepoTestCase, call_hook, git, hook_payload, read, write
+from helpers import RepoTestCase, call_hook, git, hook_payload, present, read, write
 
 from oss_sidecar import connection as conn
 from oss_sidecar import git as git_module
@@ -254,7 +254,7 @@ class SessionStartTest(RepairTest):
         gemini = os.path.join(self.checkout, "GEMINI.md")
         common = os.path.join(self.checkout, ".git")
         record = ownership.load(common)
-        ownership.find_item(record, "GEMINI.md")["target"] = "/old/config.md"
+        present(ownership.find_item(record, "GEMINI.md"))["target"] = "/old/config.md"
         ownership.save(common, record)
         os.unlink(gemini)
         os.symlink("/old/config.md", gemini)
@@ -359,7 +359,7 @@ class SessionStartTest(RepairTest):
     def test_a_written_but_unrecorded_config_is_recorded(self):
         self.mark_codex_pending()
         self.call()
-        item = ownership.find_item(ownership.load(self.common), conn.CODEX_DIR)
+        item = present(ownership.find_item(ownership.load(self.common), conn.CODEX_DIR))
         self.assertEqual(item["state"], "done")
         self.assertFalse(repair.codex_drifted(self.checkout, self.store))
 
@@ -523,7 +523,7 @@ class AfterToolsTest(RepairTest):
         with open(self.config, "wb") as f:
             f.write(old)
         record = ownership.load(common)
-        ownership.find_item(record, ".codex")["sha256"] = ownership.sha256(old)
+        present(ownership.find_item(record, ".codex"))["sha256"] = ownership.sha256(old)
         ownership.save(common, record)
         self.assertFalse(repair.codex_drifted(self.checkout))  # as recorded
         # not for this sidecar
@@ -567,7 +567,7 @@ class WritesTest(RepairTest):
         from oss_sidecar import item_writes, items
 
         record = ownership.load(self.common)
-        item = ownership.find_item(record, conn.CODEX_DIR)
+        item = present(ownership.find_item(record, conn.CODEX_DIR))
         write(self.config, "edited = 1\n")
         with self.assertRaises(OSError):
             item_writes.write_codex_config(
@@ -584,7 +584,7 @@ class WritesTest(RepairTest):
     def test_check_owned_refuses_another_directory(self):
         from oss_sidecar import item_writes
 
-        item = ownership.find_item(ownership.load(self.common), conn.CODEX_DIR)
+        item = present(ownership.find_item(ownership.load(self.common), conn.CODEX_DIR))
         item_writes.check_owned(self.codex, item)
         os.rename(self.codex, self.codex + ".old")
         os.mkdir(self.codex)
@@ -595,7 +595,7 @@ class WritesTest(RepairTest):
         from oss_sidecar import item_writes
 
         record = ownership.load(self.common)
-        before = dict(ownership.find_item(record, conn.CODEX_DIR))
+        before = dict(present(ownership.find_item(record, conn.CODEX_DIR)))
         with self.assertRaises(FileExistsError):
             item_writes.create_codex(
                 self.codex, self.want.encode(), record, self.common
@@ -627,7 +627,7 @@ class GitDirTest(RepoTestCase):
         )
         wt = self.make_worktree(checkout, "foo-wt", "topic")
         self.assertEqual(
-            os.path.realpath(git_module.git_dir_from_marker(wt)),
+            os.path.realpath(present(git_module.git_dir_from_marker(wt))),
             os.path.realpath(
                 git(wt, "rev-parse", "--path-format=absolute", "--git-dir")
             ),

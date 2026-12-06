@@ -48,8 +48,9 @@ class Outcome:
 
 
 class Progress(io.StringIO):
-    def writeln(self, text: str = "") -> None:
-        self.write(text + "\n")
+    # The shape unittest's own stream wrapper gives writeln.
+    def writeln(self, arg: str | None = None, /) -> None:
+        self.write((arg or "") + "\n")
 
 
 def tests_of(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:

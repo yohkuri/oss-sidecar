@@ -71,7 +71,6 @@ def _record_start(
     if session.file_name(agent.NAME, session_id) is None or not state_usable(store):
         return
     with session.update(store, agent.NAME, session_id) as state:
-        assert state is not None  # file_name checked the id above
         if told is not None:
             if (
                 read_head is not None

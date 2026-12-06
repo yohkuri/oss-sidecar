@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
     "probe_compare", ROOT / "probes" / "compare.py"
 )
+assert spec is not None and spec.loader is not None
 compare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compare)
 
