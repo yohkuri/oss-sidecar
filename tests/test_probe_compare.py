@@ -200,16 +200,20 @@ class CompareTest(RecordTestCase):
 
 
 class HookTest(RecordTestCase):
-    def stop_record(self, prompt_ids):
-        path = self.path("claude-stop-after-tool")
+    def claude_record(self, name, log):
+        """A Claude Code record of the given hook log; summary.json has only the exit and no files."""
+        path = self.path(name)
         write_json(path / "summary.json", {"run": {"exit": 0}, "files": {}})
-        write_jsonl(path / "hooks.jsonl", [
-            {"event": "Stop", "payload": {"session_id": "s", "stop_hook_active": i > 0,
-                                          **({"prompt_id": p} if p else {})}}
-            for i, p in enumerate(prompt_ids)])
+        write_jsonl(path / "hooks.jsonl", log)
         self.versions(path, "2.1.337 (Claude Code)", agent="claude")
         write_json(path / "argv.json", ["claude", "-p", "x", "--model", "claude-sonnet-5-5"])
         return compare.Record(path)
+
+    def stop_record(self, prompt_ids):
+        return self.claude_record("claude-stop-after-tool", [
+            {"event": "Stop", "payload": {"session_id": "s", "stop_hook_active": i > 0,
+                                          **({"prompt_id": p} if p else {})}}
+            for i, p in enumerate(prompt_ids)])
 
     def test_lost_ids_are_a_change(self):
         status, lines = self.compare(self.stop_record([None, None]), self.stop_record(["p", "p"]))
@@ -233,6 +237,53 @@ class HookTest(RecordTestCase):
         status, lines = self.compare(record("/tmp/run-9/x/store"), record("/tmp/run-1/x/public"))
         self.assertEqual(status, "changed")
         self.assertIn('changed  payload_cwd: now ["Stop:store"], baseline ["Stop:public"] 1/1', lines)
+
+    def turn_record(self, ids, files=("step-0.txt", "step-1.txt"), blocks=(True, False), tool="Write",
+                    error=False):
+        """PostToolUse, Stop, PostToolUse, Stop: a write and a Stop for each step."""
+        log = []
+        for (post_id, stop_id), file, blocked in zip((ids[:2], ids[2:]), files, blocks):
+            log.append({"event": "PostToolUse", "payload": {
+                "session_id": "s", "prompt_id": post_id, "cwd": "/w/public", "tool_name": tool,
+                "tool_input": {"file_path": f"/w/public/{file}"}}})
+            log.append({"event": "Stop", "payload": {"session_id": "s", "prompt_id": stop_id},
+                        "response": {"decision": "block"} if blocked else None})
+        if error:  # the last Stop's hook failed and answered nothing
+            del log[-1]["response"]
+            log[-1]["error"] = "boom"
+        return self.claude_record("claude-turn-id", log)
+
+    def test_a_turn_id_that_splits_is_a_change(self):
+        status, lines = self.compare(self.turn_record("ppqq"), self.turn_record("pppp"))
+        self.assertEqual(status, "changed")
+        self.assertIn('changed  turn: now ["PostToolUse:A:Write:step-0.txt", "Stop:A:block", '
+                      '"PostToolUse:B:Write:step-1.txt", "Stop:B:pass"], baseline ["PostToolUse:A:Write:step-0.txt", '
+                      '"Stop:A:block", "PostToolUse:A:Write:step-1.txt", "Stop:A:pass"] 1/1', lines)
+
+    def test_the_order_of_two_ids_is_compared(self):
+        status, lines = self.compare(self.turn_record("pqpq"), self.turn_record("ppqq"))
+        self.assertEqual(status, "changed")
+        self.assertTrue(any(line.startswith("changed  turn:") for line in lines))
+        self.assertFalse(any(line.startswith("changed  id.prompt_id") for line in lines))
+
+    def test_a_change_in_a_call_is_a_change(self):
+        baseline = self.turn_record("pppp")
+        for case, changed in (("files", {"files": ("step-1.txt", "step-0.txt")}),
+                              ("outside", {"files": ("step-0.txt", "../other/step-1.txt")}),
+                              ("tool", {"tool": "Edit"}),
+                              ("blocks", {"blocks": (False, True)}),
+                              ("error", {"error": True})):
+            with self.subTest(case=case):
+                status, _ = self.compare(self.turn_record("pppp", **changed), baseline)
+                self.assertEqual(status, "changed")
+
+    def test_ids_the_tool_would_not_take_count_as_missing(self):
+        for case, ids in (("empty", ["", "", "", ""]), ("not text", [True] * 4)):
+            with self.subTest(case=case):
+                status, lines = self.compare(self.turn_record(ids), self.turn_record("pppp"))
+                self.assertEqual(status, "changed")
+                self.assertIn('changed  id.prompt_id: now {"missing": 4, "values": 0, "types": []}, '
+                              'baseline {"missing": 0, "values": 1, "types": ["str"]} 1/1', lines)
 
     def test_stop_hook_active_in_order(self):
         self.assertEqual(self.stop_record(["p", "p", "p"]).fields.key["Stop.stop_hook_active"], [False, True, True])

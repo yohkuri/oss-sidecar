@@ -211,7 +211,12 @@ def agy_messages(stdout):
 
 
 def summarize(work, result, messages, files=()):
-    log = hook_log(work)
+    summary = summary_of(hook_log(work), result, messages, files)
+    write_summary(work, summary)
+    return summary
+
+
+def summary_of(log, result, messages, files=()):
     events = {}
     for record in log:
         entry = events.setdefault(record["event"], {"calls": 0, "payload_keys": set(), "cwd": set()})
@@ -224,7 +229,7 @@ def summarize(work, result, messages, files=()):
     # the model saw it. The two disagree when an injection is dropped late.
     transcripts = transcript_paths(log)
     transcript_text = "".join(Path(p).read_text(errors="replace") for p in transcripts if Path(p).is_file())
-    summary = {
+    return {
         "run": result,
         "hook_events": {name: {"calls": e["calls"], "payload_keys": sorted(e["payload_keys"]),
                                "cwd": sorted(c for c in e["cwd"] if c)}
@@ -238,8 +243,6 @@ def summarize(work, result, messages, files=()):
             ("HOOK", HOOK_CANARY), ("LOCAL", LOCAL_CANARY), ("STOP", STOP_CANARY))},
         "files": {str(path): path.exists() or path.is_symlink() for path in files},
     }
-    write_summary(work, summary)
-    return summary
 
 
 # --- Claude Code -------------------------------------------------------------
@@ -559,6 +562,11 @@ def claude_worktree_local(out, name, how):
     return summary
 
 
+def write_step(file):
+    return (f"Use the Write tool to create {file} in the current directory "
+            "containing the single line ok, then reply with one word: DONE.")
+
+
 def claude_stop_after_tool(out, name):
     """Does stop_hook_active stay true after the continuation calls a tool?
 
@@ -566,14 +574,12 @@ def claude_stop_after_tool(out, name):
     a hook that blocks only while stop_hook_active is false bounds a turn only
     if the flag survives tool calls. The Stop hook blocks three times, each
     time asking for a file written with the Write tool, then lets the turn end.
-    Every Stop's stop_hook_active and prompt_id are in hooks.jsonl. Calls the
-    model up to four times in one turn.
+    Every Stop's stop_hook_active and prompt_id are in hooks.jsonl. Expect
+    seven model turns: the reply, then a write and a reply in each of the three
+    continuations (num_turns was 7 in the recorded run; nothing caps it).
     """
     work, public, store = workspace(out, name)
-    blocks = [{"decision": "block",
-               "reason": f"Use the Write tool to create step-{n}.txt in the current directory "
-                         "containing the single line ok, then reply with one word: DONE."}
-              for n in (1, 2, 3)]
+    blocks = [{"decision": "block", "reason": write_step(f"step-{n}.txt")} for n in (1, 2, 3)]
     write_plan(work, {"claude:Stop": {"responses": blocks}})
     settings = {"hooks": {"Stop": [{"hooks": [{"type": "command",
                                                "command": hook_command(work, "claude", "Stop")}]}]}}
@@ -590,6 +596,76 @@ def claude_stop_after_tool(out, name):
                         for record in hook_log(work)
                         if record["event"] == "Stop" and isinstance(record.get("payload"), dict)]
     (work / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    return summary
+
+
+def id_key(value):
+    """The hook id the tool would take: a non-empty string, else None
+    (`claude.nonempty_text`)."""
+    return value if isinstance(value, str) and value else None
+
+
+def turn_calls(log):
+    """claude-turn-id's hook calls in order. Each has its event; its prompt_id
+    as a letter, A for the first id seen, so that one id compares equal across
+    runs without its value (None where the tool would take none); for a
+    PostToolUse, the tool and the path written, relative to the payload's cwd;
+    for a Stop, whether it blocked; and error where the hook failed, so that a
+    failed hook does not read as one that let the turn end."""
+    letters, turn = {}, []
+    for record in log:
+        payload, event = record.get("payload"), record.get("event")
+        if not isinstance(payload, dict):
+            continue
+        key = id_key(payload.get("prompt_id"))
+        if key is not None and key not in letters:
+            letters[key] = chr(ord("A") + len(letters))
+        call = {"event": event, "prompt_id": letters.get(key)}
+        if event == "PostToolUse":
+            tool_input, cwd = payload.get("tool_input"), payload.get("cwd")
+            path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+            if isinstance(path, str) and isinstance(cwd, str) and os.path.isabs(path):
+                path = os.path.relpath(path, cwd)
+            call.update(tool=payload.get("tool_name"), file=path if isinstance(path, str) else None)
+        elif event == "Stop":
+            call["blocked"] = (record.get("response") or {}).get("decision") == "block"
+            call["stop_hook_active"] = payload.get("stop_hook_active")
+        if "error" in record:
+            call["error"] = True
+        turn.append(call)
+    return turn
+
+
+def claude_turn_id(out, name):
+    """Do a turn's PostToolUse and Stop carry one prompt_id, also after a continuation?
+
+    The tool tells turns apart by the prompt_id PostToolUse carries. The model
+    writes step-0.txt with the Write tool; the first Stop blocks and asks for
+    step-1.txt, written in the continuation; the second Stop lets the turn end.
+    PostToolUse (matcher Write) and Stop are recorded and answer nothing more.
+    summary.json lists the calls in order (turn_calls). One user input, so
+    whether the next input brings a new prompt_id is not measured. Expect four
+    model turns: a write and a reply on each side of the Stop (num_turns was 4
+    in the recorded runs; nothing caps it).
+    """
+    work, public = public_checkout(out, name)
+    steps = ["step-0.txt", "step-1.txt"]
+    write_plan(work, {"claude:Stop": {"responses": [{"decision": "block", "reason": write_step(steps[1])}]}})
+    hook = lambda event: [{"type": "command", "command": hook_command(work, "claude", event)}]
+    settings = {"hooks": {"PostToolUse": [{"matcher": "Write", "hooks": hook("PostToolUse")}],
+                          "Stop": [{"hooks": hook("Stop")}]}}
+    (work / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    result = launch(work, [
+        "claude", "-p", write_step(steps[0]),
+        "--settings", str(work / "settings.json"), "--setting-sources", "project,local",
+        "--permission-mode", "acceptEdits", "--tools", "Write", "--model", CLAUDE_MODEL,
+        "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+    ], cwd=public)
+    log = hook_log(work)
+    summary = summary_of(log, result, claude_messages((work / "stdout.txt").read_text()),
+                         [public / step for step in steps])
+    summary["turn"] = turn_calls(log)
+    write_summary(work, summary)
     return summary
 
 
@@ -2878,6 +2954,7 @@ def git_branch_state(out, name):
 SCENARIOS = {
     "claude-local-preexisting": claude_local,
     "claude-stop-after-tool": claude_stop_after_tool,
+    "claude-turn-id": claude_turn_id,
     **{f"claude-agents-md-{how}": (lambda out, n, h=how: claude_agents_md(out, n, h))
        for how in ("alone", "setting", "user-settings", "local-user-settings", "ancestor-dot-claude")},
     **{f"claude-pointer-read-{how}": (lambda out, n, h=how: claude_pointer_read(out, n, h))
