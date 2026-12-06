@@ -154,9 +154,8 @@ def update(
             before = json.dumps(state, sort_keys=True)
             yield state
             after = json.dumps(state, sort_keys=True)
-            if (
-                len(after) > MAX_BYTES
-            ):  # JSON's ASCII encoding uses one byte per character
+            # JSON's ASCII encoding uses one byte per character
+            if len(after) > MAX_BYTES:
                 raise OSError(f"session state exceeds {MAX_BYTES} bytes")
             if after != before:
                 _replace(name, dir_fd, after.encode("ascii"), saved)

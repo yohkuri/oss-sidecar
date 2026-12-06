@@ -27,12 +27,10 @@ TOLD = "repair"  # the session state's key for the problems last told, by worktr
 @dataclass
 class Found:
     done: list[str] = field(default_factory=list)  # what the hook changed
-    problems: list[str] = field(
-        default_factory=list
-    )  # what it leaves for `sidecar link`
-    start_problems: list[str] = field(
-        default_factory=list
-    )  # only SessionStart looks for these, and tells them each time
+    # what it leaves for `sidecar link`
+    problems: list[str] = field(default_factory=list)
+    # only SessionStart looks for these, and tells them each time
+    start_problems: list[str] = field(default_factory=list)
 
 
 def _load(worktree: str) -> dict | None:
@@ -80,9 +78,8 @@ def drift_near(candidates: list) -> bool:
     for directory in git.candidate_paths(candidates):
         if not os.path.isabs(directory):
             continue
-        worktree = git.nearest_dot_git(
-            os.path.realpath(directory)
-        )  # Git walks up the physical path
+        # Git walks up the physical path
+        worktree = git.nearest_dot_git(os.path.realpath(directory))
         if worktree is not None and worktree not in seen:
             seen.add(worktree)
             if codex_drifted(worktree):
@@ -353,9 +350,8 @@ def _restore(
             )
             return
         if mode is not None:
-            item_writes.check_owned(
-                state.directory, item
-            )  # raises if .codex/ was swapped meanwhile
+            # raises if .codex/ was swapped meanwhile
+            item_writes.check_owned(state.directory, item)
             try:
                 moved = item_writes.move_aside(
                     config, target.store, target.common_dir, git_dir, common

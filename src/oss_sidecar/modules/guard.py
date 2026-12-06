@@ -789,9 +789,8 @@ def check_commit(
     problems = _check_message(
         f"{short} commit message", message, encoding, change.words
     )
-    for tag in headers.get(
-        "mergetag", []
-    ):  # a signed tag a merge took in, kept whole as `git tag` wrote it
+    # a signed tag a merge took in, kept whole as `git tag` wrote it
+    for tag in headers.get("mergetag", []):
         problems += _check_tag(
             f"{short} merged tag", tag, change.tag_encoding, change.words
         )

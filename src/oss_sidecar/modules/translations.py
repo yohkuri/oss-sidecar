@@ -406,9 +406,8 @@ def _source_names(worktree: str) -> Iterator[str]:
     names = git.ls_files(
         worktree, "--cached", "--others", "--exclude-standard", "--", "*.md"
     )
-    return (
-        name for name in dict.fromkeys(names) if valid_path(name)
-    )  # unmerged paths are listed per stage
+    # unmerged paths are listed per stage
+    return (name for name in dict.fromkeys(names) if valid_path(name))
 
 
 def _public_sources(worktree: str, names: Iterable[str]) -> list[str]:
@@ -479,9 +478,8 @@ def _placement_problems(
     store: str, docs: Iterable[str], suffix: str, key: Callable[[str], str]
 ) -> dict[str, str]:
     targets = {doc: translation_name(doc, suffix) for doc in docs}
-    files: dict[str, str | None] = {
-        key(RECORD): None
-    }  # a set's file -> its document, None for the record
+    # a set's file -> its document, None for the record
+    files: dict[str, str | None] = {key(RECORD): None}
     reasons: dict[str, str] = {}
     for doc, target in targets.items():
         other = files.setdefault(key(target), doc)
@@ -592,9 +590,8 @@ def _valid_entry(source: object, entry: object) -> bool:
         and all(isinstance(entry[k], str) for k in _FIELDS)
         and all(valid_sha256(entry[k]) for k in _DIGEST_FIELDS)
         and valid_suffix(entry["suffix"])
-        and _encodes(
-            entry["suffix"], "strict"
-        )  # as the manifest, which is TOML, gives it
+        # as the manifest, which is TOML, gives it
+        and _encodes(entry["suffix"], "strict")
     )
 
 

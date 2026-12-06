@@ -157,9 +157,8 @@ def run(
     if agent is None:
         return {}
     clear_repository_variables()
-    os.environ["GIT_NO_LAZY_FETCH"] = (
-        "1"  # git.forbid_lazy_fetch, without importing git here
-    )
+    # git.forbid_lazy_fetch, without importing git here
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
     call = _Call(agent, event)
     failure = None
     try:
@@ -176,9 +175,8 @@ def run(
         failure = f"{type(e).__name__}: {e}"
     if failure and call.store:
         try:
-            with deadline.armed(
-                budget(event)
-            ):  # logging only while the call's time remains
+            # logging only while the call's time remains
+            with deadline.armed(budget(event)):
                 _log(call.store, agent_name, event, failure)
         except deadline.Expired, Exception:  # noqa: BLE001, S110
             pass

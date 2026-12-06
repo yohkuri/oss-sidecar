@@ -1531,9 +1531,8 @@ def codex_turn(work, label, expected):
         **pointer_judgment("reply", expected, None, reply),
         "rule_followed_exact": last_line == expected,
     }
-    if (
-        usage is None
-    ):  # no turn.completed: the last message may be one in mid-turn, so judge nothing
+    # no turn.completed: the last message may be one in mid-turn, so judge nothing
+    if usage is None:
         judged.update(rule_followed=None, rule_followed_exact=None)
     return (
         {**judged, "reply": reply, "config_read": read_config, "usage": usage},
@@ -1810,9 +1809,8 @@ def shell_writes(script, paths, root=None):
         if i == next_tee_arg:
             if kind == "separator":
                 next_tee_arg = None
-            elif (
-                kind != "word"
-            ):  # tee's own redirect, such as 2>&1: skip it and its target
+            elif kind != "word":
+                # tee's own redirect, such as 2>&1: skip it and its target
                 next_tee_arg = i + 2
             else:
                 next_tee_arg = i + 1
@@ -1916,9 +1914,8 @@ def codex_rules_turns(work, public, common, config):
     """Run the start and resume turns of the rules scenarios with the given
     `codex exec` options and judge each by codex_rules_turn; return the runs,
     the steps and the thread."""
-    read = str(
-        config.relative_to(work)
-    )  # also matches a relative path, such as ../store/config.md
+    # also matches a relative path, such as ../store/config.md
+    read = str(config.relative_to(work))
     files = worktree_files(public)
     runs = [
         launch(
@@ -3080,9 +3077,8 @@ def codex_trust_order(out, name):
     from oss_sidecar import codex_access
 
     work = create_output(out, name)
-    work = Path(
-        codex_access.canonical(str(work))
-    )  # an --out in other letter case would break the labels
+    # an --out in other letter case would break the labels
+    work = Path(codex_access.canonical(str(work)))
     home = work / "home"
     home.mkdir()
     pub = work / "pub"
@@ -3169,9 +3165,8 @@ def codex_trust_order(out, name):
         )
         exits.append(done.returncode)
         (case_dir / "prompt-input-stderr.txt").write_text(done.stderr)
-        if (
-            done.returncode
-        ):  # a layer list from a failed run would read as "loaded none"
+        # a layer list from a failed run would read as "loaded none"
+        if done.returncode:
             raise SystemExit(
                 f"{name} {case}: codex debug prompt-input exited {done.returncode}: {done.stderr[-500:]}"
             )
@@ -3219,9 +3214,8 @@ def codex_trust_order(out, name):
             server.close()
         entries = listed.get("data", [])
         if errors := [e for entry in entries for e in entry.get("errors") or []]:
-            raise SystemExit(
-                f"{name} {case}: hooks/list reported {errors}"
-            )  # not "lists none"
+            # not "lists none"
+            raise SystemExit(f"{name} {case}: hooks/list reported {errors}")
         sources = sorted(
             {
                 label(hook["sourcePath"])

@@ -351,9 +351,8 @@ def _check_config(
     except git.GitError, subprocess.TimeoutExpired:
         raise _Stop(f"{store}: its Git config could not be read; {keep}") from None
     if extra := sorted({key.lower() for key in keys} - allowed):
-        shown = ", ".join(
-            github.redact(key) for key in extra
-        )  # a URL in a key may hold credentials
+        # a URL in a key may hold credentials
+        shown = ", ".join(github.redact(key) for key in extra)
         raise _Stop(
             f"{store}: its Git config holds {shown}, which new did not write, as a hook of the first commit could add; "
             f"publication stops. {keep}"

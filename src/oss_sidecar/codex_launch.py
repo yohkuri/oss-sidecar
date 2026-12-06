@@ -255,9 +255,8 @@ def _entries(directory: str) -> dict[str, bool]:
 
 @dataclass
 class Check:
-    foreign: list[
-        str
-    ]  # "<path>: <reason>", what Codex would load that is not the tool's
+    # "<path>: <reason>", what Codex would load that is not the tool's
+    foreign: list[str]
     tracked: list[str]  # paths the current branch tracks
 
 

@@ -158,9 +158,8 @@ def _fill(
             f"{PREFIX}the sidecar has uncommitted changes to {', '.join(changed)}; review them."
         )
     problems = result.problems if result is not None else None
-    if (
-        told is not None or problems or tracked or forget
-    ):  # no state file just to say nothing is wrong
+    # no state file just to say nothing is wrong
+    if told is not None or problems or tracked or forget:
         _record_start(
             call.agent,
             store,

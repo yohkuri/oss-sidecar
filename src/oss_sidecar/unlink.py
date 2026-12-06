@@ -26,12 +26,10 @@ class Plan:
     """What is gone (or would be) and what stays, across the clone."""
 
     gone: set[str] = field(default_factory=set)  # absolute paths removed
-    kept: dict[str, set[str]] = field(
-        default_factory=dict
-    )  # worktree root -> item paths left behind
-    unreachable: list[str] = field(
-        default_factory=list
-    )  # worktree roots that could not be checked
+    # worktree root -> item paths left behind
+    kept: dict[str, set[str]] = field(default_factory=dict)
+    # worktree roots that could not be checked
+    unreachable: list[str] = field(default_factory=list)
 
 
 def git_dirs(common_dir: str, main: str | None) -> list[tuple[str, str | None]]:

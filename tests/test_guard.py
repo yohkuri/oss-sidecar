@@ -117,9 +117,10 @@ class ParseTest(unittest.TestCase):
             ),
             ["refs/remotes/origin/", "refs/mirror/stable"],
         )
+        # too long: list every ref
         self.assertEqual(
             gitlib._ref_prefixes([f"refs/m/{i:0100}" for i in range(1000)]), []
-        )  # too long: list every ref
+        )
         self.assertEqual(gitlib._ref_prefixes(["*"]), [])
 
     def test_path_forms(self):
@@ -337,10 +338,11 @@ class IndexTest(GuardTestCase):
         self.stage("mine.txt", "mine\n")
         git(self.checkout, "commit", "-q", "--no-verify", "-m", "mine")
         git(self.checkout, "merge", "-q", "--no-ff", "--no-commit", "upstream")
+        # only local
         self.assertEqual(
             self.pre_commit(),
             ["up.txt:1: holds the sidecar's directory name 'foo-local'"],
-        )  # only local
+        )
         git(
             self.checkout,
             "remote",
@@ -349,9 +351,8 @@ class IndexTest(GuardTestCase):
             "https://github.com/example/private.git",
         )
         git(self.checkout, "update-ref", "refs/remotes/private/main", "upstream")
-        self.assertEqual(
-            len(self.pre_commit()), 1
-        )  # only on a remote that is not public
+        # only on a remote that is not public
+        self.assertEqual(len(self.pre_commit()), 1)
         git(self.checkout, "update-ref", "refs/remotes/origin/main", "upstream")
         self.assertEqual(self.pre_commit(), [])
         self.stage("evil.txt", "foo-local\n")  # added by the merge itself
@@ -367,17 +368,15 @@ class IndexTest(GuardTestCase):
         git(self.checkout, "update-ref", "refs/remotes/origin/main", "upstream")
         head = git(self.checkout, "rev-parse", "upstream")
         git(self.checkout, "switch", "-q", "main")
-        git(
-            self.checkout, "checkout", "upstream", "--", "up.txt"
-        )  # the same file, but no merge
+        # the same file, but no merge
+        git(self.checkout, "checkout", "upstream", "--", "up.txt")
         with mock.patch.dict(
             os.environ,
             {"GIT_REFLOG_ACTION": "merge upstream", f"GITHEAD_{head}": "upstream"},
         ):
             self.assertEqual(len(self.pre_commit()), 1)
-            self.assertEqual(
-                guard.run("pre-merge-commit", [], self.checkout), []
-            )  # what Git sets for a real merge
+            # what Git sets for a real merge
+            self.assertEqual(guard.run("pre-merge-commit", [], self.checkout), [])
 
     def test_a_custom_tracking_destination(self):
         git(
@@ -393,9 +392,8 @@ class IndexTest(GuardTestCase):
         git(self.checkout, "update-ref", "refs/mirror/origin/main", "upstream")
         git(self.checkout, "switch", "-q", "main")
         git(self.checkout, "merge", "-q", "--no-ff", "--no-commit", "upstream")
-        self.assertEqual(
-            len(self.pre_commit()), 1
-        )  # outside refs/remotes/, a ref proves nothing
+        # outside refs/remotes/, a ref proves nothing
+        self.assertEqual(len(self.pre_commit()), 1)
         git(
             self.checkout, "update-ref", "refs/remotes/upstream-mirror/main", "upstream"
         )
@@ -552,9 +550,8 @@ class NameExceptionTest(GuardTestCase):
     def test_a_name_in_a_symlink_target(self):
         os.symlink("icons/foo-local.svg", os.path.join(self.checkout, "logo"))
         git(self.checkout, "add", "logo")
-        self.assertIsNone(
-            link.name_at_head(self.checkout, "foo-local")
-        )  # only HEAD counts once it exists
+        # only HEAD counts once it exists
+        self.assertIsNone(link.name_at_head(self.checkout, "foo-local"))
         git(self.checkout, "commit", "-q", "--no-verify", "-m", "logo")
         self.assertEqual(link.name_at_head(self.checkout, "foo-local"), "logo")
 
@@ -658,9 +655,8 @@ class MessageTest(GuardTestCase):
     def test_comment_string_needs_git_2_45(self):
         git(self.checkout, "config", "--local", "core.commentString", ";")
         with mock.patch.object(guard.git, "version", return_value=(2, 40, 0)):
-            self.assertEqual(
-                len(self.commit_msg("fix\n; foo-local\n")), 1
-            )  # Git keeps the line
+            # Git keeps the line
+            self.assertEqual(len(self.commit_msg("fix\n; foo-local\n")), 1)
             self.assertEqual(self.commit_msg("fix\n# foo-local\n"), [])
 
     def test_a_utf8_message_under_another_commit_encoding(self):
@@ -673,9 +669,8 @@ class MessageTest(GuardTestCase):
             guard.check_message(self.checkout, path, word),
             ["commit message line 1: holds the forbidden word 'privé'"],
         )
-        git(
-            self.checkout, "config", "--local", "i18n.commitEncoding", "base64"
-        )  # not a text encoding
+        # not a text encoding
+        git(self.checkout, "config", "--local", "i18n.commitEncoding", "base64")
         self.assertEqual(len(guard.check_message(self.checkout, path, word)), 1)
 
     def test_commit_msg_checks_the_index_again(self):
@@ -1042,6 +1037,7 @@ class PushTest(GuardTestCase):
         )
         git(self.checkout, "tag", "wip")
         self.assertEqual(len(self.pre_push(**FORK)), 1)
+        # a mirror
         git(
             self.checkout,
             "config",
@@ -1049,7 +1045,7 @@ class PushTest(GuardTestCase):
             "--replace-all",
             "remote.origin.fetch",
             "+refs/*:refs/*",
-        )  # a mirror
+        )
         self.assertEqual(len(self.pre_push(**FORK)), 1)
         git(self.checkout, "remote", "add", "fork", FORK["url"])
         git(
@@ -1060,9 +1056,8 @@ class PushTest(GuardTestCase):
             "remote.fork.fetch",
             "+refs/heads/*:refs/heads/*",
         )
-        self.assertEqual(
-            len(self.pre_push(**FORK)), 1
-        )  # nor what the destination seems to have
+        # nor what the destination seems to have
+        self.assertEqual(len(self.pre_push(**FORK)), 1)
         git(
             self.checkout,
             "config",
@@ -1074,9 +1069,8 @@ class PushTest(GuardTestCase):
         git(self.checkout, "notes", "add", "-m", "about foo-local", "HEAD~1")
         problems = self.pre_push("refs/notes/commits", "refs/notes/commits", **FORK)
         self.assertEqual(len(problems), 1)
-        self.assertIn(
-            ":1: holds the sidecar's directory name 'foo-local'", problems[0]
-        )  # the note itself
+        # the note itself
+        self.assertIn(":1: holds the sidecar's directory name 'foo-local'", problems[0])
 
     def test_the_tips_of_refs_the_push_deletes(self):
         self.commit("a.txt", "foo-local\n")
@@ -1137,9 +1131,8 @@ class PushTest(GuardTestCase):
             .stdout.decode()
             .partition("\n\n")[0]
         )
-        mergetag = "mergetag " + tag.rstrip("\n").replace(
-            "\n", "\n "
-        )  # continuation lines start with a space
+        # continuation lines start with a space
+        mergetag = "mergetag " + tag.rstrip("\n").replace("\n", "\n ")
         body = f"{headers}\n{mergetag}\n\nmerge\n"
         oid = (
             sh(
@@ -1161,9 +1154,8 @@ class PushTest(GuardTestCase):
     def test_tracking_refs_are_read_as_refspecs(self):
         self.commit("a.txt", "foo-local\n")
         bad = git(self.checkout, "rev-parse", "HEAD")
-        git(
-            self.checkout, "update-ref", "refs/remotes/origin/feature/x", bad
-        )  # `*` matches a `/`
+        # `*` matches a `/`
+        git(self.checkout, "update-ref", "refs/remotes/origin/feature/x", bad)
         self.assertEqual(self.pre_push(**FORK), [])
         git(
             self.checkout,
@@ -1174,9 +1166,8 @@ class PushTest(GuardTestCase):
             "+refs/heads/stable:refs/remotes/origin/stable",
         )
         git(self.checkout, "update-ref", "-d", "refs/remotes/origin/feature/x")
-        git(
-            self.checkout, "update-ref", "refs/remotes/origin/stable/wip", bad
-        )  # outside the exact name
+        # outside the exact name
+        git(self.checkout, "update-ref", "refs/remotes/origin/stable/wip", bad)
         self.assertEqual(len(self.pre_push(**FORK)), 1)
 
     def test_grafts_do_not_hide_commits(self):
@@ -1224,9 +1215,8 @@ class GitHelpersTest(RepoTestCase):
     def test_present_objects_in_an_older_partial_clone(self):
         repo = self.make_checkout()
         git(repo, "config", "--local", "extensions.partialClone", "origin")
-        git(
-            repo, "remote", "set-url", "origin", os.path.join(self.tmp, "gone")
-        )  # Git may try to fetch; let it fail here
+        # Git may try to fetch; let it fail here
+        git(repo, "remote", "set-url", "origin", os.path.join(self.tmp, "gone"))
         present = git(repo, "rev-parse", "HEAD")
         with mock.patch.object(gitlib, "version", return_value=(2, 43, 0)):
             self.assertEqual(
@@ -1361,18 +1351,16 @@ class EndToEndTest(GuardTestCase):
         git(self.work, "clone", "-q", self.checkout, upstream)
         write(os.path.join(upstream, "up.txt"), "foo-local\n")
         git(upstream, "add", "up.txt")
-        git(
-            upstream, "commit", "-q", "-m", "upstream"
-        )  # not linked: the guard lets it pass
+        # not linked: the guard lets it pass
+        git(upstream, "commit", "-q", "-m", "upstream")
         write(os.path.join(self.checkout, "mine.txt"), "mine\n")
         self.git("add", "mine.txt")
         self.assertEqual(self.git("commit", "-q", "-m", "mine").returncode, 0)
         proc = self.git("pull", "-q", "--no-rebase", "--no-edit", upstream, "main")
         self.assertEqual(proc.returncode, 1)  # a path is no public remote
         git(self.checkout, "merge", "--abort")
-        git(
-            self.checkout, "fetch", "-q", upstream, "main:refs/remotes/origin/main"
-        )  # as if origin had it
+        # as if origin had it
+        git(self.checkout, "fetch", "-q", upstream, "main:refs/remotes/origin/main")
         proc = self.git("pull", "-q", "--no-rebase", "--no-edit", upstream, "main")
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
@@ -1523,9 +1511,8 @@ class DoctorGuardTest(GuardTestCase):
             old.replace("exit 0; }", "exit 0;  }"),
         )
         self.assertEqual(len(found(self.check(), "outdated")), 1)
-        git(
-            self.checkout, "config", "--global", f"{name}.command", "true\n" + old
-        )  # Git runs the first line
+        # Git runs the first line
+        git(self.checkout, "config", "--global", f"{name}.command", "true\n" + old)
         self.assertEqual(len(found(self.check(), "outdated")), 1)
         git(self.checkout, "config", "--global", f"{name}.command", "true")
         self.assertEqual(
@@ -1684,9 +1671,8 @@ class DoctorGuardTest(GuardTestCase):
                 "own core.hooksPath (.husky)", found(self.check(), "guard")[0]
             )
             git(self.checkout, "config", "--global", "core.hooksPath", ".husky")
-            self.assertEqual(
-                found(self.check(), "guard"), []
-            )  # the same path as the global one
+            # the same path as the global one
+            self.assertEqual(found(self.check(), "guard"), [])
 
     def test_the_name_exception_is_noted(self):
         link.run(None, self.store, interactive=False, allow_name=True)

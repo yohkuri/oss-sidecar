@@ -152,9 +152,8 @@ def run(
         )
         try:
             stdout, stderr = proc.communicate(input, timeout)
-        except (
-            BaseException
-        ):  # the timeout, or an interrupt the child's own group does not get
+        except BaseException:
+            # the timeout, or an interrupt the child's own group does not get
             kill_group(proc)
             for pipe in (proc.stdin, proc.stdout, proc.stderr):
                 if pipe:

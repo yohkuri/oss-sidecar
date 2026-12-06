@@ -61,9 +61,8 @@ def _same(a: str, b: str | None) -> bool:
     case-insensitive file system or through a symlinked directory."""
     if b is None:
         return False
-    if a == b or os.path.realpath(a) == os.path.realpath(
-        b
-    ):  # also for a path just deleted
+    # also for a path just deleted
+    if a == b or os.path.realpath(a) == os.path.realpath(b):
         return True
     try:
         return os.path.samefile(a, b)
@@ -282,9 +281,8 @@ def run(
     # A branch switched within the turn shows here, whatever repair saw.
     tracked = codex_warnings(target.checkout, env) if event == "Stop" else None
     if not state_usable(store):
-        call.notices += (problems or []) + (
-            tracked or []
-        )  # without state, told each time
+        # without state, told each time
+        call.notices += (problems or []) + (tracked or [])
         return
     given = len(call.notices), len(call.context)
     try:

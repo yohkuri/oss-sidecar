@@ -200,9 +200,8 @@ class PublishTest(PublishTestCase):
         self.assertEqual(calls[0], USER)
         self.assertEqual(calls.count(CREATE), 1)
         log = read(self.helper_log)
-        self.assertIn(
-            f"remote {URL}", log
-        )  # the checked URL itself, not the name origin
+        # the checked URL itself, not the name origin
+        self.assertIn(f"remote {URL}", log)
         self.assertIn(f"url {URL}", log)
         self.assertIn("credential.https://github.com.helper", log)
         self.assertIn("http.followredirects=false", log.lower())
@@ -234,9 +233,10 @@ class PublishTest(PublishTestCase):
         }
         with mock.patch.dict(os.environ, variables):
             store = self.new(checkout)
+        # github.com keeps GH_TOKEN
         self.assertNotIn(
             "was set", read(self.helper_log).replace("GH_TOKEN was set", "")
-        )  # github.com keeps GH_TOKEN
+        )
         self.assertNotIn("followredirects=true", read(self.helper_log).lower())
         self.assertIn("refs/heads/main", self.server_refs())
         self.assertEqual(git(elsewhere, "for-each-ref"), "")
@@ -270,9 +270,8 @@ class PublishTest(PublishTestCase):
         self.assertEqual(len(problems), 1, self.report.lines)
         self.assertIn(message, problems[0])
         self.assertTrue(self.report.attention)
-        self.assertEqual(
-            git(checkout, "config", "oss-sidecar.store"), store
-        )  # still linked
+        # still linked
+        self.assertEqual(git(checkout, "config", "oss-sidecar.store"), store)
 
     def test_not_private_is_not_pushed_and_not_deleted(self):
         self.gh.answer(READ, {**REPO, "private": False, "visibility": "public"})
@@ -454,9 +453,8 @@ class PublishTest(PublishTestCase):
         problem = found(self.report, "not-published")[0]
         self.assertIn("unknown", problem)
         head = git(store, "rev-parse", "HEAD")
-        self.assertIn(
-            f"push origin {head}:refs/heads/main", problem
-        )  # the recorded commit, not the branch
+        # the recorded commit, not the branch
+        self.assertIn(f"push origin {head}:refs/heads/main", problem)
         self.assertIn(f"prints only {URL}", problem)
 
     def test_gh_gives_credentials_for_that_host_alone(self):

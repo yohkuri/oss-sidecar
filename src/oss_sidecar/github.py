@@ -86,10 +86,8 @@ def run(
 def json_object(data: bytes) -> dict | None:
     try:
         value = json.loads(data)
-    except (
-        ValueError,
-        RecursionError,
-    ):  # RecursionError: nesting deeper than the parser allows
+    except ValueError, RecursionError:
+        # RecursionError: nesting deeper than the parser allows
         return None
     return value if isinstance(value, dict) else None
 

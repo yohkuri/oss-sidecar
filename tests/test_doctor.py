@@ -132,9 +132,8 @@ class DoctorTest(LinkedTestCase):
         path = os.path.join(self.checkout, conn.SETTINGS)
         write(path, json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
         report = self.doctor()
-        self.assertEqual(
-            len(found(report, "lost")), 2
-        )  # the directory and the deny for .codex/
+        # the directory and the deny for .codex/
+        self.assertEqual(len(found(report, "lost")), 2)
 
     def test_a_link_that_fails_its_check_cannot_be_checked(self):
         git(
@@ -858,9 +857,8 @@ for line in sys.stdin:
         self.assertIn("--codex-live needs --global", err.getvalue())
 
     def test_codex_live_at_a_later_index(self):
-        def insert(
-            snippet,
-        ):  # the sidecar's Stop handler moves to the second place in its group
+        # the sidecar's Stop handler moves to the second place in its group
+        def insert(snippet):
             snippet["hooks"]["Stop"][0]["hooks"].insert(
                 0, {"type": "command", "command": "other"}
             )
@@ -954,9 +952,8 @@ for line in sys.stdin:
 
     def test_codex_live_drops_rows_whose_key_names_another_file(self):
         source = self.register("codex")
-        other = source.replace(
-            "hooks.json", "HOOKS.json"
-        )  # the same length, so only the prefix check tells them apart
+        # the same length, so only the prefix check tells them apart
+        other = source.replace("hooks.json", "HOOKS.json")
         self.fake_app_server(
             {**{e: {} for e in CODEX_EVENT_NAMES}, "Stop": {"key": f"{other}:stop:0:0"}}
         )
@@ -1211,9 +1208,8 @@ class CodexAccessTest(LinkedTestCase):
 
     def test_nested_codex_is_found_when_trust_is_unknown(self):
         write(os.path.join(self.checkout, "pkg", ".codex", "config.toml"), "")
-        os.makedirs(
-            os.path.join(self.checkout, "empty-git", ".git")
-        )  # no HEAD: not a project root for Codex
+        # no HEAD: not a project root for Codex
+        os.makedirs(os.path.join(self.checkout, "empty-git", ".git"))
         write(os.path.join(self.checkout, "empty-git", ".codex", "config.toml"), "")
         write(os.path.join(self.codex_home, "config.toml"), "projects = [\n")
         notes = [n for n in found(self.doctor(), "note") if "Codex loads it" in n]
@@ -1259,13 +1255,13 @@ class CodexAccessTest(LinkedTestCase):
     def test_nested_codex_directories(self):
         nested = os.path.join(self.checkout, "pkg", ".codex")
         write(os.path.join(nested, "config.toml"), "")
+        # ignored or not
         write(
             os.path.join(self.checkout, "node_modules", "x", ".codex", "config.toml"),
             "",
-        )  # ignored or not
-        write(
-            os.path.join(self.checkout, "vendor", "repo", ".git", "HEAD"), ""
-        )  # another project root
+        )
+        # another project root
+        write(os.path.join(self.checkout, "vendor", "repo", ".git", "HEAD"), "")
         write(
             os.path.join(self.checkout, "vendor", "repo", ".codex", "config.toml"), ""
         )

@@ -660,9 +660,8 @@ class PromoteTest(TranslationsTestCase):
         with mock.patch.object(tr, "save_record", side_effect=OSError("disk full")):
             code, _, err = self.main("promote")
         self.assertEqual(code, 2)
-        self.assertIn(
-            "since the record was not saved", err
-        )  # what was done goes with the error
+        # what was done goes with the error
+        self.assertIn("since the record was not saved", err)
         [held] = self.held_aside()
         self.assertEqual(read(held), DOC_JA)
 

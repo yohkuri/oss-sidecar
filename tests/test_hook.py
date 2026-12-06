@@ -529,9 +529,8 @@ class HookTest(RepoTestCase):
 
     def test_logging_past_the_deadline_leaves_nothing_armed(self):
         def expire(*args):
-            deadline.STARTED -= hook.budget(
-                "SessionStart"
-            )  # arming for the log now raises at once
+            # arming for the log now raises at once
+            deadline.STARTED -= hook.budget("SessionStart")
             raise deadline.Expired()
 
         with mock.patch.object(handoff, "verdict", expire):
@@ -635,9 +634,8 @@ class DeadlineTest(unittest.TestCase):
         def popen(*args, **kwargs):
             proc = real(*args, **kwargs)
             spawned.append(proc)
-            deadline._fire(
-                signal.SIGALRM, None
-            )  # as if the alarm came before Popen returned
+            # as if the alarm came before Popen returned
+            deadline._fire(signal.SIGALRM, None)
             return proc
 
         deadline.start(time.monotonic() - deadline.STARTED + 30)

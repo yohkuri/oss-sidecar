@@ -142,9 +142,8 @@ class ManifestTest(unittest.TestCase):
         self.assertTrue(m.newer)
         self.assertNotIn("handoff", m.invalid)  # the other modules are not read
         self.assertEqual(m.handoff_note, NOTE_PATH_ONLY)
-        self.assertEqual(
-            m.guard_forbid, ["handoff/"]
-        )  # forbid stays fixed across versions
+        # forbid stays fixed across versions
+        self.assertEqual(m.guard_forbid, ["handoff/"])
         self.assertIn("upgrade", m.problems()[0])
 
 

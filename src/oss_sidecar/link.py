@@ -133,9 +133,8 @@ def resolve(
 
 def resolve_existing(store: str, checkout: str) -> Target:
     """Check an existing link, including those with a newer manifest."""
-    if not os.path.isabs(
-        store
-    ):  # A link may be read from different working directories.
+    # A link may be read from different working directories.
+    if not os.path.isabs(store):
         raise LinkError(f"the link {store} is not an absolute path")
     target, _ = resolve(store, checkout, explicit=False, strict=False)
     return target

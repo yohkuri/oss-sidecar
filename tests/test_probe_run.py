@@ -156,10 +156,8 @@ class ConfigHookTest(unittest.TestCase):
                 cwd / "home/sessions/2026/12/06/rollout-2026-12-06T01-02-03-t1.jsonl"
             )
             write(rollout, "")
-            for home in (
-                str(cwd / "home"),
-                "home",
-            ):  # a relative CODEX_HOME is resolved from where Codex starts
+            # a relative CODEX_HOME is resolved from where Codex starts
+            for home in (str(cwd / "home"), "home"):
                 with (
                     self.subTest(home=home),
                     mock.patch.dict(os.environ, {"CODEX_HOME": home}),
@@ -240,9 +238,8 @@ class AgyWriteUntrustedTest(unittest.TestCase):
             (store / "written.txt").write_text("ok\n")
             raise RuntimeError("agy failed")
 
-        def workspace(
-            out, name
-        ):  # no Git, so the user's Git configuration plays no part
+        # no Git, so the user's Git configuration plays no part
+        def workspace(out, name):
             work = out / name
             (work / "public").mkdir(parents=True)
             return work, work / "public", work / "store"

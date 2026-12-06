@@ -48,9 +48,8 @@ class InvalidHome(ConfigError):
 class UserConfig:
     path: str
     projects: dict[str, str]  # each saved trust level, by the key as written
-    writable_roots: tuple[
-        str, ...
-    ]  # [sandbox_workspace_write] at user level, as absolute paths
+    # [sandbox_workspace_write] at user level, as absolute paths
+    writable_roots: tuple[str, ...]
     markers: bool  # project_root_markers is set, so the project root may differ
 
 

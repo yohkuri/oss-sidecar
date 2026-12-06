@@ -231,9 +231,8 @@ class LaunchTest(RepoTestCase):
         sub = os.path.join(self.checkout, "a", "b")
         os.makedirs(sub)
         write(os.path.join(self.checkout, "a", ".codex", "config.toml"), "")
-        write(
-            os.path.join(self.checkout, "c", ".codex", "config.toml"), ""
-        )  # not on the way
+        # not on the way
+        write(os.path.join(self.checkout, "c", ".codex", "config.toml"), "")
         self.assertEqual(
             self.check(sub).foreign,
             [
@@ -446,12 +445,10 @@ class MainTest(RepoTestCase):
         with mock.patch.dict(os.environ, env):
             write(os.path.join(self.checkout, ".codex", "extra"), "")
             code, argv, _, _err = self.launch()
-            self.assertEqual(
-                (code, argv), (2, None)
-            )  # the checkout it runs in was checked
-            self.assertEqual(
-                os.environ["GIT_DIR"], env["GIT_DIR"]
-            )  # and Codex gets them back
+            # the checkout it runs in was checked
+            self.assertEqual((code, argv), (2, None))
+            # and Codex gets them back
+            self.assertEqual(os.environ["GIT_DIR"], env["GIT_DIR"])
 
     def test_lazy_fetch_is_given_back_as_it_was(self):
         with mock.patch.dict(os.environ, {"GIT_NO_LAZY_FETCH": "0"}):
@@ -479,9 +476,8 @@ class MainTest(RepoTestCase):
         self.set_version('echo "codex-cli 9.9.10"')
         self.assertIn("this is 9.9.10", self.launch()[3])
         self.set_version('echo "codex-cli 9.9.9"')
-        self.assertIn(
-            "this is 9.9.9", self.launch()[3]
-        )  # only the version last warned of is kept
+        # only the version last warned of is kept
+        self.assertIn("this is 9.9.9", self.launch()[3])
 
     def test_an_unreadable_version_is_warned_every_time(self):
         for script in (
@@ -519,9 +515,8 @@ class MainTest(RepoTestCase):
     def test_the_version_is_read_with_the_environment_codex_gets(self):
         self.set_version('echo "codex-cli ${GIT_DIR:-9.9.9}"')
         with mock.patch.dict(os.environ, {"GIT_DIR": "1.2.3"}):
-            self.assertIn(
-                "this is 1.2.3", self.launch()[3]
-            )  # and the checks ran without it
+            # and the checks ran without it
+            self.assertIn("this is 1.2.3", self.launch()[3])
 
     def test_without_a_usable_state_directory_it_warns_every_time(self):
         self.set_version('echo "codex-cli 9.9.9"')

@@ -25,10 +25,8 @@ class LinesTest(unittest.TestCase):
             self.assertEqual(reader.next(), "abcdef")
 
     def test_a_line_over_the_limit(self):
-        for data in (
-            b'"abcdefgh"\n',
-            b'[1]\n"abcdefgh"\n',
-        ):  # alone, and behind a line from the same read
+        # alone, and behind a line from the same read
+        for data in (b'"abcdefgh"\n', b'[1]\n"abcdefgh"\n'):
             with self.subTest(data=data), mock.patch.object(codex_live, "MAX_LINE", 8):
                 reader = self.lines(data)
                 if data.startswith(b"[1]"):
