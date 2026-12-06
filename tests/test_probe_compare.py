@@ -253,6 +253,43 @@ class HookTest(RecordTestCase):
         self.assertEqual(status, "changed")
         self.assertIn("changed  injected.UserPromptSubmit: now 1, baseline 2 1/1", lines)
 
+    def hook_record(self, injected):
+        """A record of codex-config-hook-path; injected is (turn, pointer, content) per message, or None."""
+        path = self.path("codex-config-hook-path")
+        step = {"owner": True, "check": True, "scripts": True, "config_read": True}
+        shots = None if injected is None else [
+            {"turn": turn, "bytes": 1, "pointer": pointer, "content": content, "instructions": content,
+             "spilled": False} for turn, pointer, content in injected]
+        write_json(path / "summary.json", {"run": {"exit": [0, 0]}, "steps": {"start": step, "resume": step},
+                                           "injected": shots})
+        self.versions(path)
+        write_json(path / "start-argv.json",
+                   ["codex", "exec", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"', "prompt"])
+        return compare.Record(path)
+
+    def test_production_hook_path_is_counted_per_turn(self):
+        each = [("start", True, False), ("resume", True, False)]
+        baseline = self.hook_record(each)
+        self.assertEqual(baseline.conditions, {"model": "gpt-6.2-sol", "effort": "high"})
+        expected = {"injected.start.messages": 1, "injected.start.pointer": 1, "injected.start.content": 0,
+                    "injected.start.instructions": 0, "injected.resume.messages": 1,
+                    "injected.resume.pointer": 1, "injected.resume.content": 0, "injected.other.messages": 0}
+        self.assertEqual({k: baseline.fields.key[k] for k in expected}, expected)
+        self.assertEqual(self.compare(self.hook_record(each), baseline)[0], "same")
+        status, lines = self.compare(self.hook_record([("start", True, False)] * 2), baseline)
+        self.assertEqual(status, "changed")
+        self.assertIn("changed  injected.resume.pointer: now 0, baseline 1 1/1", lines)
+        self.assertIn("changed  injected.start.messages: now 2, baseline 1 1/1", lines)
+        _, lines = self.compare(self.hook_record([*each, ("start", False, True)]), baseline)
+        self.assertIn("changed  injected.start.content: now 1, baseline 0 1/1", lines)
+        self.assertIn("changed  injected.start.instructions: now 1, baseline 0 1/1", lines)
+        _, lines = self.compare(self.hook_record([*each, ("other", False, False)]), baseline)
+        self.assertIn("changed  injected.other.messages: now 1, baseline 0 1/1", lines)
+
+    def test_production_hook_without_a_transcript_is_unknown(self):
+        key = self.hook_record(None).fields.key
+        self.assertEqual((key["injected.start.pointer"], key["spilled"]), (compare.UNKNOWN, compare.UNKNOWN))
+
     def test_all_injections_lost_is_a_change(self):
         both = ["SessionStart", "UserPromptSubmit"] * 2
         status, lines = self.compare(self.route_record([]), self.route_record(both))

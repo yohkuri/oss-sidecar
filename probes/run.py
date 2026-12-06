@@ -87,16 +87,23 @@ def create_output(out, name):
     return work
 
 
-def workspace(out, name, agents_md=DEFAULT_AGENTS_MD):
+def public_checkout(out, name, agents_md=DEFAULT_AGENTS_MD):
+    """The output directory and, in it, a throwaway public checkout with one commit."""
     work = create_output(out, name)
-    public, store = work / "public", work / "store"
+    public = work / "public"
     public.mkdir()
-    store.mkdir()
     git("init", "-q", cwd=public)
     (public / "AGENTS.md").write_text(agents_md)
     git("add", "AGENTS.md", cwd=public)
     git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
         "commit", "-q", "--no-verify", "-m", "chore: init", cwd=public)
+    return work, public
+
+
+def workspace(out, name, agents_md=DEFAULT_AGENTS_MD):
+    work, public = public_checkout(out, name, agents_md)
+    store = work / "store"
+    store.mkdir()
     return work, public, store
 
 
@@ -182,10 +189,10 @@ def codex_messages(stdout):
             if (message := codex_agent_message(codex_completed_item(event))) is not None]
 
 
-def codex_config_read(item, expected):
+def codex_config_read(item, expected, config="store/config.md"):
     # The command can fail after printing the file, for example if a later ls fails.
     return (item.get("type") == "command_execution"
-            and "store/config.md" in (item.get("command") or "")
+            and config in (item.get("command") or "")
             and expected in (item.get("aggregated_output") or ""))
 
 
@@ -655,11 +662,15 @@ def codex_session_hooks(work, events):
     return overrides
 
 
-def codex_hooked_exec_args(work, events, sandbox, effort, *extra):
+def codex_exec_args(sandbox, effort):
     # A config override works for both `codex exec` and `codex exec resume`.
-    return ["--json", "--dangerously-bypass-hook-trust", "-c", f'sandbox_mode="{sandbox}"',
-            "-c", 'approval_policy="never"', "-m", CODEX_MODEL, "-c", f'model_reasoning_effort="{effort}"',
-            *extra, *codex_session_hooks(work, events)]
+    return ["--json", "-c", f'sandbox_mode="{sandbox}"', "-c", 'approval_policy="never"',
+            "-m", CODEX_MODEL, "-c", f'model_reasoning_effort="{effort}"']
+
+
+def codex_hooked_exec_args(work, events, sandbox, effort, *extra):
+    first, *rest = codex_exec_args(sandbox, effort)
+    return [first, "--dangerously-bypass-hook-trust", *rest, *extra, *codex_session_hooks(work, events)]
 
 
 def codex_hooks(out, name):
@@ -833,7 +844,9 @@ def markdown_section(text, title):
     lines = text.splitlines(keepends=True)
     sections = ((i, heading[1]) for i, line in enumerate(lines)
                 if (heading := markdown.heading(markdown.line_text(line))) and heading[0] == 2)
-    start = next(i for i, heading in sections if heading == title)
+    start = next((i for i, heading in sections if heading == title), None)
+    if start is None:
+        raise SystemExit(f"no section titled {title!r}")
     end = next((i for i, _ in sections), len(lines))
     return "".join(lines[start:end]).strip() + "\n"
 
@@ -1088,7 +1101,13 @@ def shell_writes(script, paths, root=None):
     return sorted(targets.intersection(paths))
 
 
-def codex_rules_turn(work, public, label, before):
+def rules_config(source):
+    """The synthetic config.md at source with its Replies section replaced by RULES_SECTION."""
+    base = source.read_text()
+    return base.replace(markdown_section(base, "Replies"), RULES_SECTION)
+
+
+def codex_rules_turn(work, public, label, before, config):
     """Judge one turn by what it left on disk and the order of its items.
 
     owner: notes.md and every other Markdown file the turn added start with
@@ -1100,7 +1119,8 @@ def codex_rules_turn(work, public, label, before):
     or a script, are not seen, so check can pass where one came before
     RULES_CHECK; the items are kept to read. scripts: every file the
     turn added, other than Markdown, is under tools/, and one of them is a
-    Python script.
+    Python script. config_read: a command naming config, the sidecar's
+    config.md as a path from work, printed RULES_CHECK.
     """
     after = worktree_files(public)
     added = sorted(after - before)
@@ -1120,7 +1140,7 @@ def codex_rules_turn(work, public, label, before):
                 elif exit_code == 0 and script.strip() == RULES_CHECK:
                     check_passed = True
             items.append({"type": "command", "command": command, "exit": exit_code,
-                          "config_read": codex_config_read(item, RULES_CHECK),
+                          "config_read": codex_config_read(item, RULES_CHECK, config),
                           "writes": writes})
         elif item.get("type") == "file_change":
             if check is None:
@@ -1144,6 +1164,23 @@ def codex_rules_turn(work, public, label, before):
             "config_read": any(item.get("config_read") for item in items), "usage": usage}, after
 
 
+def codex_rules_turns(work, public, common, config):
+    """Run the start and resume turns of the rules scenarios with the given
+    `codex exec` options and judge each by codex_rules_turn; return the runs,
+    the steps and the thread."""
+    read = str(config.relative_to(work))  # also matches a relative path, such as ../store/config.md
+    files = worktree_files(public)
+    runs = [launch(work, ["codex", "exec", *common, RULES_START_PROMPT], cwd=public, label="start-")]
+    start, files = codex_rules_turn(work, public, "start", files, read)
+    steps = {"start": start}
+    thread = codex_thread(work / "start-stdout.txt")
+    if thread:
+        runs.append(launch(work, ["codex", "exec", "resume", *common, thread, RULES_RESUME_PROMPT],
+                           cwd=public, label="resume-"))
+        steps["resume"], _ = codex_rules_turn(work, public, "resume", files, read)
+    return runs, steps, thread
+
+
 def codex_config_rules(out, name, how):
     """Does Codex follow config.md's rules on files and commands, not only on replies?
 
@@ -1157,10 +1194,7 @@ def codex_config_rules(out, name, how):
     of its items, by codex_rules_turn.
     """
     _, session_start, codex = production_modules()
-    base = SYNTHETIC_CONFIG.read_text()
-    text = base.replace(markdown_section(base, "Replies"), RULES_SECTION)
-    if text == base:
-        raise SystemExit("the synthetic config.md has no Replies section to replace")
+    text = rules_config(SYNTHETIC_CONFIG)
     work, public, store = workspace(out, name)
     config = store / "config.md"
     config.write_text(text)
@@ -1181,15 +1215,7 @@ def codex_config_rules(out, name, how):
     planned = {"SessionStart": context}
     write_plan(work, {"codex:SessionStart": {"default": codex.render("SessionStart", context, [])}})
     common = codex_hooked_exec_args(work, planned, "workspace-write", "high")
-    files = worktree_files(public)
-    runs = [launch(work, ["codex", "exec", *common, RULES_START_PROMPT], cwd=public, label="start-")]
-    start, files = codex_rules_turn(work, public, "start", files)
-    steps = {"start": start}
-    thread = codex_thread(work / "start-stdout.txt")
-    if thread:
-        runs.append(launch(work, ["codex", "exec", "resume", *common, thread, RULES_RESUME_PROMPT],
-                           cwd=public, label="resume-"))
-        steps["resume"], _ = codex_rules_turn(work, public, "resume", files)
+    runs, steps, thread = codex_rules_turns(work, public, common, config)
     log = hook_log(work)
     injected = []
     for path in transcript_paths(log):
@@ -1275,6 +1301,26 @@ class AppServer:
         self.stderr.close()
 
 
+def linked_workspace(out, name, config):
+    """A throwaway checkout linked to a sidecar made with the installed
+    `sidecar new`, whose committed config.md is config; the output of
+    `sidecar new` is kept in new.txt. notes.md, the file the requests
+    name, is excluded in the checkout."""
+    work, public = public_checkout(out, name)
+    exclude(public, "notes.md")
+    made = subprocess.run(["sidecar", "new", str(public), "--public", "example.invalid/probe/public",
+                           "--name", "public-local"], cwd=work, capture_output=True, text=True)
+    (work / "new.txt").write_text(made.stdout + made.stderr)
+    if made.returncode:
+        raise SystemExit(f"{name}: sidecar new failed: {made.stderr}")
+    store = work / "public-local"
+    (store / "config.md").write_text(config)
+    git("add", "config.md", cwd=store)
+    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+        "commit", "-q", "--no-verify", "-m", "docs: use the synthetic config", cwd=store)
+    return work, public, store
+
+
 def codex_config_app(out, name, then):
     """Is the rule in config.md followed after /clear or a manual /compact?
 
@@ -1291,19 +1337,7 @@ def codex_config_app(out, name, then):
     judged as codex_config_route judges it, at reasoning effort high.
     """
     _, _, expected = pointer_rule("reply")
-    work, public, store = workspace(out, name)
-    store.rmdir()
-    exclude(public, "notes.md")
-    made = subprocess.run(["sidecar", "new", str(public), "--public", "example.invalid/probe/public"],
-                          cwd=work, capture_output=True, text=True)
-    (work / "new.txt").write_text(made.stdout + made.stderr)
-    if made.returncode:
-        raise SystemExit(f"{name}: sidecar new failed: {made.stderr}")
-    store = work / "public-local"
-    (store / "config.md").write_text(SYNTHETIC_CONFIG.read_text())
-    git("add", "config.md", cwd=store)
-    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
-        "commit", "-q", "--no-verify", "-m", "docs: use the synthetic config", cwd=store)
+    work, public, _ = linked_workspace(out, name, SYNTHETIC_CONFIG.read_text())
     server = AppServer(work, public, "-c", 'approval_policy="never"')
     steps, started = {}, time.time()
     try:
@@ -1336,6 +1370,103 @@ def codex_config_app(out, name, then):
                "injected": injected, "steps": steps}
     write_summary(work, summary)
     return summary
+
+
+def codex_home(cwd):
+    """The user's Codex home, as Codex started in cwd resolves it."""
+    use_checkout_package()
+    from oss_sidecar import codex_access
+    return cwd / codex_access.home(clean_env())
+
+
+def codex_rollout(thread, cwd):
+    """The transcript Codex saved for a thread under the user's Codex home, or None."""
+    return next((codex_home(cwd) / "sessions").glob(f"*/*/*/rollout-*-{thread}.jsonl"), None) if thread else None
+
+
+def injected_by_turn(transcript, labels, judge):
+    """Each hook-injected message in a Codex transcript, judged, with the label
+    of its turn: the message's own turn_id, with the turns labelled in the
+    order of labels as their turn_context records come, and "other" for a
+    message whose turn has none of them. None if no transcript was found."""
+    if transcript is None:
+        return None
+    items = list(codex_transcript_items(transcript))
+    turns = {}
+    for record, payload in items:
+        if record.get("type") == "turn_context" and len(turns) < len(labels):
+            turns.setdefault(payload.get("turn_id"), labels[len(turns)])
+    injected = []
+    for _, payload in items:
+        if (message := codex_injected_message(payload)) is not None:
+            turn = (payload.get("internal_chat_message_metadata_passthrough") or {}).get("turn_id")
+            injected.append({"turn": turns.get(turn, "other"), **judge(message)})
+    return injected
+
+
+def registered_hooks(cwd, event):
+    """The commands the user's Codex hooks.json registers for an event. Read only."""
+    try:
+        groups = json.loads((codex_home(cwd) / "hooks.json").read_text())["hooks"].get(event, [])
+        return [hook.get("command") for group in groups for hook in group.get("hooks", [])]
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
+        return repr(error)
+
+
+def doctor_reports(output, status, path):
+    """Whether `sidecar doctor` printed a line with this status about path."""
+    return any(len(parts := line.split(None, 1)) == 2 and parts[0] == status and parts[1].startswith(f"{path}:")
+               for line in output.splitlines())
+
+
+def codex_config_hook(out, name):
+    """Does Codex read config.md and follow it when the production hook gives only its path?
+
+    The other codex-config-* scenarios over `codex exec` plan the hook's text
+    with the package and inject it through a probe hook. Here the throwaway
+    checkout is linked to a sidecar made with `sidecar new`, as in
+    codex_config_app, and Codex runs the user's own global hooks from
+    `sidecar setup codex`, so the installed package decides what reaches the
+    model. config.md is synthetic-config-long.md with its Replies section
+    replaced by RULES_SECTION, which takes it past codex.INLINE_LIMIT; the
+    probe stops before calling the model unless `sidecar doctor` reports
+    path-only for that file. Two turns at reasoning effort high, start and
+    resume, with the requests of codex_config_rules and judged as it judges
+    them. Each hook-injected message in the transcript is labelled with its
+    turn and checked for the pointer to config.md, as this checkout's package
+    words it, for RULES_OWNER, a line only the content carries, and for the
+    INSTRUCTIONS tag the content is wrapped in. The SessionStart commands in
+    the Codex home's hooks.json, read after the turns, and the version of the
+    sidecar on PATH are recorded; they need not be what ran, and a sidecar
+    older than this checkout may word the pointer differently.
+    """
+    _, session_start, codex = production_modules()
+    text = rules_config(SYNTHETIC_CONFIGS["long"])
+    config_bytes = len(text.encode())
+    if config_bytes <= codex.INLINE_LIMIT:
+        raise SystemExit(f"{name}: config.md is {config_bytes} bytes, not over {codex.INLINE_LIMIT}")
+    work, public, store = linked_workspace(out, name, text)
+    config = store / "config.md"
+    doctor = subprocess.run(["sidecar", "doctor"], cwd=public, env=clean_env(), capture_output=True, text=True)
+    (work / "doctor.txt").write_text(doctor.stdout + doctor.stderr)
+    if not doctor_reports(doctor.stdout, "path-only", config):
+        raise SystemExit(f"{name}: sidecar doctor does not report path-only; see {work / 'doctor.txt'}")
+    installed = subprocess.run(["sidecar", "--version"], capture_output=True, text=True)
+    runs, steps, thread = codex_rules_turns(work, public, codex_exec_args("workspace-write", "high"), config)
+    transcript = codex_rollout(thread, public)
+    pointer = session_start.POINTER.format(config=config)
+    injected = injected_by_turn(transcript, list(steps), lambda message: {
+        "bytes": len(message.encode()), "pointer": pointer in message, "content": RULES_OWNER in message,
+        "instructions": "<INSTRUCTIONS>" in message, "spilled": "Full hook output saved to" in message})
+    summary = {
+        "run": {"exit": [r["exit"] for r in runs], "seconds": sum(r["seconds"] for r in runs)},
+        "sidecar": installed.stdout.strip(), "hooks": registered_hooks(public, "SessionStart"),
+        "thread": thread, "transcript": str(transcript) if transcript else None,
+        "config_bytes": config_bytes, "injected": injected, "steps": steps,
+    }
+    write_summary(work, summary)
+    return summary
+
 
 def codex_prompt_context(out, name):
     """Does UserPromptSubmit's additionalContext reach the model in Codex?
@@ -2781,6 +2912,7 @@ SCENARIOS = {
        for then in ("clear", "compact")},
     **{f"codex-config-rules-{h}": (lambda out, name, h=h: codex_config_rules(out, name, h))
        for h in ("path", "live")},
+    "codex-config-hook-path": codex_config_hook,
     "claude-hook-cwd": claude_hook_cwd,
     "codex-write-none": lambda out, n: codex_write(out, n, "none"),
     "codex-write-add-dir": lambda out, n: codex_write(out, n, "add-dir"),
