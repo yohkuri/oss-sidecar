@@ -744,6 +744,8 @@ class TranslationTest(EventsTest):
         super().setUp()
         self.readme = os.path.join(self.checkout, "README.md")
         self.target = os.path.join(self.store, "translations", "main", "README-ja.md")
+        self.guide = os.path.join(self.checkout, "docs", "guide.md")
+        self.guide_obstruction = os.path.join(os.path.dirname(self.target), "docs")
 
     def edit(self, text="# foo\n\nMore.\n", agent="claude", turn="p1", path=None):
         path = path or self.readme
@@ -787,20 +789,32 @@ class TranslationTest(EventsTest):
         with open(self.readme, "rb") as f:
             return sha256(f.read())
 
-    def test_a_write_is_reminded_once_per_turn(self):
+    def detach(self):
+        """A detached HEAD, where a write still gets a notice: what is left
+        to tell the model right after a write."""
+        git(self.checkout, "checkout", "-q", "--detach")
+
+    def record_command(self):
+        return f"`sidecar tr record --source-sha {self.digest()} -- {self.readme}`"
+
+    def assert_a_fact(self, line):
+        self.assertIn(f"its translation goes in {self.target}", line)
+        self.assertIn(
+            f"{self.record_command()} records one made for this version", line
+        )
+        self.assertNotIn("then run", line)
+
+    def test_a_write_is_told_once_per_turn(self):
+        self.detach()
         out = self.edit()
         [line] = self.context(out)
         self.assertIn(f"you changed the public document {self.readme}", line)
-        self.assertIn(self.target, line)
-        self.assertIn(
-            f"sidecar tr record --source-sha {self.digest()} -- {self.readme}", line
-        )
         self.assertNotIn("systemMessage", out)
         self.assertEqual(self.edit("# foo\n\nOther.\n"), {})
-        out = self.edit("# foo\n\nThird.\n", turn="p2")
-        self.assertIn(self.digest(), self.context(out)[0])
+        self.assertTrue(self.context(self.edit("# foo\n\nThird.\n", turn="p2")))
 
     def test_without_a_turn_id_once_per_session(self):
+        self.detach()
         write(self.readme, "# foo\n\nMore.\n")
         self.assertTrue(
             self.context(self.call("PostToolUse", **self.write_payload(self.readme)))
@@ -809,16 +823,18 @@ class TranslationTest(EventsTest):
             self.call("PostToolUse", **self.write_payload(self.readme)), {}
         )
 
-    def test_codex_reminds_by_turn_id(self):
+    def test_codex_tells_by_turn_id(self):
+        self.detach()
         self.assertIn(self.readme, self.context(self.edit(agent="codex", turn="t1"))[0])
         self.assertEqual(self.edit(agent="codex", turn="t1"), {})
         self.assertTrue(self.context(self.edit(agent="codex", turn="t2")))
 
     def test_antigravity_hears_at_the_next_invocation_once_per_turn(self):
+        self.detach()
         self.call("PreInvocation", agent="antigravity", invocationNum=0)
         self.assertEqual(self.edit(agent="antigravity"), {})
         out = self.call("PreInvocation", agent="antigravity", invocationNum=1)
-        self.assertIn(self.target, self.antigravity_context(out))
+        self.assertIn(self.readme, self.antigravity_context(out))
         self.edit("# foo\n\nOther.\n", agent="antigravity")
         self.assertEqual(
             self.call("PreInvocation", agent="antigravity", invocationNum=2), {}
@@ -826,7 +842,7 @@ class TranslationTest(EventsTest):
         self.call("PreInvocation", agent="antigravity", invocationNum=0)
         self.edit("# foo\n\nThird.\n", agent="antigravity")
         out = self.call("PreInvocation", agent="antigravity", invocationNum=1)
-        self.assertIn(self.digest(), self.antigravity_context(out))
+        self.assertIn("HEAD is detached here", self.antigravity_context(out))
 
     def test_a_matching_translation_needs_nothing(self):
         write(self.readme, "# foo\n\nMore.\n")
@@ -843,7 +859,7 @@ class TranslationTest(EventsTest):
         self.assertEqual(self.stop(), {})
 
     def test_detached_head(self):
-        git(self.checkout, "checkout", "-q", "--detach")
+        self.detach()
         [line] = self.context(self.edit())
         self.assertIn(
             "HEAD is detached here: translations are recorded per branch", line
@@ -866,21 +882,23 @@ class TranslationTest(EventsTest):
         )
 
     def test_stop_continues_the_turn_once(self):
-        self.edit()
+        self.assertEqual(self.edit(), {})
         out = self.stop()
         self.assertEqual(out["decision"], "block")
         self.assertIn(self.readme, out["reason"])
-        self.assertIn(f"--source-sha {self.digest()}", out["reason"])
+        self.assertIn(
+            f"write {self.target}, then run {self.record_command()}", out["reason"]
+        )
         out = self.stop(active=True)
         self.assertNotIn("decision", out)
         self.assertIn(
             "still has no matching translation after the turn went on",
             out["systemMessage"],
         )
-        self.assertIn(
-            "still has no matching translation",
-            self.context(self.call("UserPromptSubmit"))[0],
-        )
+        self.assert_a_fact(out["systemMessage"])
+        # Told to you only: the model has the path and command from the continuation.
+        context = self.context(self.call("UserPromptSubmit"))
+        self.assertNotIn("no matching translation", "\n".join(context))
         self.assertEqual(self.stop(), {})
 
     def test_a_translation_recorded_ends_it(self):
@@ -904,7 +922,12 @@ class TranslationTest(EventsTest):
             "which this session wrote, has no matching translation",
             out["systemMessage"],
         )
+        self.assert_a_fact(out["systemMessage"])
         self.assertEqual(self.stop(active=True), {})
+        # Held for the next turn, since the model has not heard of it.
+        held = self.context(self.call("UserPromptSubmit", prompt_id="p2"))
+        [line] = [line for line in held if "no matching translation" in line]
+        self.assert_a_fact(line)
         self.assertEqual(self.stop()["decision"], "block")
 
     def test_a_missing_guard_never_blocks(self):
@@ -944,8 +967,7 @@ class TranslationTest(EventsTest):
         out = self.codex_patch(
             "*** Begin Patch\n*** Update File: README.md\n*** Move to: GUIDE.md\n*** End Patch"
         )
-        [line] = self.context(out)
-        self.assertIn(f"public document {moved}", line)
+        self.assertEqual(out, {})
         out = self.stop(agent="codex")
         self.assertEqual(out["decision"], "block")
         self.assertIn(moved, out["reason"])
@@ -953,7 +975,7 @@ class TranslationTest(EventsTest):
 
     def test_a_new_document_blocks(self):
         new = os.path.join(self.checkout, "docs", "new.md")
-        self.assertIn(new, self.context(self.edit("# New\n", path=new))[0])
+        self.assertEqual(self.edit("# New\n", path=new), {})
         self.assertIn(new, self.stop()["reason"])
 
     def test_a_translation_lost_after_a_matching_write(self):
@@ -967,18 +989,18 @@ class TranslationTest(EventsTest):
         upper = os.path.join(self.checkout, "readme.md")
         if not os.path.exists(upper):
             self.skipTest("the file system tells case apart")
-        out = self.edit(path=upper)
-        self.assertIn(f"public document {self.readme}", self.context(out)[0])
-        self.assertIn(self.readme, self.stop()["reason"])
-        out = self.edit(
+        self.assertEqual(self.edit(path=upper), {})
+        self.assertIn(f"- {self.readme}:", self.stop()["reason"])
+        self.edit(
             "# foo\n\nOther.\n",
             path=os.path.join(self.checkout, "README.MD"),
             turn="p2",
         )
-        self.assertIn(f"public document {self.readme}", self.context(out)[0])
+        self.assertIn(f"- {self.readme}:", self.stop()["reason"])
 
     def test_turn_calls_without_an_id_keep_the_turn(self):
-        self.edit()
+        self.detach()
+        self.assertTrue(self.context(self.edit()))
         write(self.readme, "# foo\n\nOther.\n")
         self.assertEqual(
             self.call("PostToolUse", **self.write_payload(self.readme)), {}
@@ -986,6 +1008,7 @@ class TranslationTest(EventsTest):
         self.assertEqual(self.edit("# foo\n\nThird.\n"), {})
 
     def test_a_call_without_an_id_counts_for_the_turn_named_next(self):
+        self.detach()
         self.edit(turn="p0")
         write(self.readme, "# foo\n\nOther.\n")
         # p0's list: no reminder
@@ -1000,6 +1023,7 @@ class TranslationTest(EventsTest):
     def test_a_new_turn_seen_through_an_excluded_document(self):
         write(os.path.join(self.store, ".untranslated"), "kept.md\n")
         self.commit_store()
+        self.detach()
         self.edit(turn="p1")
         self.edit("# Kept\n", path=os.path.join(self.checkout, "kept.md"), turn="p2")
         write(self.readme, "# foo\n\nOther.\n")
@@ -1034,20 +1058,30 @@ class TranslationTest(EventsTest):
         self.assertEqual(self.stop(), {})
 
     def test_a_file_where_the_set_needs_a_directory(self):
-        guide = os.path.join(self.checkout, "docs", "guide.md")
-        write(os.path.join(self.store, "translations", "main", "docs"), "x\n")
-        [line] = self.context(self.edit("# Guide\n", path=guide))
+        write(self.guide_obstruction, "x\n")
+        [line] = self.context(self.edit("# Guide\n", path=self.guide))
         self.assertIn("is no directory", line)
+        self.assertEqual(self.edit("# Guide\n\nMore.\n", path=self.guide), {})
         self.assertEqual(self.stop(), {})
 
     def test_stop_reports_a_new_obstruction_once(self):
-        guide = os.path.join(self.checkout, "docs", "guide.md")
-        self.assertIn("tr record", self.context(self.edit("# Guide\n", path=guide))[0])
-        write(os.path.join(self.store, "translations", "main", "docs"), "x\n")
+        self.assertEqual(self.edit("# Guide\n", path=self.guide), {})
+        write(self.guide_obstruction, "x\n")
         out = self.stop()
         self.assertNotIn("decision", out)
         self.assertIn("is no directory", out["systemMessage"])
         self.assertEqual(self.stop(), {})
+
+    def test_an_obstruction_after_a_plain_write_is_told_once(self):
+        self.assertEqual(self.edit("# Guide\n", path=self.guide), {})
+        write(self.guide_obstruction, "x\n")
+        [line] = self.context(self.edit("# Guide\n\nMore.\n", path=self.guide))
+        self.assertIn("is no directory", line)
+        self.assertEqual(self.edit("# Guide\n\nThird.\n", path=self.guide), {})
+        os.remove(self.guide_obstruction)
+        self.assertEqual(self.edit("# Guide\n\nFourth.\n", path=self.guide), {})
+        write(self.guide_obstruction, "x\n")
+        self.assertIn("is no directory", self.stop()["systemMessage"])
 
     def test_hook_checks_placement_collisions_but_skips_unrelated_sources(self):
         guide = os.path.join(self.checkout, "x-ja.md", "guide.md")
@@ -1062,10 +1096,11 @@ class TranslationTest(EventsTest):
 
     def test_a_path_that_is_not_utf8_gets_no_command(self):
         cat = mock.Mock(own="main", store=self.store, ref="refs/heads/main")
-        cat.translation.return_value = "/x/\udcff-ja.md"
         doc = mock.Mock(state="missing", source="\udcff.md", digest="0" * 64)
         with mock.patch.object(tr, "record_problem", return_value=None):
-            why = translation_hooks._no_command(cat, doc, "/x/\udcff.md")
+            why = translation_hooks._no_command(
+                cat, doc, "/x/\udcff.md", "/x/\udcff-ja.md"
+            )
         self.assertIn("not valid UTF-8", present(why))
 
     def test_hand_edited_entries_are_skipped(self):
@@ -1091,6 +1126,7 @@ class TranslationTest(EventsTest):
         self.assertFalse(bad.keys() & self.state()["written"].keys())
 
     def test_an_older_or_odd_reminded_shape(self):
+        self.detach()
         real = os.path.join(os.path.realpath(self.checkout), "README.md")
         with session.update(self.store, "claude", "s1") as state:
             state["reminded"] = {"turn": "p1", "docs": [real]}
@@ -1129,6 +1165,7 @@ class TranslationTest(EventsTest):
         self.assertNotIn("written", self.state())
 
     def test_a_failed_check_still_sees_the_turn(self):
+        self.detach()
         self.edit(turn="p1")
         guide = os.path.join(self.checkout, "guide.md")
         with mock.patch.object(
@@ -1220,27 +1257,70 @@ class TranslationTest(EventsTest):
         self.assertEqual(self.stop()["decision"], "block")
 
     def test_codex_blocks(self):
-        self.edit(agent="codex")
+        self.assertEqual(self.edit(agent="codex"), {})
         self.assertEqual(self.stop(agent="codex")["decision"], "block")
         self.assertNotIn("decision", self.stop(agent="codex", active=True))
 
     def test_antigravity_continues(self):
         self.call("PreInvocation", agent="antigravity", invocationNum=0)
-        self.edit(agent="antigravity")
+        self.assertEqual(self.edit(agent="antigravity"), {})
+        self.assertEqual(
+            self.call("PreInvocation", agent="antigravity", invocationNum=1), {}
+        )
         out = self.stop(agent="antigravity")
         self.assertEqual(out["decision"], "continue")
         self.assertIn(self.readme, out["reason"])
         self.assertEqual(self.stop(agent="antigravity", active=True), {})
         out = self.call("PreInvocation", agent="antigravity", invocationNum=0)
-        self.assertIn(
-            "still has no matching translation", self.antigravity_context(out)
-        )
+        context = self.antigravity_context(out) if "injectSteps" in out else ""
+        self.assertNotIn("no matching translation", context)
 
-    def test_antigravity_continues_only_after_a_normal_stop(self):
+    def test_antigravity_hears_a_stop_notice_at_the_next_turn(self):
+        self.call("PreInvocation", agent="antigravity", invocationNum=0)
         self.edit(agent="antigravity")
-        self.assertNotIn(
-            "decision", self.stop(agent="antigravity", terminationReason="ERROR")
+        out = self.stop(agent="antigravity", terminationReason="ERROR")
+        self.assertNotIn("decision", out)
+        out = self.call("PreInvocation", agent="antigravity", invocationNum=0)
+        lines = self.antigravity_context(out).split("\n")
+        [line] = [line for line in lines if "no matching translation" in line]
+        self.assert_a_fact(line)
+
+    def test_a_block_is_not_repeated_without_a_new_write(self):
+        self.edit()
+        self.assertEqual(self.stop()["decision"], "block")
+        out = self.stop()
+        self.assertNotIn("decision", out)
+        self.assertIn(
+            "still has no matching translation after the turn went on",
+            out["systemMessage"],
         )
+        context = self.context(self.call("UserPromptSubmit"))
+        self.assertNotIn("no matching translation", "\n".join(context))
+
+    def test_a_plain_write_next_turn_clears_a_reason(self):
+        write(self.guide_obstruction, "x\n")
+        [line] = self.context(self.edit("# Guide\n", path=self.guide, turn="p1"))
+        self.assertIn("is no directory", line)
+        os.remove(self.guide_obstruction)
+        out = self.edit("# Guide\n\nMore.\n", path=self.guide, turn="p2")
+        self.assertEqual(out, {})
+        write(self.guide_obstruction, "x\n")
+        self.assertIn("is no directory", self.stop()["systemMessage"])
+
+    def test_a_detached_notice_clears_an_earlier_reason(self):
+        write(self.guide_obstruction, "x\n")
+        [line] = self.context(self.edit("# Guide\n", path=self.guide, turn="p1"))
+        self.assertIn("is no directory", line)
+        self.detach()
+        [line] = self.context(
+            self.edit("# Guide\n\nMore.\n", path=self.guide, turn="p2")
+        )
+        self.assertIn("HEAD is detached here", line)
+        git(self.checkout, "checkout", "-q", "main")
+        self.assertIn("is no directory", self.stop()["systemMessage"])
+
+    def test_antigravity_does_not_continue_without_a_termination_reason(self):
+        self.edit(agent="antigravity")
         self.assertNotIn(
             "decision", self.call("Stop", agent="antigravity", executionNum=0)
         )

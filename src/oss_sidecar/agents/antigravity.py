@@ -12,7 +12,7 @@ EVENTS = ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
 GROUPED = ("PostToolUse",)  # events whose entries take a matcher
 ENTRY = "oss-sidecar"
 GRANT = None
-# `edit_file` is in the bundled docs; that it names its file `Path` too is not measured.
+# `edit_file` names its file `Path` too, with `Replacement` and `Target` (1.5.25, measured by hand).
 WRITE_TOOLS = ("write_file", "edit_file")
 # Context returned from PostToolUse reaches nothing; notices wait for the next PreInvocation.
 WRITE_NOTICE_NOW = False

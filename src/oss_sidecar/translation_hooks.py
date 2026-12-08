@@ -1,18 +1,21 @@
-"""The translations module in hooks: the reminder after a write to a public
+"""The translations module in hooks: the record kept after a write to a public
 document, and Stop's one continuation for a translation the session left out.
+Nothing is asked of the model right after the write, since a request then
+outweighed a user's request to change no other file; only what Stop cannot
+ask for is told then.
 
 Only the documents the session wrote through file tools are checked; a full
 scan belongs to `sidecar tr status` and `doctor`. The session's state keeps
 the documents it wrote, with the digest each write left, and the documents
-reminded of in the current turn. See "translations" under Modules, and
+told of in the current turn. See "translations" under Modules, and
 "Event mapping", in docs/design.md.
 """
 
 from __future__ import annotations
 
 import os
-import shlex
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import TYPE_CHECKING
 
@@ -128,18 +131,7 @@ def _reminded(state: dict, now: object) -> tuple[list, list | None]:
     return held["docs"], held.get("unnamed")
 
 
-def _record_hint(cat: tr.Catalog, doc: tr.Doc, shown: str) -> str:
-    from .modules.translations import record_command
-
-    assert cat.own is not None
-    assert doc.digest is not None
-    return (
-        f"write {cat.translation(cat.own, doc.source)}, then run "
-        f"`{record_command(doc.digest, shown)}`"
-    )
-
-
-def _no_command(cat: tr.Catalog, doc: tr.Doc, shown: str) -> str | None:
+def _no_command(cat: tr.Catalog, doc: tr.Doc, shown: str, target: str) -> str | None:
     """Why no `tr record` can be given for the document, if so."""
     from .modules import translations as tr
 
@@ -147,29 +139,9 @@ def _no_command(cat: tr.Catalog, doc: tr.Doc, shown: str) -> str | None:
         return f"its translation cannot be placed: {doc.reason}"
     if problem := tr.record_problem(cat, doc.source):
         return problem
-    assert cat.own is not None
-    if not (utf8(shown) and utf8(cat.translation(cat.own, doc.source))):
+    if not (utf8(shown) and utf8(target)):
         return "its path or its translation's is not valid UTF-8, so no command can name it here; `sidecar tr status` lists it"
     return None
-
-
-def _reminder(cat: tr.Catalog, doc: tr.Doc, shown: str, why: str | None) -> str:
-    from .modules.translations import record_command
-
-    if cat.own is None:
-        return (
-            f"{PREFIX}you changed the public document {shown}, but HEAD is detached here: "
-            "translations are recorded per branch, so none is written for it here."
-        )
-    if why:
-        return f"{PREFIX}you changed the public document {shown}, but {why}."
-    assert doc.digest is not None
-    return (
-        f"{PREFIX}you changed the public document {shown}. In this turn, update its translation "
-        f"{cat.translation(cat.own, doc.source)}, and after your last edit to the document run "
-        f"`{record_command(doc.digest, shown)}`. That digest is the document as "
-        f"this write left it; after later edits, `sidecar tr status -- {shlex.quote(shown)}` prints the current one."
-    )
 
 
 def _digest_kept(worktree: str, rel: str) -> str | None:
@@ -265,6 +237,7 @@ def after_write(
         _keep(state, written)
         return context, notices
     listed = cat.docs_by_source()
+    own = cat.own
     reminded_paths = {path for path in reminded if isinstance(path, str)}
     for rel, real in docs.items():
         doc = listed.get(rel)
@@ -278,31 +251,60 @@ def after_write(
             entry["reason"] = reason
         if doc.state in (tr.MATCHING, tr.EXCLUDED):
             continue
-        if real in reminded_paths:
+        told = real in reminded_paths
+        if told and (own is None or "reason" not in entry):
+            continue  # only a saved obstruction can clear without a new notice
+        shown = os.path.join(worktree, rel)
+        if own is None:
+            why = None
+            explanation = (
+                "HEAD is detached here: translations are recorded per branch, "
+                "so none is written for it here"
+            )
+        else:
+            explanation = why = _no_command(
+                cat, doc, shown, cat.translation(own, doc.source)
+            )
+        if told and explanation is not None:
+            # Keep the reason the model heard so Stop can report a new one.
+            continue
+        if why is None:
+            entry.pop("reason", None)
+        else:
+            entry["reason"] = why
+        if explanation is None:
+            # Stop asks for the translation once the turn is done.
             continue
         reminded.append(real)
         reminded_paths.add(real)
         if unnamed is not None:
             unnamed.append(real)
-        shown = os.path.join(worktree, rel)
-        why = None if cat.own is None else _no_command(cat, doc, shown)
-        if why is None:
-            entry.pop("reason", None)
-        else:
-            entry["reason"] = why
-        context.append(_reminder(cat, doc, shown, why))
+        context.append(
+            f"{PREFIX}you changed the public document {shown}, but {explanation}."
+        )
     _keep(state, written)
     return context, notices
 
 
+@dataclass
+class StopResult:
+    reason: str | None = None
+    held_notices: list[str] = field(default_factory=list)
+    user_notices: list[str] = field(default_factory=list)
+
+
 def at_stop(
     state: dict, worktree: str, store: str, settings: dict, continued: bool | None
-) -> tuple[str | None, list[str]]:
-    """Why the turn should go on, for the model, and the notices for you.
-    It goes on only for documents the session wrote, still as its last write
-    left them and with no matching translation, each once per write, only
-    when every translation could be read, and only in a turn no Stop hook
-    has continued yet."""
+) -> StopResult:
+    """Why the turn should go on, for the model; the notices for you that
+    are also held for the next turn; and those that are not. It goes on only
+    for documents the session wrote, still as its last write left them and
+    with no matching translation, each once per write, only when every
+    translation could be read, and only in a turn no Stop hook has continued
+    yet. A document still missing its translation after the turn went on for
+    it is told to you only: the model has its path and command from the
+    continuation, and a notice held for the next turn can outweigh what that
+    turn asks."""
     written = _written(state)
     root = os.path.realpath(worktree)
     here = {
@@ -314,17 +316,18 @@ def at_stop(
     if not here:
         _keep(state, written)
         _forget_unchecked(state, root)
-        return None, []
+        return StopResult()
     from .modules import translations as tr
 
     try:
         cat = tr.catalog(worktree, store, settings, here)
     except OSError as e:
-        return None, _tell_unchecked(state, root, unchecked(str(e)))
+        return StopResult(held_notices=_tell_unchecked(state, root, unchecked(str(e))))
     listed = cat.docs_by_source()
     unread = next(chain(cat.unreadable.values(), cat.problems), None)
     candidates: list[tuple[str, str, str]] = []
-    notices: list[str] = []
+    result = StopResult()
+    notices = result.held_notices
     waiting = None
     for rel, real in here.items():
         entry = written[real]
@@ -344,26 +347,32 @@ def at_stop(
         elif unread is not None:
             waiting = unread  # a translation that could not be read may match at the next Stop
             continue
-        elif (why := _no_command(cat, doc, shown)) is not None:
-            if why != entry.get("reason"):
-                notices.append(
-                    f"{PREFIX}{shown}, which this session wrote, has no matching translation, but {why}."
-                )
         else:
+            target = cat.translation(cat.own, doc.source)
+            if (why := _no_command(cat, doc, shown, target)) is not None:
+                if why != entry.get("reason"):
+                    notices.append(
+                        f"{PREFIX}{shown}, which this session wrote, has no matching translation, but {why}."
+                    )
+                del written[real]
+                continue
             stop = entry.get("stop")
             if stop == TOLD and continued is not False:
                 continue
-            hint = _record_hint(cat, doc, shown)
-            if stop == BLOCKED:
-                notices.append(
-                    f"{PREFIX}{shown} still has no matching translation after the turn went on for it: {hint}."
+            command = f"`{tr.record_command(doc.digest, shown)}`"
+            if stop != BLOCKED and continued is False:
+                candidates.append(
+                    (rel, real, f"- {shown}: write {target}, then run {command}")
                 )
-            elif continued is False:
-                candidates.append((rel, real, f"- {shown}: {hint}"))
                 continue
+            fact = f"its translation goes in {target}, and {command} records one made for this version"
+            if stop == BLOCKED:
+                result.user_notices.append(
+                    f"{PREFIX}{shown} still has no matching translation after the turn went on for it; {fact}."
+                )
             else:
                 notices.append(
-                    f"{PREFIX}{shown}, which this session wrote, has no matching translation: {hint}."
+                    f"{PREFIX}{shown}, which this session wrote, has no matching translation; {fact}."
                 )
                 entry["stop"] = TOLD
                 continue
@@ -391,14 +400,13 @@ def at_stop(
         notices += _tell_unchecked(state, root, unchecked(waiting))
     else:
         _forget_unchecked(state, root)
-    if not blocking:
-        return None, notices
-    reason = (
-        f"{PREFIX}before you finish, update the translations of these public documents this session wrote, "
-        "or say why you leave them as they are. The turn goes on for this only once.\n"
-        + "\n".join(blocking)
-    )
-    return reason, notices
+    if blocking:
+        result.reason = (
+            f"{PREFIX}before you finish, update the translations of these public documents this session wrote, "
+            "or say why you leave them as they are. The turn goes on for this only once.\n"
+            + "\n".join(blocking)
+        )
+    return result
 
 
 def _tell_unchecked(state: dict, root: str, message: str) -> list[str]:
