@@ -376,17 +376,20 @@ def _at_stop(
         else []
     )
     notices += _uncommitted_at_stop(state, store)
-    block = None
+    result = None
     if (settings := target.manifest.translations) is not None:
         from . import translation_hooks
 
         # Last, so that the documents are read as close to the decision as can be.
-        block, more = translation_hooks.at_stop(
+        result = translation_hooks.at_stop(
             state, worktree, store, settings, agent.continued(payload)
         )
-        notices += more
+        notices.extend(result.held_notices)
     _hold(state, NEXT_TURN, notices)
-    return block, notices
+    if result is not None:
+        notices.extend(result.user_notices)
+        return result.reason, notices
+    return None, notices
 
 
 def _next_context(
