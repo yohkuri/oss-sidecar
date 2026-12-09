@@ -1871,11 +1871,13 @@ sidecar --version                                      print the version
 - **Output.** Every command exits 0 when nothing needs attention, 1 when
   something does, and 2 when it could not do its work, for example on a link
   that fails its check; 2 wins when both apply, and every finding is still
-  printed. An interrupted command exits 130. `doctor`, `tr status`,
-  `handoff check` and `handoff lint` print one line per finding, starting with
-  its state. `--dry-run` prints the actions without taking them. `guard` exits
-  1 to stop the Git command, `hook` always exits 0, and `codex` exits 2 when it
-  does not start Codex and otherwise as Codex does.
+  printed. An unexpected error also exits 2, after its traceback, and so does a
+  command whose stdout or stderr has lost its reader, as under `| head`; Python
+  alone would exit 1 and 120 respectively. An interrupted command exits 130.
+  `doctor`, `tr status`, `handoff check` and `handoff lint` print one line per
+  finding, starting with its state. `--dry-run` prints the actions without
+  taking them. `guard` exits 1 to stop the Git command, `hook` always exits 0,
+  and `codex` exits 2 when it does not start Codex and otherwise as Codex does.
 
 - **Finding the checkout.** Run from the sidecar without an argument, `link`
   looks in two places: the directory beside the sidecar named after the last
