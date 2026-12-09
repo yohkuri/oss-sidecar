@@ -1795,12 +1795,12 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
 ## CLI
 
 ```text
-sidecar new <checkout> [--name foo-local] [--public <id>] [--template <name>] [--remote]
+sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]
                                                        create a sidecar from the template and link it
                                                        (--remote creates it private and verifies that before pushing)
-sidecar adopt <store> <checkout> [--public <id>] [--template <name>]
+sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]
                                                        add a manifest to an existing sidecar and link it
-sidecar link [<checkout>] [--allow-name]              create or repair the connection (idempotent)
+sidecar link [<checkout>] [--allow-name]               create or repair the connection (idempotent)
 sidecar unlink [--dry-run]                             remove the clone's link and the items the tool owns
 sidecar doctor [--global [--codex-live]]               check the manifest, link, ignore rules, ownership records,
                                                        unfinished unlinks, the sidecar's own ignore rules and visibility,
@@ -1809,9 +1809,10 @@ sidecar hook <agent> <event>                           entrypoint for the hooks
 sidecar handoff check|lint
 sidecar tr status [<src>...] | record <src> --source-sha <sha> | promote [<src>...] [--dry-run] | prune [--dry-run]
 sidecar guard <git-hook> [args...]                     entrypoint for the Git hooks
-sidecar where public [<checkout>]|store               print either path, for scripts in the sidecar
+sidecar where public [<checkout>]|store                print either path, for scripts in the sidecar
 sidecar codex [args...]                                check .codex/, then start Codex with --add-dir <sidecar>
 sidecar setup <agent>|git [--exe <path>]               print the global hook snippet, or the Git config one
+sidecar --version                                      print the version
 ```
 
 - **Where `new` puts the sidecar.** In the main checkout's parent directory,
@@ -1867,11 +1868,14 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   `adopt` run Git without the variables that select another repository, such as
   `GIT_DIR`.
 
-- **Output.** `doctor`, `tr status`, `handoff check` and `handoff lint` print
-  one line per finding, starting with its state, and exit 0 when nothing needs
-  attention, 1 when something does, and 2 when they could not check, for example
-  on a link that fails its check; 2 wins when both apply, and every finding is
-  still printed. `--dry-run` prints the actions without taking them.
+- **Output.** Every command exits 0 when nothing needs attention, 1 when
+  something does, and 2 when it could not do its work, for example on a link
+  that fails its check; 2 wins when both apply, and every finding is still
+  printed. An interrupted command exits 130. `doctor`, `tr status`,
+  `handoff check` and `handoff lint` print one line per finding, starting with
+  its state. `--dry-run` prints the actions without taking them. `guard` exits
+  1 to stop the Git command, `hook` always exits 0, and `codex` exits 2 when it
+  does not start Codex and otherwise as Codex does.
 
 - **Finding the checkout.** Run from the sidecar without an argument, `link`
   looks in two places: the directory beside the sidecar named after the last

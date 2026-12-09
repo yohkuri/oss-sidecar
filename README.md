@@ -369,22 +369,25 @@ not fetched the public repository, the first push checks the whole history.
 
 | Command | Effect |
 | --- | --- |
-| `sidecar new <checkout>` | Creates a sidecar beside the checkout from a template, commits it, and links it |
-| `sidecar adopt <sidecar> <checkout>` | Adds a manifest to a sidecar you built by hand, and links it |
-| `sidecar link [<checkout>] [--allow-name]` | From the sidecar, links the checkout; from a linked checkout, repairs every worktree of the clone. Safe to run again |
-| `sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays |
+| `sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]` | Creates a sidecar beside the checkout from a template, commits it, and links it (see [Quick start](#quick-start)) |
+| `sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]` | Adds a manifest to a sidecar you built by hand, and links it (see [More situations](#more-situations)) |
+| `sidecar link [<checkout>] [--allow-name]` | From the sidecar, links the checkout; from a linked checkout, repairs every worktree of the clone. Safe to run again. `--allow-name` lets the guard pass the sidecar's directory name in this clone (see [The guard](#the-guard)) |
+| `sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays. `--dry-run` prints the actions without taking them |
 | `sidecar doctor` | Says what is wrong with the link, the connection and the sidecar; changes nothing |
-| `sidecar doctor --global [--codex-live]` | Checks the hook registration of each agent and of Git |
-| `sidecar codex [args...]` | Checks `.codex/`, then starts Codex with the sidecar writable |
-| `sidecar handoff check` / `lint` | Checks the current branch's note, or every note |
+| `sidecar doctor --global [--codex-live]` | Checks the hook registration of each agent and of Git. `--codex-live` also asks Codex whether it runs the hooks, and Codex then writes its own logs and databases |
+| `sidecar codex [args...]` | Checks `.codex/`, then starts Codex with the sidecar writable (see [Codex](#codex)) |
+| `sidecar handoff check` / `lint` | Checks the current branch's note, or every note (see [Handoff notes](#handoff-notes)) |
 | `sidecar tr status` / `record` / `promote` / `prune` | Manages translations (see [Translations](#translations)) |
 | `sidecar where store` / `public [<checkout>]` | Prints the sidecar's or the checkout's root, for scripts in the sidecar |
-| `sidecar setup <agent>` / `git` | Prints the snippet to register the hooks |
+| `sidecar setup <agent>\|git [--exe <path>]` | Prints the snippet to register the hooks. `--exe` registers an executable other than the `sidecar` on `PATH` (see [Installation](#installation)) |
+| `sidecar --version` | Prints the version |
 
-`doctor`, `tr status` and the `handoff` commands print one line per finding
-and exit 0 when nothing needs attention, 1 when something does, and 2 when
-they could not check. `sidecar hook` and `sidecar guard` are what the
-registered hooks call; you do not run them yourself.
+Every command exits 0 when nothing needs attention, 1 when something does, 2
+when it could not do its work, and 130 when interrupted. `doctor`, `tr status`
+and the `handoff` commands print one line per finding. `sidecar hook` and
+`sidecar guard` are what the registered hooks call; you do not run them
+yourself. `guard` exits 1 to stop the Git command, and `hook` always exits 0.
+`codex` exits 2 when it does not start Codex, and otherwise as Codex does.
 
 ### Finding the checkout
 
