@@ -1,0 +1,21 @@
+# markdownlint-cli2, which scripts/check runs over the Markdown Git tracks or
+# would track. The script passes the files itself rather than leaving the walk
+# to markdownlint, whose `gitignore: true` reads `.gitignore` but not
+# `.git/info/exclude`, where the connection files such as `GEMINI.md` are
+# hidden. Run it through scripts/check: given no files, markdownlint-cli2
+# checks nothing and still succeeds. The version is pinned in scripts/check.
+ignores:
+  # Probe inputs. Their size and wording are part of what the probes compare
+  # with earlier runs, so they are not reformatted to suit a linter.
+  - "probes/synthetic-config*.md"
+
+config:
+  MD013:
+    line_length: 80
+    # A table row cannot be wrapped, and fenced blocks hold commands and
+    # output quoted as they are.
+    tables: false
+    code_blocks: false
+
+  # Code spans such as `## ` quote a prefix together with its trailing space.
+  MD038: false

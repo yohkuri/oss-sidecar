@@ -1,23 +1,30 @@
 #!/bin/sh
-# The checks CI runs, with the tool versions pinned in uv.lock: format, lint,
-# and types. They only report: run `uv run --only-group dev ruff format .` to
-# fix formatting, and `uv run --only-group dev ruff check --fix .` for what
-# lint can fix.
+# The checks CI runs: format, lint, and types, with the tool versions pinned in
+# uv.lock, and then the Markdown, with markdownlint-cli2 run through npx, so
+# that this last check needs Node. Its version is pinned at the end of this
+# script. They only report: run `uv run --only-group dev ruff format .` to fix
+# formatting, `uv run --only-group dev ruff check --fix .` for what lint can
+# fix, and `npx --yes markdownlint-cli2@0.24.2 --fix <file>` for what
+# markdownlint can.
 # With --staged, they check what the index holds rather than the working
 # tree, so that a pre-commit hook checks what the commit gets: the code, and
 # the tool versions its pyproject.toml and uv.lock pin, installed into an
-# environment of their own.
+# environment of their own. The markdownlint-cli2 version is the exception:
+# it is the one in the copy of this script being run.
 set -e
 CDPATH= cd -- "$(dirname -- "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 case $# in
-0) ;;
+# the Markdown Git tracks or would track, so that whatever it ignores is left
+# out, `.git/info/exclude` and the user's own excludes included
+0) git ls-files -z --cached --others --exclude-standard -- '*.md' >"$tmp/md" ;;
 1) [ "$1" = --staged ] || { echo "usage: $0 [--staged]" >&2; exit 2; }
-   staged=$(mktemp -d)
-   trap 'rm -rf "$staged"' EXIT
-   trap 'exit 1' HUP INT TERM
-   git checkout-index --all --prefix="$staged/tree/"
-   export UV_PROJECT_ENVIRONMENT="$staged/venv"
-   cd "$staged/tree"
+   git ls-files -z --cached -- '*.md' >"$tmp/md"
+   git checkout-index --all --prefix="$tmp/tree/"
+   export UV_PROJECT_ENVIRONMENT="$tmp/venv"
+   cd "$tmp/tree"
    # what uv says while it builds the environment, only when it fails
    out=$(uv sync --locked --only-group dev 2>&1) ||
        { printf '%s\n' "$out" >&2; exit 1; } ;;
@@ -26,3 +33,14 @@ esac
 uv run --locked --only-group dev ruff format --check .
 uv run --locked --only-group dev ruff check .
 uv run --locked --only-group dev ty check
+# npx installs this exact version, which pins the markdownlint it runs. The
+# names go in as they are, so a name that markdownlint-cli2 would read as a
+# glob, or the shell npx goes through would expand, is refused rather than
+# silently skipped.
+if [ -s "$tmp/md" ]; then
+    if LC_ALL=C tr '\0' '\n' <"$tmp/md" | LC_ALL=C grep -e '[^A-Za-z0-9._/-]' -e '^-' >&2; then
+        echo "scripts/check: rename these Markdown files to letters, digits, '.', '_', '-' and '/', not starting with '-'" >&2
+        exit 1
+    fi
+    xargs -0 npx --yes markdownlint-cli2@0.24.2 <"$tmp/md"
+fi
