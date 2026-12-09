@@ -323,6 +323,14 @@ class CheckTest(RepoTestCase):
         self.check()
         self.assertTrue(self.gh.calls()[0]["env"]["GH_TOKEN"])
 
+    def test_gh_runs_without_its_debug_log(self):
+        git(self.store, "remote", "add", "origin", URL.removesuffix(".git"))
+        os.environ.update(GH_DEBUG="api", DEBUG="1")
+        self.gh.answer(READ, repo_json("me/foo-local"))
+        self.check()
+        env = self.gh.calls()[0]["env"]
+        self.assertFalse(env["GH_DEBUG"] or env["DEBUG"])
+
     def test_a_gh_that_cannot_skip_refreshing_reads_no_credentials(self):
         git(self.store, "remote", "add", "origin", "https://ghe.example/me/foo-local")
         self.gh.answer(

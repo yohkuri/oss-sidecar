@@ -116,7 +116,7 @@ _FAKE_GH = """\
 import json, os, sys, time
 args = sys.argv[1:]
 stdin = sys.stdin.read() if args[:2] == ["auth", "git-credential"] else ""
-keys = ("GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_PROMPT_DISABLED")
+keys = ("GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_PROMPT_DISABLED", "GH_DEBUG", "DEBUG")
 with open({log!r}, "a") as f:
     f.write(json.dumps({{"args": args, "env": {{k: k in os.environ for k in keys}}, "stdin": stdin}}) + "\\n")
 with open({spec!r}) as f:

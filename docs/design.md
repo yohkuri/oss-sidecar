@@ -1943,7 +1943,10 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   errors, or is not sent as JSON. When the body's errors are a string, or a
   list and the body has no message, `gh` gives the errors without the status,
   and a body sent as JSON that `gh` cannot read gives `gh`'s own error, so such
-  a refusal is reported as unknown (gh 2.106.1, source).
+  a refusal is reported as unknown (gh 2.106.1, source). Every `gh` call, and
+  the push with its credential helper, runs without `GH_DEBUG` and `DEBUG`,
+  either of which can make `gh` write its request log before that line (gh
+  2.106.1, source and measured).
 
   The push runs apart from your Git configuration and from what can change where
   it goes or what it runs. Git gets `GIT_CONFIG_GLOBAL=/dev/null` and
@@ -2079,7 +2082,8 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   targets left when it runs out are unchecked. A finding of this check never
   shows a URL's credentials or a command line it ran. An error from `gh` is
   shown as in `new --remote`'s report, its first nonblank line and up to two
-  later lines that start with `gh: `, with URL credentials removed.
+  later lines that start with `gh: `, with URL credentials removed, and `gh`
+  runs, as there, without `GH_DEBUG` and `DEBUG`.
 
   - `adopt` refuses, before it writes anything, when a push target is not
     private. When it cannot check, as when `gh` is missing or fails, it says so
