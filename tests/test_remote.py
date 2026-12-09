@@ -69,6 +69,33 @@ class NameTest(unittest.TestCase):
             self.assertIsNotNone(name_problem(bad), bad)
 
 
+class RefusalReasonsTest(unittest.TestCase):
+    def test_reasons(self):
+        for out, reasons in (
+            (b"", ""),
+            (b"not json", ""),
+            (b"[]", ""),
+            (b'{"message": "x"}', ""),
+            (b'{"errors": "x"}', ""),
+            (
+                b'{"errors": [{}, 3, {"code": "x"}, {"message": 4}, {"message": " "}]}',
+                "",
+            ),
+            (b'{"errors": ["x", " ", 3]}', "x"),
+            (
+                b'{"errors": [{"message": "first\\n  reason"}, {"code": "x"}, "b"]}',
+                "first reason; b",
+            ),
+            (b'{"errors": ["a", "b", "c", "d"]}', "a; b; c"),
+            (
+                b'{"errors": [{"message": "see https://u:secret@x.example/"}]}',
+                "see https://x.example/",
+            ),
+        ):
+            with self.subTest(out=out):
+                self.assertEqual(remote._refusal_reasons(out), reasons)
+
+
 class RemoteTestCase(RepoTestCase):
     gh_answers: ClassVar[dict] = {USER: {"login": "me"}, PROTOCOL: "https\n"}
 
@@ -342,12 +369,15 @@ class PublishTest(PublishTestCase):
     def test_a_server_error_may_have_created_it(self):
         self.gh.answer(
             CREATE,
+            {"errors": [{"message": "name already exists on this account"}]},
             rc=1,
             err="gh: upstream said (HTTP 422) earlier; Server Error (HTTP 502)",
         )
         checkout = self.make_checkout()
         store = self.new(checkout)
         self.assert_not_pushed(store, checkout, "may exist now")
+        problem = found(self.report, "not-published")[0]
+        self.assertNotIn("name already exists", problem)
 
     def test_a_push_url_set_after_origin_stops_the_push(self):
         invoke = remote.git.invoke
@@ -415,12 +445,23 @@ class PublishTest(PublishTestCase):
 
     def test_a_refused_creation(self):
         # What gh 2.106.1 wrote for a name already taken on github.com.
-        self.gh.answer(CREATE, rc=1, err="gh: Repository creation failed. (HTTP 422)")
+        self.gh.answer(
+            CREATE,
+            '{"message":"Repository creation failed.","errors":[{"resource":"Repository",'
+            '"code":"custom","field":"name","message":"name already exists on this account"}],'
+            '"documentation_url":"https://docs.github.com/rest/repos/repos'
+            '#create-a-repository-for-the-authenticated-user","status":"422"}',
+            rc=1,
+            err="gh: Repository creation failed. (HTTP 422)",
+        )
         checkout = self.make_checkout()
         store = self.new(checkout)
         self.assert_not_pushed(store, checkout, "refused to create")
         problem = found(self.report, "not-published")[0]
-        self.assertIn("gh: Repository creation failed. (HTTP 422)", problem)
+        self.assertIn(
+            "gh: Repository creation failed. (HTTP 422): name already exists on this account;",
+            problem,
+        )
         self.assertIn("to finish by hand", problem)
         self.assertIn(f"remote add origin {URL}", problem)
         self.assertEqual(self.gh.called(READ), [])
@@ -435,7 +476,7 @@ class PublishTest(PublishTestCase):
         store = self.new(checkout)
         self.assert_not_pushed(store, checkout, "refused to create")
         problem = found(self.report, "not-published")[0]
-        self.assertIn("see https://x.example/ (HTTP 422)", problem)
+        self.assertIn("see https://x.example/ (HTTP 422);", problem)
         self.assertNotIn("secret", problem)
 
     def test_a_creation_without_an_answer_may_exist(self):
