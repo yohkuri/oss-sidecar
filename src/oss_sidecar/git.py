@@ -233,6 +233,39 @@ def status_paths(data: bytes) -> Iterator[str]:
                 next(fields, None)
 
 
+def status_v2(
+    cwd: str, *specs: str, timeout: float
+) -> tuple[str | None, bool, list[str]] | None:
+    """From porcelain v2 status: HEAD's object id, None before the first
+    commit; whether HEAD is detached; and the changed and untracked paths
+    matching specs, leaving out unmerged ones and rename and copy sources.
+    None when Git fails or takes longer than timeout."""
+    args = ["status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind"]
+    args += ["--untracked-files=all", "--", *specs]
+    try:
+        proc = run(args, cwd, check=False, env=own_pathspecs_env(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    if proc.returncode != 0:
+        return None
+    head, detached, paths = None, False, []
+    fields = iter(decode(proc.stdout).split("\0"))
+    for entry in fields:
+        if entry == "# branch.head (detached)":
+            detached = True
+        elif entry.startswith("# branch.oid "):
+            oid = entry.removeprefix("# branch.oid ")
+            head = oid if OBJECT_ID.fullmatch(oid) else None
+        elif entry.startswith("1 "):
+            paths.append(entry.split(" ", 8)[-1])
+        elif entry.startswith("2 "):
+            paths.append(entry.split(" ", 9)[-1])
+            next(fields, None)  # the rename's or copy's source
+        elif entry.startswith("? "):
+            paths.append(entry[2:])
+    return head, detached, paths
+
+
 @functools.cache
 def version() -> tuple[int, ...]:
     text = out(["--version"], "/")

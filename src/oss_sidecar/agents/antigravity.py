@@ -70,6 +70,11 @@ def continued(payload: dict) -> bool | None:
     unless the turn stopped normally, with `terminationReason` NO_TOOL_CALL."""
     if payload.get("terminationReason") != "NO_TOOL_CALL":
         return None
+    return later_stop(payload)
+
+
+def later_stop(payload: dict) -> bool | None:
+    """Whether an earlier Stop came in this turn, however the turn stopped."""
     num = payload.get("executionNum")
     return num > 0 if type(num) is int and num >= 0 else None
 
