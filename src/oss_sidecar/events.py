@@ -16,7 +16,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from . import codex_access, git, repair, session
+from . import codex_access, deadline, git, repair, session
 from . import manifest as mf
 from .connection import state_usable
 from .hook import NOT_UTF8, PREFIX, readable, utf8
@@ -284,6 +284,18 @@ def run(
         # without state, told each time
         call.notices += (problems or []) + (tracked or [])
         return
+    turn_start = event not in ("PostToolUse", "Stop") and agent.turn_start(
+        event, payload
+    )
+    found = None
+    if turn_start and settings is not None:
+        from . import translation_hooks
+
+        # Before the state's lock, and bounded, so that the turn's other
+        # context is not lost to a slow `git status`.
+        found = translation_hooks.scan(
+            target.checkout, min(1.0, deadline.remaining() - 0.5)
+        )
     given = len(call.notices), len(call.context)
     try:
         with session.update(store, agent.NAME, session_id, saved=call.finish) as state:
@@ -298,11 +310,18 @@ def run(
                 # Among Stop's notices, so that they are also held for the next turn.
                 call.block, notices = _at_stop(state, agent, payload, target, tracked)
             else:
-                turn_start = agent.turn_start(event, payload)
-                if settings is not None and turn_start and agent.turn_id is None:
+                if settings is not None and turn_start:
                     from . import translation_hooks
 
-                    translation_hooks.advance_turn(state)
+                    if agent.turn_id is None:
+                        translation_hooks.advance_turn(state)
+                    translation_hooks.note_turn_start(
+                        state,
+                        found,
+                        translation_hooks.turn(state, agent, payload),
+                        os.path.realpath(target.checkout),
+                        agent.turn_id is not None,
+                    )
                 context, notices = _next_context(state, target, turn_start)
             if problems is not None:
                 # Problems a repair leaves are told when they change. Stop
@@ -382,7 +401,14 @@ def _at_stop(
 
         # Last, so that the documents are read as close to the decision as can be.
         result = translation_hooks.at_stop(
-            state, worktree, store, settings, agent.continued(payload)
+            state,
+            worktree,
+            store,
+            settings,
+            agent.continued(payload),
+            translation_hooks.turn(state, agent, payload),
+            agent.turn_id is not None,
+            getattr(agent, "later_stop", agent.continued)(payload),
         )
         notices.extend(result.held_notices)
     _hold(state, NEXT_TURN, notices)

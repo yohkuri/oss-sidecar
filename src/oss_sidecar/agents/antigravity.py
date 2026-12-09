@@ -74,6 +74,12 @@ def continued(payload: dict) -> bool | None:
     return num > 0 if type(num) is int and num >= 0 else None
 
 
+def later_stop(payload: dict) -> bool | None:
+    """Whether an earlier Stop came in this turn, however the turn stopped."""
+    num = payload.get("executionNum")
+    return num > 0 if type(num) is int and num >= 0 else None
+
+
 def render(
     event: str, context: str | None, notices: list[str], block: str | None = None
 ) -> dict:
