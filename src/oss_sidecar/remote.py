@@ -28,8 +28,13 @@ PUSH_TIMEOUT = 300.0
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,100}", re.ASCII)
 _HOST = re.compile(github.HOST_PATTERN, re.ASCII)
 _LOGIN = re.compile(r"[A-Za-z0-9-]+", re.ASCII)
-# gh ends its message with the final status; a client error means GitHub made nothing.
-_REFUSED = re.compile(r"\(HTTP 4[0-9]{2}\)$")
+# gh's first line for a client error, which means GitHub made nothing: the
+# body's message with the status, or the status alone when the body has neither
+# a message nor errors, or is not sent as JSON (gh 2.106.1, pkg/cmd/api/api.go).
+# Errors that are a string, or a list when the body has no message, come
+# without the status, and a JSON body gh cannot read gives gh's own error, so
+# those refusals count as unknown.
+_REFUSED = re.compile(r"^gh: (?:.*\(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$")
 
 # Keys `git init` writes, the only ones the sidecar's config may hold before
 # publication adds `origin`.

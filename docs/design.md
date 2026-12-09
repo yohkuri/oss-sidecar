@@ -1937,7 +1937,13 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   through the name `origin`, so that a push URL set meanwhile is not used, with
   `--no-verify`, `--no-follow-tags` and `--recurse-submodules=no`. A creation
   that fails with a client error (HTTP 4xx) made nothing; any other failure
-  leaves its outcome unknown.
+  leaves its outcome unknown. The status comes from the first nonblank line
+  `gh` writes to its error output: it ends with `(HTTP 422)` after the body's
+  message, or is `gh: HTTP 422` alone when the body has neither a message nor
+  errors, or is not sent as JSON. When the body's errors are a string, or a
+  list and the body has no message, `gh` gives the errors without the status,
+  and a body sent as JSON that `gh` cannot read gives `gh`'s own error, so such
+  a refusal is reported as unknown (gh 2.106.1, source).
 
   The push runs apart from your Git configuration and from what can change where
   it goes or what it runs. Git gets `GIT_CONFIG_GLOBAL=/dev/null` and
@@ -1986,14 +1992,15 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   is left to do by hand, and after a failed creation, a failed push or a missing
   upstream, the Git commands to run. It does not show the command lines it ran.
   When a `gh` call exits with an error, the report gives the first nonblank line
-  `gh` wrote to its error output, which for an HTTP error holds GitHub's message
-  and status. That message need not say why, so when GitHub refuses the creation
-  with a client error, the report adds up to three messages from the `errors`
-  list of the response body, such as `name already exists on this account`;
-  `gh` prints that body on its standard output. When `git remote add` or the
-  push fails, it gives the last three nonblank lines Git wrote to its error
-  output. All of these come with URL credentials removed. Every call has a time
-  limit. The visibility is as of the read just before the push.
+  `gh` wrote to its error output, which for an HTTP error holds GitHub's
+  message, its status, or both, as above. That message need not say why, so
+  when GitHub refuses the creation with a client error, the report adds up to
+  three messages from the `errors` list of the response body, such as
+  `name already exists on this account`; `gh` prints that body on its standard
+  output. When `git remote add` or the push fails, it gives the last three
+  nonblank lines Git wrote to its error output. All of these come with URL
+  credentials removed. Every call has a time limit. The visibility is as of the
+  read just before the push.
 
   Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
   a run answered yes created a private repository under the name as given,

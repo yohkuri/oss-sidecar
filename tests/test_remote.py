@@ -96,6 +96,27 @@ class RefusalReasonsTest(unittest.TestCase):
                 self.assertEqual(remote._refusal_reasons(out), reasons)
 
 
+class RefusedTest(unittest.TestCase):
+    def test_lines(self):
+        for line in (
+            "gh: Repository creation failed. (HTTP 422)",
+            "gh: HTTP 422",
+            "gh: HTTP 404",
+        ):
+            self.assertTrue(remote._REFUSED.search(line), line)
+        for line in (
+            "gh: HTTP 502",
+            "gh: HTTP 4220",
+            "gh: Server Error (HTTP 502)",
+            "gh: upstream said (HTTP 422) earlier; Server Error (HTTP 502)",
+            "gh: upstream said gh: HTTP 422",
+            "gh: name already exists on this account",
+            "gh: name already exists (Validation Failed)",
+            "exit 1",
+        ):
+            self.assertFalse(remote._REFUSED.search(line), line)
+
+
 class RemoteTestCase(RepoTestCase):
     gh_answers: ClassVar[dict] = {USER: {"login": "me"}, PROTOCOL: "https\n"}
 
@@ -466,6 +487,14 @@ class PublishTest(PublishTestCase):
         self.assertIn(f"remote add origin {URL}", problem)
         self.assertEqual(self.gh.called(READ), [])
 
+    def test_a_refusal_without_a_message(self):
+        # gh 2.106.1 gives only the status when the body is not sent as JSON.
+        self.gh.answer(CREATE, "<html>Bad request</html>", rc=1, err="gh: HTTP 422")
+        checkout = self.make_checkout()
+        store = self.new(checkout)
+        self.assert_not_pushed(store, checkout, "refused to create")
+        self.assertIn("gh: HTTP 422;", found(self.report, "not-published")[0])
+
     def test_a_refusal_hides_url_credentials(self):
         self.gh.answer(
             CREATE,
@@ -481,7 +510,18 @@ class PublishTest(PublishTestCase):
 
     def test_a_creation_without_an_answer_may_exist(self):
         self.gh.answer(CREATE, REPO, sleep=2)
-        with mock.patch.object(remote, "GH_TIMEOUT", 0.5):
+        run = remote.github.run
+
+        # Only the creation gets the short limit: the fake gh, a Python script,
+        # can take longer than that to start under load.
+        def run_with_short_creation(executable, args, *, timeout, **options):
+            if "user/repos" in args:
+                timeout = 0.5
+            return run(executable, args, timeout=timeout, **options)
+
+        with mock.patch.object(
+            remote.github, "run", side_effect=run_with_short_creation
+        ):
             checkout = self.make_checkout()
             store = self.new(checkout)
         self.assert_not_pushed(store, checkout, "may exist now")
