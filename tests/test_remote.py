@@ -414,17 +414,29 @@ class PublishTest(PublishTestCase):
         )
 
     def test_a_refused_creation(self):
+        # What gh 2.106.1 wrote for a name already taken on github.com.
+        self.gh.answer(CREATE, rc=1, err="gh: Repository creation failed. (HTTP 422)")
+        checkout = self.make_checkout()
+        store = self.new(checkout)
+        self.assert_not_pushed(store, checkout, "refused to create")
+        problem = found(self.report, "not-published")[0]
+        self.assertIn("gh: Repository creation failed. (HTTP 422)", problem)
+        self.assertIn("to finish by hand", problem)
+        self.assertIn(f"remote add origin {URL}", problem)
+        self.assertEqual(self.gh.called(READ), [])
+
+    def test_a_refusal_hides_url_credentials(self):
         self.gh.answer(
             CREATE,
             rc=1,
-            err="gh: name already exists on this account, see https://u:secret@x.example/ (HTTP 422)",
+            err="gh: Validation Failed, see https://u:secret@x.example/ (HTTP 422)",
         )
         checkout = self.make_checkout()
         store = self.new(checkout)
         self.assert_not_pushed(store, checkout, "refused to create")
-        self.assertNotIn("secret", found(self.report, "not-published")[0])
-        self.assertIn("to finish by hand", found(self.report, "not-published")[0])
-        self.assertEqual(self.gh.called(READ), [])
+        problem = found(self.report, "not-published")[0]
+        self.assertIn("see https://x.example/ (HTTP 422)", problem)
+        self.assertNotIn("secret", problem)
 
     def test_a_creation_without_an_answer_may_exist(self):
         self.gh.answer(CREATE, REPO, sleep=2)
