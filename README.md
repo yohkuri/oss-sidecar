@@ -452,7 +452,8 @@ tool's. Changing a template does not change sidecars made from it.
 
 [docs/design.md](docs/design.md) gives the design in full: the reasoning behind
 each choice, what was measured with each agent and version, and what is not
-measured yet.
+measured yet. [CONTRIBUTING.md](CONTRIBUTING.md) says how to work on the tool:
+running the tests and checks, and making pull requests.
 
 ## License
 
