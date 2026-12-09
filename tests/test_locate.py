@@ -3,7 +3,7 @@ import shutil
 import unittest
 from unittest import mock
 
-from helpers import RepoTestCase, git, write_executable
+from helpers import RepoTestCase, git, run_cli, write_executable
 
 from oss_sidecar import link, locate, where
 from oss_sidecar import manifest as mf
@@ -91,6 +91,19 @@ class LocateTest(RepoTestCase):
         self.assertEqual(where.public(self.store, sub), checkout)
         with self.assertRaises(locate.NotFound):
             where.store(self.home)
+
+    def test_where_on_the_command_line(self):
+        checkout = self.make_checkout()
+        link.run(None, self.store, interactive=False)
+        self.assertEqual(
+            run_cli(checkout, "where", "store"), (0, self.store + "\n", "")
+        )
+        self.assertEqual(
+            run_cli(self.store, "where", "public", checkout), (0, checkout + "\n", "")
+        )
+        with self.assertRaises(SystemExit) as cm:
+            run_cli(checkout, "where", "store", checkout)
+        self.assertEqual(cm.exception.code, 2)
 
     def test_where_store_checks_the_link(self):
         checkout = self.make_checkout()

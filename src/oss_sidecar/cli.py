@@ -1,7 +1,6 @@
 """The `sidecar` command line.
 
-Exit codes: 0 when nothing needs attention, 1 when something does, 2 when
-the command could not do its work.
+Exit codes: see EPILOG.
 """
 
 from __future__ import annotations
@@ -19,11 +18,22 @@ from . import manifest as mf
 from .modules import guard
 from .report import Report, one_line
 
+EPILOG = """\
+Every command exits 0 when nothing needs attention, 1 when something does, 2
+when it could not do its work, and 130 when interrupted. guard exits 1 to
+stop the Git command, hook always exits 0, and codex exits 2 when it does
+not start Codex and otherwise as Codex does.
+
+Commands: https://github.com/yohkuri/oss-sidecar#commands
+"""
+
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sidecar",
         description="Link a public checkout to a private sidecar repository.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--version", action="version", version=f"oss-sidecar {__version__}")
     sub = p.add_subparsers(dest="command", required=True, metavar="<command>")
@@ -34,7 +44,7 @@ def _parser() -> argparse.ArgumentParser:
     adopt = sub.add_parser(
         "adopt", help="add a manifest to an existing sidecar, and link it"
     )
-    adopt.add_argument("store", help="the sidecar")
+    adopt.add_argument("store", metavar="sidecar", help="the sidecar")
     for parser, template_help in (
         (s, "a template in ~/.config/oss-sidecar/templates/"),
         (adopt, "take the manifest's modules from this template"),
@@ -46,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
         parser.add_argument("--template", metavar="<name>", help=template_help)
     s.add_argument(
         "--name",
+        metavar="<dir>",
         help="the sidecar's directory name (default: the checkout's, with -local)",
     )
     s.add_argument(
@@ -76,7 +87,7 @@ def _parser() -> argparse.ArgumentParser:
         "--global",
         dest="include_global",
         action="store_true",
-        help="also check each agent's hook registration",
+        help="also check the hook registration of each agent and of Git",
     )
     s.add_argument(
         "--codex-live",
@@ -88,11 +99,10 @@ def _parser() -> argparse.ArgumentParser:
         "where",
         help="print the sidecar's or the checkout's root, for scripts in the sidecar",
     )
-    s.add_argument("what", choices=["store", "public"])
-    s.add_argument(
-        "checkout",
-        nargs="?",
-        help="with public: check this checkout and print its root",
+    what = s.add_subparsers(dest="what", required=True, metavar="<what>")
+    what.add_parser("store", help="print the root of the linked sidecar")
+    what.add_parser("public", help="print the root of the checkout").add_argument(
+        "checkout", nargs="?", help="check this checkout and print its root"
     )
 
     # Listed for --help only: main routes `hook` before parsing.
@@ -103,7 +113,11 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser(
         "handoff", help="check the current branch's handoff note, or lint every note"
     )
-    s.add_argument("action", choices=["check", "lint"])
+    s.add_argument(
+        "action",
+        choices=["check", "lint"],
+        help="check: the current branch's note; lint: every note",
+    )
 
     s = sub.add_parser(
         "tr",
@@ -118,11 +132,11 @@ def _parser() -> argparse.ArgumentParser:
         "record",
         help="record the translation of a document, made for the source with this SHA-256",
     )
-    record.add_argument("source", metavar="src")
+    record.add_argument("source", metavar="src", help="the public document translated")
     record.add_argument(
         "--source-sha",
         required=True,
-        metavar="sha",
+        metavar="<sha>",
         help="the SHA-256 of the source bytes translated",
     )
     promote = tr.add_parser(
@@ -147,8 +161,10 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser(
         "guard", help="entrypoint for the Git hooks; exits 1 to stop the Git command"
     )
-    s.add_argument("hook", metavar="<git-hook>")
-    s.add_argument("args", nargs=argparse.REMAINDER)
+    s.add_argument(
+        "hook", metavar="<git-hook>", help="the Git hook, such as pre-commit"
+    )
+    s.add_argument("args", nargs=argparse.REMAINDER, help="the hook's arguments")
 
     # Listed for --help only: main routes `codex` before parsing, so Codex gets its arguments as given.
     sub.add_parser(
@@ -160,9 +176,15 @@ def _parser() -> argparse.ArgumentParser:
         "setup",
         help="print the global hook snippet for an agent, or the Git config for the guard",
     )
-    s.add_argument("agent", choices=[*ag.AGENTS, "git"])
     s.add_argument(
-        "--exe", help="the sidecar executable the hooks run (default: the one on PATH)"
+        "agent",
+        choices=[*ag.AGENTS, "git"],
+        help="the agent, or git for the guard",
+    )
+    s.add_argument(
+        "--exe",
+        metavar="<path>",
+        help="the sidecar executable the hooks run (default: the one on PATH)",
     )
     return p
 
@@ -434,8 +456,6 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "where":
             if args.what == "store":
-                if args.checkout is not None:
-                    raise locate.NotFound("where store takes no checkout")
                 print(where.store(cwd))
             else:
                 print(where.public(cwd, args.checkout))
