@@ -16,6 +16,7 @@ import shutil
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import islice
 
 from . import git, github
 from .report import Report
@@ -249,6 +250,27 @@ def _push_by_hand(store: str, url: str, commit: str, branch: str) -> str:
     )
 
 
+def _refusal_reasons(stdout: bytes) -> str:
+    """GitHub's reasons for refusing, such as a name already taken, or an empty string.
+
+    gh writes only the body's top-level message to stderr; the reasons are in
+    its errors list, as objects with a message or as strings, and gh prints the
+    whole body on stdout. An entry with only a code says too little to show.
+    """
+    data = github.json_object(stdout)
+    errors = data.get("errors") if data else None
+    if not isinstance(errors, list):
+        return ""
+    texts = (item.get("message") if isinstance(item, dict) else item for item in errors)
+    reasons = (
+        github.redact(text)
+        for item in texts
+        if isinstance(item, str) and (text := " ".join(item.split()))
+    )
+    # As few as Git's lines, so that a large body keeps the report short.
+    return "; ".join(islice(reasons, 3))
+
+
 def _created(plan: Plan, env: dict[str, str]) -> int:
     """The new repository's ID."""
     args = [
@@ -278,6 +300,8 @@ def _created(plan: Plan, env: dict[str, str]) -> int:
     if proc.returncode != 0:
         message = github.error(proc)
         if _REFUSED.search(message):
+            if reasons := _refusal_reasons(proc.stdout):
+                message = f"{message}: {reasons}"
             raise _CreationFailed(f"GitHub refused to create {plan}: {message}")
         raise _CreationFailed(
             f"creating {plan} failed: {message}; it may exist now, so check it first"

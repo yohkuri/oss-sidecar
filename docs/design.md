@@ -1987,10 +1987,13 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   upstream, the Git commands to run. It does not show the command lines it ran.
   When a `gh` call exits with an error, the report gives the first nonblank line
   `gh` wrote to its error output, which for an HTTP error holds GitHub's message
-  and status. When `git remote add` or the push fails, it gives the last three
-  nonblank lines Git wrote to its error output. Both come with URL credentials
-  removed. Every call has a time limit. The visibility is as of the read just
-  before the push.
+  and status. That message need not say why, so when GitHub refuses the creation
+  with a client error, the report adds up to three messages from the `errors`
+  list of the response body, such as `name already exists on this account`;
+  `gh` prints that body on its standard output. When `git remote add` or the
+  push fails, it gives the last three nonblank lines Git wrote to its error
+  output. All of these come with URL credentials removed. Every call has a time
+  limit. The visibility is as of the read just before the push.
 
   Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
   a run answered yes created a private repository under the name as given,
@@ -1999,9 +2002,12 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   upstream, no credential helper, and `doctor` passed. A second run under the
   same name, from another clone, got HTTP 422: it built and linked the local
   sidecar, reported publication as not done with the steps to finish by hand,
-  exited 1, and left the existing repository as it was. The report gave the
-  first line `gh` wrote to its error output,
-  `gh: Repository creation failed. (HTTP 422)`, which does not say why.
+  exited 1, and left the existing repository as it was. The report, which did
+  not yet add these reasons, gave only the first line `gh` wrote to its error
+  output, `gh: Repository creation failed. (HTTP 422)`. The reason,
+  `name already exists on this account`, was in the `errors` list of the body
+  `gh` printed on its standard output, seen by running the same `gh api` call by
+  hand with a name already taken.
 
 - **`doctor`** changes nothing of the tool's, of the checkout or of the sidecar;
   the programs it runs, such as `codex features list`, `$SHELL -c true` and
