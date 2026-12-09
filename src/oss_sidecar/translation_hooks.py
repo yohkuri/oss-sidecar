@@ -16,7 +16,6 @@ docs/design.md.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import time
 from collections.abc import Iterable
@@ -187,63 +186,37 @@ def unchecked(reason: str) -> str:
     return f"{PREFIX}the translations of the documents this session wrote could not be checked ({reason}); run `sidecar tr status`."
 
 
-@dataclass
-class Scan:
-    head: str | None  # None before the first commit
-    docs: dict[str, str | None]  # worktree-relative path -> its SHA-256, or None
+TURN_START_LIMIT, STOP_LIMIT, HEAD_LIMIT = 1.0, 1.5, 1.0  # seconds for each look
+STOP_RESERVE = 2.0  # seconds of Stop's budget left for the check that follows
 
 
-def scan(worktree: str, timeout: float) -> Scan | None:
-    """The worktree's changed and untracked Markdown files, unmerged ones
-    aside, with their digests and HEAD. None on a detached HEAD, past
-    MAX_BASE files, or when Git fails or the whole takes longer than timeout."""
+def scan(worktree: str, timeout: float) -> dict | None:
+    """{"head": HEAD's object id or None, "docs": {worktree-relative path:
+    SHA-256 or None}} for the worktree's changed and untracked Markdown
+    files, unmerged ones aside. None on a detached HEAD, past MAX_BASE
+    files, or when Git fails or the whole takes longer than timeout."""
     from .modules import translations as tr
 
-    until = time.monotonic() + timeout
     if timeout <= 0:
         return None
-    args = ["status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind"]
-    args += ["--untracked-files=all", "--", "*.md"]
-    try:
-        proc = git.run(
-            args, worktree, check=False, env=git.own_pathspecs_env(), timeout=timeout
-        )
-    except subprocess.TimeoutExpired:
+    until = time.monotonic() + timeout
+    status = git.status_v2(worktree, "*.md", timeout=timeout)
+    if status is None or status[1]:
         return None
-    if proc.returncode != 0:
+    docs: dict[str, str | None] = dict.fromkeys(
+        p for p in status[2] if tr.valid_path(p)
+    )
+    if len(docs) > MAX_BASE:
         return None
-    head = None
-    found: list[str] = []
-    fields = iter(git.decode(proc.stdout).split("\0"))
-    for entry in fields:
-        if entry == "# branch.head (detached)":
-            return None
-        if entry.startswith("# branch.oid "):
-            oid = entry.removeprefix("# branch.oid ")
-            head = oid if _OID.fullmatch(oid) else None
-            continue
-        if entry.startswith("1 "):
-            path = entry.split(" ", 8)[-1]
-        elif entry.startswith("2 "):
-            path = entry.split(" ", 9)[-1]
-            next(fields, None)  # the rename's or copy's source
-        elif entry.startswith("? "):
-            path = entry[2:]
-        else:
-            continue  # unmerged, or another header
-        if tr.valid_path(path) and path not in found:
-            found.append(path)
-            if len(found) > MAX_BASE:
-                return None
-    docs: dict[str, str | None] = {}
-    for rel in found:
+    for rel in docs:
         docs[rel] = _digest_kept(worktree, rel)
         if time.monotonic() > until:
             return None
-    return Scan(head, docs)
+    return {"head": status[0], "docs": docs}
 
 
-_OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+def scan_at_turn_start(worktree: str) -> dict | None:
+    return scan(worktree, min(TURN_START_LIMIT, deadline.remaining() - 0.5))
 
 
 def _turn_base(state: dict) -> dict | None:
@@ -254,7 +227,10 @@ def _turn_base(state: dict) -> dict | None:
             type(held.get("turn")) in (str, int)
             and isinstance(held.get("worktree"), str)
             # an object id only: it goes to Git
-            and (head is None or (isinstance(head, str) and _OID.fullmatch(head)))
+            and (
+                head is None
+                or (isinstance(head, str) and git.OBJECT_ID.fullmatch(head))
+            )
             and isinstance(docs, dict)
             and all(
                 isinstance(k, str) and (v is None or valid_sha256(v))
@@ -267,36 +243,25 @@ def _turn_base(state: dict) -> dict | None:
     return None
 
 
-def _base(found: Scan, now: str | int, root: str, stopped: bool) -> dict:
-    return {
-        "turn": now,
-        "worktree": root,
-        "head": found.head,
-        "docs": found.docs,
-        "stopped": stopped,
-    }
-
-
-def note_turn_start(
-    state: dict, found: Scan | None, now: object, root: str, has_ids: bool
-) -> None:
+def note_turn_start(state: dict, found: dict | None, now: object, root: str) -> None:
     """Keep the changed Markdown files as the turn begins, for Stop to tell
     what the turn changed. A turn start within a turn already noted, as a
-    message sent while the turn runs might give, keeps the earlier base."""
+    message sent while the turn runs might give, keeps the earlier base;
+    without turn ids each start counts a new turn, so that never happens."""
     held = _turn_base(state)
-    if has_ids and held is not None and held["turn"] == now:
+    if held is not None and held["turn"] == now:
         return
-    if found is None or not isinstance(now, str | int) or isinstance(now, bool):
+    if found is None or now is None or not _turn_value(now):
         state.pop(TURN_BASE, None)  # Stop must not compare with an older turn
         return
-    state[TURN_BASE] = _base(found, now, root, False)
+    state[TURN_BASE] = {"turn": now, "worktree": root, "stopped": False, **found}
 
 
 def _digests_at(
     worktree: str, commit: str, rels: list[str], timeout: float
 ) -> dict[str, str | None] | None:
-    """The SHA-256 of each of rels as commit holds it, None for one it does
-    not hold; None for all when Git fails or takes longer than timeout."""
+    """The SHA-256 of each of rels as commit holds it, None for one it holds
+    no file at; None for all when Git fails or takes longer than timeout."""
     if timeout <= 0 or any("\n" in rel for rel in rels):
         return None
     query = "".join(f"{commit}:{rel}\n" for rel in rels).encode(
@@ -317,16 +282,23 @@ def _digests_at(
             return None
         header = out[at:end].split()
         at = end + 1
-        if len(header) == 3 and header[1] == b"blob" and header[2].isdigit():
+        found[rel] = None  # missing, or no file there
+        if len(header) == 3 and header[2].isdigit():
             size = int(header[2])
-            found[rel] = sha256(out[at : at + size])
+            if header[1] == b"blob":
+                found[rel] = sha256(out[at : at + size])
             at += size + 1
-        elif len(header) == 3 and header[2].isdigit():
-            found[rel] = None  # not a file there
-            at += int(header[2]) + 1
-        else:
-            found[rel] = None  # missing
     return found
+
+
+def _note_write(written: dict[str, dict], real: str, digest: str, root: str) -> dict:
+    """Record a write and the digest it left, keeping the reason the model
+    was last told it could not record the translation."""
+    previous = written.get(real, {})
+    entry = written[real] = {"sha": digest, "worktree": root}
+    if isinstance(reason := previous.get("reason"), str):
+        entry["reason"] = reason
+    return entry
 
 
 def _shell_writes(
@@ -335,29 +307,28 @@ def _shell_writes(
     root: str,
     written: dict[str, dict],
     now: object,
-    has_ids: bool,
-    later: bool | None,
+    same_turn: bool | None,
 ) -> None:
     """Add to written the Markdown files the turn changed since it began, or
     since its last Stop, that file tools did not leave as they are, and move
-    the turn's base on to what this Stop sees."""
+    the turn's base on to what this Stop sees. same_turn says whether an
+    earlier Stop came in this turn; a turn id that matched tells it already."""
     held = _turn_base(state)
     if held is None or held["worktree"] != root or held["turn"] != now:
         return
-    if not has_ids and held["stopped"] and later is not True:
-        # Without turn ids, a turn's first Stop with a base an earlier Stop
-        # used: the base is from an earlier turn, whose successor's start was
-        # not noted.
+    if held["stopped"] and same_turn is not True:
+        # A turn's first Stop with a base an earlier Stop used: the base is
+        # from an earlier turn, whose successor's start was not noted.
         state.pop(TURN_BASE, None)
         return
-    found = scan(worktree, min(1.5, deadline.remaining() - 2.0))
+    found = scan(worktree, min(STOP_LIMIT, deadline.remaining() - STOP_RESERVE))
     if found is None:
         state.pop(TURN_BASE, None)
         return
-    before = held["docs"]
+    before, now_docs = held["docs"], found["docs"]
     changed: list[str] = []
     unseen: list[str] = []  # clean as the turn began, or as its last Stop saw
-    for rel, digest in found.docs.items():
+    for rel, digest in now_docs.items():
         if digest is None:
             continue  # gone or unread: nothing to translate from
         if rel not in before:
@@ -371,21 +342,19 @@ def _shell_writes(
             dict.fromkeys(unseen)
             if held["head"] is None
             else _digests_at(
-                worktree, held["head"], unseen, min(1.0, deadline.remaining() - 2.0)
+                worktree,
+                held["head"],
+                unseen,
+                min(HEAD_LIMIT, deadline.remaining() - STOP_RESERVE),
             )
         )
         if at_head is not None:
-            changed += [rel for rel in unseen if at_head[rel] != found.docs[rel]]
+            changed += [rel for rel in unseen if at_head[rel] != now_docs[rel]]
     for rel in changed:
-        digest = found.docs[rel]
         real = os.path.join(root, rel)
-        previous = written.get(real)
-        if previous is not None and previous["sha"] == digest:
-            continue
-        entry = written[real] = {"sha": digest, "worktree": root}
-        if previous is not None and isinstance(previous.get("reason"), str):
-            entry["reason"] = previous["reason"]
-    state[TURN_BASE] = _base(found, held["turn"], root, True)
+        if written.get(real, {}).get("sha") != now_docs[rel]:
+            _note_write(written, real, now_docs[rel], root)
+    state[TURN_BASE] = {"turn": now, "worktree": root, "stopped": True, **found}
 
 
 def after_write(
@@ -459,10 +428,7 @@ def after_write(
             written.pop(real, None)  # deleted, no public document, or unread
             continue
         # Kept also when a translation matches now: Stop checks again.
-        previous = written.get(real, {})
-        entry = written[real] = {"sha": doc.digest, "worktree": root}
-        if isinstance(reason := previous.get("reason"), str):
-            entry["reason"] = reason
+        entry = _note_write(written, real, doc.digest, root)
         if doc.state in (tr.MATCHING, tr.EXCLUDED):
             continue
         told = real in reminded_paths
@@ -512,24 +478,28 @@ def at_stop(
     worktree: str,
     store: str,
     settings: dict,
-    continued: bool | None,
-    now: object = None,
-    has_ids: bool = True,
-    later: bool | None = None,
+    agent,
+    payload: dict,
 ) -> StopResult:
     """Why the turn should go on, for the model; the notices for you that
     are also held for the next turn; and those that are not. It goes on only
     for documents the session wrote, through file tools or as this Stop
-    finds them changed since the turn `now` began, still as its last write
+    finds them changed since the turn began, still as its last write
     left them and with no matching translation, each once per write, only
     when every translation could be read, and only in a turn no Stop hook
     has continued yet. A document still missing its translation after the
     turn went on for it is told to you only: the model has its path and
     command from the continuation, and a notice held for the next turn can
     outweigh what that turn asks."""
+    continued = agent.continued(payload)
     written = _written(state)
     root = os.path.realpath(worktree)
-    _shell_writes(state, worktree, root, written, now, has_ids, later)
+    # Without turn ids, the agent tells whether an earlier Stop came in the turn.
+    same_turn = True if agent.turn_id is not None else agent.later_stop(payload)
+    _shell_writes(
+        state, worktree, root, written, turn(state, agent, payload), same_turn
+    )
+    _keep(state, written)  # what this Stop found changed stays if the check fails
     here = {
         rel: real
         for real, entry in written.items()
@@ -537,12 +507,10 @@ def at_stop(
         and (rel := relative_inside(real, root)) is not None
     }
     if not here:
-        _keep(state, written)
         _forget_unchecked(state, root)
         return StopResult()
     from .modules import translations as tr
 
-    _keep(state, written)  # what this Stop found changed stays if the check fails
     try:
         cat = tr.catalog(worktree, store, settings, here)
     except OSError as e:

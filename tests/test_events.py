@@ -1412,6 +1412,17 @@ class TranslationTest(TranslationCase):
 class ShellWriteTest(TranslationCase):
     """Documents a turn changed without a file tool, found by Stop."""
 
+    def stop(self, active=False, agent="claude", **fields):
+        if agent == "claude":
+            fields.setdefault("prompt_id", "p1")
+        return super().stop(active, agent, **fields)
+
+    def change(self, text="# foo\n\nMore.\n"):
+        write(self.readme, text)
+
+    def assert_no_base(self, agent="claude"):
+        self.assertNotIn(translation_hooks.TURN_BASE, self.state(agent))
+
     def begin(self, turn="p1", agent="claude"):
         if agent == "codex":
             return self.call("UserPromptSubmit", agent=agent, turn_id=turn)
@@ -1421,148 +1432,146 @@ class ShellWriteTest(TranslationCase):
 
     def test_a_shell_write_continues_the_turn_once(self):
         self.begin()
-        write(self.readme, "# foo\n\nMore.\n")
-        out = self.stop(prompt_id="p1")
+        self.change()
+        out = self.stop()
         self.assertEqual(out["decision"], "block")
         self.assertIn(
             f"write {self.target}, then run {self.record_command()}", out["reason"]
         )
-        out = self.stop(active=True, prompt_id="p1")
+        out = self.stop(active=True)
         self.assertNotIn("decision", out)
         self.assert_a_fact(out["systemMessage"])
         # A third Stop in the turn neither adds it again nor tells it again.
-        self.assertEqual(self.stop(active=True, prompt_id="p1"), {})
+        self.assertEqual(self.stop(active=True), {})
         self.assertEqual(self.begin("p2"), {})
         self.assertEqual(self.stop(prompt_id="p2"), {})
 
     def test_a_recorded_translation_ends_it(self):
         self.begin()
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         self.translate()
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
         self.assertNotIn("written", self.state())
 
     def test_codex_and_antigravity(self):
         self.begin("t1", agent="codex")
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         self.assertEqual(self.stop(agent="codex", turn_id="t1")["decision"], "block")
         self.begin(agent="antigravity")
-        write(self.readme, "# foo\n\nOther.\n")
+        self.change("# foo\n\nOther.\n")
         self.assertEqual(self.stop(agent="antigravity")["decision"], "continue")
 
     def test_without_a_base_nothing(self):
-        write(self.readme, "# foo\n\nMore.\n")
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.change()
+        self.assertEqual(self.stop(), {})
 
     def test_another_turns_base_is_not_used(self):
         self.begin("p1")
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         self.assertEqual(self.stop(prompt_id="p2"), {})
 
     def test_a_turn_start_within_the_turn_keeps_the_base(self):
         self.begin("p1")
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         self.begin("p1")
-        self.assertEqual(self.stop(prompt_id="p1")["decision"], "block")
+        self.assertEqual(self.stop()["decision"], "block")
 
     def test_antigravity_does_not_use_an_earlier_turns_base(self):
         self.begin(agent="antigravity")
         self.assertEqual(self.stop(agent="antigravity"), {})
         # The next turn's start was not seen: the count did not move.
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         self.assertEqual(self.stop(agent="antigravity"), {})
-        self.assertNotIn(translation_hooks.TURN_BASE, self.state("antigravity"))
+        self.assert_no_base("antigravity")
 
     def test_a_document_changed_before_the_turn_is_left(self):
-        write(self.readme, "# foo\n\nBefore.\n")
+        self.change("# foo\n\nBefore.\n")
         self.begin("p1")
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
         self.begin("p2")
-        write(self.readme, "# foo\n\nIn the turn.\n")
+        self.change("# foo\n\nIn the turn.\n")
         self.assertEqual(self.stop(prompt_id="p2")["decision"], "block")
 
     def test_a_change_between_turns_is_left(self):
         self.begin("p1")
-        self.assertEqual(self.stop(prompt_id="p1"), {})
-        write(self.readme, "# foo\n\nBy hand.\n")
+        self.assertEqual(self.stop(), {})
+        self.change("# foo\n\nBy hand.\n")
         self.begin("p2")
         self.assertEqual(self.stop(prompt_id="p2"), {})
 
     def test_a_new_document(self):
         self.begin()
         write(self.guide, "# Guide\n")
-        out = self.stop(prompt_id="p1")
+        out = self.stop()
         self.assertIn(self.guide, out["reason"])
 
     def test_a_deleted_document_is_left(self):
         self.begin()
         os.remove(self.readme)
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
 
     def test_a_committed_write_is_left(self):
         self.begin()
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         git(self.checkout, "commit", "-q", "-am", "more")
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
 
     def test_a_change_after_a_commit_counts(self):
         self.begin()
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         git(self.checkout, "commit", "-q", "-am", "more")
-        write(self.readme, "# foo\n\nAgain.\n")
-        self.assertEqual(self.stop(prompt_id="p1")["decision"], "block")
+        self.change("# foo\n\nAgain.\n")
+        self.assertEqual(self.stop()["decision"], "block")
 
     def test_a_soft_reset_to_the_same_content_is_left(self):
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         git(self.checkout, "commit", "-q", "-am", "more")
         self.begin()
         git(self.checkout, "reset", "-q", "--soft", "HEAD~1")
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
 
     def test_an_unmerged_document_is_left(self):
         git(self.checkout, "checkout", "-q", "-b", "other")
-        write(self.readme, "# foo\n\nOther.\n")
+        self.change("# foo\n\nOther.\n")
         git(self.checkout, "commit", "-q", "-am", "other")
         git(self.checkout, "checkout", "-q", "main")
-        write(self.readme, "# foo\n\nMain.\n")
+        self.change("# foo\n\nMain.\n")
         git(self.checkout, "commit", "-q", "-am", "main")
         self.begin()
         git(self.checkout, "merge", "-q", "other", check=False)
         self.assertIn("<<<<<<<", read(self.readme))
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
 
     def test_too_many_changed_files_keep_no_base(self):
         with mock.patch.object(translation_hooks, "MAX_BASE", 1):
             write(self.guide, "# Guide\n")
-            write(self.readme, "# foo\n\nBefore.\n")
+            self.change("# foo\n\nBefore.\n")
             self.begin()
-        self.assertNotIn(translation_hooks.TURN_BASE, self.state())
-        write(self.readme, "# foo\n\nMore.\n")
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assert_no_base()
+        self.change()
+        self.assertEqual(self.stop(), {})
 
     def test_no_time_for_git_keeps_no_base(self):
         with mock.patch.object(deadline, "remaining", return_value=0.4):
             out = self.begin()
         # The turn's other context still comes.
         self.assertIn("The handoff note for this branch", self.context(out)[0])
-        self.assertNotIn(translation_hooks.TURN_BASE, self.state())
+        self.assert_no_base()
 
     def test_pathspec_settings_are_ignored(self):
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         with mock.patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):
             found = translation_hooks.scan(self.checkout, 10.0)
         assert found is not None
-        self.assertEqual(list(found.docs), ["README.md"])
+        self.assertEqual(list(found["docs"]), ["README.md"])
 
     def test_a_failed_check_keeps_what_stop_found(self):
         self.begin()
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         with mock.patch.object(tr, "catalog", side_effect=OSError("busy")):
-            self.assertIn(
-                "could not be checked", self.stop(prompt_id="p1")["systemMessage"]
-            )
+            self.assertIn("could not be checked", self.stop()["systemMessage"])
         self.assertIn(os.path.realpath(self.readme), self.state()["written"])
-        self.assertEqual(self.stop(prompt_id="p1")["decision"], "block")
+        self.assertEqual(self.stop()["decision"], "block")
 
     def test_a_reason_told_after_a_write_is_not_repeated(self):
         write(self.guide_obstruction, "x\n")
@@ -1570,23 +1579,23 @@ class ShellWriteTest(TranslationCase):
         [line] = self.context(self.edit("# Guide\n", path=self.guide, turn="p1"))
         self.assertIn("is no directory", line)
         write(self.guide, "# Guide\n\nMore.\n")
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
 
     def test_a_mode_change_or_untracking_is_left(self):
         self.begin()
         os.chmod(self.readme, 0o755)
-        self.assertEqual(self.stop(prompt_id="p1"), {})
+        self.assertEqual(self.stop(), {})
         self.begin("p2")
         git(self.checkout, "rm", "-q", "--cached", "README.md")
         self.assertEqual(self.stop(prompt_id="p2"), {})
 
     def test_a_later_stop_counts_what_changed_since(self):
         self.begin()
-        write(self.readme, "# foo\n\nMore.\n")
-        self.assertEqual(self.stop(prompt_id="p1")["decision"], "block")
-        self.stop(active=True, prompt_id="p1")
-        write(self.readme, "# foo\n\nOther.\n")
-        out = self.stop(active=True, prompt_id="p1")
+        self.change()
+        self.assertEqual(self.stop()["decision"], "block")
+        self.stop(active=True)
+        self.change("# foo\n\nOther.\n")
+        out = self.stop(active=True)
         self.assertIn(
             "which this session wrote, has no matching translation",
             out["systemMessage"],
@@ -1595,13 +1604,13 @@ class ShellWriteTest(TranslationCase):
     def test_a_renamed_document_with_a_space(self):
         self.begin()
         git(self.checkout, "mv", "README.md", "Read me.md")
-        out = self.stop(prompt_id="p1")
+        out = self.stop()
         self.assertIn(os.path.join(self.checkout, "Read me.md"), out["reason"])
 
     def test_a_detached_head_keeps_no_base(self):
         self.detach()
         self.begin()
-        self.assertNotIn(translation_hooks.TURN_BASE, self.state())
+        self.assert_no_base()
 
     def test_git_running_out_of_time_keeps_no_base(self):
         real = gitmod.run
@@ -1613,10 +1622,10 @@ class ShellWriteTest(TranslationCase):
 
         with mock.patch.object(gitmod, "run", slow):
             self.begin()
-        self.assertNotIn(translation_hooks.TURN_BASE, self.state())
+        self.assert_no_base()
 
     def test_slow_digests_count_against_the_time_limit(self):
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         write(self.guide, "# Guide\n")
         real = translation_hooks._digest_kept
 
@@ -1629,10 +1638,10 @@ class ShellWriteTest(TranslationCase):
 
     def test_a_failed_scan_at_stop_drops_the_base(self):
         self.begin()
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         with mock.patch.object(translation_hooks, "scan", return_value=None):
-            self.assertEqual(self.stop(prompt_id="p1"), {})
-        self.assertNotIn(translation_hooks.TURN_BASE, self.state())
+            self.assertEqual(self.stop(), {})
+        self.assert_no_base()
 
     def test_a_base_naming_no_object_is_dropped(self):
         state = {
@@ -1650,7 +1659,7 @@ class ShellWriteTest(TranslationCase):
     def test_antigravity_counts_a_later_stop_however_it_ended(self):
         self.begin(agent="antigravity")
         self.assertEqual(self.stop(agent="antigravity"), {})
-        write(self.readme, "# foo\n\nMore.\n")
+        self.change()
         self.call("Stop", agent="antigravity", executionNum=1)
         self.assertIn(
             os.path.realpath(self.readme), self.state("antigravity")["written"]
@@ -1659,7 +1668,7 @@ class ShellWriteTest(TranslationCase):
     def test_a_file_tool_write_is_counted_once(self):
         self.begin()
         self.edit()
-        out = self.stop(prompt_id="p1")
+        out = self.stop()
         listed = [line for line in out["reason"].splitlines() if line.startswith("- ")]
         self.assertEqual(len(listed), 1)
 
