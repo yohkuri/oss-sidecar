@@ -1,11 +1,13 @@
 import contextlib
 import io
 import os
+import subprocess
 import unittest
 from typing import ClassVar
 from unittest import mock
 
 from helpers import (
+    GH_SCOPE_HINT,
     FakeGh,
     RepoTestCase,
     found,
@@ -94,6 +96,34 @@ class RefusalReasonsTest(unittest.TestCase):
         ):
             with self.subTest(out=out):
                 self.assertEqual(remote._refusal_reasons(out), reasons)
+
+
+class HintsTest(unittest.TestCase):
+    def test_hints(self):
+        for err, hints in (
+            ("", ""),
+            ("gh: Not Found (HTTP 404)", ""),
+            ("gh: name taken\nsecond (HTTP 422)", ""),
+            (
+                f"\n gh: Not Found (HTTP 404)\n\n {GH_SCOPE_HINT}\n",
+                GH_SCOPE_HINT.replace("  ", " "),
+            ),
+            ("gh: a\ngh: b\ngh: c\ngh: d", "gh: c; gh: d"),
+            ("gh: x (HTTP 401)\n! Could not refresh the token", ""),
+            (
+                "gh: a\ngh: see https://u:secret@x.example/",
+                "gh: see https://x.example/",
+            ),
+        ):
+            with self.subTest(err=err):
+                proc = subprocess.CompletedProcess([], 1, b"", err.encode())
+                self.assertEqual(github.hints(proc), hints)
+
+    def test_failure(self):
+        proc = subprocess.CompletedProcess([], 1, b"", b"gh: x (HTTP 404)\ngh: y\n")
+        self.assertEqual(github.failure(proc), "gh: x (HTTP 404); gh: y")
+        proc = subprocess.CompletedProcess([], 1, b"", b"gh: x (HTTP 404)\n")
+        self.assertEqual(github.failure(proc), "gh: x (HTTP 404)")
 
 
 class RefusedTest(unittest.TestCase):
@@ -228,6 +258,10 @@ class PrepareTest(RemoteTestCase):
             remote.prepare("foo-local", os.environ, True)
         self.gh.answer(USER, rc=1, err="gh: Bad credentials (HTTP 401)")
         with self.assertRaisesRegex(RemoteError, "Bad credentials"):
+            remote.prepare("foo-local", os.environ, True)
+        # How a failed read shows gh's hint; GET user itself needs no scope.
+        self.gh.answer(USER, rc=1, err=f"gh: Not Found (HTTP 404)\n{GH_SCOPE_HINT}\n")
+        with self.assertRaisesRegex(RemoteError, "Not Found.*; gh: .*-s repo$"):
             remote.prepare("foo-local", os.environ, True)
 
 
@@ -486,6 +520,51 @@ class PublishTest(PublishTestCase):
         self.assertIn("to finish by hand", problem)
         self.assertIn(f"remote add origin {URL}", problem)
         self.assertEqual(self.gh.called(READ), [])
+
+    def test_a_refusal_with_a_scope_to_request(self):
+        self.gh.answer(
+            CREATE,
+            '{"message": "Not Found"}',
+            rc=1,
+            err=f"gh: Not Found (HTTP 404)\n{GH_SCOPE_HINT}\n",
+        )
+        checkout = self.make_checkout()
+        store = self.new(checkout)
+        self.assert_not_pushed(store, checkout, "refused to create")
+        self.assertIn(
+            'gh: Not Found (HTTP 404); gh: This API operation needs the "repo" scope.'
+            " To request it, run: gh auth refresh -h github.com -s repo;",
+            found(self.report, "not-published")[0],
+        )
+
+    def test_reasons_come_before_a_scope_to_request(self):
+        self.gh.answer(
+            CREATE,
+            '{"message": "Forbidden", "errors": [{"message": "why"}]}',
+            rc=1,
+            err=f"gh: Forbidden (HTTP 403)\n{GH_SCOPE_HINT}\n",
+        )
+        checkout = self.make_checkout()
+        store = self.new(checkout)
+        self.assert_not_pushed(store, checkout, "refused to create")
+        self.assertIn(
+            "gh: Forbidden (HTTP 403): why; gh: This API operation",
+            found(self.report, "not-published")[0],
+        )
+
+    def test_an_unknown_outcome_with_a_scope_to_request(self):
+        # gh 2.106.1 gives a list of errors without the status when the body
+        # has no message, so the outcome is unknown.
+        self.gh.answer(
+            CREATE, '{"errors": ["x"]}', rc=1, err=f"gh: x\n{GH_SCOPE_HINT}\n"
+        )
+        checkout = self.make_checkout()
+        store = self.new(checkout)
+        self.assert_not_pushed(store, checkout, "may exist now")
+        self.assertIn(
+            "failed: gh: x; gh: This API operation",
+            found(self.report, "not-published")[0],
+        )
 
     def test_a_refusal_without_a_message(self):
         # gh 2.106.1 gives only the status when the body is not sent as JSON.

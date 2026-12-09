@@ -142,7 +142,7 @@ class _Checker:
         except (subprocess.TimeoutExpired, OSError) as e:
             return "unchecked", _gh_failure(e)
         if proc.returncode != 0:
-            return "unchecked", f"gh failed: {github.error(proc)}"
+            return "unchecked", f"gh failed: {github.failure(proc)}"
         data = github.json_object(proc.stdout)
         if data is None:
             return "unchecked", "gh's answer could not be read"

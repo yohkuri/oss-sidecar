@@ -103,3 +103,22 @@ def error(proc: subprocess.CompletedProcess, *, tail: int = 0) -> str:
         else next(nonblank, "")
     )
     return redact(message or f"exit {proc.returncode}")
+
+
+def hints(proc: subprocess.CompletedProcess) -> str:
+    """gh's last two later lines that start with "gh: ", or an empty string.
+
+    After an HTTP error, gh 2.106.1 ends with such a line naming a scope the
+    token lacks and the gh auth refresh command that requests it
+    (api.ScopesSuggestion), so the last ones are kept.
+    """
+    lines = proc.stderr.decode(errors="replace").splitlines()
+    nonblank = [text for line in lines if (text := line.strip())]
+    later = [" ".join(text.split()) for text in nonblank[1:] if text.startswith("gh: ")]
+    return redact("; ".join(later[-2:]))
+
+
+def failure(proc: subprocess.CompletedProcess) -> str:
+    """The first nonblank stderr line, followed by gh's hints."""
+    message = error(proc)
+    return f"{message}; {hint}" if (hint := hints(proc)) else message
