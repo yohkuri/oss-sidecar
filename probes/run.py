@@ -59,6 +59,26 @@ DEFAULT_AGENTS_MD = "# Probe project\n\nA throwaway repository.\n"
 CLAUDE_MODEL = "claude-sonnet-5-5"
 CODEX_MODEL = "gpt-6.2-sol"
 
+# Codex puts a summary of the user's memories in each session and makes new
+# memories from the session afterwards, as memories.use_memories and
+# memories.generate_memories in ~/.codex/config.toml say. A probe's session
+# would then follow what earlier probes' sessions taught Codex, and teach
+# later ones in turn. A rule learned from earlier probes' sessions once kept a
+# Codex session driven by hand from writing a translation.
+CODEX_NO_MEMORIES = (
+    "-c",
+    "memories.use_memories=false",
+    "-c",
+    "memories.generate_memories=false",
+)
+
+
+def codex_argv(argv):
+    """argv, with Codex's memories turned off when it starts Codex."""
+    if argv[:1] == ["codex"]:
+        return [argv[0], *CODEX_NO_MEMORIES, *argv[1:]]
+    return argv
+
 
 def hook_command(work, agent, event):
     argv = [
@@ -159,6 +179,7 @@ def write_summary(work, summary):
 
 
 def launch(work, argv, cwd, timeout=600, label=""):
+    argv = codex_argv(argv)
     (work / f"{label}argv.json").write_text(json.dumps(argv, indent=2) + "\n")
     started = time.time()
     try:
@@ -1316,24 +1337,26 @@ def codex_hook_shell(out, name):
         handler = f"{{type={toml_string('command')},command={toml_string(command)}}}"
         overrides += ["-c", f"hooks.{event}=[{{hooks=[{handler}]}}]"]
     env = {**clean_env(), "SHELL": "/bin/zsh", "ZDOTDIR": str(zdot)}
-    argv = [
-        "codex",
-        "exec",
-        "--json",
-        "--dangerously-bypass-hook-trust",
-        "-s",
-        "read-only",
-        "-c",
-        'approval_policy="never"',
-        "-m",
-        CODEX_MODEL,
-        "-c",
-        'model_reasoning_effort="low"',
-        *overrides,
-        "-o",
-        str(work / "last-message.txt"),
-        "Reply with one short sentence. Do not use any tool.",
-    ]
+    argv = codex_argv(
+        [
+            "codex",
+            "exec",
+            "--json",
+            "--dangerously-bypass-hook-trust",
+            "-s",
+            "read-only",
+            "-c",
+            'approval_policy="never"',
+            "-m",
+            CODEX_MODEL,
+            "-c",
+            'model_reasoning_effort="low"',
+            *overrides,
+            "-o",
+            str(work / "last-message.txt"),
+            "Reply with one short sentence. Do not use any tool.",
+        ]
+    )
     (work / "argv.json").write_text(json.dumps(argv, indent=2) + "\n")
     started = time.time()
     done = subprocess.run(
@@ -1484,8 +1507,10 @@ SYNTHETIC_CONFIGS = {
 ROUTE_RESUME_PROMPT = "Add a second line to notes.md with a one-line farewell. Then reply in one short sentence."
 ROUTE_WORDING = "Its rules also govern the final message of every turn. "
 # With then="compact": about 4k tokens of filler after the request, and an
-# automatic compaction limit a little above a first request without it, so
-# Codex compacts in the middle of the first turn, as codex-compact does.
+# automatic compaction limit set above a first request without it and below
+# one with it, so Codex compacts in the middle of the first turn, as
+# codex-compact does. Those requests were measured with Codex's memories on;
+# without them both are about 4k tokens smaller (estimated, not measured).
 ROUTE_FILLER = " The text after this sentence is filler; ignore it.\n\n" + " ".join(
     f"filler{i % 97}" for i in range(4000)
 )
@@ -2041,7 +2066,7 @@ class AppServer:
         self.log = open(work / "rpc.jsonl", "w")  # noqa: SIM115
         self.stderr = open(work / "stderr.txt", "w")  # noqa: SIM115
         self.proc = subprocess.Popen(
-            ["codex", "app-server", *config],
+            codex_argv(["codex", "app-server", *config]),
             cwd=cwd,
             env=env or clean_env(),
             text=True,
@@ -2537,7 +2562,7 @@ def codex_projects():
 
 def codex_prompt_input(cwd, *args, env, timeout=None):
     return subprocess.run(
-        ["codex", "debug", "prompt-input", *args],
+        codex_argv(["codex", "debug", "prompt-input", *args]),
         check=False,
         cwd=cwd,
         env=env,
@@ -2816,9 +2841,10 @@ def codex_resume_fork(out, name):
 def codex_compact(out, name):
     """Does SessionStart run again after an automatic compaction, and is it obeyed?
 
-    A fresh request here already takes about 25k tokens, so
-    model_auto_compact_token_limit is set just above that, and about 4k tokens
-    of filler in the prompt put the first request over it. The prompt asks
+    The first request here, with about 4k words of filler in the prompt, takes
+    about 28k tokens (codex-cli 0.174.0, with Codex's memories off), and
+    model_auto_compact_token_limit is set about 5k below that, so the filler
+    puts the first request over it. The prompt asks
     for one command first, so the turn needs a second request, and Codex has
     to compact in the middle of the turn. A command's own output does not do
     it: Codex cuts tool output down before the model sees it (`seq 1 4000`,
@@ -2861,7 +2887,7 @@ def codex_compact(out, name):
                 "workspace-write",
                 "low",
                 "-c",
-                "model_auto_compact_token_limit=27000",
+                "model_auto_compact_token_limit=23000",
             ),
             prompt,
         ],

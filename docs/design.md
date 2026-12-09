@@ -2288,6 +2288,15 @@ python3 probes/compare.py check --baseline <file> <dir>...
 - The probes register hooks for one session only: `--settings` for Claude Code,
   `-c hooks.<Event>=...` with `--dangerously-bypass-hook-trust` for Codex, and a
   throwaway workspace's `.agents/hooks.json` for Antigravity.
+- Codex scenarios start Codex with `-c memories.use_memories=false` and
+  `-c memories.generate_memories=false`. With the first, a session's
+  developer message no longer carries the summary of the memories Codex made
+  from earlier sessions (codex-cli 0.174.0, measured); the second, by its name,
+  keeps Codex from making memories from the session (not measured). With
+  memories on, a rule that Codex had learned from earlier probes' sessions kept
+  a Codex session driven by hand in the TUI from writing a translation
+  (codex-cli 0.174.0). `compare.py check` does not tell runs from before this
+  change, which had memories on, from later ones.
 - The probes' own Git commands, which set up the throwaway repositories and
   worktrees, run without the `GIT_` variables and with no global or system
   config, so the user's hooks, identity and default branch do not reach the

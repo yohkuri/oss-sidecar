@@ -393,7 +393,7 @@ FAKE_CODEX = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["FAKE_CODEX_LOG"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "codex_env": sorted(k for k in os.environ if k.startswith("CODEX_"))}) + "\\n")
-if sys.argv[1:3] == ["debug", "prompt-input"]:
+if "prompt-input" in sys.argv:
     sys.exit(0 if os.environ["FAKE_PROMPT_INPUT"] == "0" else "prompt-input: unsupported")
 for line in sys.stdin:
     message = json.loads(line)
@@ -401,6 +401,34 @@ for line in sys.stdin:
         result = {"data": [{"cwd": "x", "hooks": [], "errors": [{"message": "bad hooks.json"}]}]}
         print(json.dumps({"id": message["id"], "result": result if message["method"] == "hooks/list" else {}}), flush=True)
 """
+
+
+class CodexMemoriesTest(RepoTestCase):
+    """Every Codex the probes start runs without the user's memories."""
+
+    def test_only_codex_gets_the_overrides(self):
+        self.assertEqual(
+            run.codex_argv(["codex", "exec", "x"]),
+            ["codex", *run.CODEX_NO_MEMORIES, "exec", "x"],
+        )
+        for argv in (["claude", "-p", "x"], ["agy", "-p", "x"]):
+            self.assertEqual(run.codex_argv(argv), argv)
+
+    def test_launch_starts_and_records_codex_with_them(self):
+        write_executable(
+            os.path.join(self.tmp, "bin", "codex"),
+            '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+        )
+        work = Path(self.work)
+        with mock.patch.dict(
+            os.environ, {"PATH": f"{self.tmp}/bin{os.pathsep}{os.environ['PATH']}"}
+        ):
+            result = run.launch(work, ["codex", "exec", "x"], cwd=work)
+        self.assertEqual(result["exit"], 0)
+        expected = [*run.CODEX_NO_MEMORIES, "exec", "x"]
+        self.assertEqual((work / "stdout.txt").read_text().splitlines(), expected)
+        recorded = json.loads((work / "argv.json").read_text())
+        self.assertEqual(recorded, ["codex", *expected])
 
 
 class CodexTrustOrderTest(RepoTestCase):
@@ -436,6 +464,7 @@ class CodexTrustOrderTest(RepoTestCase):
             [
                 {
                     "argv": [
+                        *run.CODEX_NO_MEMORIES,
                         "debug",
                         "prompt-input",
                         "-c",
@@ -455,7 +484,7 @@ class CodexTrustOrderTest(RepoTestCase):
         self.assertEqual(
             calls[-1],
             {
-                "argv": ["app-server", "--disable", "plugins"],
+                "argv": [*run.CODEX_NO_MEMORIES, "app-server", "--disable", "plugins"],
                 "codex_env": ["CODEX_HOME"],
             },
         )
