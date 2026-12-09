@@ -14,6 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v10.4.2
+      # for markdownlint-cli2, which scripts/check runs through npx
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - run: scripts/check
 
   test:

@@ -7,3 +7,6 @@
 
 # style: put comments that made ruff fold code on their own line (#40)
 96159b06eb05cfc7fa5bd1d9797e8849757916c7
+
+# style: wrap docs/design.md at 80 columns (#57)
+a7e8d539a1cd065554e00fa1212d41ce3f458056
