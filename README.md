@@ -1,0 +1,459 @@
+# oss-sidecar
+
+When you work on an open source project with coding agents, you collect things
+that belong to you rather than to the project: instructions for the agents,
+notes that carry one session's work to the next, translations of the docs.
+oss-sidecar keeps them in a private repository beside the public checkout, the
+*sidecar*, and links the two so that every agent finds them, while nothing of
+the sidecar enters the public repository.
+
+- 🔗 **One link, every agent** — Claude Code, Codex and Antigravity read your
+  instructions from the sidecar, in the main checkout and in every worktree.
+- 📝 **A handoff note per branch** — a memo agents share between sessions,
+  with a header that tells whether it was written for the current commit.
+- 🌐 **Translations that keep up, if you turn them on** — when a turn changes
+  a public Markdown file, the agent is asked to update its translation before
+  the turn ends.
+- 🛡️ **A guard on commit and push** — Git hooks stop a commit or push that
+  would carry the sidecar's path, its name or words you forbid into the public
+  repository.
+- 🧹 **Nothing tracked in the public checkout** — the link lives in
+  `.git/config`, and every file the tool places is ignored and recorded, so
+  `sidecar unlink` can take it away again.
+
+> [!NOTE]
+> oss-sidecar is in early development (0.1.0.dev0). Commands and file formats
+> may still change.
+
+## How it works
+
+```text
+~/src/foo  (public checkout)                    ~/src/foo-local  (sidecar, private)
+ ├ .git/config      oss-sidecar.store = …       ├ .sidecar/manifest.toml
+ ├ GEMINI.md        symlink ──────────────────▶ ├ config.md          your instructions
+ ├ .codex/config.toml                           ├ handoff
+ └ .claude/settings.local.json                  │  └ <name>.md       one note per branch
+                                                └ translations       (not in Git)
+                                                   └ <name>          one set per branch
+
+once per machine: each agent's global hooks run sidecar hook <agent> <event>
+```
+
+- **The sidecar is a sibling directory**, a Git repository of its own that you
+  push to a private remote. Its manifest names the public repository it
+  belongs to, as `github.com/owner/name`, in its `public` key.
+- **The link is one line in the checkout's `.git/config`.** Git never pushes
+  it, and every worktree of the clone shares it.
+- **Global hooks connect the agents.** You register them once per machine. In a
+  repository with no link they exit at once; for Claude Code and Codex, before
+  the tool even starts. In a linked one they tell the agent where `config.md`
+  and the branch's handoff note are, and keep the handoff and the translations
+  in view.
+- **The tool never edits your global configuration.** `sidecar setup` prints
+  what to add, and you add it, for example with your dotfiles manager.
+
+*Public documents*, below, are the Markdown files the public checkout tracks,
+or has not added yet and does not ignore.
+
+## Requirements
+
+- macOS or Linux
+- Python 3.14 or later, and [uv](https://docs.astral.sh/uv/) to install the
+  tool
+- Git 2.36 or later; the guard's hooks in your global Git config need Git 2.54
+- One or more of Claude Code, Codex and Antigravity. What the tool relies on
+  was measured with Claude Code up to 2.1.340, codex-cli up to 0.174.0 and the
+  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.5.25 in its
+  print mode; the Antigravity IDE, Antigravity 2.0 and other versions are
+  untested.
+- Optional: the GitHub CLI (`gh`), logged in, for `new --remote` and for
+  checking that the sidecar's remote is private. Without it, or for a remote
+  on a host `gh` has no login for, `doctor` cannot check that and exits 2.
+
+## Installation
+
+```sh
+uv tool install git+https://github.com/yohkuri/oss-sidecar
+```
+
+This installs `sidecar` as `~/.local/bin/sidecar`.
+
+Then register the hooks, once per machine. Each `setup` command prints a
+snippet; merge it into the file named below.
+
+| Command | Add its output to |
+| --- | --- |
+| `sidecar setup claude` | `hooks` in `~/.claude/settings.json` |
+| `sidecar setup codex` | `~/.codex/hooks.json`, then trust the hooks with `/hooks` in the Codex TUI |
+| `sidecar setup antigravity` | the `oss-sidecar` entry in `~/.gemini/config/hooks.json` |
+| `sidecar setup git` | your global Git config (`git config --global --edit`), or a file it includes |
+
+On Git older than 2.54, `sidecar setup git` prints one hook script per hook
+instead, with how to place them in your global `core.hooksPath`. A repository
+that sets its own `core.hooksPath` then skips them, and `doctor` names it.
+
+Codex runs a hook only once you trust it, and asks again when its definition
+or its place in the file changes: after you copy a changed snippet, or add or
+remove a hook before it under the same event. The desktop app does not ask;
+it skips such a hook until you trust it with `/hooks` in the TUI. Check the
+result with:
+
+```sh
+sidecar doctor --global
+```
+
+### Upgrading
+
+```sh
+uv tool install --reinstall git+https://github.com/yohkuri/oss-sidecar
+```
+
+Then run the `setup` commands again and merge what changed: `doctor --global`
+reports a registered hook that differs from what `setup` prints now.
+
+### Uninstalling
+
+1. Run `sidecar unlink` in every linked clone. There the Git hooks run the
+   tool without checking that it is installed, so a missing tool would stop
+   every commit.
+2. Remove what `sidecar setup` printed from each agent's configuration and
+   from your Git config.
+3. Run `uv tool uninstall oss-sidecar`. The sidecars stay, as repositories of
+   their own.
+
+## Quick start
+
+```sh
+sidecar new ~/src/foo
+```
+
+This creates `~/src/foo-local` from the built-in template, commits it, and
+links it to `~/src/foo`. The public repository is the one the checkout's remote
+names; with no remote, pass `--public github.com/owner/name`.
+
+- `--name <dir>` names the sidecar's directory instead of `foo-local`.
+- `--template <name>` copies your own template instead of the built-in one
+  (see [Templates](#templates)).
+- `--remote` also creates the sidecar's repository on GitHub, private, and
+  pushes the first commit. It shows the repository and the account it will use
+  and asks first. It needs `gh`, logged in.
+
+Then edit `config.md` in the sidecar and commit it. The built-in one already
+tells agents to keep the sidecar private and how to write the handoff note;
+add your own instructions to it. Without `--remote`, add a private remote and
+push the sidecar yourself. Run `sidecar doctor` in the checkout to check the
+result, then start your agents there as usual. Start Codex through
+`sidecar codex` (see [Codex](#codex)).
+
+## What the sidecar holds
+
+| Path | In Git | What it is |
+| --- | --- | --- |
+| `.sidecar/manifest.toml` | yes | The public repository and the modules in use |
+| `config.md` | yes | Your instructions for every agent, read with the same authority as `AGENTS.md` |
+| `handoff` | yes | One handoff note per branch, `<name>.md` |
+| `.untranslated` | yes | Public documents to leave untranslated, one path per line |
+| `translations/<name>/` | no | Translations, one *set* per branch |
+| `.state/` | no | Hook state and the hook error log |
+
+The manifest turns modules on by their tables:
+
+```toml
+version = 1
+public = "github.com/owner/foo"
+
+[handoff]
+sections = ["Next", "Considered and dropped", "Done"]
+
+[translations]
+lang = "ja"
+suffix = "-ja"
+
+[guard]
+forbid = ["internal-notes"]
+```
+
+- `[handoff]` names the note's three sections, in any language, and may set
+  `max_section_lines`, the most lines `handoff lint` allows in a section.
+- `[translations]` sets the language and the suffix inserted before `.md`, so
+  `docs/guide.md` is translated as `docs/guide-ja.md`. The built-in template
+  leaves translations off.
+- `[guard]` adds words the guard stops. The guard runs in every linked clone
+  whether or not the table is there.
+
+Edit `public` and commit it when the public repository moves; until then the
+link fails its check, the hooks say so, and the guard stops every commit and
+push in that clone.
+
+**Keep `config.md` under 9,000 bytes.** Past that, Codex gets only its path,
+and followed some rules less reliably that way. Antigravity reads at most
+24,000 bytes of it.
+
+**After `new`, the tool commits nothing in the sidecar.** Commit handoff notes
+and edits to `config.md` yourself or through an agent; Codex needs your
+approval for it. At the end of a turn you are told when the sidecar's
+uncommitted changes differ from the last time you were told.
+
+## What linking puts in the checkout
+
+`new`, `adopt` and `link` place these items, the *connection*, none of them
+tracked:
+
+| Item | What it does |
+| --- | --- |
+| `oss-sidecar.store` in `.git/config` | The link: the sidecar's absolute path |
+| `GEMINI.md`, a symlink to `config.md` | Antigravity reads your instructions as a rule file |
+| `.codex/config.toml` | Lets Codex write the sidecar, in a checkout you trust |
+| Entries in `.claude/settings.local.json` | Lets Claude Code use the sidecar, and denies its edits to `.codex/` |
+| A block in `.git/info/exclude` | Ignores `GEMINI.md`, `.codex/` and `.claude/settings.local.json` where the project's `.gitignore` does not |
+
+- **Your own entries stay.** The tool adds only its two entries to
+  `settings.local.json` and leaves the rest, including the permissions Claude
+  Code saves there.
+- **It never overwrites something it did not make.** A path already holding
+  the project's own `GEMINI.md` or `.codex/` is left alone, and `link` and
+  `doctor` report it. Antigravity then gets the path of `config.md` at session
+  start instead.
+- **New worktrees fix themselves.** When a session starts in a worktree that
+  lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `sidecar link`
+  for what a hook does not repair, such as the entries in
+  `settings.local.json`.
+- **`git clean -fdX` and `git stash --all` remove these items** with the other
+  ignored files. The next session start reports it, and `sidecar link` makes
+  them again.
+- **Tools that read only `.gitignore`**, such as some linters, still see the
+  files hidden by `.git/info/exclude`. For a new project, put
+  `.claude/settings.local.json` in the public `.gitignore`.
+
+## Agents
+
+| | Your instructions | Writing the sidecar |
+| --- | --- | --- |
+| Claude Code | The path of `config.md`, given at session start | Allowed through `additionalDirectories`; each edit still follows your permission mode |
+| Codex | The content of `config.md`, given at session start; its path when the file is over 9,000 bytes | Through `sidecar codex`, or `.codex/config.toml` in a trusted checkout |
+| Antigravity | `GEMINI.md`, read beside `AGENTS.md` | No grant needed in print mode, which writes outside the workspace |
+
+With `[handoff]` on, every agent also gets the path of the current branch's
+note and its verdict: fresh, stale, unknown or missing (see
+[Handoff notes](#handoff-notes)).
+
+### Codex
+
+Codex's sandbox lets it write only inside the workspace, so writing the
+sidecar needs a grant.
+
+- **`sidecar codex [args...]`** starts Codex with `--add-dir <sidecar>` for a
+  new session. Use it in place of `codex`. It passes `resume` and `fork`
+  through without the grant, since the session they continue may belong to
+  another checkout. It refuses `-C`, `--cd`, `--worktree`, `--remote`, other
+  subcommands such as `login`, and an option it does not know unless given as
+  `--name=value`. It also refuses while a `.codex/` there holds untracked
+  files other than the tool's, and says why.
+- **It reads Codex's arguments as one Codex version does**, and warns once
+  for each other version it meets.
+- **A checkout you trust** also grants the sidecar to sessions started without
+  the wrapper, such as from the desktop app, through `.codex/config.toml`. The
+  tool never asks you to trust a checkout. Codex reads the file when a session
+  starts, so the first session in a new worktree usually has no grant.
+- **In a trusted checkout, `.codex/config.toml` replaces your user-level
+  `writable_roots`** rather than adding to them, so other roots you keep
+  there, such as a build cache, are not writable in linked checkouts.
+  `doctor` names them; pass them with `--add-dir` instead.
+- **A resumed session keeps the grant it started with**, even after
+  `sidecar unlink`.
+- When a write to the sidecar fails with `operation not permitted`, restart
+  through `sidecar codex`. The agent is told to say so.
+
+## Handoff notes
+
+Each branch has one note, `<name>.md` in the sidecar's `handoff` directory.
+Agents write it, as `config.md` tells them; the tool never writes it. Every
+worktree on the branch finds the same note, and other machines get it once you
+commit and push the sidecar. `feature/login` becomes `feature%2Flogin.md`; a
+name with capitals or other characters gets a short hash.
+
+```markdown
+branch: refs/heads/feature/login
+head: <full commit id, or unborn before the first commit>
+
+## Next
+## Considered and dropped
+## Done
+```
+
+- **The verdict.** A note is *fresh* when `branch:` and `head:` match the
+  worktree's branch and commit, and *stale* otherwise; *unknown* when both are
+  unborn or the check ran out of time. Fresh means only that it was written at
+  this commit; it can describe uncommitted work.
+- **At session start** the agent gets the note's path and verdict.
+- **At the end of a turn** you and the agent are told when the branch or commit
+  moved and the note is now stale or missing, and when another session changed
+  the note since this one last read it.
+- `sidecar handoff check` prints the verdict for the current branch's note.
+- `sidecar handoff lint` checks every note's header, file name and sections.
+- `sidecar doctor` lists notes that no local or remote branch matches. Remove
+  them by hand.
+
+## Translations
+
+With `[translations]` in the manifest, agents keep a translation of each public
+document in the sidecar. The tool does not translate: it records which
+translation belongs to which version of a document, and asks the agent for the
+missing ones.
+
+To turn translations on, add the table to the manifest and commit it, add the
+rule to `config.md`, and run `sidecar tr status` in the checkout:
+
+```markdown
+- When you change a Markdown file of the public checkout, update its
+  translation in the same turn, also when a shell command wrote the file, and
+  record it with `sidecar tr record`.
+```
+
+- **One set per branch.** A worktree writes into its own branch's set, the
+  sidecar's `translations/<name>/`. Each translation is matched to the exact
+  version of the source it was made from, so it still counts after a rebase
+  or a squash merge, and on any branch where the source is the same.
+- **Within the turn.** When a turn changes a public document and leaves it
+  without a matching translation, the Stop hook keeps the turn going once and
+  gives the agent the translation's path and the `tr record` command. The TUIs
+  show this continuation as a hook problem ("Stop hook reported a problem" in
+  Claude Code, "Blocked by hook" in Codex); it is not an error. With the rule
+  in `config.md`, the agents tested translated within the turn, without that
+  extra step.
+- **Not in Git.** Translations stay on the machine that made them. A new
+  machine starts with none, and `tr status` lists every document.
+
+| Command | Effect |
+| --- | --- |
+| `sidecar tr status [<src>...]` | Lists each document as matching, missing, stale, modified, excluded or unplaceable, and what `promote` would copy |
+| `sidecar tr record <src> --source-sha <sha>` | Records a translation as made for the source with that SHA-256; the agent runs it |
+| `sidecar tr promote [<src>...] [--dry-run]` | Copies matching translations from other sets into this branch's set |
+| `sidecar tr prune [--dry-run]` | Deletes translations of deleted branches' sets that another set keeps identical |
+
+`tr status` calls a translation *missing* when there is none, *stale* when one
+exists only for an older version of the source, and *modified* when it was
+edited after it was recorded.
+
+After merging a branch, run `tr promote` on the default branch, so its set
+holds the merged translations. Then delete the branch, run `git fetch --prune`
+so that no remote-tracking ref keeps it, and run `tr prune`. `prune` deletes
+only what another set still keeps, and lists the rest.
+
+## The guard
+
+The snippet from `sidecar setup git` runs the guard on `pre-commit`,
+`pre-merge-commit`, `commit-msg` and `pre-push`. It acts only in a clone with
+a link, or with what an unfinished `unlink` left, and stops the command when
+what you commit or push contains:
+
+- the sidecar's absolute path, or its `~/` form
+- the sidecar's directory name
+- a word in the manifest's `[guard] forbid`
+
+At commit time it checks the staged added lines, the names of added, copied
+and renamed files, symlink targets, and the message. Before a push it checks
+every commit not yet published, with its full message, the destination ref
+names and tag messages. Commits that the public repository's remote-tracking
+refs or the destination already hold count as published; in a clone that has
+not fetched the public repository, the first push checks the whole history.
+
+- **It catches accidents.** `git commit --no-verify` and `git push --no-verify`
+  skip it, and it does not see pull request bodies or comments written on
+  GitHub.
+- **A name meant to be public.** When the sidecar's directory name is already
+  in the tracked files, `link` lets it pass in that clone and says so.
+  `sidecar link --allow-name` does the same for a name you are about to commit.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `sidecar new <checkout>` | Creates a sidecar beside the checkout from a template, commits it, and links it |
+| `sidecar adopt <sidecar> <checkout>` | Adds a manifest to a sidecar you built by hand, and links it |
+| `sidecar link [<checkout>] [--allow-name]` | From the sidecar, links the checkout; from a linked checkout, repairs every worktree of the clone. Safe to run again |
+| `sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays |
+| `sidecar doctor` | Says what is wrong with the link, the connection and the sidecar; changes nothing |
+| `sidecar doctor --global [--codex-live]` | Checks the hook registration of each agent and of Git |
+| `sidecar codex [args...]` | Checks `.codex/`, then starts Codex with the sidecar writable |
+| `sidecar handoff check` / `lint` | Checks the current branch's note, or every note |
+| `sidecar tr status` / `record` / `promote` / `prune` | Manages translations (see [Translations](#translations)) |
+| `sidecar where store` / `public [<checkout>]` | Prints the sidecar's or the checkout's root, for scripts in the sidecar |
+| `sidecar setup <agent>` / `git` | Prints the snippet to register the hooks |
+
+`doctor`, `tr status` and the `handoff` commands print one line per finding
+and exit 0 when nothing needs attention, 1 when something does, and 2 when
+they could not check. `sidecar hook` and `sidecar guard` are what the
+registered hooks call; you do not run them yourself.
+
+### Finding the checkout
+
+`link`, run from the sidecar without an argument, looks for the checkout beside
+the sidecar, named after the last part of `public`, and, when
+[ghq](https://github.com/x-motemen/ghq) is installed, in `ghq list`. With
+exactly one match it links that one; otherwise it asks, or fails when there is
+no terminal. Pass the path for a checkout elsewhere.
+
+## Templates
+
+`new` copies the built-in template, or with `--template <name>` the directory
+`~/.config/oss-sidecar/templates/<name>/`, laid out as the sidecar. A template
+needs:
+
+- `.sidecar/manifest.toml`, without `version` and `public`, which `new` fills
+  in
+- `config.md`, at most 24,000 bytes, the most Antigravity reads of a rule file
+
+The built-in template turns on handoff with English sections and adds the
+path of the handoff directory to the guard's words. The language of the
+sidecar and of the handoff's sections is the template's choice, not the
+tool's. Changing a template does not change sidecars made from it.
+
+## More situations
+
+- **Another machine.** Clone both repositories, side by side or with
+  `ghq get`, and run `sidecar link` from the sidecar. Register the hooks there
+  too. Translations, hook state, agent trust and Claude Code's saved
+  permissions stay per machine.
+- **A sidecar built by hand.** `sidecar adopt <sidecar> <checkout>` adds a
+  manifest and links it. It needs a `config.md` at the sidecar's root, and
+  refuses a sidecar whose remote is not private. With `--template <name>` it
+  takes the template's modules; it copies no other file. It commits nothing
+  and lists what to commit. Once the global hooks reach your agents, remove
+  the old `CLAUDE.local.md` or `AGENTS.override.md`, and any sidecar paths in
+  Codex's user-level `writable_roots`, by hand.
+- **Removing a worktree** needs no `unlink`: `git worktree remove` deletes the
+  connection with it.
+- **Unlinking.** `sidecar unlink` works from any worktree and acts on the
+  whole clone. It removes only items that still match what the tool made, and
+  lists the rest. It keeps the sidecar, the project's `.gitignore`, the global
+  hooks and Codex's trust in the checkout. Open sessions keep the instructions
+  already in their context.
+
+## Things to know
+
+- **`config.md` steers every later session, and any agent can rewrite it.**
+  At session start Claude Code and Codex tell you when `config.md` or the
+  manifest has uncommitted changes; for Antigravity, `doctor` reports them.
+- **The link check catches a wrong sidecar, not a hostile agent.** An agent
+  that can write `.git/config` and the manifest can change both.
+- **Antigravity's print mode is not confined to the workspace.** It wrote
+  outside it without a prompt. Its interactive mode, the IDE and Antigravity
+  2.0 are not measured.
+- **A `CLAUDE.local.md` can stop Claude Code from reading the project's
+  `AGENTS.md`.** The tool does not use one, and `link` and `doctor` report one
+  that points into the sidecar.
+- **Hooks hold an agent only briefly.** A hook that fails or runs out of time
+  lets the agent go on and names `sidecar doctor`. Failures go to the
+  sidecar's `.state/hook-errors.log`; `doctor` reports them until you delete
+  the file.
+
+## Documentation
+
+[docs/design.md](docs/design.md) gives the design in full: the reasoning behind
+each choice, what was measured with each agent and version, and what is not
+measured yet.
+
+## License
+
+MIT
