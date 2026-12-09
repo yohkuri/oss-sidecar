@@ -27,6 +27,11 @@ TRANSLATIONS_SECTION = "\n[translations]\n" + "".join(
     f"{key} = {json.dumps(value)}\n" for key, value in TRANSLATION_SETTINGS.items()
 )
 ORIGIN = "https://github.com/example/foo.git"
+# What gh 2.106.1 writes after an HTTP error when the token lacks a scope.
+GH_SCOPE_HINT = (
+    'gh: This API operation needs the "repo" scope. To request it, run:  '
+    "gh auth refresh -h github.com -s repo"
+)
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 SIDECAR_GITIGNORE = ".state/\ntranslations/\n"
 

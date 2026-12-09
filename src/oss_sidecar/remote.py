@@ -88,7 +88,7 @@ def _gh_read(gh: str, args: list[str], what: str, env: dict[str, str]) -> bytes:
     except OSError as e:
         raise RemoteError(f"gh failed for {what}: {e.strerror or e}") from None
     if proc.returncode != 0:
-        raise RemoteError(f"gh failed for {what}: {github.error(proc)}")
+        raise RemoteError(f"gh failed for {what}: {github.failure(proc)}")
     return proc.stdout
 
 
@@ -304,9 +304,12 @@ def _created(plan: Plan, env: dict[str, str]) -> int:
         ) from None
     if proc.returncode != 0:
         message = github.error(proc)
-        if _REFUSED.search(message):
-            if reasons := _refusal_reasons(proc.stdout):
-                message = f"{message}: {reasons}"
+        refused = _REFUSED.search(message)
+        if refused and (reasons := _refusal_reasons(proc.stdout)):
+            message = f"{message}: {reasons}"
+        if hint := github.hints(proc):
+            message = f"{message}; {hint}"
+        if refused:
             raise _CreationFailed(f"GitHub refused to create {plan}: {message}")
         raise _CreationFailed(
             f"creating {plan} failed: {message}; it may exist now, so check it first"

@@ -1993,14 +1993,16 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   upstream, the Git commands to run. It does not show the command lines it ran.
   When a `gh` call exits with an error, the report gives the first nonblank line
   `gh` wrote to its error output, which for an HTTP error holds GitHub's
-  message, its status, or both, as above. That message need not say why, so
-  when GitHub refuses the creation with a client error, the report adds up to
-  three messages from the `errors` list of the response body, such as
-  `name already exists on this account`; `gh` prints that body on its standard
-  output. When `git remote add` or the push fails, it gives the last three
-  nonblank lines Git wrote to its error output. All of these come with URL
-  credentials removed. Every call has a time limit. The visibility is as of the
-  read just before the push.
+  message, its status, or both, as above. It adds up to two later lines that
+  start with `gh: `, such as the one `gh` writes naming a scope the token lacks
+  and the `gh auth refresh` command that requests it (gh 2.106.1, source). The
+  first line need not say why, so when GitHub refuses the creation with a client
+  error, the report also adds up to three messages from the `errors` list of the
+  response body, such as `name already exists on this account`; `gh` prints that
+  body on its standard output. When `git remote add` or the push fails, it gives
+  the last three nonblank lines Git wrote to its error output. All of these come
+  with URL credentials removed. Every call has a time limit. The visibility is
+  as of the read just before the push.
 
   Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
   a run answered yes created a private repository under the name as given,
@@ -2075,8 +2077,9 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   unknown `visibility` are unchecked. `public` and `internal` count as not
   private. Every `gh` call has a time limit, and so does the check as a whole;
   targets left when it runs out are unchecked. A finding of this check never
-  shows a URL's credentials or a command line it ran, and errors from `gh` are
-  shown with credentials removed.
+  shows a URL's credentials or a command line it ran. An error from `gh` is
+  shown as in `new --remote`'s report, its first nonblank line and up to two
+  later lines that start with `gh: `, with URL credentials removed.
 
   - `adopt` refuses, before it writes anything, when a push target is not
     private. When it cannot check, as when `gh` is missing or fails, it says so

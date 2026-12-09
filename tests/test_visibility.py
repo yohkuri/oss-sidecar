@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from helpers import (
+    GH_SCOPE_HINT,
     FakeGh,
     RepoTestCase,
     found,
@@ -208,6 +209,18 @@ class CheckTest(RepoTestCase):
         self.assertIn("rename", text)
         self.assertIn("Not Found", text)
         self.assertNotIn("secret@", text)
+
+    def test_a_scope_to_request_is_shown(self):
+        git(self.store, "remote", "add", "origin", URL)
+        self.gh.answer(
+            READ,
+            rc=1,
+            err=f"gh: Not Found (HTTP 404)\n{GH_SCOPE_HINT}\n",
+        )
+        [(state, message)] = self.check()
+        self.assertEqual(state, "unchecked")
+        self.assertIn("Not Found (HTTP 404); gh: This API operation", message)
+        self.assertIn("gh auth refresh -h github.com -s repo", message)
 
     def test_odd_answers_show_nothing_unchecked(self):
         git(self.store, "remote", "add", "origin", URL)
