@@ -1756,6 +1756,28 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     With none of these, the walk goes back to the root. Remote-tracking refs
     fetched before `git remote set-url` stay and count until the next fetch
     (measured: `git-guard-edges`), so fetch after pointing a remote elsewhere.
+  - Measured by hand against github.com (Git 2.54), with a private repository
+    standing in for a fork: a push through a remote whose fetch and push URLs
+    were the same skipped what its remote-tracking refs held. A remote whose
+    push URL lacked only the fetch URL's trailing `.git`, and a push to a URL
+    given directly, walked those commits, except where the push updated a
+    branch whose current tip held them. The project's `main` was skipped as
+    published, on the public remote's refs, when pushed through a remote that
+    had never fetched, through `origin` in the layout `gh repo fork` makes, and
+    through a remote that fetches from the project and pushes elsewhere, each
+    push taking under 2 seconds. A branch above it with a commit holding a
+    forbidden word stopped in each layout, though that commit was already on
+    the destination and in the refs of another remote with the same URL. With
+    no public ref, the walk went through all 65 commits of the project's
+    history and stopped on a word the built-in manifest forbids, which this
+    project's own files and messages mention.
+  - A long unpublished history is slow to walk. On a clone of git/git's
+    `master`, with the hook run directly against a local repository (Git 2.54,
+    measured by hand), 3,800 commits above a public ref took 200 seconds and
+    41,289 took about an hour, with no commit-graph. After Git's automatic
+    maintenance had written one, the whole history of 83,252 commits, with no
+    public ref, also took about an hour, and a branch of 6 commits above the
+    public ref, 3 of them merges of `master`, took under 2 seconds.
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -1965,6 +1987,17 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   and message, and Git's output with URL credentials removed. Every call has a
   time limit. The visibility is as of that check.
 
+  Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
+  a run answered yes created a private repository under the name as given,
+  capitals and `.` kept, and the push through `gh auth git-credential` reached
+  it; the sidecar's config then held only the `git init` keys, `origin` and the
+  upstream, no credential helper, and `doctor` passed. A second run under the
+  same name, from another clone, got HTTP 422: it built and linked the local
+  sidecar, reported publication as not done with the steps to finish by hand,
+  exited 1, and left the existing repository as it was. The report gave the
+  first line `gh` wrote to its error output,
+  `gh: Repository creation failed. (HTTP 422)`, which does not say why.
+
 - **`doctor`** changes nothing of the tool's, of the checkout or of the sidecar;
   the programs it runs, such as `codex features list`, `$SHELL -c true` and
   `ssh -G`, still do what they do, and `--codex-live` starts `codex app-server`,
@@ -2159,7 +2192,11 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
 ## Not measured yet
 
 - **Antigravity global hooks**: whether `~/.gemini/config/hooks.json` works in
-  the CLI, the IDE and Antigravity 2.0.
+  the CLI's interactive mode, the IDE and Antigravity 2.0. In print mode it
+  does: with 1.5.27, the handoff line, which SessionStart injects or, failing
+  that, the turn's first PreInvocation, reached the model in one run, and
+  1.5.25 ran the hooks of that file, read through a stand-in home directory,
+  in the runs under [translations](#translations) (measured by hand).
 - **Antigravity IDE and 2.0**: whether they write outside the workspace.
 - **Codex**:
   - what the desktop app's session with no turns, which also runs SessionStart,
@@ -2195,9 +2232,16 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
 - **Antigravity notices**: a Stop notice held for the next `PreInvocation`, and
   whether SessionStart's injection survives when a long conversation is
   summarized.
-- **`new --remote` against GitHub**: the tests use a fake `gh` and a fake HTTPS
-  transport, so creating a repository, the push with `gh auth git-credential`,
-  and the answers of GitHub Enterprise Server are not measured.
+- **`new --remote` on GitHub Enterprise Server or with `git_protocol` `ssh`**:
+  the switch of `origin` to `ssh_url` is covered only by tests with a fake
+  `gh` and a fake HTTPS transport; for GitHub Enterprise Server, the tests
+  check only how the host, owner and protocol are settled and that
+  github.com's token is dropped.
+- **`pre-push` on long histories**: the walk's time over the same ranges with
+  and without a commit-graph, each run alone. In the runs above, the whole
+  history had a commit-graph and the ranges above a public ref did not, and
+  the run over 41,289 commits shared the machine with other work, so why it
+  took longer than the whole history is open.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.
