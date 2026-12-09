@@ -6,10 +6,12 @@ Exit codes: see EPILOG.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
 import sys
+import traceback
 
 from . import __version__, git, link, locate, ownership, prelude, unlink, where
 from . import agents as ag
@@ -413,13 +415,46 @@ def main(argv: list[str] | None = None) -> int:
         from . import hook
 
         return hook.main(argv[1:])
+    # Python would exit 1 on an uncaught exception and 120 when its flush at
+    # exit fails, which a script would read as "needs attention" or not at all.
+    # argparse's SystemExit passes with its own code, unless the flush fails.
+    try:
+        try:
+            return _run(argv)
+        finally:
+            for stream in (sys.stdout, sys.stderr):
+                if stream is not None:  # None when started with its fd closed
+                    stream.flush()
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        # whoever read stdout or stderr has gone, so nothing more can be said
+        _discard_output()
+        return 2
+    except Exception:  # noqa: BLE001 - any failure is a 2, with its traceback
+        try:
+            traceback.print_exc()
+        except OSError:
+            _discard_output()
+        return 2
+
+
+def _discard_output() -> None:
+    """Point stdout and stderr at /dev/null, so that Python's flush at exit
+    does not fail on a pipe whose reader has gone."""
+    with contextlib.suppress(OSError, ValueError):
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    os.dup2(devnull, stream.fileno())
+
+
+def _run(argv: list[str]) -> int:
     if argv[:1] == ["codex"]:
         from . import codex_launch
 
-        try:
-            return codex_launch.main(argv[1:])
-        except KeyboardInterrupt:
-            return 130
+        return codex_launch.main(argv[1:])
     parser = _parser()
     args = parser.parse_args(argv)
     cwd = os.getcwd()
@@ -483,8 +518,6 @@ def main(argv: list[str] | None = None) -> int:
     except EOFError:
         print(f"sidecar {args.command}: no answer", file=sys.stderr)
         return 2
-    except KeyboardInterrupt:
-        return 130
     report.print()
     if report.incomplete:
         return 2
