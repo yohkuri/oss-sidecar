@@ -1982,10 +1982,15 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   When the push itself fails, what reached the server is unknown, and the report
   gives the commit and branch to compare; when the push succeeded but the
   upstream or the switch to `ssh_url` did not, it says so and what is left to
-  set. Rerunning `new` refuses the existing directory, so the report gives the
-  steps to finish by hand. It shows no command line; it shows GitHub's status
-  and message, and Git's output with URL credentials removed. Every call has a
-  time limit. The visibility is as of that check.
+  set. Rerunning `new` refuses the existing directory, so the report says what
+  is left to do by hand, and after a failed creation, a failed push or a missing
+  upstream, the Git commands to run. It does not show the command lines it ran.
+  When a `gh` call exits with an error, the report gives the first nonblank line
+  `gh` wrote to its error output, which for an HTTP error holds GitHub's message
+  and status. When `git remote add` or the push fails, it gives the last three
+  nonblank lines Git wrote to its error output. Both come with URL credentials
+  removed. Every call has a time limit. The visibility is as of the read just
+  before the push.
 
   Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
   a run answered yes created a private repository under the name as given,
@@ -2056,9 +2061,9 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
   a response that names another repository, as after a rename, and a missing or
   unknown `visibility` are unchecked. `public` and `internal` count as not
   private. Every `gh` call has a time limit, and so does the check as a whole;
-  targets left when it runs out are unchecked. A report never shows a URL's
-  credentials or a command line, and errors from Git and `gh` are shown with
-  credentials removed.
+  targets left when it runs out are unchecked. A finding of this check never
+  shows a URL's credentials or a command line it ran, and errors from `gh` are
+  shown with credentials removed.
 
   - `adopt` refuses, before it writes anything, when a push target is not
     private. When it cannot check, as when `gh` is missing or fails, it says so
