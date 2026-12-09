@@ -1,0 +1,111 @@
+# Contributing
+
+This guide is for working on oss-sidecar itself. To use the tool, see the
+[README](README.md); for how it works and why, see
+[docs/design.md](docs/design.md).
+
+## Setup
+
+- Python 3.14 or later and Git, as in the README's
+  [Requirements](README.md#requirements). With Git older than 2.54, the tests
+  of config-based hooks are skipped. The tool and its tests need nothing else:
+  the project has no runtime dependencies.
+- [uv](https://docs.astral.sh/uv/) for the checks. `scripts/check` installs the
+  versions of ruff and ty that `uv.lock` pins.
+- Node 22 or later, for the Markdown check, which runs markdownlint-cli2
+  through `npx`.
+
+To try a command from your checkout without installing it:
+
+```sh
+PYTHONPATH=src python3 -m oss_sidecar.entry <command> [args...]
+```
+
+`uv tool install --reinstall .` installs your checkout as the `sidecar` on
+`PATH`, which the global hooks of every linked repository then run, so install
+it only when you mean those hooks to run your version.
+
+## Tests
+
+```sh
+python3 tests/run.py               # the whole suite, in parallel
+python3 tests/run.py test_remote   # one module, class or test
+python3 tests/run.py -v -j 4       # each test's result, with 4 workers
+python3 tests/run.py -j 1          # the suite as loaded, in one process
+```
+
+`tests/run.py` runs one worker process per available CPU, since most of a
+test's time is spent waiting for the Git commands it starts. The whole suite
+takes about two minutes this way on a 10-core Mac, and several times longer in
+one process.
+
+A test that runs Git, the CLI or `gh` should derive from `RepoTestCase` in
+`tests/helpers.py`. It gives each test a throwaway directory, `HOME` and global
+Git config, so your own Git and agent configuration stays out, and puts a stub
+`gh` first on `PATH`; `FakeGh` answers the calls a test expects, so the test
+needs no network or login. A test that derives from `unittest.TestCase` gets
+none of this.
+
+## Checks
+
+```sh
+scripts/check            # the working tree
+scripts/check --staged   # what the index holds, as a commit would get it
+```
+
+`scripts/check` runs `ruff format --check`, `ruff check`, `ty check` and
+markdownlint-cli2, and only reports. To fix what can be fixed:
+
+```sh
+uv run --only-group dev ruff format .
+uv run --only-group dev ruff check --fix .
+npx --yes markdownlint-cli2@0.24.2 --fix <file>
+```
+
+Markdown is wrapped at 80 columns; tables and fenced blocks are not.
+
+To run the checks before each commit, call `scripts/check --staged` from a
+pre-commit hook, for example `.git/hooks/pre-commit`:
+
+```sh
+#!/bin/sh
+[ -x scripts/check ] || exit 0
+exec scripts/check --staged
+```
+
+## CI
+
+Every pull request and every push to `main` runs three jobs:
+
+- `check`: `scripts/check` on Ubuntu.
+- `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
+  with Python 3.14.
+
+## Pull requests
+
+- Work on a branch and open a pull request; nothing is committed to `main`
+  directly.
+- Commit messages follow
+  [Conventional Commits](https://www.conventionalcommits.org/): a type such as
+  `feat`, `fix` or `docs`, a subject that starts in lower case, and a header of
+  72 columns or fewer.
+- The pull request's title takes the same form: a squash merge of more than
+  one commit uses it as the subject, followed by ` (#<number>)`.
+- When a change alters what the tool does, update `docs/design.md` and, where
+  users see it, `README.md`, in the same pull request.
+- The maintainer squash-merges a pull request once CI passes on its head
+  commit, with
+  `gh pr merge <number> --squash --delete-branch --match-head-commit <sha>`, so
+  that the commit that passed is the one merged.
+
+## Probes
+
+The tests check the tool against payloads shaped like what the agents sent. The
+probes in `probes/` start real agent sessions to check that the agents still
+send such payloads and load what the tool sets up. They spend those agents'
+usage, and some change state outside their throwaway repositories, such as your
+Codex configuration: read [Running the probes](docs/design.md#running-the-probes)
+before running one. When an agent's version changes,
+`python3 probes/compare.py status --baseline <file>` lists the scenarios to run
+again; the baseline file it reads is kept by the maintainer, outside the
+checkout.

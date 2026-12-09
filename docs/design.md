@@ -2200,11 +2200,8 @@ sidecar setup <agent>|git [--exe <path>]               print the global hook sni
     filled with synthetic values. Raw captures hold absolute paths and prompts,
     so they are never committed
   - an integration test that runs new, link and guard in throwaway repositories.
-    Run the tests with `python3 tests/run.py`, which spreads them over one
-    worker process per CPU, since most of a test's time is spent waiting for the
-    Git commands it starts;
-    `PYTHONPATH=src:tests python3 -m unittest discover -s tests` runs them in
-    one process
+    How to run the tests and the checks is in
+    [CONTRIBUTING.md](../CONTRIBUTING.md)
   - `probes/run.py` stays as the check that new sessions really load what the
     tool sets up. When an agent's version changes, `probes/compare.py status`
     lists the scenarios to run again; see
