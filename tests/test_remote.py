@@ -190,7 +190,7 @@ class PublishTestCase(RemoteTestCase):
             helper,
             f"""#!/bin/sh
 {{ echo "remote $1"; echo "url $2"; echo "params $GIT_CONFIG_PARAMETERS"; git config --list --show-scope | grep -v '^local'
-   env | grep -E '^(GIT_ASKPASS|SSH_ASKPASS|GIT_TRACE[A-Z_]*|GIT_CURL_VERBOSE|GH_TOKEN|GH_ENTERPRISE_TOKEN)=' | sed 's/=.*/ was set/'; }} >> {self.helper_log}
+   env | grep -E '^(GIT_ASKPASS|SSH_ASKPASS|GIT_TRACE[A-Z_]*|GIT_CURL_VERBOSE|GH_TOKEN|GH_ENTERPRISE_TOKEN|GH_DEBUG|DEBUG)=' | sed 's/=.*/ was set/'; }} >> {self.helper_log}
 {"exit 1" if fail else ""}
 while read line; do
   case "$line" in
@@ -312,9 +312,14 @@ class PublishTest(PublishTestCase):
             "GIT_TRACE_PACKET": os.path.join(self.tmp, "trace"),
             "GIT_CURL_VERBOSE": "1",
             "GH_TOKEN": "t",
+            "GH_DEBUG": "api",
+            "DEBUG": "1",
         }
         with mock.patch.dict(os.environ, variables):
             store = self.new(checkout)
+        self.assertTrue(self.gh.calls())
+        for call in self.gh.calls():
+            self.assertFalse(call["env"]["GH_DEBUG"] or call["env"]["DEBUG"])
         # github.com keeps GH_TOKEN
         self.assertNotIn(
             "was set", read(self.helper_log).replace("GH_TOKEN was set", "")
@@ -632,6 +637,8 @@ class PublishTest(PublishTestCase):
     def test_gh_gives_credentials_for_that_host_alone(self):
         store = self.make_sidecar()
         plan = Plan(self.gh.path, TARGET, "https")
+        with mock.patch.dict(os.environ, {"GH_DEBUG": "api", "DEBUG": "1"}):
+            env = remote.push_env("github.com")
         for host, has_token in (
             ("github.com", True),
             ("elsewhere.example", False),
@@ -643,13 +650,15 @@ class PublishTest(PublishTestCase):
                     store,
                     check=False,
                     input=f"protocol=https\nhost={host}\n\n".encode(),
-                    env=remote.push_env("github.com"),
+                    env=env,
                 )
                 self.assertEqual(b"password=token" in proc.stdout, has_token)
+        calls = self.gh.called(CREDENTIAL)
         self.assertEqual(
-            [c["stdin"].split("\n")[:2] for c in self.gh.called(CREDENTIAL)],
+            [c["stdin"].split("\n")[:2] for c in calls],
             [["protocol=https", "host=github.com"]],
         )
+        self.assertFalse(calls[0]["env"]["GH_DEBUG"] or calls[0]["env"]["DEBUG"])
 
     def test_declining_or_no_terminal_writes_nothing(self):
         checkout = self.make_checkout()

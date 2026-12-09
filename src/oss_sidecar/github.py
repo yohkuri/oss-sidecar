@@ -22,6 +22,10 @@ TOKEN_VARIABLES = (
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
 )
+# Either one can put gh's request log on its error output before the error
+# line; DEBUG counts only while GH_DEBUG is unset (gh 2.106.1,
+# utils.IsDebugEnabled).
+DEBUG_VARIABLES = ("GH_DEBUG", "DEBUG")
 _CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]*@")
 
 
@@ -56,7 +60,8 @@ def redact(text: str) -> str:
 
 
 def environment(host: str, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Use only the host's stored token when calling a host other than github.com."""
+    """gh's environment: no prompt or debug log, and only the host's stored token
+    when calling a host other than github.com."""
     env = dict(git.child_env() or os.environ) if base is None else dict(base)
     env.update(
         GH_PROMPT_DISABLED="1",
@@ -64,6 +69,8 @@ def environment(host: str, base: Mapping[str, str] | None = None) -> dict[str, s
         GH_SPINNER_DISABLED="1",
         NO_COLOR="1",
     )
+    for name in DEBUG_VARIABLES:
+        env.pop(name, None)
     if host != HOST:
         for name in TOKEN_VARIABLES:
             env.pop(name, None)
