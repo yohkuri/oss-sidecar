@@ -847,7 +847,8 @@ other keys, another root, `rules/`, a symlink, or any other file.
   also stops edits to the project's own files there. Without it, in
   `acceptEdits`, the Write tool, `cp` and a redirect changed
   `.codex/config.toml` without a prompt, while `sed -i` needed approval; with
-  it, all four were refused (measured: `claude-edit-codex-*`). It does not cover
+  it, all four were refused (measured: `claude-edit-codex-*`, from the file and
+  the denied calls in the session's output). It does not cover
   programs that open files themselves (docs): with `Bash` allowed, `python3 -c`
   writing `.codex/config.toml` went through, and the hook's PostToolUse for that
   call restored the file (measured with Claude Code 2.1.335). Without such an

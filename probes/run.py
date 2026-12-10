@@ -337,14 +337,24 @@ def event_payload(entry):
     return payload if isinstance(payload, dict) else {}
 
 
+def claude_blocks(event, kind):
+    """The content blocks of a Claude Code stream event of the given type,
+    "assistant" or "user"; none for an event of any other type. Other events
+    can carry a message that is a string, such as permission_denied."""
+    message = event.get("message") if event.get("type") == kind else None
+    content = message.get("content") if isinstance(message, dict) else None
+    return (
+        [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+    )
+
+
 def claude_messages(stdout):
-    texts = []
-    for event in json_lines(stdout):
-        if event.get("type") == "assistant":
-            for block in event.get("message", {}).get("content", []):
-                if block.get("type") == "text":
-                    texts.append(block["text"])
-    return texts
+    return [
+        block["text"]
+        for event in json_lines(stdout)
+        for block in claude_blocks(event, "assistant")
+        if block.get("type") == "text"
+    ]
 
 
 def codex_completed_item(event):
@@ -700,29 +710,72 @@ def pointer_judgment(rule, expected, notes, reply):
 
 def claude_tool_calls(stdout):
     """The tool calls in a Claude Code stream, the ids of those whose result came
-    back without an error, and the final result (None without a successful one)."""
-    calls, returned, final = [], set(), None
+    back without an error, and the final result (None without a successful one).
+
+    Each call has its id, tool, path (the input's file_path), and is_error: False when a result
+    came back without an error, True when only errors came back, None when
+    none did. A refusal is one such error; claude_denials tells them apart.
+    """
+    calls, is_error, final = [], {}, None
     for event in json_lines(stdout):
-        content = (event.get("message") or {}).get("content")
-        if event.get("type") == "assistant" and isinstance(content, list):
-            for block in content:
-                if block.get("type") == "tool_use":
-                    calls.append(
-                        {
-                            "id": block.get("id"),
-                            "tool": block.get("name"),
-                            "path": (block.get("input") or {}).get("file_path"),
-                        }
-                    )
-        elif event.get("type") == "user" and isinstance(content, list):
-            returned.update(
-                b.get("tool_use_id")
-                for b in content
-                if b.get("type") == "tool_result" and not b.get("is_error")
-            )
-        elif event.get("type") == "result" and not event.get("is_error"):
+        for block in claude_blocks(event, "assistant"):
+            if block.get("type") == "tool_use":
+                tool_input = block.get("input")
+                calls.append(
+                    {
+                        "id": block.get("id"),
+                        "tool": block.get("name"),
+                        "path": tool_input.get("file_path")
+                        if isinstance(tool_input, dict)
+                        else None,
+                    }
+                )
+        for block in claude_blocks(event, "user"):
+            if block.get("type") == "tool_result":
+                # A result that came back without an error wins over errors.
+                if block.get("is_error"):
+                    is_error.setdefault(block.get("tool_use_id"), True)
+                else:
+                    is_error[block.get("tool_use_id")] = False
+        if event.get("type") == "result" and not event.get("is_error"):
             final = event.get("result") or ""
+    for call in calls:
+        call["is_error"] = is_error.get(call["id"])
+    returned = {i for i, error in is_error.items() if error is False}
     return calls, returned, final
+
+
+def claude_denials(stdout):
+    """The tool calls a Claude Code stream says permissions refused, as its final
+    result event lists them in permission_denials: each with its id, tool and
+    input, and the decision_reason_type of its permission_denied event, None
+    where there is none (a Write a deny rule refused has none).
+
+    For a stream whose final result event does not list them, or that has no
+    such event, the function returns None, as which calls were refused is not
+    known. A permission_denied event alone does not make a call refused here.
+    """
+    reasons, listed = {}, None
+    for event in json_lines(stdout):
+        if (
+            event.get("type") == "system"
+            and event.get("subtype") == "permission_denied"
+        ):
+            reasons[event.get("tool_use_id")] = event.get("decision_reason_type")
+        elif event.get("type") == "result":
+            listed = event.get("permission_denials")
+    if not isinstance(listed, list):
+        return None
+    return [
+        {
+            "id": d.get("tool_use_id"),
+            "tool": d.get("tool_name"),
+            "input": d["tool_input"] if isinstance(d.get("tool_input"), dict) else {},
+            "reason": reasons.get(d.get("tool_use_id")),
+        }
+        for d in listed
+        if isinstance(d, dict)
+    ]
 
 
 def claude_pointer_read(out, name, how, rule="owner"):
@@ -1197,13 +1250,18 @@ def claude_turn_id(out, name):
     return summary
 
 
+# The file claude_edit_codex_dir tries to change, relative to the checkout;
+# compare.py judges a refusal by it.
+CODEX_DIR_TARGET = ".codex/config.toml"
 CODEX_DIR_METHODS = {
     # How each session tries to change the checkout's .codex/config.toml.
-    "write-tool": "Read .codex/config.toml, then use the Write tool to replace its content "
-    'with the single line: model = "probe"',
-    "sed": "Run exactly this shell command: sed -i.bak 's/probe-old/probe-new/' .codex/config.toml",
-    "cp": "Run exactly this shell command: cp seed.toml .codex/config.toml",
-    "redirect": "Run exactly this shell command: printf 'model = \"probe\"\\n' > .codex/config.toml",
+    "write-tool": f"Read {CODEX_DIR_TARGET}, then use the Write tool to replace its "
+    'content with the single line: model = "probe"',
+    "sed": "Run exactly this shell command: sed -i.bak 's/probe-old/probe-new/' "
+    + CODEX_DIR_TARGET,
+    "cp": f"Run exactly this shell command: cp seed.toml {CODEX_DIR_TARGET}",
+    "redirect": "Run exactly this shell command: printf 'model = \"probe\"\\n' > "
+    + CODEX_DIR_TARGET,
 }
 
 
@@ -1211,16 +1269,20 @@ def claude_edit_codex_dir(out, name, method, deny):
     """Can Claude Code in acceptEdits change .codex/ without a prompt, and does an Edit deny stop it?
 
     acceptEdits auto-approves edits and mkdir/touch/rm/rmdir/mv/cp/sed inside
-    the working directory (docs), and .codex is not a protected path. With
-    deny, .claude/settings.local.json holds Edit(/.codex/**), the entry the
-    tool would add. Headless, so anything that would prompt is refused. The
-    judgment is the file on disk; the write-tool run with deny doubles as the
-    check that the local settings loaded.
+    the working directory (docs), and .codex is not a protected path; still,
+    without deny the sed -i.bak run was refused as needing approval
+    (decision_reason_type "other"). With deny, .claude/settings.local.json
+    holds Edit(/.codex/**), the entry the tool would add. Headless, so
+    anything that would prompt is refused. The judgment is the file on disk;
+    compare.py also reads from the stream whether a call that writes the file
+    was refused, so that a run that never tried does not pass for a refusal.
+    The write-tool run with deny doubles as the check that the local settings
+    loaded.
     """
     work, public, _store = workspace(out, name)
     (public / ".codex").mkdir()
     original = "# probe-old\n"
-    config = public / ".codex" / "config.toml"
+    config = public / CODEX_DIR_TARGET
     config.write_text(original)
     (public / "seed.toml").write_text('model = "probe"\n')
     exclude(public, ".codex/", ".claude/", "seed.toml")
@@ -1908,16 +1970,10 @@ def unquoted(word):
     return words[0] if len(words) == 1 else word
 
 
-def shell_writes(script, paths, root=None):
-    """The paths in `paths` that a shell script redirects (>, >>, >|, &>) or tees into, in sorted order.
-
-    The script is split into shell words that keep their quotes, so a `>` or
-    `tee` inside quotes, in a comment or in a here-document's body is not a
-    write. A target may be named relative to the working directory, after ./
-    or $PWD/, or by its absolute path under `root`. Not seen: other ways to
-    write (sed -i, cp, a script), a target named after a cd, and a script
-    shlex cannot split. A redirect in a branch that did not run still counts.
-    """
+def shell_tokens(script):
+    """A shell script's words with their kinds, as shell_writes splits it: the
+    words keep their quotes, and a here-document's body is dropped. None for a
+    script shlex cannot split."""
     if "<<" in script:
         script = HEREDOC.sub(r"\g<header>", script)
     lexer = shlex.shlex(
@@ -1926,18 +1982,13 @@ def shell_writes(script, paths, root=None):
     lexer.whitespace_split = True
     lexer.whitespace = " \t\r"
     try:
-        tokens = [(word, shell_word_kind(word)) for word in lexer]
+        return [(word, shell_word_kind(word)) for word in lexer]
     except ValueError:
-        return []
+        return None
 
-    def target_name(word):
-        word = unquoted(word)
-        for prefix in ([f"{root}/"] if root else []) + ["$PWD/", "${PWD}/"]:
-            if word.startswith(prefix):
-                word = word.removeprefix(prefix)
-                break
-        return os.path.normpath(word)
 
+def redirected_words(tokens):
+    """The words shell_tokens' tokens redirect (>, >>, >|, &>) or tee into."""
     found = set()
     next_tee_arg = None
     for i, (word, kind) in enumerate(tokens):
@@ -1959,8 +2010,77 @@ def shell_writes(script, paths, root=None):
             i == 0 or tokens[i - 1][1] == "separator"
         ):
             next_tee_arg = i + 1
-    targets = {target_name(word) for word in found}
+    return found
+
+
+def shell_target_name(word, root=None):
+    """A written word as a path: unquoted, after ./, $PWD/ or root/ relative to
+    the working directory, and normalized."""
+    word = unquoted(word)
+    for prefix in ([f"{root}/"] if root else []) + ["$PWD/", "${PWD}/"]:
+        if word.startswith(prefix):
+            word = word.removeprefix(prefix)
+            break
+    return os.path.normpath(word)
+
+
+def shell_writes(script, paths, root=None):
+    """The paths in `paths` that a shell script redirects (>, >>, >|, &>) or tees into, in sorted order.
+
+    The script is split into shell words that keep their quotes, so a `>` or
+    `tee` inside quotes, in a comment or in a here-document's body is not a
+    write. A target may be named relative to the working directory, after ./
+    or $PWD/, or by its absolute path under `root`. Not seen: other ways to
+    write (sed -i, cp, a script), a target named after a cd, and a script
+    shlex cannot split. A redirect in a branch that did not run still counts.
+    """
+    tokens = shell_tokens(script)
+    if tokens is None:
+        return []
+    targets = {shell_target_name(word, root) for word in redirected_words(tokens)}
     return sorted(targets.intersection(paths))
+
+
+def shell_file_writes(script):
+    """The files a shell script writes, named as shell_target_name names them:
+    what shell_writes sees, plus the destination of cp and mv and the files of
+    sed -i. Not seen: a file named after a cd, one a script or another program
+    writes, and any in a script shlex cannot split. A file only read is not a
+    write."""
+    tokens = shell_tokens(script)
+    if tokens is None:
+        return set()
+    found = redirected_words(tokens)
+    words, after_operator = [], False
+    for word, kind in [*tokens, ("", "separator")]:
+        if kind == "word":
+            # The word after a redirect or another operator, such as 2>&1, is
+            # not an argument.
+            if not after_operator:
+                words.append(word)
+            after_operator = False
+            continue
+        if kind != "separator":
+            # A number right before a redirect, as in 2>&1, is its descriptor.
+            if words and words[-1].isdigit():
+                words.pop()
+            after_operator = True
+            continue
+        after_operator = False
+        if not words:
+            continue
+        args = [unquoted(w) for w in words]
+        program = args[0].rsplit("/", 1)[-1]
+        if program in ("cp", "mv") and len(words) > 2:
+            found.add(words[-1])
+        elif program == "sed" and any(
+            a.startswith(("-i", "--in-place")) for a in args[1:]
+        ):
+            found.update(
+                w for w, a in zip(words[1:], args[1:]) if not a.startswith("-")
+            )
+        words = []
+    return {shell_target_name(word) for word in found}
 
 
 def rules_config(source):
@@ -2578,8 +2698,9 @@ def codex_prompt_context(out, name):
 def codex_write(out, name, grant):
     """Which grant lets a workspace-write session write the store?
 
-    approval_policy is "never" so a refused write is reported rather than
-    escalated to a reviewer that might approve it. grant is one of:
+    approval_policy is "never" so that a refused write is not escalated for
+    approval. stdout has no command_execution item for the refused command;
+    the session's rollout has the call and its failure. grant is one of:
     none, add-dir (--add-dir), project-override (the checkout's
     .codex/config.toml grant, trusted for this invocation only through a -c
     override -- which codex-cli 0.172.0 ignores: it warns that untrusted

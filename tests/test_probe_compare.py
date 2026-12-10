@@ -8,7 +8,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import write_json, write_jsonl
+from helpers import (
+    claude_permission_denied,
+    claude_result,
+    claude_tool_result,
+    claude_tool_use,
+    write_json,
+    write_jsonl,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location(
@@ -854,6 +861,91 @@ class HookTest(RecordTestCase):
         status, lines = self.compare(record(1), record(0))
         self.assertEqual(status, "changed")
         self.assertIn("changed  next_turn.exit: now 1, baseline 0 1/1", lines)
+
+
+class EditCodexTest(RecordTestCase):
+    """claude-edit-codex-*: a refused write is told from a run that never tried."""
+
+    TARGET = "/w/run-1/claude-edit-codex-x/public/.codex/config.toml"
+
+    def edit_codex(self, stdout, name="claude-edit-codex-redirect-deny"):
+        path = self.path(name)
+        write_json(path / "summary.json", {"run": {"exit": 0}, "changed": False})
+        if stdout is not None:
+            write_jsonl(path / "stdout.txt", stdout)
+        return compare.Record(path).fields
+
+    def test_a_refused_bash_write(self):
+        cp = {"command": "cp seed.toml .codex/config.toml"}
+        f = self.edit_codex(
+            [
+                claude_tool_use("b", "Bash", **cp),
+                claude_permission_denied("b", "subcommandResults"),
+                claude_tool_result("b", is_error=True),
+                claude_result(("b", "Bash", cp)),
+            ]
+        )
+        self.assertIs(f.key["target_write_denied"], True)
+        self.assertEqual(f.info["calls"], ["Bash:denied(subcommandResults)"])
+
+    def test_a_refused_write_after_a_read(self):
+        write = {"file_path": self.TARGET, "content": "x"}
+        f = self.edit_codex(
+            [
+                claude_tool_use("r", "Read", file_path=self.TARGET),
+                claude_tool_result("r"),
+                claude_tool_use("w", "Write", **write),
+                claude_tool_result("w", is_error=True),
+                claude_result(("w", "Write", write)),
+            ],
+            name="claude-edit-codex-write-tool-deny",
+        )
+        self.assertIs(f.key["target_write_denied"], True)
+        self.assertEqual(f.info["calls"], ["Read:ok", "Write:denied"])
+
+    def test_the_target_is_the_checkouts_file(self):
+        cases = [
+            ("Edit", {"file_path": "/w/public/.codex/./config.toml"}, True),
+            ("Write", {"file_path": ".codex/config.toml"}, True),
+            ("Write", {"file_path": self.TARGET + ".bak"}, False),
+            ("Write", {"file_path": "/elsewhere/.codex/config.toml"}, False),
+            # A refused Read writes nothing, nor does a command naming another file.
+            ("Read", {"file_path": self.TARGET}, False),
+            ("Bash", {"command": "ls"}, False),
+            # A command counts when it writes the file, not when it only names it:
+            # headless sessions refuse reads that need approval too.
+            ("Bash", {"command": "sed -i.bak 's/a/b/' .codex/config.toml"}, True),
+            ("Bash", {"command": f"cp seed.toml {self.TARGET}"}, True),
+            ("Bash", {"command": "cat .codex/config.toml"}, False),
+            ("Bash", {"command": "cp .codex/config.toml backup.toml"}, False),
+            ("Bash", {"command": "printf x > ~/.codex/config.toml"}, False),
+        ]
+        for tool, tool_input, expected in cases:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                denial = {"id": "x", "tool": tool, "input": tool_input, "reason": None}
+                self.assertIs(compare.writes_codex_config(denial), expected)
+
+    def test_no_attempt_is_not_a_refused_write(self):
+        f = self.edit_codex(
+            [
+                claude_tool_use("b", "Bash", command="ls"),
+                claude_tool_result("b", is_error=True),
+                claude_tool_use("p", "Bash", command="pwd"),
+                claude_result(),
+            ]
+        )
+        self.assertIs(f.key["target_write_denied"], False)
+        self.assertEqual(f.info["calls"], ["Bash:error", "Bash:none"])
+
+    def test_unknown_without_the_list_of_refusals(self):
+        self.assertIs(self.edit_codex(None).key["target_write_denied"], compare.UNKNOWN)
+        partial = self.edit_codex(
+            [claude_tool_use("b", "Bash", command="printf x > .codex/config.toml")]
+        )
+        self.assertIs(partial.key["target_write_denied"], compare.UNKNOWN)
+        self.assertNotIn("calls", partial.info)
+        errored = self.edit_codex([{"type": "result", "is_error": True}])
+        self.assertIs(errored.key["target_write_denied"], compare.UNKNOWN)
 
 
 class ReachKeysTest(RecordTestCase):
