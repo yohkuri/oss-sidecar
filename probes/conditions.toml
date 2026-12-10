@@ -51,6 +51,8 @@ agy = {}
 "codex-hooks" = { class = "reach" }
 "codex-prompt-context" = { class = "reach" }
 "codex-resume-fork" = { class = "reach" }
+"codex-fork-history" = { class = "reach" }
+"codex-fork-history-sol" = { class = "reach", model = "gpt-6.2-sol", reason = "Tells whether what a fork sees of its parent depends on the model: in codex-resume-fork, gpt-6.2-sol ended its replies with only the canary injected last and gpt-6.1-terra with all of them." }
 "codex-compact" = { class = "reach" }
 "codex-hook-shell" = { class = "on-disk" }
 "codex-write-*" = { class = "on-disk" }

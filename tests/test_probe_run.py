@@ -557,6 +557,58 @@ class CodexTranscriptTest(unittest.TestCase):
             self.assertIsNone(run.codex_first_input_tokens(Path(tmp) / "missing"))
             self.assertIsNone(run.codex_first_input_tokens(None))
 
+    def test_forked_from(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            meta = lambda fork: {
+                "type": "session_meta",
+                "payload": {"id": "t2", "forked_from_id": fork},
+            }
+            write_jsonl(path, [meta("t1"), meta("t3")])
+            self.assertEqual(run.codex_forked_from(path), "t1")
+            write_jsonl(path, [meta(None)])
+            self.assertIsNone(run.codex_forked_from(path))
+            self.assertIsNone(run.codex_forked_from(Path(tmp) / "missing"))
+
+
+class ProbeHookTest(unittest.TestCase):
+    def test_match_answers_only_matching_calls(self):
+        spec = importlib.util.spec_from_file_location(
+            "probe_hook", ROOT / "probes" / "probe_hook.py"
+        )
+        assert spec is not None and spec.loader is not None
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp) / "public"
+            checkout.mkdir()
+            (Path(tmp) / "link").symlink_to(checkout)
+            write_json(
+                Path(tmp) / "plan.json",
+                {
+                    "codex:SessionStart": {
+                        "match": {"source": "startup", "cwd": str(checkout)},
+                        "responses": ["first", "second"],
+                    },
+                    "codex:Stop": {"responses": ["stop"]},
+                },
+            )
+            answer = lambda payload, key="codex:SessionStart": hook.next_response(
+                tmp, key, payload
+            )
+            # Neither another directory nor another source uses up a response.
+            self.assertIsNone(answer({"source": "startup", "cwd": "/elsewhere"}))
+            self.assertIsNone(answer({"source": "fork", "cwd": str(checkout)}))
+            self.assertIsNone(answer(None))
+            # The same directory under another spelling matches.
+            link = str(Path(tmp) / "link")
+            self.assertEqual(answer({"source": "startup", "cwd": link}), "first")
+            self.assertEqual(
+                answer({"source": "startup", "cwd": str(checkout)}), "second"
+            )
+            # An entry without "match" answers every call, as before.
+            self.assertEqual(answer(None, "codex:Stop"), "stop")
+
 
 class AgyContextTest(unittest.TestCase):
     def test_pre_invocation_context_is_a_system_message(self):

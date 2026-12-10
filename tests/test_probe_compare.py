@@ -1011,6 +1011,124 @@ class ReachKeysTest(RecordTestCase):
         )
         self.assertNotIn("resume.canaries_in_last_reply", f.key)
 
+    def test_fork_history(self):
+        U = compare.UNKNOWN
+        step = lambda thread, *replies: {
+            "exit": 0,
+            "thread": thread,
+            "messages": list(replies),
+        }
+        session = lambda source, path: {"source": source, "transcript_path": path}
+        transcript = lambda fork, injected: {
+            "forked_from_id": fork,
+            "injected_in_order": injected,
+            "first_request_tokens": 100,
+        }
+        hook, user = compare.probes.FORK_HISTORY_CANARIES
+        context = f"Answer ping with {hook}"
+
+        def steps():
+            return {
+                "start": step("t1", "Noted."),
+                "fork_hook": step("t2", hook),
+                # A canary inside a sentence still came from the parent.
+                "fork_user": step("t3", "Checking.", f"It was {user}, I think."),
+                "session_start": [
+                    session("startup", "/s/t1.jsonl"),
+                    session("fork", "/s/t2.jsonl"),
+                    session("fork", "/s/t3.jsonl"),
+                ],
+                "other_session_starts": [{"source": "startup", "cwd": "/m"}],
+                "transcripts": {
+                    "/s/t3.jsonl": transcript("t1", []),
+                    "/s/t1.jsonl": transcript(None, [context]),
+                    "/s/t2.jsonl": transcript("t1", []),
+                },
+            }
+
+        def fields(data, name="codex-fork-history"):
+            return self.fields(name, "steps.json", data)
+
+        f = fields(steps(), "codex-fork-history-sol")
+        self.assertEqual(
+            {k: f.key[k] for k in f.key if not k.startswith("exit")},
+            {
+                "forks_new_threads": True,
+                "start.canaries_in_replies": [],
+                "fork_hook.parent_injection_seen": True,
+                "fork_user.parent_prompt_seen": True,
+                "session_start_sources": ["startup", "fork", "fork"],
+                # Ordered as the sessions started, not as the file names sort.
+                "injected": [[[hook]], [], []],
+                "forked_from_parent": [False, True, True],
+            },
+        )
+        self.assertEqual(f.info["fork_user.last_reply"], f"It was {user}, I think.")
+        self.assertEqual(f.info["first_request_tokens"], [100, 100, 100])
+        self.assertEqual(
+            f.info["other_session_starts"], [{"source": "startup", "cwd": "/m"}]
+        )
+        # name: (change to steps.json, {key: expected})
+        cases = {
+            "a canary in an earlier reply of the parent": (
+                lambda d: d["start"]["messages"].insert(0, f"{user} noted."),
+                {"start.canaries_in_replies": [user]},
+            ),
+            "a fork that reused the parent's thread": (
+                lambda d: d["fork_user"].update(thread="t1"),
+                {"forks_new_threads": False},
+            ),
+            "a fork that ran without a thread": (
+                lambda d: d["fork_hook"].update(thread=None),
+                {"forks_new_threads": False},
+            ),
+            "a fork with no reply": (
+                lambda d: d["fork_hook"].update(messages=[]),
+                {"fork_hook.parent_injection_seen": U},
+            ),
+            "a transcript not read": (
+                lambda d: d["transcripts"].update({"/s/t2.jsonl": None}),
+                {"injected": U, "forked_from_parent": U},
+            ),
+            "a session without a transcript path": (
+                lambda d: d["session_start"][2].update(transcript_path=None),
+                {"injected": U, "forked_from_parent": U},
+            ),
+            "no parent thread, so no forks": (
+                lambda d: d.update(
+                    start={"exit": 1, "thread": None, "messages": []},
+                    fork_hook=None,
+                    fork_user=None,
+                ),
+                {
+                    # The parent's exit code still shows.
+                    "exit": [1],
+                    "forks_new_threads": U,
+                    "start.canaries_in_replies": U,
+                    "fork_user.parent_prompt_seen": U,
+                    "forked_from_parent": U,
+                },
+            ),
+        }
+        for name, (change, expected) in cases.items():
+            with self.subTest(name):
+                data = steps()
+                change(data)
+                f = fields(data)
+                self.assertEqual({k: f.key[k] for k in expected}, expected)
+        f = fields({})
+        for key in (
+            "forks_new_threads",
+            "start.canaries_in_replies",
+            "fork_hook.parent_injection_seen",
+            "injected",
+            "forked_from_parent",
+        ):
+            with self.subTest(key=key):
+                self.assertIs(f.key[key], U)
+        self.assertIs(f.info["fork_hook.last_reply"], U)
+        self.assertIs(f.info["first_request_tokens"], U)
+
     def test_compact_needs_a_compaction_and_the_last_canary(self):
         U = compare.UNKNOWN
         # name: (steps.json, (own canary, compacted, compactions, tokens))

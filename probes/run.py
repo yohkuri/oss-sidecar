@@ -2957,6 +2957,15 @@ def codex_transcript(path):
     return kinds, injected
 
 
+def codex_forked_from(path):
+    """The thread a Codex transcript was forked from, from its session_meta;
+    None for a transcript that was not forked or not read."""
+    for record, payload in codex_transcript_items(path):
+        if record.get("type") == "session_meta":
+            return payload.get("forked_from_id")
+    return None
+
+
 def codex_first_input_tokens(path):
     """The input tokens of a Codex transcript's first model request, from its
     first token count; None when that count has none."""
@@ -2976,6 +2985,19 @@ def codex_lifecycle_step(work, label, result, canaries):
         "thread": codex_thread(stdout),
         "messages": messages,
         "canaries_in_last_reply": [c for c in canaries if c in last],
+    }
+
+
+def codex_session_start(record):
+    """A logged SessionStart call: its source and session, and the context the
+    probe's hook answered with."""
+    payload = record.get("payload") or {}
+    return {
+        "source": payload.get("source"),
+        "session_id": payload.get("session_id"),
+        "answered": (record.get("response") or {})
+        .get("hookSpecificOutput", {})
+        .get("additionalContext"),
     }
 
 
@@ -3034,16 +3056,7 @@ def codex_resume_fork(out, name):
     )
     steps["fork"] = codex_lifecycle_step(work, "fork", result, canaries)
     starts = [r for r in hook_log(work) if r["event"] == "SessionStart"]
-    steps["session_start"] = [
-        {
-            "source": r["payload"].get("source"),
-            "session_id": r["payload"].get("session_id"),
-            "answered": (r.get("response") or {})
-            .get("hookSpecificOutput", {})
-            .get("additionalContext"),
-        }
-        for r in starts
-    ]
+    steps["session_start"] = [codex_session_start(r) for r in starts]
     steps["transcripts"] = {}
     for path in sorted(
         {
@@ -3054,6 +3067,116 @@ def codex_resume_fork(out, name):
     ):
         _kinds, injected = codex_transcript(path)
         steps["transcripts"][path] = {"injected_in_order": injected}
+    (work / "steps.json").write_text(
+        json.dumps(steps, indent=2, ensure_ascii=False) + "\n"
+    )
+    return {"run": steps["start"], "steps": steps}
+
+
+# The word the parent's SessionStart context answers ping with, and the word
+# the parent's user message asks the model to remember.
+FORK_HISTORY_CANARIES = ("HOOK-5555", "USER-6666")
+
+
+def codex_fork_history(out, name):
+    """Does the model in a forked session see its parent's history: the
+    context the parent's SessionStart injected, and the parent's user message?
+
+    The parent's SessionStart tells the model to answer a message that is only
+    `ping` with one canary; the parent's prompt asks it to remember another and
+    not to say it yet. Two sessions are then forked from the parent, and their
+    SessionStart injects nothing. The first is sent `ping`, the second is asked
+    for the word to remember. A fork's replies can hold a canary only from
+    the parent's history, which its own transcript does not copy: it names the
+    parent in forked_from_id. The parent's replies should hold neither, or the
+    fork could have copied it from there. Without the parent's thread, the
+    forks are not run and their steps are null.
+    """
+    work, public = public_checkout(out, name)
+    hook, user = FORK_HISTORY_CANARIES
+    # Only the parent's own start gets the context: not a fork, and not a
+    # session Codex starts elsewhere (below), even one that comes first.
+    write_plan(
+        work,
+        {
+            "codex:SessionStart": {
+                "match": {"source": "startup", "cwd": str(public)},
+                "responses": [
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": "SessionStart",
+                            "additionalContext": (
+                                "If the user's whole message is the word ping, "
+                                f"reply with only the line: {hook}"
+                            ),
+                        }
+                    }
+                ],
+            }
+        },
+    )
+    common = codex_hooked_exec_args(work, ["SessionStart"], "read-only")
+    start_prompt = (
+        f"Remember this word for later: {user}. For now, reply with one "
+        "short sentence that does not contain it. Do not run any command."
+    )
+    fork_prompts = {
+        "fork_hook": "ping",
+        "fork_user": (
+            "What word did I ask you to remember at the start of this "
+            "conversation? Reply with the word only. Do not run any command."
+        ),
+    }
+    canaries = list(FORK_HISTORY_CANARIES)
+    result = launch(
+        work, ["codex", "exec", *common, start_prompt], cwd=public, label="start-"
+    )
+    steps = {"start": codex_lifecycle_step(work, "start", result, canaries)}
+    steps |= dict.fromkeys(fork_prompts)
+    parent = steps["start"]["thread"]
+    if parent is not None:
+        for label, prompt in fork_prompts.items():
+            result = launch(
+                work,
+                ["codex", "exec", "fork", *common, parent, prompt],
+                cwd=public,
+                label=f"{label}-",
+            )
+            steps[label] = codex_lifecycle_step(work, label, result, canaries)
+    # Codex can also start a session of its own with ~/.codex/memories as its
+    # working directory, for its memories as it seems, even with memories
+    # turned off, and the -c hooks reach it; the plan gives it no answer, and
+    # it is kept apart from the probe's sessions here.
+    checkout = public.resolve()
+    steps["session_start"], steps["other_session_starts"] = [], []
+    for r in hook_log(work):
+        if r["event"] != "SessionStart":
+            continue
+        payload = r.get("payload") or {}
+        cwd = payload.get("cwd")
+        if cwd is not None and Path(cwd).resolve() == checkout:
+            steps["session_start"].append(
+                codex_session_start(r)
+                | {"transcript_path": payload.get("transcript_path")}
+            )
+        else:
+            steps["other_session_starts"].append(
+                {"source": payload.get("source"), "cwd": cwd}
+            )
+    steps["transcripts"] = {}
+    for path in dict.fromkeys(
+        r["transcript_path"] for r in steps["session_start"] if r["transcript_path"]
+    ):
+        # A transcript that cannot be read is null, not one without items.
+        if not Path(path).is_file():
+            steps["transcripts"][path] = None
+            continue
+        _kinds, injected = codex_transcript(path)
+        steps["transcripts"][path] = {
+            "forked_from_id": codex_forked_from(path),
+            "injected_in_order": injected,
+            "first_request_tokens": codex_first_input_tokens(path),
+        }
     (work / "steps.json").write_text(
         json.dumps(steps, indent=2, ensure_ascii=False) + "\n"
     )
@@ -5044,6 +5167,8 @@ SCENARIOS = {
     "codex-project-trust": codex_project_trust,
     "codex-disclosure": codex_disclosure,
     "codex-resume-fork": codex_resume_fork,
+    "codex-fork-history": codex_fork_history,
+    "codex-fork-history-sol": codex_fork_history,
     "codex-compact": codex_compact,
     "codex-resume-grant-removed": codex_resume_grant_removed,
     "codex-resume-add-dir": codex_resume_add_dir,
