@@ -267,6 +267,128 @@ class CompareTest(RecordTestCase):
         self.assertEqual(status, "unreadable")
 
 
+class ConditionsTest(RecordTestCase):
+    """The conditions of a run, from conditions.json or else from the record."""
+
+    def with_conditions(self, record, requested, observed):
+        write_json(
+            record.path / "conditions.json",
+            {"requested": requested, "observed": observed},
+        )
+        return compare.Record(record.path)
+
+    def test_conditions_json_is_read_before_the_argv(self):
+        new = self.with_conditions(
+            self.record(True, effort="high"),
+            {"model": "gpt-6.2-sol", "effort": "low"},
+            {"model": "gpt-6.2-sol", "effort": "low"},
+        )
+        self.assertEqual(new.conditions, {"model": "gpt-6.2-sol", "effort": "low"})
+        self.assertEqual(self.compare(new, self.record(True))[0], "same")
+
+    def test_a_value_the_sessions_do_not_show_is_not_a_mismatch(self):
+        new = self.with_conditions(
+            self.record(True), {"model": "gpt-6.2-sol", "effort": "low"}, {}
+        )
+        self.assertEqual(self.compare(new, self.record(True))[0], "same")
+
+    def test_another_value_than_asked_for_is_not_as_asked(self):
+        new = self.with_conditions(
+            self.record(True),
+            {"model": "gpt-6.2-sol", "effort": "low"},
+            {"model": "gpt-6.2-sol", "effort": "high"},
+        )
+        self.assertEqual(new.conditions, {"model": "gpt-6.2-sol", "effort": "high"})
+        status, lines = self.compare(new, self.record(True))
+        self.assertEqual(status, "not as asked")
+        self.assertEqual(lines, ['asked for effort "low", ran with "high"'])
+
+    def test_more_than_one_value_is_not_as_asked(self):
+        new = self.with_conditions(
+            self.record(True),
+            {"model": "gpt-6.2-sol", "effort": "low"},
+            {"effort": ["high", "low"]},
+        )
+        status, lines = self.compare(new, self.record(True))
+        self.assertEqual(status, "not as asked")
+        self.assertEqual(
+            lines, ['the sessions ran with more than one effort: ["high", "low"]']
+        )
+
+    def test_a_baseline_run_counts_under_what_it_ran_with(self):
+        old = self.with_conditions(
+            self.record(True),
+            {"model": "gpt-6.2-sol", "effort": "high"},
+            {"model": "gpt-6.2-sol", "effort": "low"},
+        )
+        self.assertEqual(self.compare(self.record(True), old)[0], "same")
+
+    def agy_record(self, log=(), **files):
+        path = self.path("agy-hooks")
+        write_json(path / "summary.json", {"run": {"exit": 0}})
+        write_json(path / "argv.json", ["agy", "-p", "x"])
+        write_jsonl(path / "hooks.jsonl", list(log))
+        for name, value in files.items():
+            write_json(path / f"{name}.json", value)
+        return compare.Record(path)
+
+    def test_an_older_record_is_read_for_what_it_shows_itself(self):
+        record = self.agy_record(
+            [{"event": "Stop", "payload": {"modelName": "gemini-4-hydrogen-high"}}]
+        )
+        self.assertEqual(
+            record.conditions,
+            {"mode": "default", "add_dir": False, "model": "gemini-4-hydrogen-high"},
+        )
+
+    def test_antigravity_without_a_model_is_compared_with_none(self):
+        status, lines = self.compare(
+            self.agy_record(),
+            self.agy_record(
+                [{"event": "Stop", "payload": {"modelName": "gemini-4-hydrogen-high"}}]
+            ),
+        )
+        self.assertEqual(status, "no baseline")
+        self.assertIn("conditions not known", lines[0])
+
+    def test_the_baseline_file_corrects_what_the_sessions_show(self):
+        old = self.agy_record(
+            conditions={
+                "requested": {"mode": "default", "add_dir": False},
+                "observed": {"model": "gemini-4-hydrogen-low"},
+            }
+        )
+        record = compare.Record(old.path, {"model": "gemini-4-hydrogen-high"})
+        self.assertEqual(record.conditions["model"], "gemini-4-hydrogen-high")
+
+    def test_an_effort_not_asked_for_is_no_condition(self):
+        # Claude Code shows its effort only when a hook with it ran, as in a
+        # post-write notice when the model wrote the file and not otherwise.
+        def record(log):
+            path = self.path("post-write-notice-claude-context")
+            write_json(path / "summary.json", {"run": {"exit": 0}, "files": {}})
+            write_json(path / "argv.json", ["claude", "-p", "x"])
+            write_jsonl(
+                path / "stdout.txt",
+                [{"type": "system", "subtype": "init", "model": "claude-sonnet-5-5"}],
+            )
+            write_jsonl(path / "hooks.jsonl", log)
+            return compare.Record(path)
+
+        wrote = record(
+            [{"event": "PostToolUse", "payload": {"effort": {"level": "medium"}}}]
+        )
+        self.assertEqual(wrote.conditions, {"model": "claude-sonnet-5-5"})
+        self.assertEqual(record([]).conditions, wrote.conditions)
+
+    def test_a_broken_conditions_json_is_unreadable(self):
+        new = self.record(True)
+        (new.path / "conditions.json").write_text("{")
+        status, lines = self.compare(compare.Record(new.path), self.record(True))
+        self.assertEqual(status, "unreadable")
+        self.assertIn("conditions.json", lines[0])
+
+
 class HookTest(RecordTestCase):
     def claude_record(self, name, log):
         """A Claude Code record of the given hook log; summary.json has only the exit and no files."""
@@ -697,6 +819,13 @@ class HookTest(RecordTestCase):
             )
             self.versions(path, "1.5.23", agent="agy")
             write_json(path / "argv.json", ["agy", "-p", "x"])
+            write_json(
+                path / "conditions.json",
+                {
+                    "requested": {"mode": "default", "add_dir": False},
+                    "observed": {"model": "gemini-4-hydrogen-high"},
+                },
+            )
             return compare.Record(path)
 
         status, lines = self.compare(record(1), record(0))
@@ -737,6 +866,19 @@ class CommandTest(RecordTestCase):
             "check", "--baseline", baseline, str(self.record(True).path.parent)
         )
         self.assertEqual(code, 0)
+
+    def test_check_not_as_asked_exits_1(self):
+        old, new = self.record(True), self.record(True)
+        write_json(
+            new.path / "conditions.json",
+            {"requested": {"effort": "low"}, "observed": {"effort": "high"}},
+        )
+        code, out = self.run_main(
+            "check", "--baseline", self.baseline([old]), str(new.path)
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("NOT AS ASKED", out)
+        self.assertIn('asked for effort "low", ran with "high"', out)
 
     def test_check_without_a_baseline_exits_1(self):
         baseline = self.baseline([])

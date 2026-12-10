@@ -28,11 +28,16 @@ this checkout.
 The conditions of a run are the model, the reasoning effort, Antigravity's
 mode and --add-dir, and for claude-agents-md-* whether the repository was
 under the home directory; a scenario in NO_MODEL has none of them, and
-the baseline file's conditions are not read for it. A run is compared only
-with baseline runs whose conditions are all known and the same, and among
-those only with the runs of the newest agent version. Baseline runs whose
-agent version changed during the run are left out; such a new run is not
-compared.
+the baseline file's conditions are not read for it. Each is taken as the
+sessions show it ran, or else as the scenario asked for it, from the record's
+conditions.json or, in a record without that file, from its own argv,
+JSON-RPC, output and hook log. A run whose sessions ran with another model
+or effort than it asked for, or with more than one, is reported as not as
+asked; one whose sessions do not show a value is not.
+A run is compared only with baseline runs whose conditions are all known
+and the same, and among those only with the runs of the newest agent
+version. Baseline runs whose agent version changed during the run are left
+out; such a new run is not compared.
 
 For each scenario a function of its own takes from the record the values
 the scenario is judged on: verdicts, canaries, files, injected messages,
@@ -50,9 +55,9 @@ two kinds:
 A value a record lacks, or one judged as null (not judged), is unknown,
 never false.
 
-`check` exits 1 if any scenario changed, could not be compared (no
-baseline, versions changed, no result, a record that cannot be read), and
-2 if the directories hold no record. "same" means only that the values
+`check` exits 1 if any scenario changed, ran not as asked, could not be
+compared (no baseline, versions changed, no result, a record that cannot be
+read), and 2 if the directories hold no record. "same" means only that the values
 compared here match the baseline; it does not verify the claims a scenario
 backs, and a version is never marked verified from it.
 """
@@ -164,16 +169,7 @@ ON_DEMAND = {
     ),
 }
 ON_DEMAND_NAMES = {name for names in ON_DEMAND.values() for name in names}
-
-
-def agent_of(name):
-    """The agent whose version a scenario measures, or None for Git alone."""
-    parts = name.split("-")
-    if parts[0] == "git":
-        return None
-    if parts[0] == "post":  # post-write-notice-<agent>-<how>
-        return parts[3]
-    return parts[0]
+agent_of = probes.agent_of
 
 
 def comparable(name):
@@ -216,6 +212,7 @@ class Record:
         self.overrides = conditions or {}
         self.error = None
         self.summary = self.json("summary.json")
+        self.recorded_conditions = self.json("conditions.json")
         self.steps = self.json("steps.json")
         versions = self.json("versions.json") or {}
         if "before" in versions:
@@ -247,8 +244,16 @@ class Record:
         return self.summary is not None or self.steps is not None
 
     @cached_property
-    def conditions(self):
+    def judged_conditions(self):
         return conditions(self)
+
+    @property
+    def conditions(self):
+        return self.judged_conditions[0]
+
+    @property
+    def condition_problems(self):
+        return self.judged_conditions[1]
 
     @cached_property
     def fields(self):
@@ -261,20 +266,13 @@ class Record:
 # --- Conditions ---------------------------------------------------------------------
 
 
-def option(argv, flag):
-    """The value after the first flag that has one, or None."""
-    try:
-        return argv[argv.index(flag, 0, len(argv) - 1) + 1]
-    except ValueError:
-        return None
-
-
 # The conditions a model-driven run of an agent records; one it lacks is unknown, so
 # that two runs that both lack it do not count as under the same conditions.
+# Antigravity is passed no model; its model is the one its sessions show.
 REQUIRED = {
     "claude": ("model",),
     "codex": ("model", "effort"),
-    "agy": ("mode", "add_dir"),
+    "agy": ("mode", "add_dir", "model"),
 }
 
 
@@ -283,39 +281,41 @@ def required_conditions(name):
 
 
 def conditions(r):
+    """The conditions to compare a run under, and what is wrong with them.
+
+    The conditions are what the scenario asked for and those in REQUIRED,
+    each as the sessions show it ran, or else as asked. They are read from
+    conditions.json, or, in a record from before that file, from what the
+    record holds itself: its argv or JSON-RPC and its own output and hook log
+    (probes/run.py, observed_conditions). A value the sessions show that is
+    neither asked for nor required, such as Claude Code's effort in hook
+    payloads when no effort was passed, is not a condition: it appears only
+    when a hook ran, so it would come and go with the result. A value the
+    sessions do not show is not a mismatch.
+    """
     required = required_conditions(r.name)
     if not required:
-        return {}  # nothing to correct, so the baseline file's conditions are not read
-    found = {}
-    argv_path = min(
-        r.path.glob("*argv.json"),
-        key=lambda p: (p.name != "argv.json", p.name),
-        default=None,
-    )
-    if argv_path:
-        try:
-            argv = json.loads(argv_path.read_text())
-        except ValueError:
-            argv = []
-        for flag in ("-m", "--model"):
-            if (model := option(argv, flag)) is not None:
-                found["model"] = model
-        for arg in argv:
-            if match := re.fullmatch(r'model_reasoning_effort="?(\w+)"?', arg):
-                found["effort"] = match[1]
-        if argv[:1] == ["agy"]:
-            found["mode"] = option(argv, "--mode") or "default"
-            found["add_dir"] = "--add-dir" in argv
-    elif (
-        rpc := r.events("rpc.jsonl")
-    ) is not None:  # codex app-server, driven over JSON-RPC
-        for line in rpc:
-            sent = line.get("sent") or {}
-            params = sent.get("params") or {}
-            if sent.get("method") == "thread/start" and "model" in params:
-                found["model"] = params["model"]
-            if sent.get("method") == "turn/start" and "effort" in params:
-                found.setdefault("effort", params["effort"])
+        # nothing to correct, so the baseline file's conditions are not read
+        return {}, []
+    if isinstance(r.recorded_conditions, dict):
+        requested = r.recorded_conditions.get("requested") or {}
+        observed = r.recorded_conditions.get("observed") or {}
+    else:
+        requested = probes.requested_conditions(r.path)
+        observed = probes.observed_conditions(r.path, agent_of(r.name), outside=False)
+    found, problems = dict(requested), []
+    for key, value in observed.items():
+        if key not in requested and key not in required:
+            continue
+        if isinstance(value, list):
+            problems.append(
+                f"the sessions ran with more than one {key}: {show_value(value)}"
+            )
+        elif key in requested and requested[key] != value:
+            problems.append(
+                f"asked for {key} {show_value(requested[key])}, ran with {show_value(value)}"
+            )
+        found[key] = value
     if r.name.startswith("claude-agents-md-"):
         # Under the home directory, AGENTS.md alone was not read with user settings left out.
         init = next(
@@ -330,7 +330,7 @@ def conditions(r):
     for key in required:
         if found.get(key) is None:
             found[key] = UNKNOWN
-    return found
+    return found, problems
 
 
 def same_conditions(a, b):
@@ -1053,6 +1053,8 @@ def compare(record, baseline_records):
             "neither summary.json nor steps.json: the scenario did not finish"
         ]
     cond = record.conditions
+    if record.condition_problems:
+        return "not as asked", record.condition_problems
     if any(isinstance(v, Unknown) for v in cond.values()):
         return "no baseline", [f"conditions not known: {show_value(cond)}"]
     runs = matching(baseline_records, cond)
@@ -1087,6 +1089,7 @@ def compare(record, baseline_records):
 
 ORDER = [
     "changed",
+    "not as asked",
     "no result",
     "unreadable",
     "not compared",
@@ -1095,7 +1098,14 @@ ORDER = [
     "unknown",
     "same",
 ]
-FAILING = {"changed", "no result", "unreadable", "not compared", "no baseline"}
+FAILING = {
+    "changed",
+    "not as asked",
+    "no result",
+    "unreadable",
+    "not compared",
+    "no baseline",
+}
 
 
 class Result(NamedTuple):
