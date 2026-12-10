@@ -2289,6 +2289,17 @@ python3 probes/compare.py check --baseline <file> <dir>...
 - The probes register hooks for one session only: `--settings` for Claude Code,
   `-c hooks.<Event>=...` with `--dangerously-bypass-hook-trust` for Codex, and a
   throwaway workspace's `.agents/hooks.json` for Antigravity.
+- `probes/conditions.toml` gives the model and reasoning effort each scenario
+  of an agent runs with. A class holds each agent's values for the scenarios
+  judged the same way: by the hook log and the files on disk, by whether a
+  canary reached the model, or by whether the model followed a rule injected
+  into it. A scenario's entry names its class and may set a value of its own,
+  with the reason. `run.py` passes the values to every session the scenario
+  starts: to Claude Code as `--model` and `--effort`, to Antigravity as
+  `--model`, whose name carries the effort, to Codex as `-c model=...` and
+  `-c model_reasoning_effort=...`, and to `codex app-server` in `thread/start`
+  and `turn/start`. A value that neither the class nor the entry gives is not
+  passed, and the agent runs with its own default, as Antigravity does.
 - Codex scenarios start Codex with `-c memories.use_memories=false` and
   `-c memories.generate_memories=false`. With the first, a session's
   developer message no longer carries the summary of the memories Codex made
@@ -2331,8 +2342,9 @@ python3 probes/compare.py check --baseline <file> <dir>...
   only when the maintainer adds runs to it.
 - `compare.py status` runs no scenario. It runs each agent's `--version` from
   `PATH` and lists, per agent, the scenarios with no baseline run of that
-  version and of the model `run.py` uses; for `codex-trust-order`, which calls
-  no model, a run of that version is enough. When `--version` gives no version,
+  version under the model and effort that `probes/conditions.toml` gives them;
+  for `codex-trust-order`, which calls no model, a run of that version is
+  enough. When `--version` gives no version,
   it lists every scenario of that agent and exits 1. It leaves out the four
   scenarios above that change state outside their repositories, and the `git-*`
   scenarios. It also leaves out, unless given `--all`, the scenarios that

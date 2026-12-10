@@ -410,11 +410,11 @@ class CodexMemoriesTest(RepoTestCase):
 
     def test_only_codex_gets_the_overrides(self):
         self.assertEqual(
-            run.codex_argv(["codex", "exec", "x"]),
+            run.agent_argv(["codex", "exec", "x"]),
             ["codex", *run.CODEX_NO_MEMORIES, "exec", "x"],
         )
         for argv in (["claude", "-p", "x"], ["agy", "-p", "x"]):
-            self.assertEqual(run.codex_argv(argv), argv)
+            self.assertEqual(run.agent_argv(argv), argv)
 
     def test_launch_starts_and_records_codex_with_them(self):
         write_executable(
@@ -431,6 +431,277 @@ class CodexMemoriesTest(RepoTestCase):
         self.assertEqual((work / "stdout.txt").read_text().splitlines(), expected)
         recorded = json.loads((work / "argv.json").read_text())
         self.assertEqual(recorded, ["codex", *expected])
+
+
+TABLE = {
+    "classes": {
+        "cheap": {"codex": {"model": "m", "effort": "low"}, "agy": {}},
+        "main": {"codex": {"model": "m", "effort": "high"}},
+    },
+    "scenarios": {
+        "codex-hooks": {"class": "cheap"},
+        "codex-pointer-read-*-high": {"class": "main"},
+        "codex-pointer-read-*": {"class": "main", "effort": "low", "reason": "r"},
+        "codex-trust-order": {"class": "cheap", "model": False, "reason": "r"},
+        "agy-hooks": {"class": "cheap"},
+    },
+}
+ENTRY_KEYS = ("class", *run.CONDITION_KEYS, "reason")
+
+
+def is_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def table_problems(table, names):
+    """What is wrong with a conditions table for these scenario names."""
+    problems = []
+    classes = table.get("classes", {})
+    for cls, agents in classes.items():
+        for agent, values in agents.items():
+            if agent not in run.AGENT_CONDITIONS:
+                problems.append(f"class {cls}: unknown agent {agent}")
+                continue
+            for key, value in values.items():
+                if key not in run.AGENT_CONDITIONS[agent]:
+                    problems.append(f"class {cls}: {agent} takes no {key}")
+                elif not is_text(value):
+                    problems.append(f"class {cls}: {agent}'s {key} is not a name")
+    entries = table.get("scenarios", {})
+    for pattern, entry in entries.items():
+        cls = entry.get("class")
+        if not isinstance(cls, str) or cls not in classes:
+            problems.append(f"{pattern}: no class, or one not in [classes]")
+        for key in set(entry) - set(ENTRY_KEYS):
+            problems.append(f"{pattern}: unknown key {key}")
+        model = entry.get("model")
+        if "model" in entry and model is not False and not is_text(model):
+            problems.append(f"{pattern}: its model is neither a name nor false")
+        if "effort" in entry and not is_text(entry["effort"]):
+            problems.append(f"{pattern}: its effort is not a name")
+        if any(key in entry for key in run.CONDITION_KEYS) and not is_text(
+            entry.get("reason")
+        ):
+            problems.append(f"{pattern}: sets its own value with no reason")
+    applied = set()
+    for name in names:
+        pattern, entry = run.table_entry(name, entries)
+        agent = run.agent_of(name)
+        if agent is None:
+            if pattern is not None:
+                problems.append(f"{name}: runs no agent, yet {pattern} matches it")
+        elif pattern is None:
+            problems.append(f"{name}: no entry")
+        else:
+            applied.add(pattern)
+            for key in set(entry) & set(run.CONDITION_KEYS):
+                if key not in run.AGENT_CONDITIONS[agent]:
+                    problems.append(f"{pattern}: {agent} takes no {key}")
+    for pattern in entries:
+        if pattern not in applied:
+            problems.append(f"{pattern}: applies to no scenario")
+    return problems
+
+
+class ConditionsTableTest(unittest.TestCase):
+    """probes/conditions.toml gives each agent scenario its model and effort."""
+
+    def test_every_agent_scenario_has_exactly_the_entries_it_needs(self):
+        self.assertEqual(
+            table_problems(run.conditions_table(), list(run.SCENARIOS)), []
+        )
+
+    def test_a_scenario_takes_its_class_then_its_first_entry(self):
+        expected = {
+            "codex-hooks": {"model": "m", "effort": "low"},
+            "codex-pointer-read-reply-inline-high": {"model": "m", "effort": "high"},
+            "codex-pointer-read-reply-inline": {"model": "m", "effort": "low"},
+            "codex-trust-order": None,
+            "agy-hooks": {},
+            "git-hooks": None,
+        }
+        self.assertEqual(
+            {name: run.scenario_conditions(name, TABLE) for name in expected}, expected
+        )
+        self.assertEqual(table_problems(TABLE, list(expected)), [])
+
+    def test_a_scenario_with_no_entry_is_refused(self):
+        with self.assertRaisesRegex(KeyError, "codex-compact: no entry"):
+            run.scenario_conditions("codex-compact", TABLE)
+
+    def test_problems(self):
+        table = {
+            "classes": {"cheap": {"codex": {"model": "m", "speed": "x"}, "gemini": {}}},
+            "scenarios": {
+                "codex-hooks": {"class": "cheap", "effort": "high"},
+                "codex-hook*": {"class": "cheap"},
+                "codex-compact": {"class": "none", "note": "x"},
+                "git-*": {"class": "cheap"},
+            },
+        }
+        names = ["codex-hooks", "codex-compact", "codex-resume-fork", "git-hooks"]
+        self.assertCountEqual(
+            table_problems(table, names),
+            [
+                "class cheap: codex takes no speed",
+                "class cheap: unknown agent gemini",
+                "codex-hooks: sets its own value with no reason",
+                "codex-compact: no class, or one not in [classes]",
+                "codex-compact: unknown key note",
+                "codex-resume-fork: no entry",
+                "git-hooks: runs no agent, yet git-* matches it",
+                "codex-hook*: applies to no scenario",
+                "git-*: applies to no scenario",
+            ],
+        )
+
+    def test_values_of_the_wrong_kind_are_problems(self):
+        table = {
+            "classes": {
+                "a": {
+                    "codex": {"model": "", "effort": 3},
+                    "agy": {"model": False, "effort": "low"},
+                }
+            },
+            "scenarios": {
+                "codex-hooks": {"class": "a", "model": "", "reason": True},
+                "codex-compact": {"class": ["a"], "effort": " ", "reason": "r"},
+                "agy-hooks": {"class": "a", "effort": "low", "reason": "r"},
+            },
+        }
+        names = ["codex-hooks", "codex-compact", "agy-hooks"]
+        self.assertCountEqual(
+            table_problems(table, names),
+            [
+                "class a: codex's model is not a name",
+                "class a: codex's effort is not a name",
+                "class a: agy's model is not a name",
+                "class a: agy takes no effort",
+                "codex-hooks: its model is neither a name nor false",
+                "codex-hooks: sets its own value with no reason",
+                "codex-compact: no class, or one not in [classes]",
+                "codex-compact: its effort is not a name",
+                "agy-hooks: agy takes no effort",
+            ],
+        )
+
+    def running(self, conditions):
+        self.enterContext(run.RUNNING.set(conditions))
+
+    def work(self):
+        return Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_each_agent_is_passed_what_it_takes_of_the_running_scenarios_values(self):
+        self.running({"model": "m", "effort": "low"})
+        self.assertEqual(
+            run.agent_argv(["codex", "exec", "x"]),
+            [
+                "codex",
+                *run.CODEX_NO_MEMORIES,
+                "-c",
+                'model="m"',
+                "-c",
+                'model_reasoning_effort="low"',
+                "exec",
+                "x",
+            ],
+        )
+        self.assertEqual(
+            run.agent_argv(["claude", "-p", "x"]),
+            ["claude", "--model", "m", "--effort", "low", "-p", "x"],
+        )
+        self.assertEqual(
+            run.agent_argv(["agy", "-p", "x"]), ["agy", "--model", "m", "-p", "x"]
+        )
+        self.assertEqual(run.agent_argv(["git", "status"]), ["git", "status"])
+
+    def test_an_agent_is_passed_only_the_values_it_has(self):
+        self.running({"model": "m"})
+        self.assertEqual(
+            run.agent_argv(["claude", "-p", "x"]), ["claude", "--model", "m", "-p", "x"]
+        )
+        self.running({})
+        self.assertEqual(run.agent_argv(["agy", "-p", "x"]), ["agy", "-p", "x"])
+
+    def test_a_scenario_cannot_pass_values_of_its_own(self):
+        self.running({"model": "m"})
+        with self.assertRaisesRegex(ValueError, "claude is given a model"):
+            run.agent_argv(["claude", "--model", "other", "-p", "x"])
+        for argv in (
+            ["codex", "exec", "-m", "other", "x"],
+            ["codex", "exec", "-c", 'model_reasoning_effort="high"', "x"],
+        ):
+            with self.assertRaisesRegex(ValueError, "codex is given a model"):
+                run.agent_argv(argv)
+
+    def test_what_codex_was_passed_is_what_it_asked_for(self):
+        self.running({"model": "m", "effort": "low"})
+        work = self.work()
+        write_json(work / "argv.json", run.agent_argv(["codex", "exec", "x"]))
+        self.assertEqual(
+            run.requested_conditions(work), {"model": "m", "effort": "low"}
+        )
+
+    def test_only_a_config_override_names_codexs_model(self):
+        work = self.work()
+        argv = ["codex", "-c", 'model="m"', "-c", "x=1", "exec", "model=example"]
+        write_json(work / "argv.json", argv)
+        self.assertEqual(run.requested_conditions(work), {"model": "m"})
+        write_json(
+            work / "argv.json", ["claude", "--model", "m", "-p", "-c", "model=example"]
+        )
+        self.assertEqual(run.requested_conditions(work), {"model": "m"})
+
+    def test_app_server_is_sent_only_the_values_there_are(self):
+        server = object.__new__(run.AppServer)
+        server.call = mock.Mock(side_effect=StopIteration)
+        for conditions in ({"model": "m", "effort": "high"}, {}):
+            self.running(conditions)
+            for start in (
+                lambda: server.start_thread({"cwd": "c"}),
+                lambda: server.turn("t", "x"),
+            ):
+                with self.assertRaises(StopIteration):
+                    start()
+        self.assertEqual(
+            server.call.call_args_list,
+            [
+                mock.call("thread/start", {"cwd": "c", "model": "m"}),
+                mock.call(
+                    "turn/start", {"threadId": "t", "input": mock.ANY, "effort": "high"}
+                ),
+                mock.call("thread/start", {"cwd": "c"}),
+                mock.call("turn/start", {"threadId": "t", "input": mock.ANY}),
+            ],
+        )
+
+    def test_main_runs_each_scenario_with_its_values(self):
+        seen = {}
+
+        def scenario(out, name):
+            run.create_output(out, name)
+            seen[name] = (run.running("model"), run.running("effort"))
+            return {"run": {"exit": 0, "seconds": 0.0}}
+
+        names = ("codex-hooks", "codex-pointer-read-reply-inline-high", "git-hooks")
+        with (
+            mock.patch.object(run, "SCENARIOS", dict.fromkeys(names, scenario)),
+            mock.patch.object(run, "conditions_table", return_value=TABLE),
+            mock.patch.object(run, "versions", return_value={}),
+            mock.patch.object(run, "write_conditions", return_value=[]),
+            mock.patch("sys.argv", ["run.py", "--out", str(self.work()), *names]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(run.main(), 0)
+        self.assertEqual(
+            seen,
+            {
+                "codex-hooks": ("m", "low"),
+                "codex-pointer-read-reply-inline-high": ("m", "high"),
+                "git-hooks": (None, None),
+            },
+        )
+        self.assertIsNone(run.RUNNING.get())
 
 
 class CodexTrustOrderTest(RepoTestCase):

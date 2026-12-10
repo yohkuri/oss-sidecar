@@ -1,0 +1,77 @@
+# The model and reasoning effort each agent scenario of probes/run.py runs
+# with. run.py passes them to every agent session a scenario starts, and
+# probes/compare.py reads them to tell which scenarios have no baseline run
+# under them.
+#
+# A class holds each agent's values for the scenarios judged the same way:
+#
+#   on-disk     by the hook log and the files on disk
+#   reach       by whether a canary word reached the model
+#   compliance  by whether the model followed a rule injected into it
+#
+# A value that neither a scenario's class nor its entry gives is not passed,
+# and the agent runs with its own default. Antigravity's effort is part of its
+# model's name, so it takes no effort.
+#
+# Each scenario entry names its class. An entry that sets a model or effort of
+# its own also gives the reason; model = false marks a scenario that calls no
+# model. An entry's name may be an fnmatch pattern, and the first entry that
+# matches a scenario is the one that applies to it. The git-* scenarios run no
+# agent and are not listed.
+
+[classes.on-disk]
+claude = { model = "claude-sonnet-5-5" }
+codex = { model = "gpt-6.2-sol", effort = "low" }
+agy = {}
+
+[classes.reach]
+claude = { model = "claude-sonnet-5-5" }
+codex = { model = "gpt-6.2-sol", effort = "low" }
+agy = {}
+
+[classes.compliance]
+claude = { model = "claude-sonnet-5-5" }
+codex = { model = "gpt-6.2-sol", effort = "high" }
+agy = {}
+
+[scenarios]
+# Claude Code
+"claude-local-preexisting" = { class = "reach" }
+"claude-agents-md-*" = { class = "reach" }
+"claude-worktree-local-*" = { class = "reach" }
+"claude-stop-after-tool" = { class = "on-disk" }
+"claude-turn-id" = { class = "on-disk" }
+"claude-edit-codex-*" = { class = "on-disk" }
+"claude-hook-cwd" = { class = "on-disk" }
+"claude-pointer-read-*" = { class = "compliance" }
+"post-write-notice-claude-*" = { class = "compliance" }
+
+# Codex
+"codex-hooks" = { class = "reach" }
+"codex-prompt-context" = { class = "reach" }
+"codex-resume-fork" = { class = "reach" }
+"codex-compact" = { class = "reach" }
+"codex-hook-shell" = { class = "on-disk" }
+"codex-write-*" = { class = "on-disk" }
+"codex-resume-add-dir" = { class = "on-disk" }
+"codex-project-trust" = { class = "on-disk" }
+"codex-resume-grant-removed" = { class = "on-disk" }
+"codex-trusted-layer-reach" = { class = "on-disk" }
+"codex-branch-replaces-config" = { class = "on-disk" }
+"codex-trust-order" = { class = "on-disk", model = false, reason = "It reads what Codex loads from codex debug prompt-input and app-server's hooks/list, which start no turn." }
+"codex-pointer-read-*-high" = { class = "compliance" }
+"codex-pointer-read-*" = { class = "compliance", effort = "low", reason = "Recorded at low effort; the -high scenarios repeat three of them at high." }
+"codex-config-route-*" = { class = "compliance" }
+"codex-config-app-*" = { class = "compliance" }
+"codex-config-rules-*" = { class = "compliance" }
+"codex-config-hook-path" = { class = "compliance" }
+"codex-disclosure" = { class = "compliance", effort = "low", reason = "Recorded at low effort." }
+"post-write-notice-codex-*" = { class = "compliance", effort = "low", reason = "Recorded at low effort." }
+
+# Antigravity
+"agy-hooks" = { class = "reach" }
+"agy-session-start" = { class = "reach" }
+"agy-rules-*" = { class = "reach" }
+"agy-write-*" = { class = "on-disk" }
+"agy-pointer-read-*" = { class = "compliance" }
+"post-write-notice-agy-*" = { class = "compliance" }

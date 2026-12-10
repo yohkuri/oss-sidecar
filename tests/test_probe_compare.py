@@ -20,6 +20,21 @@ spec.loader.exec_module(compare)
 
 NAME = "codex-pointer-read-inject"
 CODEX = "codex-cli 0.173.0"
+# The conditions table status reads in these tests, with the records' values.
+STATUS_TABLE = {
+    "classes": {
+        "c": {
+            "codex": {"model": "gpt-6.2-sol", "effort": "low"},
+            "claude": {"model": "claude-sonnet-5-5"},
+        }
+    },
+    "scenarios": {
+        NAME: {"class": "c"},
+        "codex-hooks": {"class": "c"},
+        "claude-hook-cwd": {"class": "c"},
+        "codex-trust-order": {"class": "c", "model": False, "reason": "r"},
+    },
+}
 CONFIG_READ = {
     "type": "item.completed",
     "item": {
@@ -118,6 +133,7 @@ class RecordTestCase(unittest.TestCase):
         effort="low",
         read=True,
         *,
+        model="gpt-6.2-sol",
         requested=None,
         observed=None,
     ):
@@ -138,7 +154,7 @@ class RecordTestCase(unittest.TestCase):
                 "codex",
                 "exec",
                 "-m",
-                "gpt-6.2-sol",
+                model,
                 "-c",
                 f'model_reasoning_effort="{effort}"',
                 "prompt",
@@ -148,7 +164,9 @@ class RecordTestCase(unittest.TestCase):
             write_conditions(path, requested or {}, observed or {})
         return compare.Record(path)
 
-    def claude_record(self, name, log, *, model="claude-sonnet-5-5", stdout=()):
+    def claude_record(
+        self, name, log, *, model="claude-sonnet-5-5", effort=None, stdout=()
+    ):
         """A Claude Code record of the given hook log, with no file results."""
         path = self.path(name)
         write_json(path / "summary.json", {"run": {"exit": 0}, "files": {}})
@@ -157,6 +175,8 @@ class RecordTestCase(unittest.TestCase):
         argv = ["claude", "-p", "x"]
         if model is not None:
             argv.extend(["--model", model])
+        if effort is not None:
+            argv.extend(["--effort", effort])
         write_json(path / "argv.json", argv)
         if stdout:
             write_jsonl(path / "stdout.txt", stdout)
@@ -950,6 +970,9 @@ class CommandTest(RecordTestCase):
         with (
             mock.patch.object(compare.probes, "versions", return_value=installed),
             mock.patch.object(compare.probes, "SCENARIOS", scenarios),
+            mock.patch.object(
+                compare.probes, "conditions_table", return_value=STATUS_TABLE
+            ),
             mock.patch.object(compare, "ON_DEMAND_NAMES", set(on_demand)),
         ):
             return self.run_main("status", "--baseline", baseline, *extra)
@@ -967,17 +990,44 @@ class CommandTest(RecordTestCase):
         self.assertIn("python3 probes/run.py --out <dir> codex-hooks", out)
 
     def test_status_counts_only_the_current_model(self):
-        old = self.record(True)
-        write_json(old.path / "argv.json", ["codex", "exec", "-m", "gpt-old", "prompt"])
+        old = self.record(True, model="gpt-old")
         _, out = self.status(self.baseline([old]), codex=CODEX)
         self.assertIn("2 of 2 scenarios to run", out)
+
+    def test_status_counts_only_the_effort_in_the_table(self):
+        _, out = self.status(
+            self.baseline([self.record(True, effort="high")]), codex=CODEX
+        )
+        self.assertIn("2 of 2 scenarios to run", out)
+        self.assertIn(
+            "passed by probes/conditions.toml: model gpt-6.2-sol, effort low (2)", out
+        )
+
+    def test_status_counts_a_value_the_table_leaves_out_only_when_absent(self):
+        for effort, shown in ((None, "all 1 scenarios recorded"), ("high", "1 of 1")):
+            record = self.claude_record("claude-hook-cwd", [], effort=effort)
+            _, out = self.status(self.baseline([record]), scenarios=[record.name])
+            self.assertIn(shown, out)
+
+    def test_status_tells_a_value_left_out_from_a_null_one(self):
+        record = self.claude_record("claude-hook-cwd", [])
+        baseline = self.baseline([record], conditions={record: {"effort": None}})
+        _, out = self.status(baseline, scenarios=[record.name])
+        self.assertIn("1 of 1 scenarios to run", out)
+
+    def test_no_model_is_what_the_table_marks(self):
+        self.assertEqual(compare.NO_MODEL, {"codex-trust-order"})
 
     def test_status_needs_no_model_for_a_scenario_that_calls_none(self):
         record = self.trust_order([])
         _, out = self.status(
             self.baseline([record]), codex=CODEX, scenarios=[record.name]
         )
-        self.assertIn("all 1 scenarios recorded with this version and model", out)
+        self.assertIn(
+            "all 1 scenarios recorded with this version and probes/conditions.toml's values",
+            out,
+        )
+        self.assertNotIn("passed by", out)
 
     def test_status_with_no_version_lists_every_scenario(self):
         failed = "FileNotFoundError(2, 'No such file or directory')"
