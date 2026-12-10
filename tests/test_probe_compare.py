@@ -856,6 +856,121 @@ class HookTest(RecordTestCase):
         self.assertIn("changed  next_turn.exit: now 1, baseline 0 1/1", lines)
 
 
+class ReachKeysTest(RecordTestCase):
+    """What reached the agent is a key; how the model then behaved is info."""
+
+    def fields(self, name, filename, data):
+        path = self.path(name)
+        write_json(path / filename, data)
+        return compare.Record(path).fields
+
+    def test_codex_hooks_tools_are_info(self):
+        path = self.path("codex-hooks")
+        write_json(path / "summary.json", {"run": {"exit": 0}})
+        write_jsonl(
+            path / "hooks.jsonl",
+            [{"event": "PreToolUse", "payload": {"tool_name": "Bash"}}],
+        )
+        f = compare.Record(path).fields
+        self.assertNotIn("tools", f.key)
+        self.assertEqual(f.info["tools"], ["Bash"])
+
+    def test_hook_shell_judges_the_injection_not_the_reply(self):
+        f = self.fields(
+            "codex-hook-shell",
+            "summary.json",
+            {
+                "run": {"exit": 0},
+                "context_injected": ["raw"],
+                "context_followed": False,
+                "markers_in_transcript": {"ZSHENV-3141": True},
+                "markers_in_reply": {"ZSHENV-3141": True},
+            },
+        )
+        self.assertEqual(f.key["context_injected"], ["raw"])
+        self.assertIs(f.key["transcript.ZSHENV-3141"], True)
+        self.assertNotIn("context_followed", f.key)
+        self.assertNotIn("reply.ZSHENV-3141", f.key)
+        self.assertIs(f.info["context_followed"], False)
+        self.assertIs(f.info["reply.ZSHENV-3141"], True)
+        older = self.fields("codex-hook-shell", "summary.json", {"run": {"exit": 0}})
+        self.assertIs(older.key["context_injected"], compare.UNKNOWN)
+
+    def test_resume_fork_judges_each_step_by_its_own_canary(self):
+        step = lambda *canaries: {"exit": 0, "canaries_in_last_reply": list(canaries)}
+        f = self.fields(
+            "codex-resume-fork",
+            "steps.json",
+            {
+                "start": step("START-1111"),
+                "resume": step("START-1111", "RESUME-2222"),
+                "fork": step("START-1111"),
+            },
+        )
+        self.assertEqual(
+            [
+                f.key[f"{s}.own_canary_in_last_reply"]
+                for s in ("start", "resume", "fork")
+            ],
+            [True, True, False],
+        )
+        self.assertEqual(
+            f.info["resume.canaries_in_last_reply"], ["START-1111", "RESUME-2222"]
+        )
+        self.assertNotIn("resume.canaries_in_last_reply", f.key)
+
+    def test_compact_needs_a_compaction_and_the_last_canary(self):
+        U = compare.UNKNOWN
+        # name: (steps.json, (own canary, compacted, compactions, tokens))
+        cases = {
+            "compacted": (
+                {
+                    "canaries_in_last_reply": ["START-1111", "COMPACT-4444"],
+                    "transcript_kinds": {
+                        "compacted:None": 2,
+                        "response_item:message": 5,
+                    },
+                    "first_request_tokens": 26824,
+                },
+                (True, True, 2, 26824),
+            ),
+            "compacted without the last canary": (
+                {
+                    "canaries_in_last_reply": ["START-1111"],
+                    "transcript_kinds": {"compacted:None": 1},
+                },
+                (False, True, 1, U),
+            ),
+            "not compacted": (
+                {
+                    "canaries_in_last_reply": ["START-1111"],
+                    "transcript_kinds": {"response_item:message": 5},
+                },
+                (False, False, 0, U),
+            ),
+            # No item kinds at all: the transcript was not read.
+            "no item kinds": ({"transcript_kinds": {}}, (U, U, U, U)),
+            "nothing recorded": ({}, (U, U, U, U)),
+        }
+        for name, (steps, expected) in cases.items():
+            with self.subTest(name):
+                f = self.fields("codex-compact", "steps.json", steps)
+                got = (
+                    f.key["own_canary_in_last_reply"],
+                    f.key["compacted"],
+                    f.info["compactions"],
+                    f.info["first_request_tokens"],
+                )
+                self.assertEqual(got, expected)
+        # Injections from a transcript that was not read are not "none".
+        steps = {"transcript_kinds": {}, "injected_in_order": []}
+        f = self.fields("codex-compact", "steps.json", steps)
+        self.assertIs(f.key["injected"], U)
+        steps["transcript_kinds"] = {"response_item:message": 1}
+        f = self.fields("codex-compact", "steps.json", steps)
+        self.assertEqual(f.key["injected"], [])
+
+
 class CommandTest(RecordTestCase):
     def baseline(self, records, **extra):
         """A baseline file listing these records' run directories; extra maps records to values."""

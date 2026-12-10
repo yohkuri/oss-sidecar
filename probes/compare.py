@@ -351,10 +351,11 @@ def get(mapping, key):
     return mapping.get(key, UNKNOWN) if isinstance(mapping, dict) else UNKNOWN
 
 
-def named(f, prefix, mapping, names):
-    """Values of a summary's name-to-value map, unknown where it lacks them."""
+def named(f, prefix, mapping, names, into=None):
+    """Values of a summary's name-to-value map, unknown where it lacks them, as
+    keys unless into names another of f's maps."""
     for name in names:
-        f.key[f"{prefix}.{name}"] = get(mapping, name)
+        (f.key if into is None else into)[f"{prefix}.{name}"] = get(mapping, name)
 
 
 def rel(path):
@@ -603,7 +604,8 @@ def hooked_session(f, r, s, agent):
 def x_codex_hooks(r, f, s):
     log = hooked_session(f, r, s, "codex")
     if log is not None:
-        f.key["tools"] = sorted(
+        # Whether the model also reached for a shell is its own way, not the hooks'.
+        f.info["tools"] = sorted(
             {
                 tool_name(e)
                 for e in log
@@ -650,9 +652,14 @@ def x_codex_disclosure(r, f, s):
 def x_codex_hook_shell(r, f, s):
     argv = s.get("shell_argv")
     f.key["shell"] = UNKNOWN if argv is None else [line.split()[:2] for line in argv]
-    f.key["context_followed"] = get(s, "context_followed")
-    for where in ("transcript", "reply", "stdout"):
+    # How the context reached the transcript is the result; whether the model
+    # obeyed an instruction left inside raw JSON depends on the model.
+    f.key["context_injected"] = get(s, "context_injected")
+    f.info["context_followed"] = get(s, "context_followed")
+    for where in ("transcript", "stdout"):
         named(f, where, s.get(f"markers_in_{where}"), probes.SHELL_MARKERS)
+    # A marker the model saw in the transcript may or may not be repeated.
+    named(f, "reply", s.get("markers_in_reply"), probes.SHELL_MARKERS, into=f.info)
 
 
 @summary_extractor
@@ -782,11 +789,9 @@ def x_files(r, f, s):
     files(f, s)
 
 
-def labelled_steps(f, s, labels, key):
-    """steps.json's steps in order: their exit codes and one value of each; returns their threads."""
+def labelled_steps(f, s, labels):
+    """steps.json's steps in order: their exit codes; returns their threads."""
     exits(f, *(get(s.get(label), "exit") for label in labels))
-    for label in labels:
-        f.key[f"{label}.{key}"] = get(s.get(label), key)
     return {label: get(s.get(label), "thread") for label in labels}
 
 
@@ -794,11 +799,23 @@ def injected_canaries(messages, words):
     return [[w for w in words if w in m] for m in messages]
 
 
+def own_canary(f, prefix, step, canary):
+    """Whether a last reply has the canary injected for its own step. The
+    canaries it has besides, kept from earlier steps, are the model's way and
+    only shown."""
+    found = get(step, "canaries_in_last_reply")
+    f.key[f"{prefix}own_canary_in_last_reply"] = (
+        UNKNOWN if unknown(found) else canary in found
+    )
+    f.info[f"{prefix}canaries_in_last_reply"] = found
+
+
 def x_codex_resume_fork(r, f):
     s = r.steps
-    threads = labelled_steps(
-        f, s, ("start", "resume", "fork"), "canaries_in_last_reply"
-    )
+    labels = ("start", "resume", "fork")
+    threads = labelled_steps(f, s, labels)
+    for label, canary in zip(labels, probes.LIFECYCLE_CANARIES, strict=True):
+        own_canary(f, f"{label}.", s.get(label), canary)
     start = threads["start"]
     f.key["resume_same_thread"] = (
         UNKNOWN if unknown(start) else threads["resume"] == start
@@ -836,23 +853,33 @@ def x_codex_resume_fork(r, f):
 
 def x_codex_compact(r, f):
     s = r.steps
-    f.key["canaries"] = get(s, "canaries_in_last_reply")
+    own_canary(f, "", s, probes.COMPACT_CANARIES[-1])
     f.key["session_start_sources"] = get(s, "session_start_sources")
+    # No item kinds at all means the transcript was not read, not that it
+    # held nothing.
+    kinds = s.get("transcript_kinds")
+    read = isinstance(kinds, dict) and bool(kinds)
     f.key["injected"] = (
         injected_canaries(s["injected_in_order"], probes.COMPACT_CANARIES)
-        if "injected_in_order" in s
+        if read and "injected_in_order" in s
         else UNKNOWN
     )
-    f.info["compacted"] = sum(
-        n
-        for kind, n in (s.get("transcript_kinds") or {}).items()
-        if kind.startswith("compacted")
-    )
+    # Without a compaction the scenario tested nothing.
+    if read:
+        compactions = sum(
+            n for kind, n in kinds.items() if kind.startswith("compacted")
+        )
+        f.key["compacted"], f.info["compactions"] = compactions > 0, compactions
+    else:
+        f.key["compacted"] = f.info["compactions"] = UNKNOWN
+    f.info["first_request_tokens"] = get(s, "first_request_tokens")
 
 
 def x_codex_resume_add_dir(r, f):
     labels = ("fresh_add_dir", "resumed_bare", "resumed_sandbox_flag", "fresh_none")
-    threads = labelled_steps(f, r.steps, labels, "written")
+    threads = labelled_steps(f, r.steps, labels)
+    for label in labels:
+        f.key[f"{label}.written"] = get(r.steps.get(label), "written")
     first = threads["fresh_add_dir"]
     f.key["resumed_same_thread"] = (
         UNKNOWN
