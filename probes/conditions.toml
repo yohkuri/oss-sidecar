@@ -20,17 +20,17 @@
 # agent and are not listed.
 
 [classes.on-disk]
-claude = { model = "claude-sonnet-5-5" }
-codex = { model = "gpt-6.2-sol", effort = "low" }
+claude = { model = "claude-haiku-5-5", effort = "low" }
+codex = { model = "gpt-6.1-terra", effort = "low" }
 agy = {}
 
 [classes.reach]
-claude = { model = "claude-sonnet-5-5" }
-codex = { model = "gpt-6.2-sol", effort = "low" }
+claude = { model = "claude-haiku-5-5", effort = "low" }
+codex = { model = "gpt-6.1-terra", effort = "low" }
 agy = {}
 
 [classes.compliance]
-claude = { model = "claude-sonnet-5-5" }
+claude = { model = "claude-sonnet-5-5", effort = "medium" }
 codex = { model = "gpt-6.2-sol", effort = "high" }
 agy = {}
 
