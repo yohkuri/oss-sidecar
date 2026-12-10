@@ -1798,10 +1798,19 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     measured by hand), 3,800 commits above a public ref took 200 seconds with no
     commit-graph. The hook took 29 minutes over 41,289 commits above a public
     ref with a commit-graph and 58 minutes without one, run one after the other
-    on the same clone. With that commit-graph, which Git's automatic maintenance
-    had written once commits were made in the clone, the whole history of 83,252
-    commits, with no public ref, took about an hour, and a branch of 6 commits
-    above the public ref, 3 of them merges of `master`, took under 2 seconds.
+    on the same clone. The guard checks each distinct parent after the first of
+    a merge once with `git for-each-ref --contains` against the public refs,
+    9,744 times in that range. Of its 11,623 merges, 200 were sampled and the
+    check timed alone on the second parent of each: it averaged 4 ms of user
+    time with the commit-graph and 182 ms without one, and without one the
+    averages rose toward the newer part of the sample. Extrapolated, the checks'
+    user time grows by about 29 minutes without the commit-graph, while the
+    hook's user time grew by about 30 minutes; with the commit-graph, the checks
+    are estimated at under a minute of the hook's 11 minutes of user time. With
+    that commit-graph, which Git's automatic maintenance had written once
+    commits were made in the clone, the whole history of 83,252 commits, with no
+    public ref, took about an hour, and a branch of 6 commits above the public
+    ref, 3 of them merges of `master`, took under 2 seconds.
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -2289,10 +2298,10 @@ sidecar --version                                      print the version
   `gh` and a fake HTTPS transport; for GitHub Enterprise Server, the tests
   check only how the host, owner and protocol are settled and that
   github.com's token is dropped.
-- **`pre-push` on long histories**: the whole history with no commit-graph,
-  and which part of the walk a commit-graph speeds up. Without one, the time
-  per commit above a public ref grew with the range: 53 ms over 3,800 commits
-  and 84 ms over 41,289.
+- **`pre-push` on long histories**: the whole history with no public ref and no
+  commit-graph, and how the hook's elapsed time breaks down with a commit-graph.
+  With one, the hook averaged about 42 ms of elapsed time per commit over 41,289
+  commits.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.
