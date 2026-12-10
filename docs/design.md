@@ -1773,11 +1773,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     project's own files and messages mention.
   - A long unpublished history is slow to walk. On a clone of git/git's
     `master`, with the hook run directly against a local repository (Git 2.54,
-    measured by hand), 3,800 commits above a public ref took 200 seconds and
-    41,289 took about an hour, with no commit-graph. After Git's automatic
-    maintenance had written one, the whole history of 83,252 commits, with no
-    public ref, also took about an hour, and a branch of 6 commits above the
-    public ref, 3 of them merges of `master`, took under 2 seconds.
+    measured by hand), 3,800 commits above a public ref took 200 seconds with no
+    commit-graph. The hook took 29 minutes over 41,289 commits above a public
+    ref with a commit-graph and 58 minutes without one, run one after the other
+    on the same clone. With that commit-graph, which Git's automatic maintenance
+    had written once commits were made in the clone, the whole history of 83,252
+    commits, with no public ref, took about an hour, and a branch of 6 commits
+    above the public ref, 3 of them merges of `master`, took under 2 seconds.
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -2265,11 +2267,10 @@ sidecar --version                                      print the version
   `gh` and a fake HTTPS transport; for GitHub Enterprise Server, the tests
   check only how the host, owner and protocol are settled and that
   github.com's token is dropped.
-- **`pre-push` on long histories**: the walk's time over the same ranges with
-  and without a commit-graph, each run alone. In the runs above, the whole
-  history had a commit-graph and the ranges above a public ref did not, and
-  the run over 41,289 commits shared the machine with other work, so why it
-  took longer than the whole history is open.
+- **`pre-push` on long histories**: the whole history with no commit-graph,
+  and which part of the walk a commit-graph speeds up. Without one, the time
+  per commit above a public ref grew with the range: 53 ms over 3,800 commits
+  and 84 ms over 41,289.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.
