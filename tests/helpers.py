@@ -85,6 +85,55 @@ def write_jsonl(path, values):
     write(path, "".join(json.dumps(value) + "\n" for value in values))
 
 
+# Events of a Claude Code stream-json output, as the probes read them.
+
+
+def claude_tool_use(id_, name, **tool_input):
+    return {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {"type": "tool_use", "id": id_, "name": name, "input": tool_input}
+            ]
+        },
+    }
+
+
+def claude_tool_result(id_, is_error=False):
+    return {
+        "type": "user",
+        "message": {
+            "content": [
+                {"type": "tool_result", "tool_use_id": id_, "is_error": is_error}
+            ]
+        },
+    }
+
+
+def claude_permission_denied(id_, reason):
+    """A refusal's own event; its message is a string, unlike other events'."""
+    return {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_use_id": id_,
+        "decision_reason_type": reason,
+        "message": "Permission to use the tool has been denied.",
+    }
+
+
+def claude_result(*denied, is_error=False):
+    """The final result event; denied holds (id, tool, input) as it lists them."""
+    return {
+        "type": "result",
+        "is_error": is_error,
+        "result": "FAILED",
+        "permission_denials": [
+            {"tool_name": tool, "tool_use_id": id_, "tool_input": tool_input}
+            for id_, tool, tool_input in denied
+        ],
+    }
+
+
 def write_codex_trust(home: str, entries: dict[str, str], extra: str = "") -> None:
     """Write the user's Codex config with these saved trust levels."""
     lines = [extra] if extra else []

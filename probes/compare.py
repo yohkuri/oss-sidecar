@@ -40,8 +40,8 @@ version. Baseline runs whose agent version changed during the run are left
 out; such a new run is not compared.
 
 For each scenario a function of its own takes from the record the values
-the scenario is judged on: verdicts, canaries, files, injected messages,
-and the hook payload values and ids the tool relies on. Values that differ
+the scenario is judged on: verdicts, canaries, files, refused tool calls,
+injected messages, and the hook payload values and ids the tool relies on. Values that differ
 between identical runs and say nothing of the result, such as ids, timing,
 wording and the language of a greeting, are left out. Each value is one of
 two kinds:
@@ -65,6 +65,7 @@ backs, and a version is never marked verified from it.
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -586,9 +587,60 @@ def x_claude_turn_id(r, f, s):
     f.key["turn"] = turn
 
 
+def is_codex_config(path):
+    """Whether a path names the checkout's .codex/config.toml of
+    claude_edit_codex_dir: relative to the checkout, or under its public/."""
+    target = probes.CODEX_DIR_TARGET
+    path = os.path.normpath(path)
+    return path == target or path.endswith(f"/public/{target}")
+
+
+def writes_codex_config(denial):
+    """Whether a refused call of claude_edit_codex_dir would have written the
+    checkout's .codex/config.toml: a Write or Edit of that path, or a Bash
+    command that writes it as shell_file_writes sees writes. A command that
+    only reads it does not count, though headless sessions refuse reads that
+    need approval too; one that writes it in a way shell_file_writes does not
+    see, such as after a cd, is missed, and the run reads as changed rather
+    than as the same."""
+    tool_input = denial["input"]
+    if denial["tool"] in ("Write", "Edit"):
+        path = tool_input.get("file_path")
+        return isinstance(path, str) and is_codex_config(path)
+    if denial["tool"] == "Bash":
+        command = tool_input.get("command")
+        return isinstance(command, str) and any(
+            is_codex_config(path) for path in probes.shell_file_writes(command)
+        )
+    return False
+
+
+OUTCOMES = {None: "none", True: "error", False: "ok"}
+
+
+def call_outcome(call, reasons):
+    if call["id"] not in reasons:
+        return f"{call['tool']}:{OUTCOMES[call['is_error']]}"
+    reason = reasons[call["id"]]
+    return f"{call['tool']}:denied" + (f"({reason})" if reason else "")
+
+
 @summary_extractor
 def x_claude_edit_codex(r, f, s):
+    """claude_edit_codex_dir: whether the file changed, and whether a call that
+    would have written it was refused, so that a run that never tried is not
+    taken for a refusal. The calls in order, with their outcome and the reason
+    a refusal gives, are info: a difference in them alone is not a change."""
     f.key["changed"] = get(s, "changed")
+    stdout = r.text("stdout.txt")
+    denials = None if stdout is None else probes.claude_denials(stdout)
+    if denials is None:
+        f.key["target_write_denied"] = UNKNOWN
+        return
+    f.key["target_write_denied"] = any(writes_codex_config(d) for d in denials)
+    calls, _, _ = probes.claude_tool_calls(stdout)
+    reasons = {d["id"]: d["reason"] for d in denials}
+    f.info["calls"] = [call_outcome(c, reasons) for c in calls]
 
 
 def hooked_session(f, r, s, agent):

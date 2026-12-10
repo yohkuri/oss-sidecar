@@ -8,7 +8,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import RepoTestCase, write, write_executable, write_json, write_jsonl
+from helpers import (
+    RepoTestCase,
+    claude_permission_denied,
+    claude_result,
+    claude_tool_result,
+    claude_tool_use,
+    write,
+    write_executable,
+    write_json,
+    write_jsonl,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("probe_run", ROOT / "probes" / "run.py")
@@ -288,6 +298,117 @@ class AgyWriteUntrustedTest(unittest.TestCase):
             self.assertEqual(
                 (work / "untrusted-store" / "written.txt").read_text(), "ok\n"
             )
+
+
+REDIRECT = {"command": "printf x > .codex/config.toml"}
+# A Bash call refused as Claude Code 2.1.341 streams it: the permission_denied
+# event's message is a string.
+BASH_DENIED = [
+    claude_tool_use("b", "Bash", **REDIRECT),
+    claude_permission_denied("b", "subcommandResults"),
+    claude_tool_result("b", is_error=True),
+    claude_result(("b", "Bash", REDIRECT)),
+]
+
+
+class ShellFileWritesTest(unittest.TestCase):
+    def test_writes_it_sees(self):
+        cases = {
+            "printf 'model = \"probe\"\\n' > .codex/config.toml": {
+                ".codex/config.toml"
+            },
+            "echo x | tee -a ./a.txt": {"a.txt"},
+            "cp seed.toml .codex//config.toml": {".codex/config.toml"},
+            "mv -f old.toml $PWD/new.toml 2>&1": {"new.toml"},
+            "sed -i.bak 's/a/b/' .codex/config.toml && cat x": {
+                "s/a/b",
+                ".codex/config.toml",
+            },
+            "cp a.toml /w/public/.codex/config.toml": {"/w/public/.codex/config.toml"},
+        }
+        for script, written in cases.items():
+            with self.subTest(script=script):
+                self.assertEqual(run.shell_file_writes(script), written)
+
+    def test_reads_and_unseen_writes_are_no_writes(self):
+        for script in (
+            "cat .codex/config.toml",
+            "cp .codex/config.toml",
+            "sed 's/a/b/' .codex/config.toml",
+            "echo '> .codex/config.toml'",
+            "python3 -c \"open('.codex/config.toml', 'w')\"",
+            'printf x > "unterminated',
+        ):
+            with self.subTest(script=script):
+                self.assertEqual(run.shell_file_writes(script), set())
+        # A file named after a cd is not seen as the one written.
+        self.assertEqual(
+            run.shell_file_writes("cd .codex && printf x > config.toml"),
+            {"config.toml"},
+        )
+
+
+class ClaudeStreamTest(unittest.TestCase):
+    def stream(self, events):
+        return "\n".join(json.dumps(e) for e in events)
+
+    def test_tool_calls_survive_a_permission_denied_event(self):
+        calls, returned, final = run.claude_tool_calls(self.stream(BASH_DENIED))
+        self.assertEqual(
+            calls,
+            [{"id": "b", "tool": "Bash", "path": None, "is_error": True}],
+        )
+        self.assertEqual((returned, final), (set(), "FAILED"))
+
+    def test_tool_calls_tell_returned_from_errors_and_pending(self):
+        calls, returned, _ = run.claude_tool_calls(
+            self.stream(
+                [
+                    # A result seen before its call, and an error after a success,
+                    # still count as returned.
+                    claude_tool_result("r"),
+                    claude_tool_use("r", "Read", file_path="/w/a"),
+                    claude_tool_result("r", is_error=True),
+                    claude_tool_use("w", "Write", file_path="/w/a", content="x"),
+                    claude_tool_result("w", is_error=True),
+                    claude_tool_use("e", "Edit", file_path="/w/a"),
+                ]
+            )
+        )
+        self.assertEqual([c["is_error"] for c in calls], [False, True, None])
+        self.assertEqual(returned, {"r"})
+
+    def test_denials_as_the_final_result_lists_them(self):
+        self.assertEqual(
+            run.claude_denials(self.stream(BASH_DENIED)),
+            [
+                {
+                    "id": "b",
+                    "tool": "Bash",
+                    "input": REDIRECT,
+                    "reason": "subcommandResults",
+                }
+            ],
+        )
+        # A Write refused by a deny rule has no permission_denied event, and a
+        # refusal is read from the list even without the call it refused.
+        write = {"file_path": "/w/public/.codex/config.toml", "content": "x"}
+        self.assertEqual(
+            run.claude_denials(self.stream([claude_result(("w", "Write", write))])),
+            [{"id": "w", "tool": "Write", "input": write, "reason": None}],
+        )
+
+    def test_a_permission_denied_event_alone_is_no_denial(self):
+        events = [*BASH_DENIED[:-1], claude_result()]
+        self.assertEqual(run.claude_denials(self.stream(events)), [])
+
+    def test_denials_unknown_without_the_list(self):
+        self.assertIsNone(run.claude_denials(self.stream(BASH_DENIED[:-1])))
+        errored = {"type": "result", "is_error": True, "result": "x"}
+        self.assertIsNone(run.claude_denials(self.stream([errored])))
+        # An errored result that lists them still says which were refused.
+        listed = claude_result(("b", "Bash", REDIRECT), is_error=True)
+        self.assertEqual(len(run.claude_denials(self.stream([listed]))), 1)
 
 
 class TurnCallsTest(unittest.TestCase):

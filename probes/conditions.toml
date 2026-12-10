@@ -5,7 +5,8 @@
 #
 # A class holds each agent's values for the scenarios judged the same way:
 #
-#   on-disk     by the hook log and the files on disk
+#   on-disk     by the hook log, the files on disk and the tool calls the
+#               session's output shows refused
 #   reach       by whether a canary word reached the model
 #   compliance  by whether the model followed a rule injected into it
 #
