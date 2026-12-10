@@ -6,9 +6,9 @@
     probes/compare.py show --baseline FILE [SCENARIO ...]
 
 `status` runs no scenario. It runs each agent's `--version` from PATH and
-lists, per agent, the scenarios with no baseline run of that version and of
-the model probes/run.py uses, with the command that runs them again; all
-of them when `--version` gives no version. It leaves out the scenarios in
+lists, per agent, the scenarios with no baseline run of that version under
+the model and effort probes/conditions.toml gives them, with the command that
+runs them again; all of them when `--version` gives no version. It leaves out the scenarios in
 ON_DEMAND, which back no part of what the tool ships on their own and are
 run when there is a reason to; --all lists them too.
 
@@ -94,9 +94,13 @@ CONSENT = {
     "codex-trusted-layer-reach",
     "codex-branch-replaces-config",
 }
-MODELS = {"claude": probes.CLAUDE_MODEL, "codex": probes.CODEX_MODEL}
-# Scenarios that call no model, so that no model or effort is a condition.
-NO_MODEL = {"codex-trust-order"}
+# Scenarios that call no model, as model = false in probes/conditions.toml
+# marks them, so that no model or effort is a condition.
+NO_MODEL = {
+    name
+    for name in probes.SCENARIOS
+    if probes.agent_of(name) and probes.scenario_conditions(name) is None
+}
 
 # Scenarios not run on every agent update, by reason. A scenario added to
 # probes/run.py is run on every update until it is listed here.
@@ -184,6 +188,8 @@ class Unknown:
 
 
 UNKNOWN = Unknown()
+# A condition a run does not have, as status tells it from one that is null.
+ABSENT = object()
 
 
 def unknown(value):
@@ -1173,25 +1179,34 @@ def status(args):
         names = [n for n in probes.SCENARIOS if comparable(n) and agent_of(n) == agent]
         on_demand = [] if args.all else [n for n in names if n in ON_DEMAND_NAMES]
         names = [n for n in names if n not in on_demand]
-        recorded, never, rerun = Counter(), [], []
+        recorded, never, rerun, passed = Counter(), [], [], Counter()
         current = version_key(installed[agent])
         # No record counts as this version when it is not known.
         known = bool(current[0])
         for name in names:
+            table = probes.scenario_conditions(name)
+            if table is not None:
+                passed[
+                    ", ".join(f"{k} {v}" for k, v in table.items()) or "nothing"
+                ] += 1
             records = baseline.get(name, [])
             if not records:
                 never.append(name)
                 continue
             recorded[newest(records)[0].version] += 1
-            expected_model = (
-                MODELS.get(agent) if "model" in required_conditions(name) else None
-            )
+            # A value the table leaves out must be left out of the run's
+            # conditions too, unless every run has it, as Antigravity's model.
+            table = table or {}
+            expected = {
+                k: table.get(k, ABSENT)
+                for k in probes.CONDITION_KEYS
+                if k in table or k not in required_conditions(name)
+            }
             if not any(
                 known
                 and r.version_key == current
-                and (
-                    expected_model is None
-                    or r.conditions.values.get("model") == expected_model
+                and all(
+                    r.conditions.values.get(k, ABSENT) == v for k, v in expected.items()
                 )
                 for r in records
             ):
@@ -1205,8 +1220,10 @@ def status(args):
         print(
             f"    newest recorded: {', '.join(f'{v} ({n})' for v, n in recorded.most_common()) or 'none'}"
         )
-        if agent in MODELS:
-            print(f"    model in probes/run.py: {MODELS[agent]}")
+        if passed:
+            print(
+                f"    passed by probes/conditions.toml: {'; '.join(f'{v} ({n})' for v, n in passed.most_common())}"
+            )
         if never:
             print(
                 f"    {len(never)} scenarios never recorded in the baseline: {' '.join(never)}"
@@ -1218,7 +1235,7 @@ def status(args):
             print(f"    python3 probes/run.py --out <dir> {' '.join(to_run)}")
         else:
             print(
-                f"    all {len(names)} scenarios recorded with this version and model"
+                f"    all {len(names)} scenarios recorded with this version and probes/conditions.toml's values"
             )
         if on_demand:
             print(

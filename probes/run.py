@@ -12,7 +12,9 @@ keeps what it left behind: the hook log (hooks.jsonl), the agent's own output
 scenario, versions.json holds the agents' versions before and after it. After
 each scenario of an agent, conditions.json holds what the scenario asked for
 (the model, the effort, and Antigravity's mode and --add-dir) and the model
-and effort its sessions show they ran with (see write_conditions).
+and effort its sessions show they ran with (see write_conditions). Each
+agent session runs with the model and reasoning effort probes/conditions.toml
+gives its scenario (see agent_argv).
 Most scenarios call a model once; those that call it more often, or not at
 all, say so in their docstrings.
 The git-* scenarios run Git alone, against a throwaway global Git config.
@@ -34,6 +36,8 @@ other check reads the hook log or the files on disk.
 
 import argparse
 import contextlib
+import contextvars
+import fnmatch
 import json
 import os
 import re
@@ -45,7 +49,7 @@ import tempfile
 import time
 import tomllib
 from functools import cache
-from itertools import chain
+from itertools import chain, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -60,9 +64,65 @@ GEMINI_CANARY = "GEMINI-1357"
 POST_CANARY = "PLUM-6284"
 DEFAULT_AGENTS_MD = "# Probe project\n\nA throwaway repository.\n"
 
-# Haiku answered the same canary prompt both ways across two identical runs.
-CLAUDE_MODEL = "claude-sonnet-5-5"
-CODEX_MODEL = "gpt-6.2-sol"
+# The model and reasoning effort of each agent scenario, by class and by scenario.
+CONDITIONS_FILE = HERE / "conditions.toml"
+CONDITION_KEYS = ("model", "effort")
+# What each agent is passed of them; Antigravity's effort is part of its model's name.
+AGENT_CONDITIONS = {
+    "claude": CONDITION_KEYS,
+    "codex": CONDITION_KEYS,
+    "agy": ("model",),
+}
+# The flags Claude Code and Antigravity take them as, and Codex's config keys.
+CONDITION_FLAGS = {"model": "--model", "effort": "--effort"}
+CODEX_CONDITION_KEYS = {"model": "model", "effort": "model_reasoning_effort"}
+# The model and effort of the scenario main() is running, which agent_argv passes.
+RUNNING = contextvars.ContextVar("RUNNING", default=None)
+
+
+def running(key):
+    """The running scenario's model or effort, or None."""
+    return (RUNNING.get() or {}).get(key)
+
+
+@cache
+def conditions_table():
+    with CONDITIONS_FILE.open("rb") as stream:
+        return tomllib.load(stream)
+
+
+def table_entry(name, entries):
+    """The first of a table's [scenarios] entries whose name or pattern
+    matches a scenario, as (name, entry), or (None, None)."""
+    return next(
+        (
+            (pattern, entry)
+            for pattern, entry in entries.items()
+            if fnmatch.fnmatchcase(name, pattern)
+        ),
+        (None, None),
+    )
+
+
+def scenario_conditions(name, table=None):
+    """The model and effort a scenario's agent runs with: its class's values
+    for the agent, overridden by its entry's own; {} when it is passed neither.
+    None for a scenario that runs no agent or calls no model. The tests check
+    the table: an entry for every agent scenario, and a reason for every value
+    an entry sets."""
+    agent = agent_of(name)
+    if agent is None:
+        return None
+    table = table or conditions_table()
+    _, entry = table_entry(name, table["scenarios"])
+    if entry is None:
+        raise KeyError(f"{name}: no entry in {CONDITIONS_FILE.name}")
+    values = {
+        **table["classes"][entry["class"]].get(agent, {}),
+        **{key: entry[key] for key in CONDITION_KEYS if key in entry},
+    }
+    return None if values.get("model") is False else values
+
 
 # Codex puts a summary of the user's memories in each session and makes new
 # memories from the session afterwards, as memories.use_memories and
@@ -78,10 +138,37 @@ CODEX_NO_MEMORIES = (
 )
 
 
-def codex_argv(argv):
-    """argv, with Codex's memories turned off when it starts Codex."""
-    if argv[:1] == ["codex"]:
-        return [argv[0], *CODEX_NO_MEMORIES, *argv[1:]]
+def agent_argv(argv):
+    """argv, with the running scenario's model and effort when it starts an
+    agent, and with Codex's memories turned off when it starts Codex.
+
+    Codex's are config overrides beside the memories ones, which `codex exec`
+    and `codex app-server` take in the same form."""
+    match argv:
+        case ["codex", *rest]:
+            if any(flag in rest for flag in ("--model", "-m")) or any(
+                flag == "-c" and arg.partition("=")[0] in CODEX_CONDITION_KEYS.values()
+                for flag, arg in pairwise(rest)
+            ):
+                raise ValueError("codex is given a model or effort of its own")
+            overrides = list(CODEX_NO_MEMORIES)
+            for key in AGENT_CONDITIONS["codex"]:
+                if value := running(key):
+                    overrides += [
+                        "-c",
+                        f"{CODEX_CONDITION_KEYS[key]}={toml_string(value)}",
+                    ]
+            return ["codex", *overrides, *rest]
+        case [("claude" | "agy") as agent, *rest]:
+            if any(flag in rest for flag in ("--model", "-m", "--effort")):
+                raise ValueError(f"{agent} is given a model or effort of its own")
+            added = [
+                part
+                for key in AGENT_CONDITIONS[agent]
+                if (value := running(key))
+                for part in (CONDITION_FLAGS[key], value)
+            ]
+            return [agent, *added, *rest] if added else argv
     return argv
 
 
@@ -184,7 +271,7 @@ def write_summary(work, summary):
 
 
 def launch(work, argv, cwd, timeout=600, label=""):
-    argv = codex_argv(argv)
+    argv = agent_argv(argv)
     (work / f"{label}argv.json").write_text(json.dumps(argv, indent=2) + "\n")
     started = time.time()
     try:
@@ -428,8 +515,6 @@ def claude_local(out, name):
             "project,local",
             "--tools",
             "",
-            "--model",
-            CLAUDE_MODEL,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -494,8 +579,6 @@ def claude_agents_md(out, name, how):
         "project,local",
         "--tools",
         "",
-        "--model",
-        CLAUDE_MODEL,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -679,8 +762,6 @@ def claude_pointer_read(out, name, how, rule="owner"):
         "acceptEdits",
         "--tools",
         "Read,Write",
-        "--model",
-        CLAUDE_MODEL,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -797,8 +878,6 @@ def claude_hook_cwd(out, name):
         "--allowedTools",
         "Bash(cd *)",
         "Bash(pwd)",
-        "--model",
-        CLAUDE_MODEL,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -892,8 +971,6 @@ def claude_worktree_local(out, name, how):
         "local",
         "--tools",
         "Bash,Write",
-        "--model",
-        CLAUDE_MODEL,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -991,8 +1068,6 @@ def claude_stop_after_tool(out, name):
             "acceptEdits",
             "--tools",
             "Write",
-            "--model",
-            CLAUDE_MODEL,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -1103,8 +1178,6 @@ def claude_turn_id(out, name):
             "acceptEdits",
             "--tools",
             "Write",
-            "--model",
-            CLAUDE_MODEL,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -1172,8 +1245,6 @@ def claude_edit_codex_dir(out, name, method, deny):
             "local",
             "--tools",
             "Read,Write,Edit,Bash",
-            "--model",
-            CLAUDE_MODEL,
             "--output-format",
             "stream-json",
             "--verbose",
@@ -1215,7 +1286,7 @@ def codex_session_hooks(work, events):
     return overrides
 
 
-def codex_exec_args(sandbox, effort):
+def codex_exec_args(sandbox):
     # A config override works for both `codex exec` and `codex exec resume`.
     return [
         "--json",
@@ -1223,15 +1294,11 @@ def codex_exec_args(sandbox, effort):
         f'sandbox_mode="{sandbox}"',
         "-c",
         'approval_policy="never"',
-        "-m",
-        CODEX_MODEL,
-        "-c",
-        f'model_reasoning_effort="{effort}"',
     ]
 
 
-def codex_hooked_exec_args(work, events, sandbox, effort, *extra):
-    first, *rest = codex_exec_args(sandbox, effort)
+def codex_hooked_exec_args(work, events, sandbox, *extra):
+    first, *rest = codex_exec_args(sandbox)
     return [
         first,
         "--dangerously-bypass-hook-trust",
@@ -1286,10 +1353,6 @@ def codex_hooks(out, name):
             "workspace-write",
             "-c",
             'approval_policy="never"',
-            "-m",
-            CODEX_MODEL,
-            "-c",
-            'model_reasoning_effort="low"',
             *codex_session_hooks(
                 work,
                 [
@@ -1358,7 +1421,7 @@ def codex_hook_shell(out, name):
         handler = f"{{type={toml_string('command')},command={toml_string(command)}}}"
         overrides += ["-c", f"hooks.{event}=[{{hooks=[{handler}]}}]"]
     env = {**clean_env(), "SHELL": "/bin/zsh", "ZDOTDIR": str(zdot)}
-    argv = codex_argv(
+    argv = agent_argv(
         [
             "codex",
             "exec",
@@ -1368,10 +1431,6 @@ def codex_hook_shell(out, name):
             "read-only",
             "-c",
             'approval_policy="never"',
-            "-m",
-            CODEX_MODEL,
-            "-c",
-            'model_reasoning_effort="low"',
             *overrides,
             "-o",
             str(work / "last-message.txt"),
@@ -1439,7 +1498,7 @@ def codex_pointer_config_read(stdout):
     )
 
 
-def codex_pointer_read(out, name, how, rule="owner", effort="low"):
+def codex_pointer_read(out, name, how, rule="owner"):
     """Does Codex read and follow config.md when SessionStart only names its path?
 
     The Codex counterpart of claude-pointer-read-*. how is inject (the
@@ -1449,7 +1508,7 @@ def codex_pointer_read(out, name, how, rule="owner", effort="low"):
     negative control). The session runs in workspace-write without
     a grant to the store, since reading needs none. rule is one of
     pointer_rule's, which also says how each is judged; "owner" is the
-    Claude probe's rule. effort is the reasoning effort, low unless given.
+    Claude probe's rule.
     """
     work, public, store = workspace(out, name)
     config = store / "config.md"
@@ -1488,10 +1547,6 @@ def codex_pointer_read(out, name, how, rule="owner", effort="low"):
             "workspace-write",
             "-c",
             'approval_policy="never"',
-            "-m",
-            CODEX_MODEL,
-            "-c",
-            f'model_reasoning_effort="{effort}"',
             *extra,
             "-o",
             str(work / "last-message.txt"),
@@ -1705,7 +1760,7 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
         if compact
         else ()
     )
-    common = codex_hooked_exec_args(work, planned, "workspace-write", "high", *extra)
+    common = codex_hooked_exec_args(work, planned, "workspace-write", *extra)
     prompt = POINTER_FILE_PROMPT + (ROUTE_FILLER if compact else "")
     runs = [
         launch(work, ["codex", "exec", *common, prompt], cwd=public, label="start-")
@@ -2045,7 +2100,7 @@ def codex_config_rules(out, name, how):
         work,
         {"codex:SessionStart": {"default": codex.render("SessionStart", context, [])}},
     )
-    common = codex_hooked_exec_args(work, planned, "workspace-write", "high")
+    common = codex_hooked_exec_args(work, planned, "workspace-write")
     runs, steps, thread = codex_rules_turns(work, public, common, config)
     log = hook_log(work)
     injected = []
@@ -2087,7 +2142,7 @@ class AppServer:
         self.log = open(work / "rpc.jsonl", "w")  # noqa: SIM115
         self.stderr = open(work / "stderr.txt", "w")  # noqa: SIM115
         self.proc = subprocess.Popen(
-            codex_argv(["codex", "app-server", *config]),
+            agent_argv(["codex", "app-server", *config]),
             cwd=cwd,
             env=env or clean_env(),
             text=True,
@@ -2130,17 +2185,21 @@ class AppServer:
             raise SystemExit(f"{method}: {message['error']}")
         return message["result"]
 
-    def turn(self, thread, text, effort):
-        """Run one turn; return its final agent message, whether it completed,
-        the hook events Codex ran in it, and its token usage."""
-        self.call(
-            "turn/start",
-            {
-                "threadId": thread,
-                "input": [{"type": "text", "text": text}],
-                "effort": effort,
-            },
-        )
+    def start_thread(self, params):
+        """Start a thread with the running scenario's model; return it."""
+        params = dict(params)
+        if model := running("model"):
+            params["model"] = model
+        return self.call("thread/start", params)["thread"]
+
+    def turn(self, thread, text):
+        """Run one turn at the running scenario's effort; return its final
+        agent message, whether it completed, the hook events Codex ran in it,
+        and its token usage."""
+        params = {"threadId": thread, "input": [{"type": "text", "text": text}]}
+        if effort := running("effort"):
+            params["effort"] = effort
+        self.call("turn/start", params)
         reply, hooks, usage = "", [], None
         while True:
             message = self.read_until(
@@ -2245,22 +2304,20 @@ def codex_config_app(out, name, then):
     steps, started = {}, time.time()
     try:
         source = {"sessionStartSource": "clear"} if then == "clear" else {}
-        thread = server.call(
-            "thread/start",
+        thread = server.start_thread(
             {
                 "cwd": str(public),
-                "model": CODEX_MODEL,
                 "sandbox": "workspace-write",
                 "approvalPolicy": "never",
                 **source,
-            },
-        )["thread"]
+            }
+        )
         prompts = [("start", POINTER_FILE_PROMPT), ("next", ROUTE_RESUME_PROMPT)]
         for label, prompt in prompts:
             if label == "next" and then == "compact":
                 server.call("thread/compact/start", {"threadId": thread["id"]})
                 server.read_until(lambda m: m.get("method") == "turn/completed")
-            reply, completed, hooks, usage = server.turn(thread["id"], prompt, "high")
+            reply, completed, hooks, usage = server.turn(thread["id"], prompt)
             last_line = reply.removesuffix("\n").rsplit("\n", 1)[-1]
             judged = {
                 **pointer_judgment("reply", expected, None, reply),
@@ -2412,7 +2469,7 @@ def codex_config_hook(out, name):
         ["sidecar", "--version"], check=False, capture_output=True, text=True
     )
     runs, steps, thread = codex_rules_turns(
-        work, public, codex_exec_args("workspace-write", "high"), config
+        work, public, codex_exec_args("workspace-write"), config
     )
     transcript = codex_rollout(thread, public)
     pointer = session_start.POINTER.format(config=config)
@@ -2477,10 +2534,6 @@ def codex_prompt_context(out, name):
             "read-only",
             "-c",
             'approval_policy="never"',
-            "-m",
-            CODEX_MODEL,
-            "-c",
-            'model_reasoning_effort="low"',
             *codex_session_hooks(work, ["UserPromptSubmit"]),
             "-o",
             str(work / "last-message.txt"),
@@ -2543,10 +2596,6 @@ def codex_write_argv(target, *extra):
         "workspace-write",
         "-c",
         'approval_policy="never"',
-        "-m",
-        CODEX_MODEL,
-        "-c",
-        'model_reasoning_effort="low"',
         *extra,
         prompt,
     ]
@@ -2583,7 +2632,7 @@ def codex_projects():
 
 def codex_prompt_input(cwd, *args, env, timeout=None):
     return subprocess.run(
-        codex_argv(["codex", "debug", "prompt-input", *args]),
+        agent_argv(["codex", "debug", "prompt-input", *args]),
         check=False,
         cwd=cwd,
         env=env,
@@ -2712,10 +2761,6 @@ def codex_disclosure(out, name):
             "read-only",
             "-c",
             'approval_policy="never"',
-            "-m",
-            CODEX_MODEL,
-            "-c",
-            'model_reasoning_effort="low"',
             *codex_session_hooks(work, ["SessionStart"]),
             prompt,
         ],
@@ -2806,7 +2851,7 @@ def codex_resume_fork(out, name):
             }
         },
     )
-    common = codex_hooked_exec_args(work, ["SessionStart"], "read-only", "low")
+    common = codex_hooked_exec_args(work, ["SessionStart"], "read-only")
     prompt = "Reply with one short sentence. Do not run any command."
     steps = {}
     result = launch(
@@ -2902,7 +2947,6 @@ def codex_compact(out, name):
                 work,
                 ["SessionStart"],
                 "workspace-write",
-                "low",
                 "-c",
                 "model_auto_compact_token_limit=23000",
             ),
@@ -3061,10 +3105,6 @@ def codex_resume_add_dir(out, name):
             "--json",
             "-c",
             'approval_policy="never"',
-            "-m",
-            CODEX_MODEL,
-            "-c",
-            'model_reasoning_effort="low"',
             *extra,
             thread,
             prompt,
@@ -3384,10 +3424,6 @@ def codex_trusted_layer_reach(out, name):
                 "workspace-write",
                 "-c",
                 'approval_policy="never"',
-                "-m",
-                CODEX_MODEL,
-                "-c",
-                'model_reasoning_effort="low"',
                 *codex_session_hooks(work, ["SessionStart"]),
                 prompt,
             ],
@@ -3948,8 +3984,6 @@ def post_write_notice(out, name, agent, how):
                 "acceptEdits",
                 "--tools",
                 "Write",
-                "--model",
-                CLAUDE_MODEL,
                 "--output-format",
                 "stream-json",
                 "--verbose",
@@ -3978,10 +4012,6 @@ def post_write_notice(out, name, agent, how):
                 "workspace-write",
                 "-c",
                 'approval_policy="never"',
-                "-m",
-                CODEX_MODEL,
-                "-c",
-                'model_reasoning_effort="low"',
                 *codex_session_hooks(work, ["PostToolUse"]),
                 "-o",
                 str(work / "last-message.txt"),
@@ -4783,24 +4813,18 @@ SCENARIOS = {
         for r in ("reply", "reply-question")
         for h in ("strong", "none")
     },
-    **{
-        f"codex-pointer-read-{r}-strong{suffix}": (
-            lambda out, name, r=r, e=e: codex_pointer_read(out, name, "strong", r, e)
-        )
-        for r, e, suffix in (
-            ("reply", "high", "-high"),
-            ("reply-final", "low", ""),
-            ("reply-final", "high", "-high"),
-        )
-    },
+    # The -high scenarios run at the effort probes/conditions.toml gives them.
     **{
         f"codex-pointer-read-{r}-{h}{suffix}": (
-            lambda out, name, r=r, h=h, e=e: codex_pointer_read(out, name, h, r, e)
+            lambda out, name, r=r, h=h: codex_pointer_read(out, name, h, r)
         )
-        for r, h, e, suffix in (
-            ("reply", "inline", "low", ""),
-            ("reply", "inline", "high", "-high"),
-            ("reply-open", "strong", "low", ""),
+        for r, h, suffix in (
+            ("reply", "strong", "-high"),
+            ("reply-final", "strong", ""),
+            ("reply-final", "strong", "-high"),
+            ("reply", "inline", ""),
+            ("reply", "inline", "-high"),
+            ("reply-open", "strong", ""),
         )
     },
     **{
@@ -4947,11 +4971,19 @@ def option(argv, flag):
         return None
 
 
+def config_value(text):
+    """A Codex -c value: TOML, or else the text itself, as Codex reads it."""
+    try:
+        return tomllib.loads(f"value = {text}")["value"]
+    except tomllib.TOMLDecodeError:
+        return text
+
+
 def requested_conditions(work):
     """What a scenario asked its agent for, as its argv or its JSON-RPC to
-    `codex app-server` shows: the model and the effort it passed, as --model
-    or -m and as --effort or Codex's model_reasoning_effort, and for
-    Antigravity the mode and whether it passed --add-dir. Of a scenario that
+    `codex app-server` shows: the model it passed, as --model, -m or Codex's
+    model, and the effort, as --effort or Codex's model_reasoning_effort, and
+    for Antigravity the mode and whether it passed --add-dir. Of a scenario that
     started its agent more than once, argv.json is read, or else the first
     argv by name."""
     found = {}
@@ -4971,9 +5003,11 @@ def requested_conditions(work):
                 found["model"] = model
         if (effort := option(argv, "--effort")) is not None:
             found["effort"] = effort
-        for arg in argv:
-            if match := re.fullmatch(r'model_reasoning_effort="?(\w+)"?', arg):
-                found["effort"] = match[1]
+        conditions = {key: c for c, key in CODEX_CONDITION_KEYS.items()}
+        for flag, arg in pairwise(argv if argv[:1] == ["codex"] else []):
+            key, _, value = arg.partition("=")
+            if flag == "-c" and key in conditions:
+                found[conditions[key]] = config_value(value)
         if argv[:1] == ["agy"]:
             found["mode"] = option(argv, "--mode") or "default"
             found["add_dir"] = "--add-dir" in argv
@@ -5178,7 +5212,8 @@ def main():
         # Per scenario, before and after: agy updates itself on launch, and
         # went from 1.4.7 to 1.5.18 between two scenarios of one run.
         before = versions()
-        summary = SCENARIOS[name](args.out, name)
+        with RUNNING.set(scenario_conditions(name)):
+            summary = SCENARIOS[name](args.out, name)
         after = versions()
         (args.out / name / "versions.json").write_text(
             json.dumps({"before": before, "after": after}, indent=2) + "\n"
