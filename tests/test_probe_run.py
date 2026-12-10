@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import RepoTestCase, write, write_executable, write_jsonl
+from helpers import RepoTestCase, write, write_executable, write_json, write_jsonl
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("probe_run", ROOT / "probes" / "run.py")
@@ -510,24 +510,23 @@ class ConditionsTest(RepoTestCase):
         )
         return path
 
-    def conditions(self, work, name):
-        run.write_conditions(work, name)
+    def conditions(self, work, agent):
+        run.write_conditions(work, agent)
         return json.loads((work / "conditions.json").read_text())
 
     def test_codex_exec_from_its_argv_and_rollouts(self):
         work = Path(self.work)
-        (work / "start-argv.json").write_text(
-            json.dumps(
-                [
-                    "codex",
-                    "exec",
-                    "-m",
-                    "gpt-6.2-sol",
-                    "-c",
-                    'model_reasoning_effort="high"',
-                    "x",
-                ]
-            )
+        write_json(
+            work / "start-argv.json",
+            [
+                "codex",
+                "exec",
+                "-m",
+                "gpt-6.2-sol",
+                "-c",
+                'model_reasoning_effort="high"',
+                "x",
+            ],
         )
         write_jsonl(
             work / "start-stdout.txt", [{"type": "thread.started", "thread_id": "t1"}]
@@ -538,7 +537,7 @@ class ConditionsTest(RepoTestCase):
         self.rollout("t1", ("gpt-6.2-sol", "high"))
         self.rollout("t2", ("gpt-6.2-sol", "high"), ("gpt-6.2-sol", "low"))
         self.assertEqual(
-            self.conditions(work, "codex-resume-fork"),
+            self.conditions(work, "codex"),
             {
                 "requested": {"model": "gpt-6.2-sol", "effort": "high"},
                 "observed": {"model": "gpt-6.2-sol", "effort": ["high", "low"]},
@@ -567,7 +566,7 @@ class ConditionsTest(RepoTestCase):
             ],
         )
         self.assertEqual(
-            self.conditions(work, "codex-config-app-clear"),
+            self.conditions(work, "codex"),
             {
                 "requested": {"model": "gpt-6.2-sol", "effort": "high"},
                 "observed": {"model": "gpt-6.2-sol", "effort": "high"},
@@ -580,14 +579,13 @@ class ConditionsTest(RepoTestCase):
             work / "stdout.txt", [{"type": "thread.started", "thread_id": "t1"}]
         )
         self.rollout("t1", ("gpt-6.2-sol", "high"))
-        self.assertEqual(run.observed_conditions(work, "codex", outside=False), {})
+        self.assertEqual(run.read_record_conditions(work, "codex"), ({}, {}))
 
     def test_claude_from_its_output_and_hook_payloads(self):
         work = Path(self.work)
-        (work / "argv.json").write_text(
-            json.dumps(
-                ["claude", "-p", "x", "--model", "claude-sonnet-5-5", "--effort", "low"]
-            )
+        write_json(
+            work / "argv.json",
+            ["claude", "-p", "x", "--model", "claude-sonnet-5-5", "--effort", "low"],
         )
         write_jsonl(
             work / "stdout.txt",
@@ -605,7 +603,7 @@ class ConditionsTest(RepoTestCase):
             ],
         )
         self.assertEqual(
-            self.conditions(work, "claude-stop-after-tool"),
+            self.conditions(work, "claude"),
             {
                 "requested": {"model": "claude-sonnet-5-5", "effort": "low"},
                 "observed": {"model": "claude-sonnet-5-5", "effort": "medium"},
@@ -614,25 +612,31 @@ class ConditionsTest(RepoTestCase):
 
     def test_antigravity_from_its_payloads_and_transcripts(self):
         work = Path(self.work)
-        (work / "argv.json").write_text(json.dumps(["agy", "-p", "x"]))
+        write_json(work / "argv.json", ["agy", "-p", "x"])
         write_jsonl(work / "stdout.txt", [{"event": "init", "conversation_id": "c1"}])
         write_jsonl(
             work / "hooks.jsonl",
             [{"event": "Stop", "payload": {"modelName": "gemini-4-hydrogen-high"}}],
         )
         self.assertEqual(
-            run.observed_conditions(work, "agy", outside=False),
-            {"model": "gemini-4-hydrogen-high"},
+            run.read_record_conditions(work, "agy"),
+            (
+                {"mode": "default", "add_dir": False},
+                {"model": "gemini-4-hydrogen-high"},
+            ),
         )
         write_jsonl(
-            run.agy_transcript("c1"),
+            Path(
+                self.home,
+                ".gemini/antigravity-cli/brain/c1/.system_generated/logs/transcript_full.jsonl",
+            ),
             [
                 {"type": "USER_INPUT"},
                 {"type": "PLANNER_RESPONSE", "model": "gemini-4-hydrogen-low"},
             ],
         )
         self.assertEqual(
-            self.conditions(work, "agy-hooks"),
+            self.conditions(work, "agy"),
             {
                 "requested": {"mode": "default", "add_dir": False},
                 "observed": {
@@ -641,24 +645,27 @@ class ConditionsTest(RepoTestCase):
             },
         )
 
-    def main(self, *scenarios, write_conditions=None):
+    def main(self, *scenarios):
         def scenario(out, name):
             (out / name).mkdir()
             return {"run": {"exit": 0, "seconds": 0.0}}
 
-        patches = [
+        out = io.StringIO()
+        with (
             mock.patch.object(run, "SCENARIOS", dict.fromkeys(scenarios, scenario)),
             mock.patch.object(run, "versions", return_value={}),
             mock.patch("sys.argv", ["run.py", "--out", self.work, *scenarios]),
-        ]
-        if write_conditions:
-            patches.append(mock.patch.object(run, "write_conditions", write_conditions))
-        out = io.StringIO()
-        with contextlib.ExitStack() as stack:
-            for patch in patches:
-                stack.enter_context(patch)
-            stack.enter_context(contextlib.redirect_stdout(out))
+            contextlib.redirect_stdout(out),
+        ):
             return run.main(), out.getvalue()
+
+    def test_a_value_claude_code_made_up_itself_is_left_out_for_any_agent(self):
+        self.assertEqual(
+            run.collect_observations(
+                [("model", "<synthetic>"), ("model", "m"), ("effort", "<synthetic>")]
+            ),
+            {"model": "m"},
+        )
 
     def test_main_writes_them_after_each_scenario_of_an_agent(self):
         code, _ = self.main("claude-hook-cwd", "git-hooks")
@@ -667,23 +674,28 @@ class ConditionsTest(RepoTestCase):
         self.assertFalse(Path(self.work, "git-hooks", "conditions.json").exists())
 
     def test_main_fails_when_it_cannot_write_them_and_runs_the_rest(self):
-        def fail(work, name):
-            if name == "claude-hook-cwd":
+        def fail(work, agent):
+            if work.name == "claude-hook-cwd":
                 raise RuntimeError("broken")
             return []
 
-        code, out = self.main(
-            "claude-hook-cwd", "claude-turn-id", write_conditions=fail
-        )
+        with mock.patch.object(run, "write_conditions", side_effect=fail) as written:
+            code, out = self.main("claude-hook-cwd", "claude-turn-id")
         self.assertEqual(code, 1)
         self.assertIn("!! claude-hook-cwd: conditions.json not written", out)
-        self.assertTrue(Path(self.work, "claude-turn-id", "versions.json").is_file())
+        self.assertEqual(
+            [call.args for call in written.call_args_list],
+            [
+                (Path(self.work, "claude-hook-cwd"), "claude"),
+                (Path(self.work, "claude-turn-id"), "claude"),
+            ],
+        )
 
     def test_main_warns_of_a_transcript_that_is_not_there(self):
-        code, out = self.main(
-            "codex-hooks",
-            write_conditions=lambda work, name: ["no Codex rollout for thread t1"],
-        )
+        with mock.patch.object(
+            run, "write_conditions", return_value=["no Codex rollout for thread t1"]
+        ):
+            code, out = self.main("codex-hooks")
         self.assertEqual(code, 0)
         self.assertIn("!! codex-hooks: no Codex rollout for thread t1", out)
 
@@ -696,20 +708,20 @@ class ConditionsTest(RepoTestCase):
             work / "rpc.jsonl",
             [{"got": {"result": {"thread": {"path": str(work / "gone.jsonl")}}}}],
         )
-        missing = []
-        self.assertEqual(run.observed_conditions(work, "codex", missing=missing), {})
         self.assertEqual(
-            missing,
+            run.write_conditions(work, "codex"),
             [
                 "no Codex rollout for thread t1",
                 f"no Codex rollout at {work / 'gone.jsonl'}",
             ],
         )
-        write_jsonl(work / "stdout.txt", [{"event": "init", "conversation_id": "c1"}])
-        missing = []
-        run.observed_conditions(work, "agy", missing=missing)
         self.assertEqual(
-            missing, [f"no Antigravity transcript at {run.agy_transcript('c1')}"]
+            json.loads((work / "conditions.json").read_text())["observed"], {}
+        )
+        write_jsonl(work / "stdout.txt", [{"event": "init", "conversation_id": "c1"}])
+        self.assertEqual(
+            run.write_conditions(work, "agy"),
+            [f"no Antigravity transcript at {run.agy_transcript('c1')}"],
         )
 
     def test_a_cut_line_in_the_hook_log_is_skipped(self):
@@ -718,7 +730,9 @@ class ConditionsTest(RepoTestCase):
             json.dumps({"event": "Stop", "payload": {"effort": {"level": "low"}}})
             + '\n{"event": "Stop", "payl\n'
         )
-        self.assertEqual(run.observed_conditions(work, "claude"), {"effort": "low"})
+        self.assertEqual(
+            run.read_record_conditions(work, "claude"), ({}, {"effort": "low"})
+        )
 
 
 if __name__ == "__main__":

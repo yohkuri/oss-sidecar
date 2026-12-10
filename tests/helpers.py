@@ -77,6 +77,10 @@ def write(path: str | os.PathLike[str], text: str) -> None:
         f.write(text)
 
 
+def write_json(path, value):
+    path.write_text(json.dumps(value))
+
+
 def write_jsonl(path, values):
     write(path, "".join(json.dumps(value) + "\n" for value in values))
 
