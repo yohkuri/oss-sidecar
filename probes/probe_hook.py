@@ -13,7 +13,11 @@ DIR/plan.json:
                     "default": null}}
 
 Responses are used in order, one per call; after the list runs out the hook
-answers with "default", and prints nothing when that is null.
+answers with "default", and prints nothing when that is null. An entry may
+also hold "match", payload fields and the values they must have, such as
+{"source": "startup", "cwd": "/path"}; a call whose payload differs gets no
+answer and uses up no response. A "cwd" matches the same directory under
+another spelling.
 
 A hook that fails can stop a turn, so this never does: any error is logged
 and the hook exits 0 with no output.
@@ -38,13 +42,26 @@ def environment():
     return found
 
 
-def next_response(work, key):
+def matches(payload, match):
+    for name, value in match.items():
+        found = payload.get(name)
+        if name == "cwd" and isinstance(found, str):
+            found, value = os.path.realpath(found), os.path.realpath(value)
+        if found != value:
+            return False
+    return True
+
+
+def next_response(work, key, payload=None):
     plan_path = os.path.join(work, "plan.json")
     if not os.path.exists(plan_path):
         return None
     with open(plan_path) as stream:
         entry = json.load(stream).get(key)
     if entry is None:
+        return None
+    match = entry.get("match")
+    if match and not matches(payload if isinstance(payload, dict) else {}, match):
         return None
     state = os.path.join(work, "state")
     os.makedirs(state, exist_ok=True)
@@ -74,7 +91,9 @@ def main():
             record["payload"] = json.loads(raw) if raw.strip() else None
         except ValueError:
             record["payload_raw"] = raw
-        response = next_response(args.work, f"{args.agent}:{args.event}")
+        response = next_response(
+            args.work, f"{args.agent}:{args.event}", record.get("payload")
+        )
         record["response"] = response
         if response is not None:
             sys.stdout.write(json.dumps(response))

@@ -126,7 +126,7 @@ ON_DEMAND = {
         "post-write-notice-codex-none",
         "post-write-notice-agy-none",
     ),
-    "a variant of another scenario, by request, effort, size, language, step, route or command; "
+    "a variant of another scenario, by request, model, effort, size, language, step, route or command; "
     "run it when that one changes or when changing what it varies": (
         "claude-edit-codex-sed",
         "claude-edit-codex-sed-deny",
@@ -140,6 +140,7 @@ ON_DEMAND = {
         "codex-config-route-live-long",
         "codex-config-route-live-fork",
         "codex-config-route-live-compact",
+        "codex-fork-history-sol",
         "codex-config-rules-path",
         "codex-config-route-path",
         "codex-config-hook-path",
@@ -862,6 +863,12 @@ def own_canary(f, prefix, step, canary):
     f.info[f"{prefix}canaries_in_last_reply"] = found
 
 
+def session_start_sources(starts):
+    """The sources of the SessionStart calls a lifecycle record kept, in order;
+    unknown when it kept none."""
+    return UNKNOWN if starts is None else [c.get("source") for c in starts]
+
+
 def x_codex_resume_fork(r, f):
     s = r.steps
     labels = ("start", "resume", "fork")
@@ -878,9 +885,7 @@ def x_codex_resume_fork(r, f):
         else (not unknown(threads["fork"]) and threads["fork"] != start)
     )
     starts = s.get("session_start")
-    f.key["session_start_sources"] = (
-        UNKNOWN if starts is None else [c.get("source") for c in starts]
-    )
+    f.key["session_start_sources"] = session_start_sources(starts)
     transcripts = s.get("transcripts")
     if starts is None or transcripts is None:
         f.key["injected"] = UNKNOWN
@@ -901,6 +906,73 @@ def x_codex_resume_fork(r, f):
         )
         for t in by_session
     ]
+
+
+def x_codex_fork_history(r, f):
+    s = r.steps
+    labels = ("start", "fork_hook", "fork_user")
+    # The forks run only once the parent has a thread; a fork that did not
+    # run is left out of the exit codes, so that the parent's still shows.
+    ran = [label for label in labels if label == "start" or s.get(label) is not None]
+    threads = labelled_steps(f, s, ran)
+    parent = threads["start"]
+    forks = [threads.get(label) for label in labels[1:]]
+    f.key["forks_new_threads"] = (
+        UNKNOWN
+        if unknown(parent) or len(ran) < len(labels)
+        else all(not unknown(t) for t in forks) and len({parent, *forks}) == len(labels)
+    )
+
+    def replies(label):
+        messages = get(s.get(label), "messages")
+        return messages if isinstance(messages, list) and messages else UNKNOWN
+
+    hook, user = words = probes.FORK_HISTORY_CANARIES
+    # A canary in any of the parent's replies could reach a fork from there,
+    # not from what was injected or asked.
+    start = replies("start")
+    f.key["start.canaries_in_replies"] = (
+        UNKNOWN if unknown(start) else [w for w in words if any(w in m for m in start)]
+    )
+    # The canary is only in the parent's history, so a fork's reply that has
+    # it, whatever it says around it, shows the fork's model saw that history.
+    for label, word, key in (
+        ("fork_hook", hook, "parent_injection_seen"),
+        ("fork_user", user, "parent_prompt_seen"),
+    ):
+        sent = replies(label)
+        if unknown(sent):
+            f.key[f"{label}.{key}"] = f.info[f"{label}.last_reply"] = UNKNOWN
+        else:
+            f.key[f"{label}.{key}"] = any(word in m for m in sent)
+            f.info[f"{label}.last_reply"] = sent[-1]
+    starts = s.get("session_start")
+    f.key["session_start_sources"] = session_start_sources(starts)
+    transcripts = s.get("transcripts")
+    ordered = (
+        None
+        if starts is None or transcripts is None
+        else [transcripts.get(c.get("transcript_path")) for c in starts]
+    )
+    # A transcript that was not read leaves both unknown, not "none injected"
+    # or "not forked".
+    if ordered is None or any(t is None for t in ordered):
+        f.key["injected"] = f.key["forked_from_parent"] = UNKNOWN
+    else:
+        f.key["injected"] = [
+            injected_canaries(t.get("injected_in_order") or [], words) for t in ordered
+        ]
+        f.key["forked_from_parent"] = (
+            UNKNOWN
+            if unknown(parent)
+            else [t.get("forked_from_id") == parent for t in ordered]
+        )
+    f.info["first_request_tokens"] = (
+        UNKNOWN
+        if ordered is None
+        else [None if t is None else t.get("first_request_tokens") for t in ordered]
+    )
+    f.info["other_session_starts"] = get(s, "other_session_starts")
 
 
 def x_codex_compact(r, f):
@@ -1028,6 +1100,7 @@ EXTRACTORS = [
     (r"codex-config-hook-path", x_codex_config_hook),
     (r"codex-write-.*|agy-write-.*", x_files),
     (r"codex-resume-fork", x_codex_resume_fork),
+    (r"codex-fork-history(-sol)?", x_codex_fork_history),
     (r"codex-compact", x_codex_compact),
     (r"codex-resume-add-dir", x_codex_resume_add_dir),
     (r"codex-trust-order", x_codex_trust_order),

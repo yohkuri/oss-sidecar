@@ -1019,8 +1019,10 @@ same path (see [Connection per agent](#connection-per-agent)).
 - In a linked one, it returns the text under
   [Injected context](#injected-context) as `additionalContext`.
 - The text is idempotent: after `resume`, the earlier injections are still in
-  the transcript. It carries `config.md` whole, up to 9,000 bytes, so each of
-  these sources adds the content to the transcript again.
+  the transcript, and after `fork` the model still saw what the parent's
+  SessionStart had injected, measured with a one-line text, codex-cli 0.175.0
+  and two models (see below). It carries `config.md` whole, up to 9,000 bytes,
+  so each of these sources adds the content to what the model sees again.
 
 ### What was measured (codex-cli 0.172.0 unless noted)
 
@@ -1031,9 +1033,7 @@ same path (see [Connection per agent](#connection-per-agent)).
   `source: "resume"`. The new injection is appended to the same transcript, and
   the reply ended with the line it gave (`codex-resume-fork`).
 - `codex exec fork` runs it for the new session with `source: "fork"`, and the
-  reply ended with the line given by the fork's injection. The fork's own
-  transcript held only that injection; which earlier history the model sees
-  after a fork is not measured (`codex-resume-fork`).
+  reply ended with the line given by the fork's injection (`codex-resume-fork`).
 - Automatic compaction in mid-turn runs it with `source: "compact"`, and the
   reply after compaction ended with the line given by the injection made then
   (`codex-compact`).
@@ -1045,6 +1045,14 @@ same path (see [Connection per agent](#connection-per-agent)).
   file's content or only its path, its wording, the rule and the request; the
   `codex-pointer-read-*` and `codex-config-*` runs below measure that, all with
   gpt-6.2-sol, and no other Codex model was measured on it.
+- A forked session's own transcript names the session it was forked from
+  (`forked_from_id`) and holds only the fork's turn, yet the model in it sees
+  the parent's history. With codex-cli 0.175.0, in three runs each with
+  gpt-6.1-terra and gpt-6.2-sol at low effort, forks whose SessionStart
+  injected nothing answered `ping` as a one-line SessionStart context in the
+  parent said to, and recalled a word from the parent's prompt; none of the
+  parent's replies held either word (`codex-fork-history`,
+  `codex-fork-history-sol`).
 - Asked to repeat the injected text, the model may answer that there was none,
   although the transcript holds it. gpt-6.2-sol did so in one run at low effort
   with codex-cli 0.172.0, and in two of three runs at each of low and medium
@@ -2322,7 +2330,11 @@ python3 probes/compare.py check --baseline <file> <dir>...
   memories on, a rule that Codex had learned from earlier probes' sessions kept
   a Codex session driven by hand in the TUI from writing a translation
   (codex-cli 0.174.0). `compare.py check` does not tell runs from before this
-  change, which had memories on, from later ones.
+  change, which had memories on, from later ones. Even so, during one of three
+  runs of `codex-fork-history`, codex-cli 0.175.0 started a session of its own
+  with `~/.codex/memories` as its working directory, and the probe's `-c`
+  hooks ran for it too. That scenario's hook now answers only the start of
+  the session in its own checkout, and its record keeps the others apart.
 - The probes' own Git commands, which set up the throwaway repositories and
   worktrees, run without the `GIT_` variables and with no global or system
   config, so the user's hooks, identity and default branch do not reach the
