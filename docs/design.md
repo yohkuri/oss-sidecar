@@ -2333,8 +2333,10 @@ python3 probes/compare.py check --baseline <file> <dir>...
   change, which had memories on, from later ones. Even so, during one of three
   runs of `codex-fork-history`, codex-cli 0.175.0 started a session of its own
   with `~/.codex/memories` as its working directory, and the probe's `-c`
-  hooks ran for it too. That scenario's hook now answers only the start of
-  the session in its own checkout, and its record keeps the others apart.
+  hooks ran for it too, as they had in five earlier runs of other scenarios
+  with memories on (codex-cli 0.173.0 and 0.174.0). The Codex scenarios that
+  answer from a plan now answer and log in `hooks.jsonl` only the calls from
+  their own checkout, and keep the others in `other-hooks.jsonl`.
 - The probes' own Git commands, which set up the throwaway repositories and
   worktrees, run without the `GIT_` variables and with no global or system
   config, so the user's hooks, identity and default branch do not reach the

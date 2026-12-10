@@ -956,6 +956,25 @@ class ReachKeysTest(RecordTestCase):
         write_json(path / filename, data)
         return compare.Record(path).fields
 
+    def test_calls_from_elsewhere_are_info(self):
+        path = self.path("codex-compact")
+        write_json(path / "steps.json", {"canaries_in_last_reply": []})
+        self.assertNotIn("other_hook_calls", compare.Record(path).fields.info)
+        write_jsonl(
+            path / "other-hooks.jsonl",
+            [
+                {
+                    "event": "SessionStart",
+                    "payload": {"source": "startup", "cwd": "/m"},
+                }
+            ],
+        )
+        f = compare.Record(path).fields
+        self.assertEqual(
+            f.info["other_hook_calls"], [["SessionStart", "startup", "/m"]]
+        )
+        self.assertNotIn("other_hook_calls", f.key)
+
     def test_codex_hooks_tools_are_info(self):
         path = self.path("codex-hooks")
         write_json(path / "summary.json", {"run": {"exit": 0}})
@@ -1038,7 +1057,6 @@ class ReachKeysTest(RecordTestCase):
                     session("fork", "/s/t2.jsonl"),
                     session("fork", "/s/t3.jsonl"),
                 ],
-                "other_session_starts": [{"source": "startup", "cwd": "/m"}],
                 "transcripts": {
                     "/s/t3.jsonl": transcript("t1", []),
                     "/s/t1.jsonl": transcript(None, [context]),
@@ -1065,9 +1083,6 @@ class ReachKeysTest(RecordTestCase):
         )
         self.assertEqual(f.info["fork_user.last_reply"], f"It was {user}, I think.")
         self.assertEqual(f.info["first_request_tokens"], [100, 100, 100])
-        self.assertEqual(
-            f.info["other_session_starts"], [{"source": "startup", "cwd": "/m"}]
-        )
         # name: (change to steps.json, {key: expected})
         cases = {
             "a canary in an earlier reply of the parent": (
