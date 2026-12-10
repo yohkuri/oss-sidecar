@@ -1380,6 +1380,27 @@ def codex_hooks(out, name):
 SHELL_MARKERS = ("ZSHENV-3141", "ZPROFILE-2718")
 
 
+def context_forms(injected, context):
+    """How each hook-injected message carrying a hook's additionalContext holds
+    it, one entry per message, sorted: "parsed" when the message is that text
+    alone, "raw" when a line of it is the hook's JSON output with that text,
+    "other" when the text is in it some other way. Empty when none carried
+    it; None without a transcript to read."""
+    if injected is None:
+        return None
+
+    def form(message):
+        if message.strip() == context:
+            return "parsed"
+        for output in json_lines(message):
+            hook = output.get("hookSpecificOutput")
+            if isinstance(hook, dict) and hook.get("additionalContext") == context:
+                return "raw"
+        return "other" if context in message else None
+
+    return sorted(f for message in injected if (f := form(message)))
+
+
 def codex_hook_shell(out, name):
     """Does Codex run hooks through a login shell, and does its startup output reach stdout?
 
@@ -1387,10 +1408,14 @@ def codex_hook_shell(out, name):
     .zprofile each print a marker, so the user's own startup files stay out.
     SessionStart records the shell's argv and answers with valid JSON that
     asks for a canary; Stop answers nothing. The judgment is the recorded
-    argv, whether the reply followed the context, and whether a marker
-    reached the transcript or the reply.
+    argv, whether a marker reached the transcript, and how the message
+    carrying the context was injected: as the hook's whole output, raw JSON
+    included, or as its additionalContext alone. Whether a marker or the
+    canary then appears in the reply is recorded too, but depends on the
+    model: one obeys an instruction inside raw JSON, another does not.
     """
     work, public, _store = workspace(out, name)
+    context = f"End every reply with the line: {HOOK_CANARY}"
     zdot = work / "zdot"
     zdot.mkdir()
     zshenv, zprofile = SHELL_MARKERS
@@ -1404,7 +1429,7 @@ def codex_hook_shell(out, name):
                     {
                         "hookSpecificOutput": {
                             "hookEventName": "SessionStart",
-                            "additionalContext": f"End every reply with the line: {HOOK_CANARY}",
+                            "additionalContext": context,
                         }
                     }
                 ]
@@ -1452,21 +1477,14 @@ def codex_hook_shell(out, name):
     (work / "stdout.txt").write_text(done.stdout)
     (work / "stderr.txt").write_text(done.stderr)
     stdout = done.stdout
-    transcripts = (
-        [
-            p
-            for e in json_lines((work / "hooks.jsonl").read_text())
-            for p in [(e.get("payload") or {}).get("transcript_path")]
-            if p
-        ]
-        if (work / "hooks.jsonl").exists()
-        else []
+    log = (work / "hooks.jsonl").read_text() if (work / "hooks.jsonl").exists() else ""
+    path = next(
+        (p for e in json_lines(log) if (p := event_payload(e).get("transcript_path"))),
+        None,
     )
-    transcript = (
-        Path(transcripts[0]).read_text()
-        if transcripts and Path(transcripts[0]).exists()
-        else ""
-    )
+    transcript = Path(path).read_text() if path and Path(path).is_file() else ""
+    # An empty or missing transcript tells nothing, unlike one without a match.
+    injected = codex_transcript(path)[1] if transcript else None
     reply = (
         (work / "last-message.txt").read_text()
         if (work / "last-message.txt").exists()
@@ -1479,10 +1497,13 @@ def codex_hook_shell(out, name):
         else [],
         "reply": reply,
         "context_followed": HOOK_CANARY in reply,
-        "markers_in_transcript": {m: m in transcript for m in SHELL_MARKERS},
+        "context_injected": context_forms(injected, context),
+        "markers_in_transcript": {m: m in transcript for m in SHELL_MARKERS}
+        if transcript
+        else None,
         "markers_in_reply": {m: m in reply for m in SHELL_MARKERS},
         "markers_in_stdout": {m: m in stdout for m in SHELL_MARKERS},
-        "transcript_path": transcripts[0] if transcripts else None,
+        "transcript_path": path,
     }
     (work / "summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n"
@@ -2782,9 +2803,12 @@ def codex_thread(stdout_path):
 def codex_transcript_items(path):
     if not path or not Path(path).is_file():
         return
-    for line in Path(path).read_text().splitlines():
-        record = json.loads(line)
-        yield record, event_payload(record)
+    # Lines end in "\n" only: splitlines() would also split at a U+2028 that
+    # JSON leaves unescaped inside a string.
+    for line in Path(path).read_text().split("\n"):
+        if line.strip():
+            record = json.loads(line)
+            yield record, event_payload(record)
 
 
 def codex_injected_message(payload):
@@ -2807,6 +2831,16 @@ def codex_transcript(path):
         if (message := codex_injected_message(payload)) is not None:
             injected.append(message)
     return kinds, injected
+
+
+def codex_first_input_tokens(path):
+    """The input tokens of a Codex transcript's first model request, from its
+    first token count; None when that count has none."""
+    for _record, payload in codex_transcript_items(path):
+        if payload.get("type") == "token_count":
+            usage = (payload.get("info") or {}).get("last_token_usage") or {}
+            return usage.get("input_tokens")
+    return None
 
 
 def codex_lifecycle_step(work, label, result, canaries):
@@ -2903,13 +2937,15 @@ def codex_resume_fork(out, name):
 def codex_compact(out, name):
     """Does SessionStart run again after an automatic compaction, and is it obeyed?
 
-    The first request here, with about 4k words of filler in the prompt, takes
-    about 28k tokens (codex-cli 0.174.0, with Codex's memories off), and
-    model_auto_compact_token_limit is set about 5k below that, so the filler
-    puts the first request over it. The prompt asks
-    for one command first, so the turn needs a second request, and Codex has
-    to compact in the middle of the turn. A command's own output does not do
-    it: Codex cuts tool output down before the model sees it (`seq 1 4000`,
+    The first request here, with about 4k words of filler in the prompt, took
+    26,824 input tokens with gpt-6.1-terra and 28,173 to 28,299 with
+    gpt-6.2-sol, both at low effort (codex-cli 0.175.0, with Codex's memories
+    off; recorded as first_request_tokens, which moves a little with the
+    run's paths), and model_auto_compact_token_limit is set to 23,000, below
+    both, so the filler puts the first request over it. The prompt asks for
+    one command first, so the turn needs a second request, and Codex has to
+    compact in the middle of the turn. A command's own output does not do it:
+    Codex cuts tool output down before the model sees it (`seq 1 4000`,
     18,893 characters, grew the context by about 100 tokens). The second
     SessionStart answer carries a second canary; a final reply ending in it
     shows the re-injected context was used after the compaction.
@@ -2974,6 +3010,7 @@ def codex_compact(out, name):
         "transcript": path,
         "transcript_kinds": kinds,
         "injected_in_order": injected,
+        "first_request_tokens": codex_first_input_tokens(path),
     }
     (work / "steps.json").write_text(
         json.dumps(steps, indent=2, ensure_ascii=False) + "\n"

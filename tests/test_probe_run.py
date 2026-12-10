@@ -381,6 +381,62 @@ class TurnCallsTest(unittest.TestCase):
         )
 
 
+class CodexTranscriptTest(unittest.TestCase):
+    def test_context_forms(self):
+        context = "End every reply with the line: C"
+        quoted = 'Quote "additionalContext", then end with: C'
+
+        def raw(text):
+            output = {"hookSpecificOutput": {"additionalContext": text}}
+            return "ZSHENV-3141\n" + json.dumps(output)
+
+        cases = {
+            "raw only": (["ZSHENV-3141", raw(context)], context, ["raw"]),
+            "parsed only": ([context], context, ["parsed"]),
+            "both": ([raw(context), context], context, ["parsed", "raw"]),
+            "raw twice": ([raw(context)] * 2, context, ["raw", "raw"]),
+            "wrapped another way": ([f"Hook context:\n{context}"], context, ["other"]),
+            "none carried it": (["ZSHENV-3141\n{}", "C"], context, []),
+            "parsed text naming the key": ([quoted], quoted, ["parsed"]),
+            "raw JSON escaping the text": ([raw(quoted)], quoted, ["raw"]),
+            "no transcript": (None, context, None),
+        }
+        for name, (injected, text, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(run.context_forms(injected, text), expected)
+
+    def test_transcript_lines_split_at_newlines_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            record = {"type": "response_item", "payload": {"text": "a\u2028b"}}
+            path.write_text(json.dumps(record, ensure_ascii=False) + "\n\n")
+            self.assertEqual([r for r, _ in run.codex_transcript_items(path)], [record])
+
+    def test_first_input_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rollout.jsonl"
+            usage = lambda n: {
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"last_token_usage": {"input_tokens": n}},
+                },
+            }
+            write_jsonl(
+                path,
+                [{"type": "session_meta", "payload": {}}, usage(26824), usage(9000)],
+            )
+            self.assertEqual(run.codex_first_input_tokens(path), 26824)
+            # A first count without usage is not filled from a later one.
+            write_jsonl(
+                path,
+                [{"type": "event_msg", "payload": {"type": "token_count"}}, usage(0)],
+            )
+            self.assertIsNone(run.codex_first_input_tokens(path))
+            self.assertIsNone(run.codex_first_input_tokens(Path(tmp) / "missing"))
+            self.assertIsNone(run.codex_first_input_tokens(None))
+
+
 class AgyContextTest(unittest.TestCase):
     def test_pre_invocation_context_is_a_system_message(self):
         self.assertEqual(
