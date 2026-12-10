@@ -8,9 +8,13 @@ and which Git hooks a commit or a push runs.
 Each scenario builds a throwaway public repository and an outside "store"
 directory under DIR/<scenario>/, starts one fresh headless session there, and
 keeps what it left behind: the hook log (hooks.jsonl), the agent's own output
-(stdout.txt, stderr.txt), and summary.json or steps.json. Most scenarios
-call a model once; those that call it more often, or not at all, say so in
-their docstrings.
+(stdout.txt, stderr.txt), and summary.json or steps.json. After each
+scenario, versions.json holds the agents' versions before and after it. After
+each scenario of an agent, conditions.json holds what the scenario asked for
+(the model, the effort, and Antigravity's mode and --add-dir) and the model
+and effort its sessions show they ran with (see observed_conditions).
+Most scenarios call a model once; those that call it more often, or not at
+all, say so in their docstrings.
 The git-* scenarios run Git alone, against a throwaway global Git config.
 
 Hooks are registered for that one session only -- Claude Code through
@@ -450,7 +454,10 @@ def claude_agents_md(out, name, how):
     settings are left out, so the default applies otherwise. Leaving user
     settings out also leaves out ~/.claude/CLAUDE.md as user memory, and under
     the home directory AGENTS.md alone was then not read, as with
-    ancestor-dot-claude.
+    ancestor-dot-claude. With the user's settings loaded, a session also takes
+    the effort they set, if any, unlike the other scenarios. No record shows
+    it: Claude Code puts its effort in hook payloads, and these scenarios log
+    none.
     """
     work, public, store = workspace(
         out, name, agents_md=f"# Probe project\n\nAGENTS canary: {AGENTS_CANARY}\n"
@@ -4913,6 +4920,195 @@ def versions():
     return found
 
 
+# --- Conditions ---------------------------------------------------------------------
+#
+# What a scenario's sessions ran under: the model and reasoning effort, and
+# Antigravity's mode and --add-dir. main() writes them to conditions.json after
+# each scenario, both as the scenario asked for them and as the sessions show
+# they ran; probes/compare.py compares a run only with baseline runs under the
+# same conditions.
+
+
+def agent_of(name):
+    """The agent whose version a scenario measures, or None for Git alone."""
+    parts = name.split("-")
+    if parts[0] == "git":
+        return None
+    if parts[0] == "post":  # post-write-notice-<agent>-<how>
+        return parts[3]
+    return parts[0]
+
+
+def option(argv, flag):
+    """The value after the first flag that has one, or None."""
+    try:
+        return argv[argv.index(flag, 0, len(argv) - 1) + 1]
+    except ValueError:
+        return None
+
+
+def requested_conditions(work):
+    """What a scenario asked its agent for, as its argv or its JSON-RPC to
+    `codex app-server` shows: the model and the effort it passed, as --model
+    or -m and as --effort or Codex's model_reasoning_effort, and for
+    Antigravity the mode and whether it passed --add-dir. Of a scenario that
+    started its agent more than once, argv.json is read, or else the first
+    argv by name."""
+    work = Path(work)
+    found = {}
+    argv_path = min(
+        work.glob("*argv.json"),
+        key=lambda p: (p.name != "argv.json", p.name),
+        default=None,
+    )
+    rpc = work / "rpc.jsonl"
+    if argv_path:
+        try:
+            argv = json.loads(argv_path.read_text())
+        except ValueError:
+            argv = []
+        for flag in ("-m", "--model"):
+            if (model := option(argv, flag)) is not None:
+                found["model"] = model
+        if (effort := option(argv, "--effort")) is not None:
+            found["effort"] = effort
+        for arg in argv:
+            if match := re.fullmatch(r'model_reasoning_effort="?(\w+)"?', arg):
+                found["effort"] = match[1]
+        if argv[:1] == ["agy"]:
+            found["mode"] = option(argv, "--mode") or "default"
+            found["add_dir"] = "--add-dir" in argv
+    elif rpc.is_file():
+        for line in json_lines(rpc.read_text(errors="replace")):
+            sent = line.get("sent") or {}
+            params = sent.get("params") or {}
+            if sent.get("method") == "thread/start" and "model" in params:
+                found["model"] = params["model"]
+            if sent.get("method") == "turn/start" and "effort" in params:
+                found.setdefault("effort", params["effort"])
+    return found
+
+
+def agy_transcript(conversation):
+    """The transcript Antigravity keeps for a conversation under the user's home.
+
+    Built from the conversation id in its output, since a scenario that
+    registers no hook gets no payload to take a transcriptPath from."""
+    return (
+        Path.home()
+        / ".gemini/antigravity-cli/brain"
+        / conversation
+        / ".system_generated/logs/transcript_full.jsonl"
+    )
+
+
+def observed_conditions(work, agent, outside=True, missing=None):
+    """The model and effort a scenario's sessions show they ran with, each a
+    value, a sorted list when the sessions show more than one, or missing
+    when they show none.
+
+    From the record itself: Claude Code's model from its stream-json init
+    and assistant messages, and its effort from hook payloads, where it was
+    in PostToolUse and Stop (Claude Code 2.1.332 to 2.1.340) and not in
+    SessionStart (the same versions), UserPromptSubmit or SessionEnd
+    (2.1.332) (measured); Antigravity's
+    model from hook payloads. With outside, also from the transcripts each
+    agent keeps under the user's home, which a record does not hold: Codex's
+    model and effort from each turn_context of its rollouts, and
+    Antigravity's model from each step of its transcripts. A transcript the
+    output names but that is not there is added to missing, if given.
+    """
+    work = Path(work)
+    seen = {}
+    missing = [] if missing is None else missing
+
+    def add(key, value):
+        # Claude Code marks a message it made up itself, not the model, "<synthetic>".
+        if isinstance(value, str) and value and value != "<synthetic>":
+            seen.setdefault(key, set()).add(value)
+
+    def lines(path):
+        return list(json_lines(path.read_text(errors="replace")))
+
+    events = [e for path in sorted(work.glob("*stdout.txt")) for e in lines(path)]
+    hooks = work / "hooks.jsonl"
+    payloads = [
+        entry["payload"]
+        for entry in (lines(hooks) if hooks.is_file() else [])
+        if isinstance(entry.get("payload"), dict)
+    ]
+    if agent == "claude":
+        for event in events:
+            if event.get("subtype") == "init":
+                add("model", event.get("model"))
+            elif event.get("type") == "assistant" and isinstance(
+                event.get("message"), dict
+            ):
+                add("model", event["message"].get("model"))
+        for payload in payloads:
+            if isinstance(payload.get("effort"), dict):
+                add("effort", payload["effort"].get("level"))
+    elif agent == "agy":
+        for payload in payloads:
+            add("model", payload.get("modelName"))
+        if outside:
+            conversations = {
+                e["conversation_id"]
+                for e in events
+                if e.get("event") == "init"
+                and isinstance(e.get("conversation_id"), str)
+            }
+            for conversation in sorted(conversations):
+                transcript = agy_transcript(conversation)
+                if not transcript.is_file():
+                    missing.append(f"no Antigravity transcript at {transcript}")
+                    continue
+                for step in lines(transcript):
+                    add("model", step.get("model"))
+    elif agent == "codex" and outside:
+        rollouts = []
+        for event in events:
+            if event.get("type") == "thread.started":
+                thread = event.get("thread_id")
+                rollout = codex_rollout(thread, work)
+                if rollout is None:
+                    missing.append(f"no Codex rollout for thread {thread}")
+                rollouts.append(rollout)
+        rpc = work / "rpc.jsonl"
+        for line in lines(rpc) if rpc.is_file() else []:
+            got = line.get("got")
+            result = got.get("result") if isinstance(got, dict) else None
+            thread = result.get("thread") if isinstance(result, dict) else None
+            if isinstance(thread, dict):
+                path = thread.get("path")
+                if isinstance(path, str) and Path(path).is_file():
+                    rollouts.append(path)
+                else:
+                    missing.append(f"no Codex rollout at {path}")
+        for rollout in dict.fromkeys(rollouts):
+            for record, payload in codex_transcript_items(rollout):
+                if record.get("type") == "turn_context":
+                    add("model", payload.get("model"))
+                    add("effort", payload.get("effort"))
+    return {
+        key: next(iter(values)) if len(values) == 1 else sorted(values)
+        for key, values in seen.items()
+    }
+
+
+def write_conditions(work, name):
+    """Write conditions.json: what the scenario asked for and what its sessions
+    show they ran with, reading the transcripts kept outside the record now,
+    while they are still there. Return the transcripts that were not."""
+    missing = []
+    conditions = {
+        "requested": requested_conditions(work),
+        "observed": observed_conditions(work, agent_of(name), missing=missing),
+    }
+    (Path(work) / "conditions.json").write_text(json.dumps(conditions, indent=2) + "\n")
+    return missing
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -4941,6 +5137,7 @@ def main():
                     "a write outside the workspace that should fail may succeed there",
                     file=sys.stderr,
                 )
+    failed = False
     for name in args.scenarios:
         # Per scenario, before and after: agy updates itself on launch, and
         # went from 1.4.7 to 1.5.18 between two scenarios of one run.
@@ -4950,6 +5147,15 @@ def main():
         (args.out / name / "versions.json").write_text(
             json.dumps({"before": before, "after": after}, indent=2) + "\n"
         )
+        if agent_of(name):
+            try:
+                for line in write_conditions(args.out / name, name):
+                    print(
+                        f"!! {name}: {line}; conditions.json leaves out what it holds"
+                    )
+            except Exception as error:  # noqa: BLE001 - report it and run the rest
+                failed = True
+                print(f"!! {name}: conditions.json not written: {error!r}")
         if before != after:
             print(
                 f"!! {name}: versions changed during the scenario: {before} -> {after}"
@@ -4973,7 +5179,7 @@ def main():
                 {k: summary[k] for k in shown if k in summary}, ensure_ascii=False
             )
         )
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

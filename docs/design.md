@@ -2314,8 +2314,18 @@ python3 probes/compare.py check --baseline <file> <dir>...
   `untrusted-store/` and remove it; `run.py` warns if either step fails. Codex
   scenarios also run the hooks in your `~/.codex/hooks.json`. The sessions the
   probes start also stay in each agent's session history.
-- `run.py` exits 0 when the scenarios ran, not when they matched the expected
-  result. Read each scenario's `summary.json` or `steps.json` to judge it.
+- `run.py` exits 0 when the scenarios ran and it wrote `conditions.json` for
+  each scenario of an agent, not when they matched the expected result. Read
+  each scenario's `summary.json` or `steps.json` to judge it. `conditions.json`
+  holds what the scenario asked for (the model, the reasoning effort, and
+  Antigravity's mode and `--add-dir`) and the model and effort its sessions show
+  they ran with. `run.py` reads those from Claude Code's output and hook
+  payloads, from Antigravity's hook payloads and transcripts, and from the Codex
+  rollouts. The transcripts and rollouts lie outside the record, so it reads
+  them right after the scenario, and warns when one its output names is not
+  there. Claude Code put its effort in the payloads of `PostToolUse` and `Stop`
+  (2.1.332 to 2.1.340), and not in those of `SessionStart` (the same versions),
+  `UserPromptSubmit` or `SessionEnd` (2.1.332) (measured).
 - `compare.py` compares runs with earlier records that a baseline file lists.
   Keep the file with the records, outside the checkout; the baseline changes
   only when the maintainer adds runs to it.
@@ -2334,9 +2344,16 @@ python3 probes/compare.py check --baseline <file> <dir>...
   a run only with baseline runs under the same model, reasoning effort,
   Antigravity mode and `--add-dir`, and for `claude-agents-md-*` the same choice
   of a repository under the home directory or not, of the newest agent version
-  among them. `codex-trust-order` has none of these conditions, and the baseline
-  file's corrections are not read for it. A run whose conditions it cannot read,
-  or whose agent version changed during it, is compared with none.
+  among them. Each condition is taken as the sessions show it ran, or else as the
+  scenario asked for it; Antigravity, which is passed no model, is compared
+  under the model its sessions show. A model or effort the sessions show but the
+  scenario did not ask for, such as Claude Code's effort, is not a condition: it
+  shows only when a hook ran, so it would come and go with the result.
+  `codex-trust-order` has none of these conditions, and
+  the baseline file's corrections are not read for it. A run whose conditions it
+  cannot read, or whose agent version changed during it, is compared with none.
+  A run whose sessions ran with another model or effort than it asked for, or
+  with more than one, is reported as not as asked and fails the check.
 - In `check`'s report, a value that differs from one every baseline run has and
   agrees on marks the scenario changed: run it three more times before trusting
   the change. A value on which baseline runs disagree marks it varies, since one
