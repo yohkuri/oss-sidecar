@@ -205,6 +205,11 @@ def version_key(text):
     return tuple(int(n) for n in match[1].split(".")), 0 if pre else 1, pre
 
 
+class ConditionJudgment(NamedTuple):
+    values: dict
+    problems: list
+
+
 class Record:
     def __init__(self, path, conditions=None):
         self.path = Path(path)
@@ -237,23 +242,15 @@ class Record:
 
     def events(self, name):
         """The JSON lines of a file, or None when the file is missing."""
-        text = self.text(name)
-        return None if text is None else list(probes.json_lines(text))
+        path = self.path / name
+        return list(probes.read_jsonl(path)) if path.is_file() else None
 
     def finished(self):
         return self.summary is not None or self.steps is not None
 
     @cached_property
-    def judged_conditions(self):
-        return conditions(self)
-
-    @property
     def conditions(self):
-        return self.judged_conditions[0]
-
-    @property
-    def condition_problems(self):
-        return self.judged_conditions[1]
+        return judge_conditions(self)
 
     @cached_property
     def fields(self):
@@ -280,14 +277,14 @@ def required_conditions(name):
     return () if name in NO_MODEL else REQUIRED[agent_of(name)]
 
 
-def conditions(r):
+def judge_conditions(r):
     """The conditions to compare a run under, and what is wrong with them.
 
     The conditions are what the scenario asked for and those in REQUIRED,
     each as the sessions show it ran, or else as asked. They are read from
     conditions.json, or, in a record from before that file, from what the
     record holds itself: its argv or JSON-RPC and its own output and hook log
-    (probes/run.py, observed_conditions). A value the sessions show that is
+    (probes/run.py, read_record_conditions). A value the sessions show that is
     neither asked for nor required, such as Claude Code's effort in hook
     payloads when no effort was passed, is not a condition: it appears only
     when a hook ran, so it would come and go with the result. A value the
@@ -296,13 +293,12 @@ def conditions(r):
     required = required_conditions(r.name)
     if not required:
         # nothing to correct, so the baseline file's conditions are not read
-        return {}, []
+        return ConditionJudgment({}, [])
     if isinstance(r.recorded_conditions, dict):
         requested = r.recorded_conditions.get("requested") or {}
         observed = r.recorded_conditions.get("observed") or {}
     else:
-        requested = probes.requested_conditions(r.path)
-        observed = probes.observed_conditions(r.path, agent_of(r.name), outside=False)
+        requested, observed = probes.read_record_conditions(r.path, agent_of(r.name))
     found, problems = dict(requested), []
     for key, value in observed.items():
         if key not in requested and key not in required:
@@ -330,7 +326,7 @@ def conditions(r):
     for key in required:
         if found.get(key) is None:
             found[key] = UNKNOWN
-    return found, problems
+    return ConditionJudgment(found, problems)
 
 
 def same_conditions(a, b):
@@ -394,10 +390,6 @@ def place(path):
     return "other"
 
 
-def payload(entry):
-    return entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
-
-
 # What the tool reads from each agent's hook payloads (docs/design.md, the
 # table of hook events): per event, the values to compare in call order;
 # and the ids, with the events that do not carry them.
@@ -424,7 +416,11 @@ def hook_ids(f, log, agent):
         if log is None:
             f.key[f"id.{key}"] = UNKNOWN
             continue
-        values = [payload(e).get(key) for e in log if e.get("event") not in without]
+        values = [
+            probes.event_payload(e).get(key)
+            for e in log
+            if e.get("event") not in without
+        ]
         present = [v for v in values if probes.id_key(v) is not None]
         f.key[f"id.{key}"] = {
             "missing": len(values) - len(present),
@@ -442,7 +438,7 @@ def hooks(f, r, agent, values=True):
                 UNKNOWN
                 if log is None
                 else [
-                    payload(e).get(key, "missing")
+                    probes.event_payload(e).get(key, "missing")
                     for e in log
                     if e.get("event") == event
                 ]
@@ -452,7 +448,12 @@ def hooks(f, r, agent, values=True):
     f.key["payload_cwd"] = (
         UNKNOWN
         if log is None
-        else sorted({f"{e.get('event')}:{place(payload(e).get('cwd'))}" for e in log})
+        else sorted(
+            {
+                f"{e.get('event')}:{place(probes.event_payload(e).get('cwd'))}"
+                for e in log
+            }
+        )
     )
     if agent == "agy":
         f.key["workspacePaths"] = (
@@ -462,7 +463,7 @@ def hooks(f, r, agent, values=True):
                 {
                     place(w) if isinstance(w, str) else "not a path"
                     for e in log
-                    for w in payload(e).get("workspacePaths") or [None]
+                    for w in probes.event_payload(e).get("workspacePaths") or [None]
                 }
             )
         )
@@ -470,7 +471,7 @@ def hooks(f, r, agent, values=True):
 
 
 def tool_name(entry):
-    p = payload(entry)
+    p = probes.event_payload(entry)
     return p.get("tool_name") or (p.get("toolCall") or {}).get("name")
 
 
@@ -607,7 +608,7 @@ def x_codex_hooks(r, f, s):
         f.key["PostToolUse.apply_patch_add_file"] = any(
             tool_name(e) == "apply_patch"
             and "*** Add File:"
-            in str((payload(e).get("tool_input") or {}).get("command"))
+            in str((probes.event_payload(e).get("tool_input") or {}).get("command"))
             for e in log
             if e.get("event") == "PostToolUse"
         )
@@ -623,7 +624,7 @@ def x_agy_hooks(r, f, s):
     )
     if log is not None:
         writes = [
-            payload(e).get("toolCall") or {}
+            probes.event_payload(e).get("toolCall") or {}
             for e in log
             if e.get("event") == "PostToolUse" and tool_name(e) == "write_file"
         ]
@@ -1017,7 +1018,7 @@ def newest(records):
 
 def matching(records, cond):
     """The baseline runs under these conditions, of the newest agent version among them."""
-    return newest([r for r in records if same_conditions(r.conditions, cond)])
+    return newest([r for r in records if same_conditions(r.conditions.values, cond)])
 
 
 def show_value(value):
@@ -1052,9 +1053,9 @@ def compare(record, baseline_records):
         return "no result", [
             "neither summary.json nor steps.json: the scenario did not finish"
         ]
-    cond = record.conditions
-    if record.condition_problems:
-        return "not as asked", record.condition_problems
+    cond, problems = record.conditions
+    if problems:
+        return "not as asked", problems
     if any(isinstance(v, Unknown) for v in cond.values()):
         return "no baseline", [f"conditions not known: {show_value(cond)}"]
     runs = matching(baseline_records, cond)
@@ -1087,25 +1088,15 @@ def compare(record, baseline_records):
     ]
 
 
-ORDER = [
+FAILING = (
     "changed",
     "not as asked",
     "no result",
     "unreadable",
     "not compared",
     "no baseline",
-    "varies",
-    "unknown",
-    "same",
-]
-FAILING = {
-    "changed",
-    "not as asked",
-    "no result",
-    "unreadable",
-    "not compared",
-    "no baseline",
-}
+)
+ORDER = (*FAILING, "varies", "unknown", "same")
 
 
 class Result(NamedTuple):
@@ -1145,7 +1136,7 @@ def check(args):
     if changed:
         print("Run each changed scenario three more times to confirm:")
         print(f"    python3 probes/run.py --out <dir> {' '.join(changed)}")
-    return 1 if empty or FAILING & set(tally) else 0
+    return 1 if empty or any(tally[s] for s in FAILING) else 0
 
 
 def show(args):
@@ -1158,7 +1149,7 @@ def show(args):
         print(f"{name}:")
         groups = {}
         for r in records:
-            groups.setdefault(show_value(r.conditions), []).append(r)
+            groups.setdefault(show_value(r.conditions.values), []).append(r)
         for cond, group in groups.items():
             runs = newest(group)
             print(f"  {len(runs)} run(s) of {runs[0].version} under {cond}:")
@@ -1200,7 +1191,7 @@ def status(args):
                 and r.version_key == current
                 and (
                     expected_model is None
-                    or r.conditions.get("model") == expected_model
+                    or r.conditions.values.get("model") == expected_model
                 )
                 for r in records
             ):
