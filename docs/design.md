@@ -654,9 +654,9 @@ or source are not measured.
 
 | Purpose | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |
-| Context at start | SessionStart `additionalContext`; it reaches the model (`claude-local-*`). Given the path in the wording under [Injected context](#injected-context), the model read `config.md` and followed it (`claude-pointer-read-strong`) | SessionStart `additionalContext` becomes a developer message just before the user's prompt. It runs again on `resume`, `fork`, `clear`, and automatic or manual compaction (`compact`). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for when the model followed the injection | `systemMessage` in `injectSteps`, returned from SessionStart. It ran once per conversation, not again when `--conversation` continued it, and the injected text still reached the model in the next turn (`agy-session-start`). The bundled docs mark `ephemeralMessage` deprecated |
-| Notice after a write | PostToolUse `Write\|Edit\|Bash`; the paths come from `Write` and `Edit`. Its `additionalContext` reached the model within the turn: told right after a write to write a second file, the model did (`post-write-notice-claude-*`) | PostToolUse. Its `additionalContext` reached the model within the turn in the same way (`post-write-notice-codex-*`). For `apply_patch`, `tool_input.command` holds the patch (`codex-hooks`, which saw an `*** Add File:` patch). The paths come from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines (source); codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification (measured), and a payload whose `tool_response` begins with a nonzero `Exit code:` is not counted as a write | PostToolUse carries `toolCall` with `name` and, for `write_file`, `args.Path` (`agy-hooks`). `edit_file` names its file in `args.Path` too, alongside the keys `Replacement` and `Target` (1.5.25, measured by hand). A call with a non-empty `error` wrote nothing (docs bundled with 1.5.18). Returning `injectSteps` from PostToolUse reached nothing; the same notice from the next `PreInvocation`, which came right after the write, reached the model within the turn (`post-write-notice-agy-*`). With 1.5.25, in the `systemMessage` shape the tool returns, the notice from `PreInvocation` again reached the model; from PostToolUse, the canary was in neither the transcript nor the reply and the second file was not written, in one run each (measured). The design gives notices there |
-| Context for the next turn | UserPromptSubmit `additionalContext`. A notice Stop held reached the model this way in `claude -p` and the TUI of Claude Code 2.1.339 (measured by hand) | UserPromptSubmit `additionalContext`. The model followed an instruction given this way (`codex-prompt-context`), and a notice Stop held reached it this way in `codex exec` and the TUI 0.174.0 (measured by hand) | The turn's first `PreInvocation`, with `invocationNum` 0 (`agy-hooks`) |
+| Context at start | SessionStart `additionalContext`; it reaches the model (`claude-local-*`). Given the path in the wording under [Injected context](#injected-context), the model read `config.md` and followed it (`claude-pointer-read-strong`) | SessionStart `additionalContext` becomes a developer message just before the user's prompt. It runs again on `resume`, `fork`, `clear`, and automatic or manual compaction (`compact`). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the runs in which it reached the model, and those in which the model followed `config.md` | `systemMessage` in `injectSteps`, returned from SessionStart. It ran once per conversation, not again when `--conversation` continued it, and the injected text still reached the model in the next turn (`agy-session-start`). The bundled docs mark `ephemeralMessage` deprecated |
+| Notice after a write | PostToolUse `Write\|Edit\|Bash`; the paths come from `Write` and `Edit`. Its `additionalContext` reached the model within the turn: told right after a write to write a second file, the model did (`post-write-notice-claude-*`) | PostToolUse. Its `additionalContext` reached the model within the turn in the same way, in the one run at each of codex-cli 0.172.0 and 0.174.0 and in three of three runs with 0.175.0, all with gpt-6.2-sol at low effort (`post-write-notice-codex-*`). For `apply_patch`, `tool_input.command` holds the patch (`codex-hooks`, which saw an `*** Add File:` patch). The paths come from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines (source); codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification (measured), and a payload whose `tool_response` begins with a nonzero `Exit code:` is not counted as a write | PostToolUse carries `toolCall` with `name` and, for `write_file`, `args.Path` (`agy-hooks`). `edit_file` names its file in `args.Path` too, alongside the keys `Replacement` and `Target` (1.5.25, measured by hand). A call with a non-empty `error` wrote nothing (docs bundled with 1.5.18). Returning `injectSteps` from PostToolUse reached nothing; the same notice from the next `PreInvocation`, which came right after the write, reached the model within the turn (`post-write-notice-agy-*`). With 1.5.25, in the `systemMessage` shape the tool returns, the notice from `PreInvocation` again reached the model; from PostToolUse, the canary was in neither the transcript nor the reply and the second file was not written, in one run each (measured). The design gives notices there |
+| Context for the next turn | UserPromptSubmit `additionalContext`. A notice Stop held reached the model this way in `claude -p` and the TUI of Claude Code 2.1.339 (measured by hand) | UserPromptSubmit `additionalContext`. It reaches the model: told this way to end every reply with a given line, the reply did, in the one run at each of codex-cli 0.172.0 and 0.174.0 with gpt-6.2-sol at low effort, and in three of three runs each with gpt-6.2-sol and gpt-6.1-terra at low effort with 0.175.0 (`codex-prompt-context`). A notice Stop held reached the model this way in `codex exec` and the TUI 0.174.0 (measured by hand) | The turn's first `PreInvocation`, with `invocationNum` 0 (`agy-hooks`) |
 | Keep the turn going | Stop `decision: block` (`claude-local-*`). The TUI 2.1.339 showed it as `Ran 1 stop hook` with `Stop hook reported a problem`, which reads like an error, followed by the model's reply (measured by hand) | Stop `decision: block`. The `reason` arrives as a `<hook_prompt>` user message and the turn continues (`codex-hooks`). The TUI 0.174.0 showed it as `Blocked by hook` with the reason (measured by hand) | Stop `decision: continue` (`agy-hooks`) |
 | Loop guard | `stop_hook_active`. It stays `true` for the rest of the turn, also after the continuation calls tools (`claude-local-*`, `claude-stop-after-tool`). Claude Code's own cap of 8 consecutive continuations restarts at every tool call (docs) | `stop_hook_active`. It is `false` at the start of each turn and becomes `true` once a Stop hook continues the turn (`codex-hooks`, source). The turn loop has no cap on Stop continuations (source) | Not `continuationActive`: it stays `false` on the Stop after a continuation. Count with `executionNum` (0, 1, ...) instead; it is 0 again at the next turn (`agy-hooks`). `terminationReason` is `NO_TOOL_CALL` on a normal stop (`agy-hooks`; docs bundled with 1.5.18) |
 | Finding the workspace | The payload's `cwd`, which follows the model's `cd`: after a `cd` into the sidecar, PostToolUse and Stop ran there with `cwd` there, while `CLAUDE_PROJECT_DIR` stayed at the checkout (`claude-hook-cwd`). Use `cwd` when it is inside a linked worktree, else `CLAUDE_PROJECT_DIR`. A written path counts only inside that worktree or its sidecar (see Timing under [translations](#translations)) | The hook's cwd is the session's cwd | The hook's cwd is the directory of `hooks.json`. Use `cwd` and `workspacePaths` from the payload |
@@ -1023,19 +1023,32 @@ same path (see [Connection per agent](#connection-per-agent)).
 
 ### What was measured (codex-cli 0.172.0 unless noted)
 
-- The injection becomes a developer message just before the user's prompt. The
-  model followed an instruction injected this way (`codex-hooks`). Asked once to
-  repeat the injected text, it answered that there was none, although the
-  transcript holds it (`codex-disclosure`).
+- The injection becomes a developer message just before the user's prompt, and
+  it reaches the model: told there to end every reply with a given line, every
+  reply did (`codex-hooks`).
 - `codex exec resume` runs SessionStart again for the same session with
   `source: "resume"`. The new injection is appended to the same transcript, and
-  the reply followed it (`codex-resume-fork`).
+  the reply ended with the line it gave (`codex-resume-fork`).
 - `codex exec fork` runs it for the new session with `source: "fork"`, and the
-  reply followed the fork's injection. The fork's own transcript held only that
-  injection; which earlier history the model sees after a fork is not measured
-  (`codex-resume-fork`).
+  reply ended with the line given by the fork's injection. The fork's own
+  transcript held only that injection; which earlier history the model sees
+  after a fork is not measured (`codex-resume-fork`).
 - Automatic compaction in mid-turn runs it with `source: "compact"`, and the
-  reply after compaction followed the injection made then (`codex-compact`).
+  reply after compaction ended with the line given by the injection made then
+  (`codex-compact`).
+- These show that the injection reaches the model, not that a model follows what
+  it says. Each held in the one run at each of codex-cli 0.172.0 and 0.174.0
+  with gpt-6.2-sol at low effort, and in three of three runs each with
+  gpt-6.2-sol and gpt-6.1-terra at low effort with 0.175.0. Whether the model
+  follows a rule in `config.md` depends on whether the injection carries the
+  file's content or only its path, its wording, the rule and the request; the
+  `codex-pointer-read-*` and `codex-config-*` runs below measure that, all with
+  gpt-6.2-sol, and no other Codex model was measured on it.
+- Asked to repeat the injected text, the model may answer that there was none,
+  although the transcript holds it. gpt-6.2-sol did so in one run at low effort
+  with codex-cli 0.172.0, and in two of three runs at each of low and medium
+  effort with 0.175.0; gpt-6.1-terra repeated it in all six of its runs with
+  0.175.0, three at each effort (`codex-disclosure`).
 - Told only to read `config.md` before starting, the model ran `cat` on it in
   all six runs and followed the rule written there in none
   (`codex-pointer-read-inject`, `codex-pointer-read-greeting-inject`). Told that
@@ -2387,8 +2400,10 @@ python3 probes/compare.py check --baseline <file> <dir>...
   `codex-resume-add-dir` wrote its file under `/private/tmp` without `--add-dir`
   (measured). `run.py` warns when `--out` is under `/tmp` or the system temp
   directory.
-- Check obedience, not disclosure. Codex declined to repeat a developer message,
-  so ask it to follow the injected instruction instead.
+- To check that an injection reached the model, ask the model to follow an
+  instruction in it rather than to repeat it, and look for the text in the
+  transcript: asked to repeat a developer message, gpt-6.2-sol answered that
+  there was none in most runs (`codex-disclosure`).
 - The injected text affects whether Codex follows `config.md`: its wording, and
   whether it carries the file's content or only its path. So do the kind of rule
   and the request. Change the text under [Injected context](#injected-context)

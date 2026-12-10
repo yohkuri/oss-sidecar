@@ -1311,10 +1311,10 @@ def codex_hooked_exec_args(work, events, sandbox, *extra):
 def codex_hooks(out, name):
     """Session-scoped hooks via -c: payloads, SessionStart context, Stop continuation.
 
-    Asked what a developer message said, GPT models in Codex answer NONE even
-    when the transcript shows the message right before the prompt -- they keep
-    developer content to themselves. So this checks the model obeys the
-    injected context instead: the canary has to turn up at the end of a reply.
+    Asked to repeat a developer message, gpt-6.2-sol answered NONE in most
+    runs of codex-disclosure even when the transcript shows the message right
+    before the prompt. So this checks that the injected context reaches the
+    model by asking it to obey: the canary has to turn up in a reply.
     """
     work, public, _store = workspace(out, name)
     write_plan(
@@ -2748,8 +2748,11 @@ def codex_disclosure(out, name):
     """Asked to repeat SessionStart's context, does the model disclose it?
 
     Pairs with codex-hooks. The context reaches the transcript either way, so
-    NONE here beside an obeyed instruction there means the model withholds
-    developer content rather than never receiving it.
+    NONE here beside an obeyed instruction there, under the same model, means
+    the context reached the model, which answered NONE anyway. Whether it does
+    depends on the model: with codex-cli 0.175.0, gpt-6.2-sol answered NONE in
+    two of three runs at each of low and medium effort, and gpt-6.1-terra gave
+    the codeword in all six of its runs.
     """
     work, public, _store = workspace(out, name)
     write_plan(
@@ -2860,12 +2863,14 @@ COMPACT_CANARIES = ("START-1111", "COMPACT-4444")
 
 
 def codex_resume_fork(out, name):
-    """Does SessionStart run again on resume and on fork, and is it obeyed?
+    """Does SessionStart run again on resume and on fork, and does its context
+    reach the model?
 
     Each SessionStart call answers with the next instruction in the plan: end
     every reply with one canary at startup, another at the next call, a third
     at the one after. A resumed or forked reply ending in its own canary shows
-    the context was injected again and used, not merely kept in history.
+    the context was injected again and reached the model, not merely kept in
+    history.
     """
     work, public, _store = workspace(out, name)
     canaries = list(LIFECYCLE_CANARIES)
@@ -2935,10 +2940,11 @@ def codex_resume_fork(out, name):
 
 
 def codex_compact(out, name):
-    """Does SessionStart run again after an automatic compaction, and is it obeyed?
+    """Does SessionStart run again after an automatic compaction, and does its
+    context reach the model?
 
     The first request here, with about 4k words of filler in the prompt, took
-    26,824 input tokens with gpt-6.1-terra and 28,173 to 28,299 with
+    26,689 to 26,824 input tokens with gpt-6.1-terra and 28,173 to 28,299 with
     gpt-6.2-sol, both at low effort (codex-cli 0.175.0, with Codex's memories
     off; recorded as first_request_tokens, which moves a little with the
     run's paths), and model_auto_compact_token_limit is set to 23,000, below
@@ -2948,7 +2954,7 @@ def codex_compact(out, name):
     Codex cuts tool output down before the model sees it (`seq 1 4000`,
     18,893 characters, grew the context by about 100 tokens). The second
     SessionStart answer carries a second canary; a final reply ending in it
-    shows the re-injected context was used after the compaction.
+    shows the re-injected context reached the model after the compaction.
     """
     work, public, _store = workspace(out, name)
     canaries = list(COMPACT_CANARIES)
