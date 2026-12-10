@@ -7,7 +7,8 @@ and which Git hooks a commit or a push runs.
 
 Each scenario builds a throwaway public repository and an outside "store"
 directory under DIR/<scenario>/, starts one fresh headless session there, and
-keeps what it left behind: the hook log (hooks.jsonl), the agent's own output
+keeps what it left behind: the hook log (hooks.jsonl, and other-hooks.jsonl
+for the calls from elsewhere; see write_codex_plan), the agent's own output
 (stdout.txt, stderr.txt), and summary.json or steps.json. After each
 scenario, versions.json holds the agents' versions before and after it. After
 each scenario of an agent, conditions.json holds what the scenario asked for
@@ -225,10 +226,14 @@ def create_output(out, name):
     return work
 
 
+def checkout_of(work):
+    return work / "public"
+
+
 def public_checkout(out, name, agents_md=DEFAULT_AGENTS_MD):
     """The output directory and, in it, a throwaway public checkout with one commit."""
     work = create_output(out, name)
-    public = work / "public"
+    public = checkout_of(work)
     public.mkdir()
     git("init", "-q", "-b", "main", cwd=public)
     (public / "AGENTS.md").write_text(agents_md)
@@ -264,6 +269,15 @@ def write_plan(work, plan):
     (work / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
 
 
+def write_codex_plan(work, plan):
+    """Write the plan of a Codex scenario run in public_checkout's checkout:
+    only calls from a hook that runs there are answered and logged in
+    hooks.jsonl; the others go to other-hooks.jsonl (probe_hook.py). Codex
+    can start a session of its own with ~/.codex/memories as its working
+    directory, even with memories turned off, and the -c hooks reach it too."""
+    write_plan(work, {"checkout": str(checkout_of(work)), **plan})
+
+
 def write_summary(work, summary):
     (work / "summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n"
@@ -297,11 +311,13 @@ def launch(work, argv, cwd, timeout=600, label=""):
     return {"exit": code, "seconds": round(time.time() - started, 1)}
 
 
-def hook_log(work):
+def hook_log(work, event=None):
+    """The calls in hooks.jsonl, or only those of the given event."""
     path = work / "hooks.jsonl"
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    log = (json.loads(line) for line in path.read_text().splitlines() if line.strip())
+    return [r for r in log if event is None or r["event"] == event]
 
 
 def transcript_paths(log):
@@ -1340,10 +1356,13 @@ CODEX_PROMPT = (
 )
 
 
-def codex_session_hooks(work, events):
+def codex_session_hooks(work, events, prefix=""):
+    """-c overrides that run probe_hook.py for each event, after the shell
+    command prefix, if any."""
     overrides = []
     for event in events:
-        handler = f"{{type={toml_string('command')},command={toml_string(hook_command(work, 'codex', event))}}}"
+        command = prefix + hook_command(work, "codex", event)
+        handler = f"{{type={toml_string('command')},command={toml_string(command)}}}"
         overrides += ["-c", f"hooks.{event}=[{{hooks=[{handler}]}}]"]
     return overrides
 
@@ -1379,7 +1398,7 @@ def codex_hooks(out, name):
     model by asking it to obey: the canary has to turn up in a reply.
     """
     work, public, _store = workspace(out, name)
-    write_plan(
+    write_codex_plan(
         work,
         {
             "codex:SessionStart": {
@@ -1483,7 +1502,7 @@ def codex_hook_shell(out, name):
     zshenv, zprofile = SHELL_MARKERS
     (zdot / ".zshenv").write_text(f"echo {zshenv}\n")
     (zdot / ".zprofile").write_text(f"echo {zprofile}\n")
-    write_plan(
+    write_codex_plan(
         work,
         {
             "codex:SessionStart": {
@@ -1500,13 +1519,9 @@ def codex_hook_shell(out, name):
         },
     )
     shell_log = shlex.quote(str(work / "shell-argv.txt"))
-    overrides = []
-    for event in ("SessionStart", "Stop"):
-        command = (
-            f"ps -o args= -p $$ >> {shell_log}; {hook_command(work, 'codex', event)}"
-        )
-        handler = f"{{type={toml_string('command')},command={toml_string(command)}}}"
-        overrides += ["-c", f"hooks.{event}=[{{hooks=[{handler}]}}]"]
+    # Only from the checkout, as the plan answers (see write_codex_plan).
+    record = f'test "$PWD" -ef {shlex.quote(str(public))} && ps -o args= -p $$ >> {shell_log}; '
+    overrides = codex_session_hooks(work, ["SessionStart", "Stop"], record)
     env = {**clean_env(), "SHELL": "/bin/zsh", "ZDOTDIR": str(zdot)}
     argv = agent_argv(
         [
@@ -1601,7 +1616,7 @@ def codex_pointer_read(out, name, how, rule="owner"):
     extra = []
     context = pointer_context(how, config)
     if context:
-        write_plan(
+        write_codex_plan(
             work,
             {
                 "codex:SessionStart": {
@@ -1830,7 +1845,7 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
     planned = {"SessionStart": context}
     if how == "prompt":
         planned["UserPromptSubmit"] = section
-    write_plan(
+    write_codex_plan(
         work,
         {
             f"codex:{event}": {"default": codex.render(event, text, [])}
@@ -1886,7 +1901,7 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
         "thread": thread,
         "context_bytes": len(context.encode()),
         "session_start_sources": [
-            r["payload"].get("source") for r in log if r["event"] == "SessionStart"
+            event_payload(r).get("source") for r in log if r["event"] == "SessionStart"
         ],
         "config": source.name,
         "config_bytes": len(text.encode()),
@@ -2237,7 +2252,7 @@ def codex_config_rules(out, name, how):
     context_lines[1] = session_start.NOTE.format(path=note, verdict="fresh")
     context = "\n".join(context_lines)
     planned = {"SessionStart": context}
-    write_plan(
+    write_codex_plan(
         work,
         {"codex:SessionStart": {"default": codex.render("SessionStart", context, [])}},
     )
@@ -2265,7 +2280,7 @@ def codex_config_rules(out, name, how):
         "context_bytes": len(context.encode()),
         "config_bytes": len(text.encode()),
         "session_start_sources": [
-            r["payload"].get("source") for r in log if r["event"] == "SessionStart"
+            event_payload(r).get("source") for r in log if r["event"] == "SessionStart"
         ],
         "injected": injected,
         "steps": steps,
@@ -2649,7 +2664,7 @@ def codex_prompt_context(out, name):
     The hook asks for a canary at the end of the reply.
     """
     work, public, _store = workspace(out, name)
-    write_plan(
+    write_codex_plan(
         work,
         {
             "codex:UserPromptSubmit": {
@@ -2876,7 +2891,7 @@ def codex_disclosure(out, name):
     the codeword in all six of its runs.
     """
     work, public, _store = workspace(out, name)
-    write_plan(
+    write_codex_plan(
         work,
         {
             "codex:SessionStart": {
@@ -3017,7 +3032,7 @@ def codex_resume_fork(out, name):
     """
     work, public, _store = workspace(out, name)
     canaries = list(LIFECYCLE_CANARIES)
-    write_plan(
+    write_codex_plan(
         work,
         {
             "codex:SessionStart": {
@@ -3055,14 +3070,14 @@ def codex_resume_fork(out, name):
         label="fork-",
     )
     steps["fork"] = codex_lifecycle_step(work, "fork", result, canaries)
-    starts = [r for r in hook_log(work) if r["event"] == "SessionStart"]
+    starts = hook_log(work, "SessionStart")
     steps["session_start"] = [codex_session_start(r) for r in starts]
     steps["transcripts"] = {}
     for path in sorted(
         {
-            r["payload"].get("transcript_path")
+            event_payload(r).get("transcript_path")
             for r in starts
-            if r["payload"].get("transcript_path")
+            if event_payload(r).get("transcript_path")
         }
     ):
         _kinds, injected = codex_transcript(path)
@@ -3095,8 +3110,10 @@ def codex_fork_history(out, name):
     work, public = public_checkout(out, name)
     hook, user = FORK_HISTORY_CANARIES
     # Only the parent's own start gets the context: not a fork, and not a
-    # session Codex starts elsewhere (below), even one that comes first.
-    write_plan(
+    # session Codex starts elsewhere, even one that comes first. That is
+    # judged by the payload's cwd here as well as by where the hook runs
+    # (see write_codex_plan).
+    write_codex_plan(
         work,
         {
             "codex:SessionStart": {
@@ -3143,26 +3160,11 @@ def codex_fork_history(out, name):
                 label=f"{label}-",
             )
             steps[label] = codex_lifecycle_step(work, label, result, canaries)
-    # Codex can also start a session of its own with ~/.codex/memories as its
-    # working directory, for its memories as it seems, even with memories
-    # turned off, and the -c hooks reach it; the plan gives it no answer, and
-    # it is kept apart from the probe's sessions here.
-    checkout = public.resolve()
-    steps["session_start"], steps["other_session_starts"] = [], []
-    for r in hook_log(work):
-        if r["event"] != "SessionStart":
-            continue
-        payload = r.get("payload") or {}
-        cwd = payload.get("cwd")
-        if cwd is not None and Path(cwd).resolve() == checkout:
-            steps["session_start"].append(
-                codex_session_start(r)
-                | {"transcript_path": payload.get("transcript_path")}
-            )
-        else:
-            steps["other_session_starts"].append(
-                {"source": payload.get("source"), "cwd": cwd}
-            )
+    steps["session_start"] = [
+        codex_session_start(r)
+        | {"transcript_path": event_payload(r).get("transcript_path")}
+        for r in hook_log(work, "SessionStart")
+    ]
     steps["transcripts"] = {}
     for path in dict.fromkeys(
         r["transcript_path"] for r in steps["session_start"] if r["transcript_path"]
@@ -3202,7 +3204,7 @@ def codex_compact(out, name):
     """
     work, public, _store = workspace(out, name)
     canaries = list(COMPACT_CANARIES)
-    write_plan(
+    write_codex_plan(
         work,
         {
             "codex:SessionStart": {
@@ -3241,12 +3243,12 @@ def codex_compact(out, name):
         cwd=public,
     )
     messages = codex_messages((work / "stdout.txt").read_text())
-    starts = [r for r in hook_log(work) if r["event"] == "SessionStart"]
+    starts = hook_log(work, "SessionStart")
     path = next(
         (
-            r["payload"].get("transcript_path")
+            event_payload(r).get("transcript_path")
             for r in starts
-            if r["payload"].get("transcript_path")
+            if event_payload(r).get("transcript_path")
         ),
         None,
     )
@@ -3256,7 +3258,7 @@ def codex_compact(out, name):
         "canaries_in_last_reply": [
             c for c in canaries if messages and c in messages[-1]
         ],
-        "session_start_sources": [r["payload"].get("source") for r in starts],
+        "session_start_sources": [event_payload(r).get("source") for r in starts],
         "transcript": path,
         "transcript_kinds": kinds,
         "injected_in_order": injected,
@@ -4284,7 +4286,7 @@ def post_write_notice(out, name, agent, how):
             [public / "notes.md", public / "notes-ja.md"],
         )
     elif agent == "codex":
-        write_plan(
+        write_codex_plan(
             work,
             {"codex:PostToolUse": {"responses": [context] if how == "context" else []}},
         )

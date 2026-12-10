@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from helpers import (
     claude_result,
     claude_tool_result,
     claude_tool_use,
+    sh,
     write,
     write_executable,
     write_json,
@@ -583,18 +585,15 @@ class ProbeHookTest(unittest.TestCase):
             checkout = Path(tmp) / "public"
             checkout.mkdir()
             (Path(tmp) / "link").symlink_to(checkout)
-            write_json(
-                Path(tmp) / "plan.json",
-                {
-                    "codex:SessionStart": {
-                        "match": {"source": "startup", "cwd": str(checkout)},
-                        "responses": ["first", "second"],
-                    },
-                    "codex:Stop": {"responses": ["stop"]},
+            plan = {
+                "codex:SessionStart": {
+                    "match": {"source": "startup", "cwd": str(checkout)},
+                    "responses": ["first", "second"],
                 },
-            )
+                "codex:Stop": {"responses": ["stop"]},
+            }
             answer = lambda payload, key="codex:SessionStart": hook.next_response(
-                tmp, key, payload
+                tmp, plan, key, payload
             )
             # Neither another directory nor another source uses up a response.
             self.assertIsNone(answer({"source": "startup", "cwd": "/elsewhere"}))
@@ -608,6 +607,66 @@ class ProbeHookTest(unittest.TestCase):
             )
             # An entry without "match" answers every call, as before.
             self.assertEqual(answer(None, "codex:Stop"), "stop")
+
+    def call_hook(self, work, where, payload):
+        """probe_hook.py run in where, as a hook of Codex's SessionStart."""
+        hook = str(ROOT / "probes" / "probe_hook.py")
+        argv = [sys.executable, hook, "--work", str(work), "--agent", "codex"]
+        return sh([*argv, "--event", "SessionStart"], str(where), input=payload)
+
+    def test_calls_from_outside_the_checkout_are_logged_apart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            checkout, elsewhere = run.checkout_of(work), work / "memories"
+            checkout.mkdir()
+            elsewhere.mkdir()
+            run.write_codex_plan(
+                work, {"codex:SessionStart": {"responses": ["first", "second"]}}
+            )
+            answer = lambda where, payload: (
+                self.call_hook(work, where, json.dumps(payload).encode()).stdout
+            )
+            self.assertEqual(answer(elsewhere, {"cwd": str(elsewhere)}), b"")
+            self.assertEqual(answer(checkout, {"cwd": str(checkout)}), b'"first"')
+            # Judged by where the hook runs: a payload without "cwd" is still
+            # the checkout's, so that its loss shows in the record.
+            self.assertEqual(answer(checkout, {}), b'"second"')
+            logged = lambda name: [
+                (r["payload"].get("cwd"), r.get("response"))
+                for r in map(json.loads, (work / name).read_text().splitlines())
+            ]
+            self.assertEqual(
+                logged("hooks.jsonl"), [(str(checkout), "first"), (None, "second")]
+            )
+            self.assertEqual(logged("other-hooks.jsonl"), [(str(elsewhere), None)])
+
+    def test_the_checkout_in_another_case_still_answers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            checkout = run.checkout_of(work)
+            checkout.mkdir()
+            spelling = checkout.parent / checkout.name.upper()
+            if not spelling.exists():
+                self.skipTest("the disk tells names in another case apart")
+            run.write_plan(
+                work,
+                {
+                    "checkout": str(spelling),
+                    "codex:SessionStart": {"responses": ["first"]},
+                },
+            )
+            done = self.call_hook(work, checkout, b"{}")
+            self.assertEqual(done.stdout, b'"first"')
+
+    def test_a_call_that_cannot_be_logged_gets_no_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            run.write_plan(work, {"codex:SessionStart": {"responses": ["first"]}})
+            (work / "hooks.jsonl").mkdir()
+            done = self.call_hook(work, work, b"{}")
+            self.assertEqual(done.returncode, 0)
+            self.assertEqual(done.stdout, b"")
+            self.assertIn(b"cannot log or answer the call", done.stderr)
 
 
 class AgyContextTest(unittest.TestCase):

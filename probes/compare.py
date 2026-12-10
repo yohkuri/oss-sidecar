@@ -263,8 +263,17 @@ class Record:
     @cached_property
     def fields(self):
         f = Fields()
-        if self.finished():
-            extractor(self.name)(self, f)
+        if not self.finished():
+            return f
+        extractor(self.name)(self, f)
+        # Calls from a session the agent started elsewhere, which the probe's
+        # hook did not answer (probes/run.py, write_codex_plan).
+        others = []
+        for e in self.events("other-hooks.jsonl") or []:
+            payload = probes.event_payload(e)
+            others.append([e.get("event"), payload.get("source"), payload.get("cwd")])
+        if others:
+            f.info["other_hook_calls"] = others
         return f
 
 
@@ -972,7 +981,6 @@ def x_codex_fork_history(r, f):
         if ordered is None
         else [None if t is None else t.get("first_request_tokens") for t in ordered]
     )
-    f.info["other_session_starts"] = get(s, "other_session_starts")
 
 
 def x_codex_compact(r, f):
