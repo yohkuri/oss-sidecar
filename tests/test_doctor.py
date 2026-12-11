@@ -202,7 +202,10 @@ class DoctorTest(LinkedTestCase):
         git(self.checkout, "config", "--local", "core.excludesFile", os.devnull)
         with open(
             os.path.join(
-                git(self.checkout, "rev-parse", "--git-common-dir"), "info", "exclude"
+                self.checkout,
+                git(self.checkout, "rev-parse", "--git-common-dir"),
+                "info",
+                "exclude",
             ),
             "a",
         ) as f:
