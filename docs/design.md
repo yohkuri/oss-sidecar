@@ -2392,8 +2392,9 @@ python3 probes/compare.py check --baseline <file> <dir>...
   rollouts. The transcripts and rollouts lie outside the record, so it reads
   them right after the scenario, and warns when one its output names is not
   there. Claude Code put its effort in the payloads of `PostToolUse` and `Stop`
-  (2.1.332 to 2.1.340), and not in those of `SessionStart` (the same versions),
-  `UserPromptSubmit` or `SessionEnd` (2.1.332) (measured).
+  (2.1.332 to 2.1.340, and `Stop` also in 2.1.345), and not in those of
+  `SessionStart` (2.1.332 to 2.1.340), `UserPromptSubmit` or `SessionEnd`
+  (2.1.332) (measured).
 - `compare.py` compares runs with earlier records that a baseline file lists.
   Keep the file with the records, outside the checkout; the baseline changes
   only when the maintainer adds runs to it.
@@ -2413,12 +2414,12 @@ python3 probes/compare.py check --baseline <file> <dir>...
   a run only with baseline runs under the same model, reasoning effort,
   Antigravity mode and `--add-dir`, and for `claude-agents-md-*` the same choice
   of a repository under the home directory or not, of the newest agent version
-  among them. Each condition is taken as the sessions show it ran, or else as the
-  scenario asked for it; Antigravity, which is passed no model, is compared
+  among them. Each condition is taken as the sessions show it ran, or else as
+  the scenario asked for it; Antigravity, which is passed no model, is compared
   under the model its sessions show. A model or effort the sessions show but the
-  scenario did not ask for, such as Claude Code's effort, is not a condition: it
-  shows only when a hook ran, so it would come and go with the result.
-  `codex-trust-order` has none of these conditions, and
+  scenario did not ask for, such as Claude Code's effort when no `--effort` was
+  passed, is not a condition: it shows only when a hook ran, so it would come
+  and go with the result. `codex-trust-order` has none of these conditions, and
   the baseline file's corrections are not read for it. A run whose conditions it
   cannot read, or whose agent version changed during it, is compared with none.
   A run whose sessions ran with another model or effort than it asked for, or
