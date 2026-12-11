@@ -1826,8 +1826,10 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     seconds of user time without the commit-graph and named the same parents
     published as the checks one by one, run with the commit-graph. So did a
     made-up chain of 1,949 merges above a public ref, where a destination ref
-    held 490 parents that no public ref held. The hook over the 41,289 commits
-    has not been timed since.
+    held 490 parents that no public ref held. With this check, the hook over the
+    same 41,289 commits took 29 minutes both with the commit-graph and without
+    one, once each, run one after the other on the same clone on a later day;
+    without one, its user time fell from 41 minutes to 11.
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -2315,12 +2317,11 @@ sidecar --version                                      print the version
   `gh` and a fake HTTPS transport; for GitHub Enterprise Server, the tests
   check only how the host, owner and protocol are settled and that
   github.com's token is dropped.
-- **`pre-push` on long histories**: the hook since the merge parents are checked
-  with at most one `git rev-list`, over 41,289 commits with and without a
-  commit-graph, and how its elapsed time breaks down with one; over the whole
-  history with no public ref; and with a destination ref holding a long history
-  that no public ref does. With a commit-graph, the hook that checked them one
-  by one averaged about 42 ms of elapsed time per commit over 41,289 commits.
+- **`pre-push` on long histories**: which phases of the current hook take its
+  elapsed time over 41,289 commits, where with or without a commit-graph it
+  averaged 41 to 42 ms per commit and spent more system time than user time; and
+  how the current hook does over the whole history with no public ref, and with
+  a destination ref holding a long history that no public ref does.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.
