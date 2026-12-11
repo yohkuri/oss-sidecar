@@ -579,10 +579,11 @@ def claude_agents_md(out, name, how):
     settings are left out, so the default applies otherwise. Leaving user
     settings out also leaves out ~/.claude/CLAUDE.md as user memory, and under
     the home directory AGENTS.md alone was then not read, as with
-    ancestor-dot-claude. With the user's settings loaded, a session also takes
-    the effort they set, if any, unlike the other scenarios. No record shows
-    it: Claude Code puts its effort in hook payloads, and these scenarios log
-    none.
+    ancestor-dot-claude. With the user's settings loaded, the --effort that
+    agent_argv passes takes precedence over the effort they set (docs), and a
+    Stop payload of such a launch showed the effort passed (Claude Code
+    2.1.345, measured by hand once). No record of these scenarios shows it,
+    since Claude Code puts its effort in hook payloads and they log none.
     """
     work, public, store = workspace(
         out, name, agents_md=f"# Probe project\n\nAGENTS canary: {AGENTS_CANARY}\n"
@@ -5335,8 +5336,9 @@ def record_observations(work, agent):
     """The (condition, value) pairs a record's own files show its sessions ran
     with: Claude Code's model from its stream-json init and assistant
     messages, and its effort from hook payloads, where it was in PostToolUse
-    and Stop (Claude Code 2.1.332 to 2.1.340) and not in SessionStart (the
-    same versions), UserPromptSubmit or SessionEnd (2.1.332) (measured);
+    and Stop (Claude Code 2.1.332 to 2.1.340; Stop also in 2.1.345) and not in
+    SessionStart (2.1.332 to 2.1.340), UserPromptSubmit or SessionEnd (2.1.332)
+    (measured);
     Antigravity's model from hook payloads."""
     if agent == "claude":
         for event in stdout_events(work):
