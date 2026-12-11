@@ -587,7 +587,7 @@ def _check_settings(
     if deny:
         asked["deny"] = [conn.CODEX_DENY]
     try:
-        absent = conn.settings_missing(path, asked)
+        absent = conn.settings_missing(root, asked)
     except conn.SettingsError as e:
         report.problem("invalid", str(e))
         return

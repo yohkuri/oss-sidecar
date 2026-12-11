@@ -386,7 +386,10 @@ worktree needs no write, and an automatic write that races a save by Claude Code
 could drop one of its entries, a deny among them. `link` and `unlink` re-read
 the file, merge only the entries the tool owns, and replace it with one rename,
 only if the file still holds the bytes they read; otherwise they start over. A
-save by Claude Code between that check and the rename can still be lost.
+save by Claude Code between that check and the rename can still be lost. They
+open `.claude` once without following a symlink, and read and replace the file
+in it without following one either, so a `.claude` or a file swapped for a
+symlink after they checked it makes them stop rather than write elsewhere.
 `doctor` reports a lost entry of the tool's; a lost entry of Claude Code's, such
 as a deny you had just saved, goes unnoticed. The record keeps which file the
 tool edited and which entries it added, so an entry that existed before is not

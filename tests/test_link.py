@@ -346,6 +346,15 @@ class LinkTest(RepoTestCase):
         self.assertEqual(read(elsewhere), "{}\n")
         self.assertTrue(os.path.islink(os.path.join(self.checkout, conn.SETTINGS)))
 
+    def test_a_claude_dir_swapped_after_the_check_is_not_written(self):
+        elsewhere = os.path.join(self.tmp, "claude-elsewhere")
+        write(os.path.join(elsewhere, "settings.local.json"), "{}\n")
+        os.symlink(elsewhere, os.path.join(self.checkout, ".claude"))
+        with mock.patch.object(conn, "settings_path_problem", return_value=None):
+            report = self.link_from_sidecar()
+        self.assertTrue(report.attention)
+        self.assertEqual(read(os.path.join(elsewhere, "settings.local.json")), "{}\n")
+
     # --- edge cases found in review -------------------------------------------
 
     def test_unlink_leaves_settings_that_became_tracked(self):
