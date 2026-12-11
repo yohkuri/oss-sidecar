@@ -38,6 +38,9 @@ SCISSORS = "------------------------ >8 ------------------------"
 AUTO_COMMENT = "#;@!$%^&|:"
 # No item the tool creates is larger: a symlink target or a short config.toml.
 ITEM_MAX = 4096
+# Blobs read by one Git call when looking for copies of the tool's items,
+# so that a batch of commits does not read every candidate in one go.
+_BLOB_BATCH = 1024
 # Git takes a file for binary when a NUL byte is among its first 8000 bytes (xdiff-interface.c).
 BINARY_PROBE = 8000
 # `core.commentString`, before which Git reads only `core.commentChar`.
@@ -287,7 +290,11 @@ def _diff_options(repo: Repo) -> list[str]:
     ]
 
 
-def staged_entries(raw: str) -> list[tuple[str, str, str, str]]:
+# What staged_entries gives for each entry
+type Entry = tuple[str, str, str, str]
+
+
+def staged_entries(raw: str) -> list[Entry]:
     """(status, path, mode, object id) of each entry a `--raw -z --no-renames`
     diff adds or changes. A rename shows as its destination added."""
     fields = raw.split("\0")
@@ -408,7 +415,7 @@ def _batches(groups: list[list[str]]) -> list[list[str]]:
 def _binary_text(
     repo: Repo,
     numstat: bytes,
-    entries: list[tuple[str, str, str, str]],
+    entries: list[Entry],
     probed: dict[str, bool],
 ) -> list[list[str]]:
     """The files and symlinks the diff took for binary that Git itself would
@@ -436,7 +443,7 @@ def _binary_text(
 
 def _additions(
     repo: Repo, options: list[str], base: list[str], probed: dict[str, bool]
-) -> tuple[list[tuple[str, str, str, str]], list[tuple[str, int, str]]]:
+) -> tuple[list[Entry], list[tuple[str, int, str]]]:
     """The entries a comparison adds or changes, and
     its added lines, where only renames count as moves and a copy's lines
     are read as added."""
@@ -502,38 +509,64 @@ class ChangeCheck:
         }
         return targets, digests
 
-    def _owned_copies(self, entries: list[tuple[str, str, str, str]]) -> list[str]:
-        """Entries that match an item in this worktree's ownership record
-        by mode and content, whatever their path."""
+    def owned_copies(self, groups: list[list[Entry]]) -> list[list[str]]:
+        """For each group of entries, in order, the problems of those that
+        match an item in this worktree's ownership record by mode and
+        content, whatever their path. The blobs of all groups are read
+        together, _BLOB_BATCH at a time, since each read starts Git up to
+        twice. Raises Stop and GitError."""
         targets, digests = self._owned_items
         wanted = [
-            e
-            for e in entries
-            if (e[2] == git.SYMLINK_MODE and targets)
-            or (e[2] in git.REGULAR_MODES and digests)
+            [
+                e
+                for e in entries
+                if (e[2] == git.SYMLINK_MODE and targets)
+                or (e[2] in git.REGULAR_MODES and digests)
+            ]
+            for entries in groups
         ]
-        if not wanted:
-            return []
-        blobs = git.blobs(self.repo.top, [oid for *_, oid in wanted], max_size=ITEM_MAX)
-        found = []
-        for _, path, mode, oid in wanted:
-            content = blobs.get(oid)
-            if content is None:
-                continue
-            item = (
-                targets.get(git.decode(content))
-                if mode == git.SYMLINK_MODE
-                else digests.get(ownership.sha256(content))
+        # The item each blob matches as a symlink's target and as a file;
+        # the blobs themselves are dropped once read.
+        items: dict[str, tuple[str | None, str | None]] = {}
+        ids = list(dict.fromkeys(oid for group in wanted for *_, oid in group))
+        for start in range(0, len(ids), _BLOB_BATCH):
+            chunk = ids[start : start + _BLOB_BATCH]
+            items.update(
+                {
+                    oid: (
+                        targets.get(git.decode(content)) if targets else None,
+                        digests.get(ownership.sha256(content)) if digests else None,
+                    )
+                    for oid, content in git.blobs(
+                        self.repo.top, chunk, max_size=ITEM_MAX
+                    ).items()
+                }
             )
-            if item is not None:
-                found.append(
-                    f"{path}: the same as {item}, which the tool created in this worktree"
-                )
+        found = []
+        for group in wanted:
+            problems = []
+            for _, path, mode, oid in group:
+                as_link, as_file = items.get(oid, (None, None))
+                item = as_link if mode == git.SYMLINK_MODE else as_file
+                if item is not None:
+                    problems.append(
+                        f"{path}: the same as {item}, which the tool created in this worktree"
+                    )
+            found.append(problems)
         return found
 
     def check(self, base: list[str], merged: list[list[str]]) -> list[str]:
         """Paths and lines added against the base and every published merge
         parent, plus any copies of the tool's items. Raises GitError."""
+        problems, entries = self.matches(base, merged)
+        return problems + self.owned_copies([entries])[0]
+
+    def matches(
+        self, base: list[str], merged: list[list[str]]
+    ) -> tuple[list[str], list[Entry]]:
+        """Paths and lines added against the base and every published merge
+        parent that hold a word, and the entries the base comparison adds or
+        changes, for owned_copies. Raises GitError."""
         entries, lines = _additions(self.repo, self._options, base, self._probed)
         added = [path for status, path, _, _ in entries if status == "A"]
         for comparison in merged:
@@ -556,7 +589,7 @@ class ChangeCheck:
             for name, number, text in lines
             if (word := first_match(text, self.words))
         ]
-        return problems + self._owned_copies(entries)
+        return problems, entries
 
 
 def check_index(repo: Repo, rules: Policy, hook: str) -> list[str]:
@@ -771,13 +804,16 @@ def check_commit(
     commit: str,
     data: bytes,
     walked: list[str],
-) -> list[str]:
+) -> tuple[list[str], list[Entry]]:
     """A pushed commit: its full message, and what it adds against its first
     parent or, for a root commit, the empty tree. A merge answers only for
     what is new against those of its parents in published as well, the ones
     a public remote's remote-tracking ref holds. walked are its parents as
     the walk saw them; others than it stores mean a shallow clone's boundary,
-    past which nothing is known. Raises Stop and GitError."""
+    past which nothing is known. Returns the problems, without copies of
+    the tool's items, and the entries the commit adds or changes against its
+    first parent or the empty tree, for ChangeCheck.owned_copies. Raises
+    Stop and GitError."""
     headers, message = _headers(data)
     parents = [p.decode("ascii", "replace") for p in headers.get("parent", [])]
     if parents != walked:
@@ -803,8 +839,9 @@ def check_commit(
     merged = [
         [parent, commit] for parent in dict.fromkeys(parents[1:]) if parent in published
     ]
-    problems += [f"{short} {p}" for p in change.check([base, commit], merged)]
-    return problems
+    found, entries = change.matches([base, commit], merged)
+    problems += [f"{short} {p}" for p in found]
+    return problems, entries
 
 
 # Commits read at a time, so that a long push does not hold every message.
@@ -858,11 +895,17 @@ def check_push(
     for start in range(0, len(ids), _COMMIT_BATCH):
         batch = ids[start : start + _COMMIT_BATCH]
         saved = git.objects(repo.top, batch)
+        results = []
         for commit in batch:
             kind, data = saved.get(commit, ("missing", b""))
             if kind != "commit":
                 raise Stop(f"cannot read the commit {commit}")
-            problems += check_commit(change, published, commit, data, commits[commit])
+            results.append(
+                check_commit(change, published, commit, data, commits[commit])
+            )
+        copies = change.owned_copies([entries for _, entries in results])
+        for commit, (found, _), owned in zip(batch, results, copies, strict=True):
+            problems += found + [f"{commit[:12]} {p}" for p in owned]
     return problems
 
 
