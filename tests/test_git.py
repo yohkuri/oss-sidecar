@@ -14,6 +14,23 @@ class GitRepoTest(RepoTestCase):
         git(self.repo, "init", "-q")
 
 
+class ReachedTest(GitRepoTest):
+    def test_the_commits_one_of_the_tips_reaches(self):
+        def commit(name: str) -> str:
+            git(self.repo, "commit", "-q", "--allow-empty", "-m", name)
+            return git(self.repo, "rev-parse", "HEAD")
+
+        a, b = commit("a"), commit("b")
+        git(self.repo, "switch", "-q", "--orphan", "other")
+        c = commit("c")
+        self.assertEqual(g.reached(self.repo, [a, b, c], [b]), {a, b})
+        self.assertEqual(g.reached(self.repo, [a, b, c], [a, c]), {a, c})
+        self.assertEqual(g.reached(self.repo, [a, b], []), set())
+        self.assertEqual(g.reached(self.repo, [], [b]), set())
+        with self.assertRaises(g.GitError):
+            g.reached(self.repo, ["1" * 40, a], [b])
+
+
 class TrackedRepoTest(GitRepoTest):
     def setUp(self) -> None:
         super().setUp()

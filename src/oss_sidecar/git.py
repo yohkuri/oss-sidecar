@@ -651,15 +651,38 @@ def branch_refs(cwd: str, worktrees: list[Worktree]) -> set[str]:
 def rev_list_parents(cwd: str, tip: str, exclude: list[str]) -> dict[str, list[str]]:
     """Commits reachable from tip and from none of exclude, with their
     parents as seen by the walk."""
-    revisions = [tip, *(f"^{oid}" for oid in exclude)]
-    data = run(
-        ["rev-list", "--parents", "--stdin"], cwd, input=_batch_input(revisions)
-    ).stdout
     return {
         fields[0]: fields[1:]
-        for line in decode(data).splitlines()
+        for line in _rev_list(cwd, ["--parents"], [tip], exclude).splitlines()
         if (fields := line.split())
     }
+
+
+def reached(cwd: str, commits: list[str], tips: list[str]) -> set[str]:
+    """Those of commits the walk from them stops short of, at what one of
+    tips reaches: one walk for them all, where `for-each-ref --contains`
+    would take one each. The walk trusts commit dates to stop, so where they
+    run backwards it can walk to a commit a tip reaches, which is then left
+    out. commits must be commit ids: the walk names the commit a tag points
+    at, never the tag, so a tag's id always counts as reached. Raises
+    GitError."""
+    if not commits or not tips:
+        return set()
+    walked = set(_rev_list(cwd, [], commits, tips).split())
+    return {c for c in commits if c not in walked}
+
+
+def _rev_list(
+    cwd: str, options: list[str], include: list[str], exclude: list[str]
+) -> str:
+    """`git rev-list` from include down to what exclude reaches, with the
+    revisions on standard input. Raises GitError."""
+    revisions = [*include, *(f"^{oid}" for oid in exclude)]
+    return decode(
+        run(
+            ["rev-list", *options, "--stdin"], cwd, input=_batch_input(revisions)
+        ).stdout
+    )
 
 
 @dataclass

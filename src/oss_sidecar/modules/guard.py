@@ -16,7 +16,6 @@ from __future__ import annotations
 import codecs
 import os
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -342,7 +341,8 @@ def added_lines(patch: str):
 
 
 def merge_heads(repo: Repo, hook: str) -> list[str]:
-    """The commits being merged in. An automatic merge commit writes no
+    """The commits being merged in, or the annotated tags merged in for
+    them, which MERGE_HEAD names as such. An automatic merge commit writes no
     MERGE_HEAD before `pre-merge-commit`,
     but Git names each commit it merges in GITHEAD_<object id>; by
     `commit-msg`, and for `git commit` concluding a merge, MERGE_HEAD holds
@@ -362,31 +362,33 @@ def merge_heads(repo: Repo, hook: str) -> list[str]:
 
 
 class PublishedRefs:
-    """The remote-tracking refs that show what `public` holds, and the
-    commits already found in them during this guard invocation."""
+    """The remote-tracking refs that show what `public` holds."""
 
     def __init__(self, top: str, refs: TrackingRefs):
         self.top = top
         self.patterns = refs.published
-        self._contains: dict[str, bool] = {}
 
     @cached_property
-    def tips(self) -> dict[str, str]:
-        """Name and object id of each ref that counts. Raises GitError."""
-        return evidence(self.top, self.patterns)
+    def tips(self) -> list[str]:
+        """Object id of each ref that counts. Raises GitError."""
+        return list(evidence(self.top, self.patterns).values())
 
-    def commits(self, candidates: list[str]) -> Iterator[str]:
-        for commit in dict.fromkeys(candidates):
-            if commit not in self._contains:
-                try:
-                    self._contains[commit] = bool(
-                        evidence(self.top, self.patterns, contains=commit)
-                    )
-                except git.GitError:
-                    # Without proof it is published, the change still counts.
-                    self._contains[commit] = False
-            if self._contains[commit]:
-                yield commit
+    def holds(self, rev: str) -> bool:
+        """Whether a ref that counts holds the commit, or the commit a tag
+        points at."""
+        try:
+            return bool(evidence(self.top, self.patterns, contains=rev))
+        except git.GitError:
+            # Without proof it is published, the change still counts.
+            return False
+
+    def commits(self, candidates: list[str]) -> set[str]:
+        """Those of the candidate commits a ref that counts holds: one walk
+        for them all, or one check each when the walk fails."""
+        try:
+            return git.reached(self.top, candidates, self.tips)
+        except git.GitError:
+            return {c for c in candidates if self.holds(c)}
 
 
 def _batches(groups: list[list[str]]) -> list[list[str]]:
@@ -563,7 +565,9 @@ def check_index(repo: Repo, rules: Policy, hook: str) -> list[str]:
     merged = []
     if heads:
         public = PublishedRefs(repo.top, _tracking_refspecs(repo.top, rules.public))
-        merged = [["--cached", head] for head in public.commits(heads)]
+        # One check each: MERGE_HEAD names an annotated tag merged in, which a
+        # walk would not name.
+        merged = [["--cached", h] for h in dict.fromkeys(heads) if public.holds(h)]
     return ChangeCheck(repo, rules.words).check(["--cached"], merged)
 
 
@@ -763,17 +767,17 @@ def _peel(
 
 def check_commit(
     change: ChangeCheck,
-    public: PublishedRefs,
+    published: set[str],
     commit: str,
     data: bytes,
     walked: list[str],
 ) -> list[str]:
     """A pushed commit: its full message, and what it adds against its first
     parent or, for a root commit, the empty tree. A merge answers only for
-    what is new against the parents a public remote's remote-tracking ref
-    holds as well. walked are its parents as the walk saw them; others than
-    it stores mean a shallow clone's boundary, past which nothing is known.
-    Raises Stop and GitError."""
+    what is new against those of its parents in published as well, the ones
+    a public remote's remote-tracking ref holds. walked are its parents as
+    the walk saw them; others than it stores mean a shallow clone's boundary,
+    past which nothing is known. Raises Stop and GitError."""
     headers, message = _headers(data)
     parents = [p.decode("ascii", "replace") for p in headers.get("parent", [])]
     if parents != walked:
@@ -796,7 +800,9 @@ def check_commit(
         )
     repo = change.repo
     base = parents[0] if parents else git.empty_tree(repo.top, repo.object_format)
-    merged = [[parent, commit] for parent in public.commits(parents[1:])]
+    merged = [
+        [parent, commit] for parent in dict.fromkeys(parents[1:]) if parent in published
+    ]
     problems += [f"{short} {p}" for p in change.check([base, commit], merged)]
     return problems
 
@@ -819,7 +825,7 @@ def check_push(
     current = git.present_objects(
         repo.top, [u.remote for u in updates if not _zero(u.remote)]
     )
-    skip = list(dict.fromkeys([*public.tips.values(), *has, *current]))
+    skip = list(dict.fromkeys([*public.tips, *has, *current]))
     updates = [u for u in updates if not _zero(u.local)]
     info = git.object_info(repo.top, [u.local for u in updates])
     change = ChangeCheck(repo, rules.words)
@@ -838,6 +844,16 @@ def check_push(
                 f"{u.remote_ref} tag", tag, change.tag_encoding, rules.words
             )
         commits.update(git.rev_list_parents(repo.top, tip, skip))
+    # A parent the walk reached is not published, since the walk stops at
+    # what is. One it did not reach is held by something it stops at, which
+    # can be the destination's refs as well as the published ones.
+    published = public.commits(
+        list(
+            dict.fromkeys(
+                p for ps in commits.values() for p in ps[1:] if p not in commits
+            )
+        )
+    )
     ids = list(commits)
     for start in range(0, len(ids), _COMMIT_BATCH):
         batch = ids[start : start + _COMMIT_BATCH]
@@ -846,7 +862,7 @@ def check_push(
             kind, data = saved.get(commit, ("missing", b""))
             if kind != "commit":
                 raise Stop(f"cannot read the commit {commit}")
-            problems += check_commit(change, public, commit, data, commits[commit])
+            problems += check_commit(change, published, commit, data, commits[commit])
     return problems
 
 
