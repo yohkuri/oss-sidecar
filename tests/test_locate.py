@@ -119,11 +119,11 @@ class LocateTest(RepoTestCase):
     def test_where_refuses_old_git(self):
         checkout = self.make_checkout()
         with (
-            mock.patch("oss_sidecar.git.version", return_value=(2, 35, 0)),
+            mock.patch("oss_sidecar.git.version", return_value=(2, 44, 1)),
             self.assertRaises(Exception) as cm,
         ):
             where.store(checkout)
-        self.assertIn("2.36", str(cm.exception))
+        self.assertIn("2.45", str(cm.exception))
 
     def test_search_notes_are_shown_once_when_asking(self):
         checkout = self.make_checkout("elsewhere")

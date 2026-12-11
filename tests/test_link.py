@@ -688,11 +688,11 @@ class LinkTest(RepoTestCase):
 
     def test_old_git_is_refused(self):
         with (
-            mock.patch("oss_sidecar.git.version", return_value=(2, 35, 0)),
+            mock.patch("oss_sidecar.git.version", return_value=(2, 44, 1)),
             self.assertRaises(Exception) as cm,
         ):
             self.link_from_sidecar()
-        self.assertIn("2.36", str(cm.exception))
+        self.assertIn("2.45", str(cm.exception))
 
     def test_dry_run_plans_like_the_real_run_and_writes_nothing(self):
         fresh = self.make_checkout("bar")

@@ -25,10 +25,11 @@ from dataclasses import dataclass, field
 from . import deadline
 from .git_env import REPO_ENV
 
-# `git worktree list --porcelain -z` needs 2.36.
-MIN_VERSION = (2, 36)
-# `--attr-source`, which reads attributes from a tree instead of the worktree.
-ATTR_SOURCE = (2, 40)
+# `core.commentString` needs 2.45, and every Git since honours
+# GIT_NO_LAZY_FETCH (2.44.1), so a partial clone fetches nothing the tool does
+# not let it. `git worktree list --porcelain -z` (2.36) and `--attr-source`
+# (2.40) come with them.
+MIN_VERSION = (2, 45)
 REGULAR_MODES = ("100644", "100755")
 SYMLINK_MODE = "120000"
 # Keep variable argument lists well below the system limit.
@@ -51,10 +52,6 @@ _path_repositories = ContextVar("path_repositories", default=False)
 
 class GitError(Exception):
     pass
-
-
-class LazyFetchUnavailable(GitError):
-    """This Git cannot stop a partial clone from fetching on demand."""
 
 
 @contextmanager
@@ -1010,35 +1007,18 @@ def blob_head(cwd: str, oid: str, size: int) -> bytes:
     return head
 
 
-# The first Git that honours GIT_NO_LAZY_FETCH.
-NO_LAZY_FETCH = (2, 44, 1)
-
-
-def no_lazy_fetch(cwd: str) -> dict[str, str]:
+def no_lazy_fetch() -> dict[str, str]:
     """An environment in which Git fetches no missing object of a partial
-    clone. Raises GitError in a partial clone whose Git would fetch anyway."""
-    if (
-        version() < NO_LAZY_FETCH
-        and config_get(cwd, "extensions.partialClone") is not None
-    ):
-        raise LazyFetchUnavailable(
-            f"this partial clone would fetch missing objects, which Git {'.'.join(map(str, version()))} cannot be told not to"
-        )
+    clone."""
     return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
 
 
 def present_objects(cwd: str, ids: list[str]) -> set[str]:
-    """The requested IDs already stored locally, without fetching where Git
-    can be told not to. Before 2.44.1 a partial clone may fetch one, which
-    the guard allows: listing every local object instead costs seconds in a
-    large repository."""
+    """The requested IDs already stored locally, without fetching any:
+    listing every local object instead costs seconds in a large repository."""
     if not ids:
         return set()
-    try:
-        env = no_lazy_fetch(cwd)
-    except LazyFetchUnavailable:
-        env = None
-    return set(object_info(cwd, ids, env=env))
+    return set(object_info(cwd, ids, env=no_lazy_fetch()))
 
 
 def tree_entries(
@@ -1071,10 +1051,8 @@ def empty_tree(cwd: str, object_format: str | None = None) -> str:
 
 def plain_attributes(cwd: str, object_format: str | None = None) -> list[str]:
     """Options that keep every `.gitattributes`, tracked or not, and the
-    user's attributes file from applying, where Git allows it, so that
-    no attribute can pass a text file off as binary or convert it."""
-    if version() < ATTR_SOURCE:
-        return []
+    user's attributes file from applying, so that no attribute can pass a
+    text file off as binary or convert it."""
     return [
         "-c",
         "core.attributesFile=/dev/null",
