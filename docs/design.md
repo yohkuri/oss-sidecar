@@ -1830,6 +1830,21 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     same 41,289 commits took 29 minutes both with the commit-graph and without
     one, once each, run one after the other on the same clone on a later day;
     without one, its user time fell from 41 minutes to 11.
+  - Timed by hand on the same clone and range with the commit-graph, nearly all
+    of the hook's 27 minutes (1,581 of 1,596 seconds) passed in the 136,230 Git
+    processes it started, about 3.3 a commit at 11.6 ms each, timed around each
+    call, and the time per commit hardly changed along the walk. Diffing each
+    commit against its first parent, with `--raw` and then, where that found an
+    entry added or changed, `--numstat`, took 16 minutes. Since the tool had
+    created `.codex/` in that worktree, the guard also checked the type and size
+    of the blobs of the regular files each commit added or changed and read the
+    small ones, to find copies of its items, which took 10 minutes together. It
+    now does this for each batch of up to 256 commits at once, 1,024 blobs at a
+    time. Run once more with the batches but before that limit, the hook took 17
+    minutes with 83,013 Git processes, nearly all of it in the diffs. Apart from
+    the hook, four commands started 300 times each through macOS's
+    `/usr/bin/git`, which looks up the developer tools' Git, took 3.6 to 4.7 ms
+    longer on average than when started as that Git directly.
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -2317,11 +2332,9 @@ sidecar --version                                      print the version
   `gh` and a fake HTTPS transport; for GitHub Enterprise Server, the tests
   check only how the host, owner and protocol are settled and that
   github.com's token is dropped.
-- **`pre-push` on long histories**: which phases of the current hook take its
-  elapsed time over 41,289 commits, where with or without a commit-graph it
-  averaged 41 to 42 ms per commit and spent more system time than user time; and
-  how the current hook does over the whole history with no public ref, and with
-  a destination ref holding a long history that no public ref does.
+- **`pre-push` on long histories**: how the current hook does over the whole
+  history with no public ref, and with a destination ref holding a long history
+  that no public ref does.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.

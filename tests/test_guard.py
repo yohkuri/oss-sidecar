@@ -1108,6 +1108,62 @@ class PushTest(GuardTestCase):
             problems,
         )
 
+    def test_copies_of_the_tools_items_are_read_once_a_batch(self):
+        git(self.checkout, "switch", "-q", "--orphan", "fresh")
+        link_target = os.path.join(self.store, "config.md")
+        codex_config = os.path.join(self.checkout, ".codex", "config.toml")
+        shorts = []
+
+        def commit(n, copy):
+            if copy == "link":
+                os.symlink(link_target, os.path.join(self.checkout, f"copy{n}"))
+            if n == 3:
+                # The same blob as the symlink above, as a file: read once,
+                # and no copy of an item as a file.
+                self.stage("same3.txt", link_target)
+            elif copy == "file":
+                shutil.copyfile(codex_config, os.path.join(self.checkout, f"copy{n}"))
+            if copy is None:
+                git(self.checkout, "rm", "-q", "word0.txt")
+            else:
+                git(self.checkout, "add", f"copy{n}")
+                self.stage(f"word{n}.txt", f"foo-local {n}\n")
+            git(self.checkout, "commit", "-q", "--no-verify", "-m", "copy")
+            shorts.append(git(self.checkout, "rev-parse", "--short=12", "HEAD"))
+
+        # The second commit adds nothing, so its batch holds an empty group.
+        for n, copy in enumerate(["link", None, "file", "link"]):
+            commit(n, copy)
+        word = "holds the sidecar's directory name 'foo-local'"
+        path = f"holds the sidecar's path '{self.store}'"
+        expected = []
+        for n, short in reversed(list(enumerate(shorts))):
+            if n == 1:
+                continue
+            item = ".codex/config.toml" if n == 2 else "GEMINI.md"
+            # config.toml names the sidecar on its second line.
+            expected.append(f"{short} copy{n}:{2 if n == 2 else 1}: {path}")
+            if n == 3:
+                expected.append(f"{short} same3.txt:1: {path}")
+            expected += [
+                f"{short} word{n}.txt:1: {word}",
+                f"{short} copy{n}: the same as {item}, which the tool created in this worktree",
+            ]
+        # With room for every blob, one read for the two newest commits' four
+        # distinct blobs and one for the oldest's two; with room for three,
+        # the newest commits' blobs take two reads.
+        for blob_batch, sizes in ((1024, [4, 2]), (3, [3, 1, 2])):
+            with (
+                mock.patch.object(guard, "_COMMIT_BATCH", 2),
+                mock.patch.object(guard, "_BLOB_BATCH", blob_batch),
+                mock.patch.object(gitlib, "blobs", wraps=gitlib.blobs) as blobs,
+            ):
+                problems = self.pre_push("HEAD", "refs/heads/fresh")
+            self.assertEqual(problems, expected)
+            self.assertEqual([len(c.args[1]) for c in blobs.call_args_list], sizes)
+            for call in blobs.call_args_list:
+                self.assertEqual(call.kwargs, {"max_size": guard.ITEM_MAX})
+
     def test_a_shallow_boundary_stops(self):
         self.commit("a.txt", "one\n")
         self.commit("b.txt", "two\n")
