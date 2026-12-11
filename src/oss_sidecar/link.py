@@ -175,7 +175,7 @@ def name_at_head(top: str, name: str) -> str | None:
     applies. A partial clone fetches nothing for this: a sparse checkout
     would otherwise fetch every blob outside its cone, one by one. Raises
     GitError, also when an object is missing."""
-    env = git.no_lazy_fetch(top)
+    env = git.no_lazy_fetch()
     head = git.has_head(top, env=env)
     links = {}
     for path, mode, oid in git.tree_entries(top, head=head, env=env):

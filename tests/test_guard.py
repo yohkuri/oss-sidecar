@@ -275,8 +275,6 @@ class IndexTest(GuardTestCase):
         )
 
     def test_attributes_do_not_hide_text(self):
-        if git_version() < gitlib.ATTR_SOURCE:
-            self.skipTest("--attr-source needs Git 2.40")
         write(
             os.path.join(self.checkout, ".gitattributes"),
             "plain.md -diff\nbin.dat -diff\n",
@@ -577,8 +575,6 @@ class NameExceptionTest(GuardTestCase):
         self.assertEqual(link.name_at_head(self.checkout, "foo-local"), "logo")
 
     def test_a_partial_clone_fetches_nothing_for_the_name(self):
-        if git_version() < gitlib.NO_LAZY_FETCH[:2]:
-            self.skipTest("GIT_NO_LAZY_FETCH needs Git 2.44.1")
         git(self.checkout, "config", "uploadpack.allowFilter", "true")
         for spec in ("blob:none", "tree:0"):
             clone = os.path.join(self.work, spec.replace(":", "-"))
@@ -673,12 +669,10 @@ class MessageTest(GuardTestCase):
         )
         self.assertEqual(self.commit_msg("fix\n# On branch foo-local\n"), [])
 
-    def test_comment_string_needs_git_2_45(self):
+    def test_the_comment_string_alone(self):
         git(self.checkout, "config", "--local", "core.commentString", ";")
-        with mock.patch.object(guard.git, "version", return_value=(2, 40, 0)):
-            # Git keeps the line
-            self.assertEqual(len(self.commit_msg("fix\n; foo-local\n")), 1)
-            self.assertEqual(self.commit_msg("fix\n# foo-local\n"), [])
+        self.assertEqual(self.commit_msg("fix\n; foo-local\n"), [])
+        self.assertEqual(len(self.commit_msg("fix\n# foo-local\n")), 1)
 
     def test_a_utf8_message_under_another_commit_encoding(self):
         word = [guard.Word("the forbidden word", "privé")]

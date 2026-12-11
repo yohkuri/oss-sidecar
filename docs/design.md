@@ -1691,9 +1691,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   before the first commit, it records in the clone's `.git/config` that this
   clone skips the name, and says so. It reads `HEAD` without letting a partial
   clone fetch, since a sparse checkout would fetch every blob outside its cone
-  one by one; when objects are missing, or Git is older than 2.44.1 and cannot
-  be told not to fetch in a partial clone, it leaves the record as it is and
-  says so. The record, `oss-sidecar.allowName`, holds the name itself, so a link
+  one by one; when objects are missing, it leaves the record as it is and says
+  so. The record, `oss-sidecar.allowName`, holds the name itself, so a link
   to a sidecar under another name checks that one. Only an explicit `link` sets
   or clears that exception, from `HEAD` as above or with `link --allow-name` for
   a name you are about to commit on purpose: a hook that did would let a staged
@@ -1703,20 +1702,19 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   added, copied and renamed files, and symlink targets. Renames are detected, so
   a file moved as it is adds no line; a copy's lines count as added. Only a file
   with a NUL byte among its first 8000 bytes counts as binary, as Git itself
-  decides without attributes: where Git has `--attr-source` (2.40), no
-  `.gitattributes` applies, and a file or symlink the diff still takes for
-  binary, through `info/attributes`, the system attributes,
-  `diff.default.binary` or `core.bigFileThreshold`, is read again as text, with
-  its rename's source when it has one. While merging commits that a
-  remote-tracking ref of a remote matching `public` already holds, a path or a
-  line counts only if it is new against them as well: what they added is out
-  already. A remote's remote-tracking refs are where its fetch refspecs store
-  what they fetch, read as a refspec reads them: a `*` also matches `/`, and a
-  name without one matches only itself. Only refs under `refs/remotes/` count,
-  whatever a refspec stores elsewhere, as `+refs/tags/*:refs/tags/*` or a mirror
-  does: people and their commands make refs elsewhere themselves. A remote
-  matches `public` here when its fetch URL does. A push through a remote also
-  updates its remote-tracking refs wherever its push URL points, as when
+  decides without attributes: no `.gitattributes` applies, and a file or
+  symlink the diff still takes for binary, through `info/attributes`, the
+  system attributes, `diff.default.binary` or `core.bigFileThreshold`, is read
+  again as text, with its rename's source when it has one. While merging commits
+  that a remote-tracking ref of a remote matching `public` already holds, a path
+  or a line counts only if it is new against them as well: what they added is
+  out already. A remote's remote-tracking refs are where its fetch refspecs
+  store what they fetch, read as a refspec reads them: a `*` also matches `/`,
+  and a name without one matches only itself. Only refs under `refs/remotes/`
+  count, whatever a refspec stores elsewhere, as `+refs/tags/*:refs/tags/*` or a
+  mirror does: people and their commands make refs elsewhere themselves. A
+  remote matches `public` here when its fetch URL does. A push through a remote
+  also updates its remote-tracking refs wherever its push URL points, as when
   `origin` fetches from the project and pushes to a fork. The guard checked that
   push, so what it moved there counts as published too; so does what was pushed
   that way before the guard was set up, or with `--no-verify`, even to a private
@@ -1744,9 +1742,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   `whitespace`, they stay in the commit (docs), so the path, which those
   comments hardly ever hold, is still looked for there, and the name and
   forbidden words are left to `pre-push`. The comment string is
-  `core.commentString`, from Git 2.45, or `core.commentChar`, `#` by default,
-  whichever is set last; under `auto`, Git picks one per commit, which the hook
-  cannot know, so no line counts as a comment. The cut line `commit --verbose`
+  `core.commentString` or `core.commentChar`, `#` by default, whichever is set
+  last; under `auto`, Git picks one per commit, which the hook cannot know, so
+  no line counts as a comment. The cut line `commit --verbose`
   writes, the whole line and nothing more, ends the message, so the diff below
   it is not read; a cut line typed by hand without `--verbose` hides the lines
   below it, which Git keeps. The message is decoded as UTF-8, in which `-m`
@@ -2257,9 +2255,10 @@ sidecar --version                                      print the version
     pointer or the content of `config.md` and a grant sentence are injected,
     output, the `setup` snippet
   - `modules/{handoff,translations,guard}.py`
-- **Git**: 2.36 or later, for `git worktree list --porcelain -z`; older versions
-  are refused with that reason. The guard's config-based hooks need 2.54 (see
-  [guard](#guard)).
+- **Git**: 2.45 or later, for `core.commentString` and for
+  `GIT_NO_LAZY_FETCH`, without which a partial clone fetches the objects a hook
+  or `doctor` reads (seen with Git 2.36.6); the tool's commands refuse an older
+  Git. The guard's config-based hooks need 2.54 (see [guard](#guard)).
 - **GitHub CLI**: optional. `new --remote` needs `gh`, logged in to the host;
   without it the visibility check is unchecked.
 - **Templates**: the tool ships a minimal one, and reads personal ones from

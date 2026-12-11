@@ -60,7 +60,7 @@ or has not added yet and does not ignore.
 - macOS or Linux
 - Python 3.14 or later, and [uv](https://docs.astral.sh/uv/) to install the
   tool
-- Git 2.36 or later; the guard's hooks in your global Git config need Git 2.54
+- Git 2.45 or later; the guard's hooks in your global Git config need Git 2.54
 - One or more of Claude Code, Codex and Antigravity. What the tool relies on
   was measured with Claude Code up to 2.1.340, codex-cli up to 0.174.0 and the
   Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.5.25 in its

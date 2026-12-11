@@ -43,8 +43,6 @@ ITEM_MAX = 4096
 _BLOB_BATCH = 1024
 # Git takes a file for binary when a NUL byte is among its first 8000 bytes (xdiff-interface.c).
 BINARY_PROBE = 8000
-# `core.commentString`, before which Git reads only `core.commentChar`.
-COMMENT_STRING = (2, 45)
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _TEXT_MODES = (*git.REGULAR_MODES, git.SYMLINK_MODE)
 
@@ -610,9 +608,8 @@ def check_index(repo: Repo, rules: Policy, hook: str) -> list[str]:
 def comment_string(top: str) -> str:
     """The comment string Git sets for an edited message, possibly `auto`.
     `core.commentChar` and `core.commentString` are one setting, and the last
-    of either wins. Git before 2.45 knows only the first."""
-    keys = "(char|string)" if git.version() >= COMMENT_STRING else "char"
-    last = git.config_last(top, rf"^core\.comment{keys}$")
+    of either wins."""
+    last = git.config_last(top, r"^core\.comment(char|string)$")
     return last[1] if last else "#"
 
 
