@@ -361,6 +361,27 @@ class IndexTest(GuardTestCase):
             ["evil.txt:1: holds the sidecar's directory name 'foo-local'"],
         )
 
+    def test_a_merged_annotated_tag_is_checked_for_its_commit(self):
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.checkout, "switch", "-q", "-c", "upstream")
+        self.stage("up.txt", "foo-local\n")
+        git(self.checkout, "commit", "-q", "--no-verify", "-m", "upstream")
+        git(self.checkout, "tag", "-a", "-m", "release", "v1")
+        git(self.checkout, "switch", "-q", "main")
+        self.stage("mine.txt", "mine\n")
+        git(self.checkout, "commit", "-q", "--no-verify", "-m", "mine")
+        git(self.checkout, "merge", "-q", "--no-ff", "--no-commit", "v1")
+        merge_head = os.path.join(gitlib.git_dir(self.checkout), "MERGE_HEAD")
+        self.assertEqual(
+            read(merge_head).split(), [git(self.checkout, "rev-parse", "v1")]
+        )
+        self.assertEqual(
+            self.pre_commit(),
+            ["up.txt:1: holds the sidecar's directory name 'foo-local'"],
+        )
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", "upstream")
+        self.assertEqual(self.pre_commit(), [])
+
     def test_a_merge_named_only_in_the_environment_exempts_nothing(self):
         git(self.checkout, "switch", "-q", "-c", "upstream")
         self.stage("up.txt", "foo-local\n")
@@ -892,12 +913,13 @@ class PushTest(GuardTestCase):
         os.unlink(os.path.join(self.store, ".sidecar", "manifest.toml"))
         self.assertEqual(len(self.pre_push(**FORK)), 1)
 
-    def test_a_merge_answers_only_for_what_it_adds_to_published_work(self):
+    def merge_upstream(self):
+        """A branch with a forbidden word, merged into main above a commit of
+        its own: the base, the branch's tip and the merge."""
         base = git(self.checkout, "rev-parse", "HEAD")
         git(self.checkout, "switch", "-q", "-c", "upstream")
         self.commit("up.txt", "foo-local\n")
         up = git(self.checkout, "rev-parse", "HEAD")
-        git(self.checkout, "update-ref", "refs/remotes/origin/main", up)
         git(self.checkout, "switch", "-q", "main")
         self.commit("mine.txt", "mine\n")
         git(
@@ -909,8 +931,32 @@ class PushTest(GuardTestCase):
             "--no-edit",
             "upstream",
         )
-        merge = git(self.checkout, "rev-parse", "HEAD")
+        return base, up, git(self.checkout, "rev-parse", "HEAD")
+
+    def test_a_merge_answers_only_for_what_it_adds_to_published_work(self):
+        base, up, merge = self.merge_upstream()
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", up)
         self.assertEqual(self.pre_push(remote_oid=base), [])
+        # When the one walk fails, each parent is checked on its own.
+        evidence = guard.evidence
+
+        def no_proof(top, patterns, *, contains=None):
+            if contains:
+                raise gitlib.GitError("failed")
+            return evidence(top, patterns)
+
+        with mock.patch.object(
+            gitlib, "reached", side_effect=gitlib.GitError("failed")
+        ):
+            self.assertEqual(self.pre_push(remote_oid=base), [])
+            # Without proof it is published, what the merge took in counts.
+            with mock.patch.object(guard, "evidence", side_effect=no_proof):
+                self.assertEqual(
+                    self.pre_push(remote_oid=base),
+                    [
+                        f"{merge[:12]} up.txt:1: holds the sidecar's directory name 'foo-local'"
+                    ],
+                )
         git(self.checkout, "update-ref", "-d", "refs/remotes/origin/main")
         problems = self.pre_push(remote_oid=base)
         self.assertEqual(
@@ -921,6 +967,93 @@ class PushTest(GuardTestCase):
                     f"{merge[:12]} up.txt:1: holds the sidecar's directory name 'foo-local'",
                 ]
             ),
+        )
+
+    def test_a_parent_only_the_destination_holds_is_not_published(self):
+        # The walk stops at the destination's tip too, so a parent it does
+        # not reach may still be one no public remote holds.
+        base, up, merge = self.merge_upstream()
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", base)
+        self.assertEqual(
+            self.pre_push(remote_oid=up),
+            [f"{merge[:12]} up.txt:1: holds the sidecar's directory name 'foo-local'"],
+        )
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", up)
+        self.assertEqual(self.pre_push(remote_oid=up), [])
+
+    def test_one_walk_answers_for_the_parents_the_push_walk_did_not_reach(self):
+        base = git(self.checkout, "rev-parse", "HEAD")
+        tips = {}
+        for name in ("pub", "dest", "new"):
+            git(self.checkout, "switch", "-q", "-c", name, base)
+            self.commit(f"{name}.txt", "foo-local\n")
+            tips[name] = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "update-ref", "refs/remotes/origin/main", tips["pub"])
+        git(self.checkout, "switch", "-q", "main")
+        self.commit("mine.txt", "mine\n")
+        git(
+            self.checkout,
+            "merge",
+            "-q",
+            "--no-verify",
+            "--no-edit",
+            "pub",
+            "dest",
+            "new",
+        )
+        merge = git(self.checkout, "rev-parse", "HEAD")
+        # Another branch in the same push merges pub as well.
+        git(self.checkout, "switch", "-q", "-c", "side", base)
+        self.commit("side.txt", "foo-local\n")
+        side = git(self.checkout, "rev-parse", "HEAD")
+        git(self.checkout, "merge", "-q", "--no-verify", "--no-edit", "pub")
+        side_merge = git(self.checkout, "rev-parse", "HEAD")
+        lines = push_line(self.checkout, "main", remote_oid=tips["dest"]) + push_line(
+            self.checkout, "side", "refs/heads/side"
+        )
+
+        def pre_push():
+            return guard.run("pre-push", ["origin", ORIGIN], self.checkout, lines)
+
+        with mock.patch.object(gitlib, "reached", wraps=gitlib.reached) as reached:
+            problems = pre_push()
+        # pub is published; dest only the destination holds; new is pushed.
+        self.assertEqual(reached.call_count, 1)
+        self.assertCountEqual(reached.call_args.args[1], [tips["pub"], tips["dest"]])
+        word = "holds the sidecar's directory name 'foo-local'"
+        self.assertCountEqual(
+            problems,
+            [
+                f"{tips['new'][:12]} new.txt:1: {word}",
+                f"{side[:12]} side.txt:1: {word}",
+                f"{merge[:12]} dest.txt:1: {word}",
+                f"{merge[:12]} new.txt:1: {word}",
+            ],
+        )
+        # When the walk fails, each parent is checked on its own, and one
+        # check that fails does not take the others with it.
+        git(self.checkout, "update-ref", "refs/remotes/origin/dest", tips["dest"])
+        evidence = guard.evidence
+
+        def no_proof_for_pub(top, patterns, *, contains=None):
+            if contains == tips["pub"]:
+                raise gitlib.GitError("failed")
+            return evidence(top, patterns, contains=contains)
+
+        with (
+            mock.patch.object(gitlib, "reached", side_effect=gitlib.GitError("x")),
+            mock.patch.object(guard, "evidence", side_effect=no_proof_for_pub),
+        ):
+            problems = pre_push()
+        self.assertCountEqual(
+            problems,
+            [
+                f"{tips['new'][:12]} new.txt:1: {word}",
+                f"{side[:12]} side.txt:1: {word}",
+                f"{merge[:12]} pub.txt:1: {word}",
+                f"{merge[:12]} new.txt:1: {word}",
+                f"{side_merge[:12]} pub.txt:1: {word}",
+            ],
         )
 
     def test_ref_names_and_tag_messages(self):

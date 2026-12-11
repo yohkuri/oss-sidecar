@@ -1798,8 +1798,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     measured by hand), 3,800 commits above a public ref took 200 seconds with no
     commit-graph. The hook took 29 minutes over 41,289 commits above a public
     ref with a commit-graph and 58 minutes without one, run one after the other
-    on the same clone. The guard checks each distinct parent after the first of
-    a merge once with `git for-each-ref --contains` against the public refs,
+    on the same clone. That guard checked each distinct parent after the first
+    of a merge once with `git for-each-ref --contains` against the public refs,
     9,744 times in that range. Of its 11,623 merges, 200 were sampled and the
     check timed alone on the second parent of each: it averaged 4 ms of user
     time with the commit-graph and 182 ms without one, and without one the
@@ -1811,6 +1811,23 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     commits were made in the clone, the whole history of 83,252 commits, with no
     public ref, took about an hour, and a branch of 6 commits above the public
     ref, 3 of them merges of `master`, took under 2 seconds.
+  - The guard now asks which merge parents are published with at most one
+    `git rev-list` after the walk. A parent the walk reached is not published,
+    since the walk stops at what is; one it did not reach is held by something
+    the walk stops at, which may be a destination ref rather than a public one,
+    so only those parents go to `git rev-list`, against the public refs. If it
+    fails, each of them is checked on its own with
+    `git for-each-ref --contains`, as at commit time, where `MERGE_HEAD` may
+    name an annotated tag rather than its commit. Like the walk, `git rev-list`
+    trusts commit dates to stop, so in a history whose committer dates run
+    backwards it can take a published parent for one that is not, which only
+    checks more. Run by hand on the same clone, without the guard, one
+    `git rev-list` over all 9,744 parents of the 41,289-commit range took 0.29
+    seconds of user time without the commit-graph and named the same parents
+    published as the checks one by one, run with the commit-graph. So did a
+    made-up chain of 1,949 merges above a public ref, where a destination ref
+    held 490 parents that no public ref held. The hook over the 41,289 commits
+    has not been timed since.
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -2298,10 +2315,12 @@ sidecar --version                                      print the version
   `gh` and a fake HTTPS transport; for GitHub Enterprise Server, the tests
   check only how the host, owner and protocol are settled and that
   github.com's token is dropped.
-- **`pre-push` on long histories**: the whole history with no public ref and no
-  commit-graph, and how the hook's elapsed time breaks down with a commit-graph.
-  With one, the hook averaged about 42 ms of elapsed time per commit over 41,289
-  commits.
+- **`pre-push` on long histories**: the hook since the merge parents are checked
+  with at most one `git rev-list`, over 41,289 commits with and without a
+  commit-graph, and how its elapsed time breaks down with one; over the whole
+  history with no public ref; and with a destination ref holding a long history
+  that no public ref does. With a commit-graph, the hook that checked them one
+  by one averaged about 42 ms of elapsed time per commit over 41,289 commits.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.
