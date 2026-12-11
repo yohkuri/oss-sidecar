@@ -201,7 +201,7 @@ def _clean_settings(
             del remove["deny"]
     try:
         _, _, removed, deleted = conn.merge_settings(
-            path,
+            root,
             {},
             remove,
             delete_if_empty=bool(entry.get("created_file")) and not left,

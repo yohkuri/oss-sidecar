@@ -9,18 +9,20 @@ and `.codex/` (holding only `config.toml`). Shared files: the
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
+import secrets
 import shutil
 import stat
 import tempfile
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 
 from . import git
-from .ownership import sha256, write_atomic
+from .ownership import _umask, sha256, write_atomic
 from .state_paths import STATE, path_mode
 
 STORE_KEY = "oss-sidecar.store"  # the link, in each clone's local Git config
@@ -221,6 +223,90 @@ class SettingsError(Exception):
     pass
 
 
+_SETTINGS_NAME = os.path.basename(SETTINGS)
+
+
+@contextlib.contextmanager
+def _claude_dir(root: str) -> Generator[int | None]:
+    """root's .claude, opened once without following a symlink, so that what
+    the tool checked there is what it reads and replaces: a .claude or a file
+    swapped for a symlink afterwards makes the tool stop instead of reaching
+    another file. None when .claude does not exist. Raises SettingsError."""
+    path = os.path.join(root, os.path.dirname(SETTINGS))
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        fd = None
+    except OSError as e:
+        if e.errno not in (errno.ELOOP, errno.ENOTDIR):
+            raise
+        raise SettingsError(
+            f"{path}: a symlink or not a directory now; left alone"
+        ) from None
+    try:
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_settings(dir_fd: int | None, path: str) -> bytes | None:
+    """The settings file in dir_fd, read without following a symlink; None
+    when it does not exist. Raises SettingsError for anything but a regular
+    file."""
+    if dir_fd is None:
+        return None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(_SETTINGS_NAME, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        if e.errno != errno.ELOOP:
+            raise
+        raise SettingsError(f"{path}: a symlink now; left alone") from None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise SettingsError(f"{path}: not a regular file now; left alone")
+        return f.read()
+
+
+def _replace_settings(
+    dir_fd: int | None, path: str, original: bytes | None, content: bytes | None
+) -> bool:
+    """Replace the settings file in dir_fd by one rename there, keeping its
+    mode, or delete it when content is None, only if it still holds original.
+    Returns False when it changed meanwhile."""
+    if _read_settings(dir_fd, path) != original:
+        return False
+    if dir_fd is None:
+        if content is None:
+            return True
+        raise SettingsError(f"{os.path.dirname(path)}: does not exist now")
+    if content is None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(_SETTINGS_NAME, dir_fd=dir_fd)
+        return True
+    try:
+        st = os.stat(_SETTINGS_NAME, dir_fd=dir_fd, follow_symlinks=False)
+        mode = stat.S_IMODE(st.st_mode)
+    except FileNotFoundError:
+        mode = 0o666 & ~_umask()
+    tmp = f".oss-sidecar-{secrets.token_hex(6)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp, flags, 0o600, dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+            os.fchmod(f.fileno(), mode)
+        os.rename(tmp, _SETTINGS_NAME, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp, dir_fd=dir_fd)
+        raise
+    return True
+
+
 def settings_per_worktree(main: str) -> bool:
     """Whether Claude Code keeps settings.local.json per working directory.
 
@@ -253,23 +339,41 @@ def _settings_objects(
 
 
 def merge_settings(
-    path: str,
+    root: str,
     add: dict[str, list[str]],
     remove: dict[str, list[str]],
     *,
     delete_if_empty: bool = False,
     write: bool = True,
 ) -> tuple[bool, dict[str, list[str]], dict[str, list[str]], bool]:
-    """Merge the tool's entries into settings.local.json, keeping every other key.
+    """Merge the tool's entries into root's settings.local.json, keeping every
+    other key.
 
     Only a list the tool emptied by removing its own entries, and a
     permissions object that became empty that way, are dropped. Returns
     (existed, added, removed, deleted). The file is replaced by one rename,
     and only if it still holds the bytes read; otherwise the merge starts over.
+    Neither .claude nor the file is followed if it is a symlink (`_claude_dir`).
     With write=False it only says what it would do.
     """
+    path = os.path.join(root, SETTINGS)
+    with _claude_dir(root) as dir_fd:
+        return _merge_settings(
+            dir_fd, path, add, remove, delete_if_empty=delete_if_empty, write=write
+        )
+
+
+def _merge_settings(
+    dir_fd: int | None,
+    path: str,
+    add: dict[str, list[str]],
+    remove: dict[str, list[str]],
+    *,
+    delete_if_empty: bool,
+    write: bool,
+) -> tuple[bool, dict[str, list[str]], dict[str, list[str]], bool]:
     for _ in range(5):
-        original = read_bytes(path)
+        original = _read_settings(dir_fd, path)
         data, perms = _settings_objects(path, original)
         for key in set(add) | set(remove):
             if key in perms and not isinstance(perms[key], list):
@@ -306,17 +410,19 @@ def merge_settings(
             if deleted
             else (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
         )
-        if replace_if_unchanged(path, original, content):
+        if _replace_settings(dir_fd, path, original, content):
             return result
     raise SettingsError(f"{path}: kept changing while the tool edited it")
 
 
-def settings_missing(path: str, wanted: dict[str, list[str]]) -> dict[str, list[str]]:
-    """The wanted entries the file does not hold yet. Raises SettingsError."""
+def settings_missing(root: str, wanted: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The wanted entries root's settings.local.json does not hold yet, read
+    as `merge_settings` reads it. Raises SettingsError."""
+    path = os.path.join(root, SETTINGS)
+    with _claude_dir(root) as dir_fd:
+        original = _read_settings(dir_fd, path)
     _, perms = _settings_objects(
-        path,
-        read_bytes(path),
-        shape_error="not a JSON object with a permissions object",
+        path, original, shape_error="not a JSON object with a permissions object"
     )
     missing = {}
     for key, values in wanted.items():

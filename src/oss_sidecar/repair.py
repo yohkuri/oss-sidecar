@@ -97,7 +97,7 @@ def _deny_status(target) -> tuple[str | None, bool]:
         return settings, False
     try:
         return settings, not conn.settings_missing(
-            settings, {"deny": [conn.CODEX_DENY]}
+            target.main, {"deny": [conn.CODEX_DENY]}
         )
     except conn.SettingsError:
         return settings, False

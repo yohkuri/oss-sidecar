@@ -529,7 +529,7 @@ def _ensure_settings(
         d for d in entry["added"].get("additionalDirectories", []) if d != target.store
     ]
     try:
-        missing = conn.settings_missing(path, wanted)
+        missing = conn.settings_missing(root, wanted)
     except conn.SettingsError as e:
         report.problem("error", str(e))
         return
@@ -552,7 +552,7 @@ def _ensure_settings(
             os.mkdir(claude_dir)
     try:
         existed_now, added, removed, _ = conn.merge_settings(
-            path, wanted, {"additionalDirectories": stale} if stale else {}
+            root, wanted, {"additionalDirectories": stale} if stale else {}
         )
     except conn.SettingsError as e:
         report.problem("error", str(e))
