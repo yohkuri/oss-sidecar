@@ -6,6 +6,8 @@
 #[cfg(panic = "abort")]
 compile_error!("oss-sidecar must be built with panic = \"unwind\"");
 
+pub mod base;
+
 /// The program name, the first word of `--version`.
 pub const NAME: &str = "oss-sidecar";
 

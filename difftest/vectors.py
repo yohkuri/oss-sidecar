@@ -10,9 +10,11 @@ import json
 import os
 import posixpath
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from unittest.mock import patch
 
@@ -95,6 +97,8 @@ def cases():
     add_names_and_urls(add)
     add_documents(add)
     add_text_and_paths(add)
+    add_json(add)
+    add_text(add)
     add_launch(add)
     add_registration(add, files)
     add_git(add)
@@ -263,6 +267,140 @@ def add_text_and_paths(add):
         {"link": "missing/sub"},
     )
     add("paths", "loop", "realpath", realpath, "a/file", {"a": "b", "b": "a"})
+
+
+def json_value(loads):
+    # The value as json.dumps writes it: types, key order and float digits.
+    return lambda raw: json.dumps(loads(raw))
+
+
+# The json.dumps options of each kind of output the tool writes.
+DUMPS = {
+    "hook": {},
+    "setup": {"indent": 2},
+    "toml": {"ensure_ascii": False},
+    "settings": {"indent": 2, "ensure_ascii": False},
+    "record": {"indent": 2, "sort_keys": True},
+    "session": {"sort_keys": True},
+}
+
+
+def add_json(add):
+    bs = b"\x5c"
+    escapes = b'["' + bs + b"u00e9" + bs + b"ud83d" + bs + b"ude00" + bs + b"/"
+    escapes += bs + b"b" + bs + b"f" + bs + b"n" + bs + b"r" + bs + b"t" + bs + b'"'
+    escapes += bs + bs + b'"]'
+    for name, raw in {
+        "object": b'{"b": 1, "a": [true, false, null], "c": {"d": "e"}}',
+        "repeated_key": b'{"a": 1, "b": 2, "a": 3}',
+        "bom": b'\xef\xbb\xbf{"a": 1}',
+        "scalar": b" 1 ",
+        "numbers": b"[0, -1, 1.0, 1E5, 2.5e-3, 18446744073709551615, "
+        b"-9223372036854775808, 1765432109.8123457, -0.0]",
+        "escapes": escapes,
+        "raw_utf8": '["\N{LATIN SMALL LETTER E WITH ACUTE}\N{GRINNING FACE}"]'.encode(),
+        "empty": b"",
+        "whitespace": b" \n",
+        "trailing_comma": b"[1,]",
+        "line_break_in_string": b'["a\nb"]',
+        "invalid_utf8": b'["\xff"]',
+        "truncated": b'{"a": ',
+        "trailing_text": b"{} x",
+        "single_quotes": b"{'a': 1}",
+    }.items():
+        add(
+            "json",
+            "bytes_" + name,
+            "loads_bytes",
+            json_value(json.loads),
+            raw,
+            errors=(ValueError,),
+        )
+        add(
+            "json",
+            "text_" + name,
+            "loads_text",
+            json_value(lambda raw: json.loads(raw.decode("utf-8"))),
+            raw,
+            errors=(ValueError,),
+        )
+    text = "".join(map(chr, [0x22, 0x5C, 0, 0x1F, 0x7F, 0xE9, 0x1F600, 0x2028, 0xFEFF]))
+    for name, value in {
+        "nested": b'{"z": [1, 2.5, {}, []], "a": {"y": null, "b": true}, "m": ""}',
+        "strings": json.dumps({"s": text, text: 1}).encode(),
+        "empty_object": b"{}",
+        "empty_array": b"[]",
+        "string": b'"x"',
+        "numbers": b"[1765432109.8123457, 1e16, 1e-05, 0.0001, 123456789012345678, "
+        b"-0.0, 5e-324, 1.7976931348623157e308]",
+    }.items():
+        for kind, options in DUMPS.items():
+            add(
+                "json",
+                f"dumps_{kind}_{name}",
+                "dumps",
+                lambda raw, options: json.dumps(json.loads(raw), **options),
+                value,
+                options,
+            )
+    for x in [
+        0.1,
+        0.1 + 0.2,
+        1e-7,
+        1e22,
+        2.0**53,
+        1765432109.8123457,
+        1760564859.3188741,
+        -991700824265885.25,
+        123456.789,
+        1e-4,
+        9.999999999999999e15,
+    ]:
+        add(
+            "json",
+            "float_" + repr(x),
+            "float_repr",
+            lambda raw: repr(struct.unpack(">d", raw)[0]),
+            struct.pack(">d", x),
+        )
+
+
+def add_text(add):
+    for name, text in {
+        "empty": "",
+        "breaks": "a\nb\r\nc\rd\x0be\x0cf\x1cg\x1dh\x1ei\x85j"
+        "\N{LINE SEPARATOR}k\N{PARAGRAPH SEPARATOR}l\x1fm",
+        "trailing": "a\n\nb\n",
+        "carriage": "\r\r\n\n\r",
+        "spaces": "\x1c \N{IDEOGRAPHIC SPACE}a b\x85\t\N{ZERO WIDTH SPACE}",
+        "controls": "\x00\x1b\x7f\x85\x9f\\ \N{NO-BREAK SPACE}",
+        "case": "Stra\N{LATIN SMALL LETTER SHARP S}e "
+        "\N{GREEK CAPITAL LETTER SIGMA}\N{LATIN SMALL LIGATURE FI} "
+        "CAFE\N{COMBINING ACUTE ACCENT} \N{HANGUL CHOSEONG KIYEOK}\N{HANGUL JUNGSEONG A}",
+    }.items():
+        add("text", "splitlines_" + name, "splitlines", str.splitlines, text)
+        add("text", "strip_" + name, "strip", str.strip, text)
+        add("text", "one_line_" + name, "one_line", report.one_line, text)
+        add("text", "casefold_" + name, "casefold", str.casefold, text)
+        add(
+            "text",
+            "nfc_" + name,
+            "nfc",
+            lambda t: unicodedata.normalize("NFC", t),
+            text,
+        )
+    add(
+        "text",
+        "isspace",
+        "isspace",
+        lambda: [c for c in range(0x110000) if chr(c).isspace()],
+    )
+    for name, raw in {
+        "ascii": b"\x0b \t{}\r\n\x0c",
+        "other": b"\x1c{}\xa0",
+        "blank": b" \n ",
+    }.items():
+        add("text", "bytes_strip_" + name, "bytes.strip", bytes.strip, raw)
 
 
 def add_launch(add):

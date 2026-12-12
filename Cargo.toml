@@ -19,6 +19,10 @@ name = "oss-sidecar"
 path = "src/main.rs"
 
 [dependencies]
+caseless = "=0.2.2"
+serde = { version = "1", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
+unicode-normalization = "=0.1.24"
 
 [profile.release]
 lto = "thin"
