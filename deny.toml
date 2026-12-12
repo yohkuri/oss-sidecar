@@ -5,7 +5,9 @@
 yanked = "deny"
 
 [licenses]
-allow = ["MIT"]
+# Zlib: foldhash, through serde_json's preserve_order. It asks nothing of a
+# binary distribution.
+allow = ["MIT", "Zlib"]
 
 [bans]
 multiple-versions = "deny"

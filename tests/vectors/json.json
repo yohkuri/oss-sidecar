@@ -1,0 +1,944 @@
+{
+  "bytes_bom": {
+    "args": [
+      {
+        "hex": "efbbbf7b2261223a20317d"
+      }
+    ],
+    "expected": "{\"a\": 1}",
+    "operation": "loads_bytes"
+  },
+  "bytes_empty": {
+    "args": [
+      {
+        "hex": ""
+      }
+    ],
+    "error": {
+      "message": "Expecting value: line 1 column 1 (char 0)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "bytes_escapes": {
+    "args": [
+      {
+        "hex": "5b225c75303065395c75643833645c75646530305c2f5c625c665c6e5c725c745c225c5c225d"
+      }
+    ],
+    "expected": "[\"\\u00e9\\ud83d\\ude00/\\b\\f\\n\\r\\t\\\"\\\\\"]",
+    "operation": "loads_bytes"
+  },
+  "bytes_invalid_utf8": {
+    "args": [
+      {
+        "hex": "5b22ff225d"
+      }
+    ],
+    "error": {
+      "message": "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte",
+      "type": "UnicodeDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "bytes_line_break_in_string": {
+    "args": [
+      {
+        "hex": "5b22610a62225d"
+      }
+    ],
+    "error": {
+      "message": "Invalid control character at: line 1 column 4 (char 3)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "bytes_numbers": {
+    "args": [
+      {
+        "hex": "5b302c202d312c20312e302c203145352c20322e35652d332c2031383434363734343037333730393535313631352c202d393232333337323033363835343737353830382c20313736353433323130392e383132333435372c202d302e305d"
+      }
+    ],
+    "expected": "[0, -1, 1.0, 100000.0, 0.0025, 18446744073709551615, -9223372036854775808, 1765432109.8123457, -0.0]",
+    "operation": "loads_bytes"
+  },
+  "bytes_object": {
+    "args": [
+      {
+        "hex": "7b2262223a20312c202261223a205b747275652c2066616c73652c206e756c6c5d2c202263223a207b2264223a202265227d7d"
+      }
+    ],
+    "expected": "{\"b\": 1, \"a\": [true, false, null], \"c\": {\"d\": \"e\"}}",
+    "operation": "loads_bytes"
+  },
+  "bytes_raw_utf8": {
+    "args": [
+      {
+        "hex": "5b22c3a9f09f9880225d"
+      }
+    ],
+    "expected": "[\"\\u00e9\\ud83d\\ude00\"]",
+    "operation": "loads_bytes"
+  },
+  "bytes_repeated_key": {
+    "args": [
+      {
+        "hex": "7b2261223a20312c202262223a20322c202261223a20337d"
+      }
+    ],
+    "expected": "{\"a\": 3, \"b\": 2}",
+    "operation": "loads_bytes"
+  },
+  "bytes_scalar": {
+    "args": [
+      {
+        "hex": "203120"
+      }
+    ],
+    "expected": "1",
+    "operation": "loads_bytes"
+  },
+  "bytes_single_quotes": {
+    "args": [
+      {
+        "hex": "7b2761273a20317d"
+      }
+    ],
+    "error": {
+      "message": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "bytes_trailing_comma": {
+    "args": [
+      {
+        "hex": "5b312c5d"
+      }
+    ],
+    "error": {
+      "message": "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "bytes_trailing_text": {
+    "args": [
+      {
+        "hex": "7b7d2078"
+      }
+    ],
+    "error": {
+      "message": "Extra data: line 1 column 4 (char 3)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "bytes_truncated": {
+    "args": [
+      {
+        "hex": "7b2261223a20"
+      }
+    ],
+    "error": {
+      "message": "Expecting value: line 1 column 7 (char 6)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "bytes_whitespace": {
+    "args": [
+      {
+        "hex": "200a"
+      }
+    ],
+    "error": {
+      "message": "Expecting value: line 2 column 1 (char 2)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_bytes"
+  },
+  "dumps_hook_empty_array": {
+    "args": [
+      {
+        "hex": "5b5d"
+      },
+      {}
+    ],
+    "expected": "[]",
+    "operation": "dumps"
+  },
+  "dumps_hook_empty_object": {
+    "args": [
+      {
+        "hex": "7b7d"
+      },
+      {}
+    ],
+    "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_hook_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {}
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
+    "operation": "dumps"
+  },
+  "dumps_hook_nested": {
+    "args": [
+      {
+        "hex": "7b227a223a205b312c20322e352c207b7d2c205b5d5d2c202261223a207b2279223a206e756c6c2c202262223a20747275657d2c20226d223a2022227d"
+      },
+      {}
+    ],
+    "expected": "{\"z\": [1, 2.5, {}, []], \"a\": {\"y\": null, \"b\": true}, \"m\": \"\"}",
+    "operation": "dumps"
+  },
+  "dumps_hook_numbers": {
+    "args": [
+      {
+        "hex": "5b313736353433323130392e383132333435372c20316531362c2031652d30352c20302e303030312c203132333435363738393031323334353637382c202d302e302c2035652d3332342c20312e37393736393331333438363233313537653330385d"
+      },
+      {}
+    ],
+    "expected": "[1765432109.8123457, 1e+16, 1e-05, 0.0001, 123456789012345678, -0.0, 5e-324, 1.7976931348623157e+308]",
+    "operation": "dumps"
+  },
+  "dumps_hook_string": {
+    "args": [
+      {
+        "hex": "227822"
+      },
+      {}
+    ],
+    "expected": "\"x\"",
+    "operation": "dumps"
+  },
+  "dumps_hook_strings": {
+    "args": [
+      {
+        "hex": "7b2273223a20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666222c20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666223a20317d"
+      },
+      {}
+    ],
+    "expected": "{\"s\": \"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\", \"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\": 1}",
+    "operation": "dumps"
+  },
+  "dumps_record_empty_array": {
+    "args": [
+      {
+        "hex": "5b5d"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "[]",
+    "operation": "dumps"
+  },
+  "dumps_record_empty_object": {
+    "args": [
+      {
+        "hex": "7b7d"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_record_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
+    "operation": "dumps"
+  },
+  "dumps_record_nested": {
+    "args": [
+      {
+        "hex": "7b227a223a205b312c20322e352c207b7d2c205b5d5d2c202261223a207b2279223a206e756c6c2c202262223a20747275657d2c20226d223a2022227d"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "{\n  \"a\": {\n    \"b\": true,\n    \"y\": null\n  },\n  \"m\": \"\",\n  \"z\": [\n    1,\n    2.5,\n    {},\n    []\n  ]\n}",
+    "operation": "dumps"
+  },
+  "dumps_record_numbers": {
+    "args": [
+      {
+        "hex": "5b313736353433323130392e383132333435372c20316531362c2031652d30352c20302e303030312c203132333435363738393031323334353637382c202d302e302c2035652d3332342c20312e37393736393331333438363233313537653330385d"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "[\n  1765432109.8123457,\n  1e+16,\n  1e-05,\n  0.0001,\n  123456789012345678,\n  -0.0,\n  5e-324,\n  1.7976931348623157e+308\n]",
+    "operation": "dumps"
+  },
+  "dumps_record_string": {
+    "args": [
+      {
+        "hex": "227822"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "\"x\"",
+    "operation": "dumps"
+  },
+  "dumps_record_strings": {
+    "args": [
+      {
+        "hex": "7b2273223a20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666222c20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666223a20317d"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "{\n  \"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\": 1,\n  \"s\": \"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\"\n}",
+    "operation": "dumps"
+  },
+  "dumps_session_empty_array": {
+    "args": [
+      {
+        "hex": "5b5d"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "[]",
+    "operation": "dumps"
+  },
+  "dumps_session_empty_object": {
+    "args": [
+      {
+        "hex": "7b7d"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_session_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
+    "operation": "dumps"
+  },
+  "dumps_session_nested": {
+    "args": [
+      {
+        "hex": "7b227a223a205b312c20322e352c207b7d2c205b5d5d2c202261223a207b2279223a206e756c6c2c202262223a20747275657d2c20226d223a2022227d"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "{\"a\": {\"b\": true, \"y\": null}, \"m\": \"\", \"z\": [1, 2.5, {}, []]}",
+    "operation": "dumps"
+  },
+  "dumps_session_numbers": {
+    "args": [
+      {
+        "hex": "5b313736353433323130392e383132333435372c20316531362c2031652d30352c20302e303030312c203132333435363738393031323334353637382c202d302e302c2035652d3332342c20312e37393736393331333438363233313537653330385d"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "[1765432109.8123457, 1e+16, 1e-05, 0.0001, 123456789012345678, -0.0, 5e-324, 1.7976931348623157e+308]",
+    "operation": "dumps"
+  },
+  "dumps_session_string": {
+    "args": [
+      {
+        "hex": "227822"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "\"x\"",
+    "operation": "dumps"
+  },
+  "dumps_session_strings": {
+    "args": [
+      {
+        "hex": "7b2273223a20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666222c20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666223a20317d"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "{\"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\": 1, \"s\": \"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\"}",
+    "operation": "dumps"
+  },
+  "dumps_settings_empty_array": {
+    "args": [
+      {
+        "hex": "5b5d"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "[]",
+    "operation": "dumps"
+  },
+  "dumps_settings_empty_object": {
+    "args": [
+      {
+        "hex": "7b7d"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_settings_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "\"aéB😀z\"",
+    "operation": "dumps"
+  },
+  "dumps_settings_nested": {
+    "args": [
+      {
+        "hex": "7b227a223a205b312c20322e352c207b7d2c205b5d5d2c202261223a207b2279223a206e756c6c2c202262223a20747275657d2c20226d223a2022227d"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "{\n  \"z\": [\n    1,\n    2.5,\n    {},\n    []\n  ],\n  \"a\": {\n    \"y\": null,\n    \"b\": true\n  },\n  \"m\": \"\"\n}",
+    "operation": "dumps"
+  },
+  "dumps_settings_numbers": {
+    "args": [
+      {
+        "hex": "5b313736353433323130392e383132333435372c20316531362c2031652d30352c20302e303030312c203132333435363738393031323334353637382c202d302e302c2035652d3332342c20312e37393736393331333438363233313537653330385d"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "[\n  1765432109.8123457,\n  1e+16,\n  1e-05,\n  0.0001,\n  123456789012345678,\n  -0.0,\n  5e-324,\n  1.7976931348623157e+308\n]",
+    "operation": "dumps"
+  },
+  "dumps_settings_string": {
+    "args": [
+      {
+        "hex": "227822"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "\"x\"",
+    "operation": "dumps"
+  },
+  "dumps_settings_strings": {
+    "args": [
+      {
+        "hex": "7b2273223a20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666222c20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666223a20317d"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "{\n  \"s\": \"\\\"\\\\\\u0000\\u001fé😀 ﻿\",\n  \"\\\"\\\\\\u0000\\u001fé😀 ﻿\": 1\n}",
+    "operation": "dumps"
+  },
+  "dumps_setup_empty_array": {
+    "args": [
+      {
+        "hex": "5b5d"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "[]",
+    "operation": "dumps"
+  },
+  "dumps_setup_empty_object": {
+    "args": [
+      {
+        "hex": "7b7d"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_setup_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
+    "operation": "dumps"
+  },
+  "dumps_setup_nested": {
+    "args": [
+      {
+        "hex": "7b227a223a205b312c20322e352c207b7d2c205b5d5d2c202261223a207b2279223a206e756c6c2c202262223a20747275657d2c20226d223a2022227d"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "{\n  \"z\": [\n    1,\n    2.5,\n    {},\n    []\n  ],\n  \"a\": {\n    \"y\": null,\n    \"b\": true\n  },\n  \"m\": \"\"\n}",
+    "operation": "dumps"
+  },
+  "dumps_setup_numbers": {
+    "args": [
+      {
+        "hex": "5b313736353433323130392e383132333435372c20316531362c2031652d30352c20302e303030312c203132333435363738393031323334353637382c202d302e302c2035652d3332342c20312e37393736393331333438363233313537653330385d"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "[\n  1765432109.8123457,\n  1e+16,\n  1e-05,\n  0.0001,\n  123456789012345678,\n  -0.0,\n  5e-324,\n  1.7976931348623157e+308\n]",
+    "operation": "dumps"
+  },
+  "dumps_setup_string": {
+    "args": [
+      {
+        "hex": "227822"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "\"x\"",
+    "operation": "dumps"
+  },
+  "dumps_setup_strings": {
+    "args": [
+      {
+        "hex": "7b2273223a20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666222c20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666223a20317d"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "{\n  \"s\": \"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\",\n  \"\\\"\\\\\\u0000\\u001f\\u007f\\u00e9\\ud83d\\ude00\\u2028\\ufeff\": 1\n}",
+    "operation": "dumps"
+  },
+  "dumps_toml_empty_array": {
+    "args": [
+      {
+        "hex": "5b5d"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "[]",
+    "operation": "dumps"
+  },
+  "dumps_toml_empty_object": {
+    "args": [
+      {
+        "hex": "7b7d"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_toml_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "\"aéB😀z\"",
+    "operation": "dumps"
+  },
+  "dumps_toml_nested": {
+    "args": [
+      {
+        "hex": "7b227a223a205b312c20322e352c207b7d2c205b5d5d2c202261223a207b2279223a206e756c6c2c202262223a20747275657d2c20226d223a2022227d"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "{\"z\": [1, 2.5, {}, []], \"a\": {\"y\": null, \"b\": true}, \"m\": \"\"}",
+    "operation": "dumps"
+  },
+  "dumps_toml_numbers": {
+    "args": [
+      {
+        "hex": "5b313736353433323130392e383132333435372c20316531362c2031652d30352c20302e303030312c203132333435363738393031323334353637382c202d302e302c2035652d3332342c20312e37393736393331333438363233313537653330385d"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "[1765432109.8123457, 1e+16, 1e-05, 0.0001, 123456789012345678, -0.0, 5e-324, 1.7976931348623157e+308]",
+    "operation": "dumps"
+  },
+  "dumps_toml_string": {
+    "args": [
+      {
+        "hex": "227822"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "\"x\"",
+    "operation": "dumps"
+  },
+  "dumps_toml_strings": {
+    "args": [
+      {
+        "hex": "7b2273223a20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666222c20225c225c5c5c75303030305c75303031665c75303037665c75303065395c75643833645c75646530305c75323032385c7566656666223a20317d"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "{\"s\": \"\\\"\\\\\\u0000\\u001fé😀 ﻿\", \"\\\"\\\\\\u0000\\u001fé😀 ﻿\": 1}",
+    "operation": "dumps"
+  },
+  "float_-991700824265885.2": {
+    "args": [
+      {
+        "hex": "c30c2f92bad4a4ea"
+      }
+    ],
+    "expected": "-991700824265885.2",
+    "operation": "float_repr"
+  },
+  "float_0.0001": {
+    "args": [
+      {
+        "hex": "3f1a36e2eb1c432d"
+      }
+    ],
+    "expected": "0.0001",
+    "operation": "float_repr"
+  },
+  "float_0.1": {
+    "args": [
+      {
+        "hex": "3fb999999999999a"
+      }
+    ],
+    "expected": "0.1",
+    "operation": "float_repr"
+  },
+  "float_0.30000000000000004": {
+    "args": [
+      {
+        "hex": "3fd3333333333334"
+      }
+    ],
+    "expected": "0.30000000000000004",
+    "operation": "float_repr"
+  },
+  "float_123456.789": {
+    "args": [
+      {
+        "hex": "40fe240c9fbe76c9"
+      }
+    ],
+    "expected": "123456.789",
+    "operation": "float_repr"
+  },
+  "float_1760564859.3188741": {
+    "args": [
+      {
+        "hex": "41da3c059ed4686f"
+      }
+    ],
+    "expected": "1760564859.3188741",
+    "operation": "float_repr"
+  },
+  "float_1765432109.8123457": {
+    "args": [
+      {
+        "hex": "41da4e96cb73fd79"
+      }
+    ],
+    "expected": "1765432109.8123457",
+    "operation": "float_repr"
+  },
+  "float_1e+16": {
+    "args": [
+      {
+        "hex": "4341c37937e08000"
+      }
+    ],
+    "expected": "1e+16",
+    "operation": "float_repr"
+  },
+  "float_1e+22": {
+    "args": [
+      {
+        "hex": "4480f0cf064dd592"
+      }
+    ],
+    "expected": "1e+22",
+    "operation": "float_repr"
+  },
+  "float_1e-07": {
+    "args": [
+      {
+        "hex": "3e7ad7f29abcaf48"
+      }
+    ],
+    "expected": "1e-07",
+    "operation": "float_repr"
+  },
+  "float_5.960464477539063e-08": {
+    "args": [
+      {
+        "hex": "3e70000000000000"
+      }
+    ],
+    "expected": "5.960464477539063e-08",
+    "operation": "float_repr"
+  },
+  "float_9007199254740992.0": {
+    "args": [
+      {
+        "hex": "4340000000000000"
+      }
+    ],
+    "expected": "9007199254740992.0",
+    "operation": "float_repr"
+  },
+  "float_9999999999999998.0": {
+    "args": [
+      {
+        "hex": "4341c37937e07fff"
+      }
+    ],
+    "expected": "9999999999999998.0",
+    "operation": "float_repr"
+  },
+  "text_bom": {
+    "args": [
+      {
+        "hex": "efbbbf7b2261223a20317d"
+      }
+    ],
+    "error": {
+      "message": "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_empty": {
+    "args": [
+      {
+        "hex": ""
+      }
+    ],
+    "error": {
+      "message": "Expecting value: line 1 column 1 (char 0)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_escapes": {
+    "args": [
+      {
+        "hex": "5b225c75303065395c75643833645c75646530305c2f5c625c665c6e5c725c745c225c5c225d"
+      }
+    ],
+    "expected": "[\"\\u00e9\\ud83d\\ude00/\\b\\f\\n\\r\\t\\\"\\\\\"]",
+    "operation": "loads_text"
+  },
+  "text_invalid_utf8": {
+    "args": [
+      {
+        "hex": "5b22ff225d"
+      }
+    ],
+    "error": {
+      "message": "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte",
+      "type": "UnicodeDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_line_break_in_string": {
+    "args": [
+      {
+        "hex": "5b22610a62225d"
+      }
+    ],
+    "error": {
+      "message": "Invalid control character at: line 1 column 4 (char 3)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_numbers": {
+    "args": [
+      {
+        "hex": "5b302c202d312c20312e302c203145352c20322e35652d332c2031383434363734343037333730393535313631352c202d393232333337323033363835343737353830382c20313736353433323130392e383132333435372c202d302e305d"
+      }
+    ],
+    "expected": "[0, -1, 1.0, 100000.0, 0.0025, 18446744073709551615, -9223372036854775808, 1765432109.8123457, -0.0]",
+    "operation": "loads_text"
+  },
+  "text_object": {
+    "args": [
+      {
+        "hex": "7b2262223a20312c202261223a205b747275652c2066616c73652c206e756c6c5d2c202263223a207b2264223a202265227d7d"
+      }
+    ],
+    "expected": "{\"b\": 1, \"a\": [true, false, null], \"c\": {\"d\": \"e\"}}",
+    "operation": "loads_text"
+  },
+  "text_raw_utf8": {
+    "args": [
+      {
+        "hex": "5b22c3a9f09f9880225d"
+      }
+    ],
+    "expected": "[\"\\u00e9\\ud83d\\ude00\"]",
+    "operation": "loads_text"
+  },
+  "text_repeated_key": {
+    "args": [
+      {
+        "hex": "7b2261223a20312c202262223a20322c202261223a20337d"
+      }
+    ],
+    "expected": "{\"a\": 3, \"b\": 2}",
+    "operation": "loads_text"
+  },
+  "text_scalar": {
+    "args": [
+      {
+        "hex": "203120"
+      }
+    ],
+    "expected": "1",
+    "operation": "loads_text"
+  },
+  "text_single_quotes": {
+    "args": [
+      {
+        "hex": "7b2761273a20317d"
+      }
+    ],
+    "error": {
+      "message": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_trailing_comma": {
+    "args": [
+      {
+        "hex": "5b312c5d"
+      }
+    ],
+    "error": {
+      "message": "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_trailing_text": {
+    "args": [
+      {
+        "hex": "7b7d2078"
+      }
+    ],
+    "error": {
+      "message": "Extra data: line 1 column 4 (char 3)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_truncated": {
+    "args": [
+      {
+        "hex": "7b2261223a20"
+      }
+    ],
+    "error": {
+      "message": "Expecting value: line 1 column 7 (char 6)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  },
+  "text_whitespace": {
+    "args": [
+      {
+        "hex": "200a"
+      }
+    ],
+    "error": {
+      "message": "Expecting value: line 2 column 1 (char 2)",
+      "type": "JSONDecodeError"
+    },
+    "operation": "loads_text"
+  }
+}
