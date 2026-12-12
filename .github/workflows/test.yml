@@ -35,6 +35,7 @@ jobs:
       - run: python tests/run.py -v
       - run: python -m unittest difftest.test_normalize difftest.test_trace difftest.test_commands
       - run: python -m unittest difftest.test_probe_inventory
+      - run: python -m unittest difftest.test_bench
       - run: python difftest/commands.py
       - run: python difftest/vectors.py --check
       # Lower this ceiling as tests move. Remove the flag for final acceptance.
