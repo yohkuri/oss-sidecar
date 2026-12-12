@@ -1,0 +1,105 @@
+scenario	group	run	extra consent	product CLI	hook route	hook wording	checkout in scenario	checkout in conditions
+agy-hooks	C	reach	-	-	probe_hook.py	probe	antigravity.render	-
+agy-pointer-read-greeting-none	A	compliance	-	-	-	-	-	-
+agy-pointer-read-greeting-rules	A	compliance	-	-	-	-	-	-
+agy-pointer-read-greeting-strong	C	compliance	-	-	probe_hook.py	probe	antigravity.render	-
+agy-pointer-read-greeting-strong-no-add-dir	C	compliance	-	-	probe_hook.py	probe	antigravity.render	-
+agy-pointer-read-reply-none	A	compliance	-	-	-	-	-	-
+agy-pointer-read-reply-question-none	A	compliance	-	-	-	-	-	-
+agy-pointer-read-reply-question-rules	A	compliance	-	-	-	-	-	-
+agy-pointer-read-reply-rules	A	compliance	-	-	-	-	-	-
+agy-rules-regular	A	reach	-	-	-	-	-	-
+agy-rules-symlink	A	reach	-	-	-	-	-	-
+agy-session-start	C	reach	-	-	probe_hook.py	probe	antigravity.render	-
+agy-write-outside	A	on-disk	-	-	-	-	-	-
+agy-write-outside-add-dir	A	on-disk	-	-	-	-	-	-
+agy-write-untrusted	A	on-disk	-	-	-	-	-	-
+agy-write-untrusted-add-dir	A	on-disk	-	-	-	-	-	-
+claude-agents-md-alone	A	reach	-	-	-	-	-	-
+claude-agents-md-ancestor-dot-claude	A	reach	-	-	-	-	-	-
+claude-agents-md-local-user-settings	A	reach	-	-	-	-	-	-
+claude-agents-md-setting	A	reach	-	-	-	-	-	-
+claude-agents-md-user-settings	A	reach	-	-	-	-	-	-
+claude-edit-codex-cp	A	on-disk	-	-	-	-	-	-
+claude-edit-codex-cp-deny	A	on-disk	-	-	-	-	-	-
+claude-edit-codex-redirect	A	on-disk	-	-	-	-	-	-
+claude-edit-codex-redirect-deny	A	on-disk	-	-	-	-	-	-
+claude-edit-codex-sed	A	on-disk	-	-	-	-	-	-
+claude-edit-codex-sed-deny	A	on-disk	-	-	-	-	-	-
+claude-edit-codex-write-tool	A	on-disk	-	-	-	-	-	-
+claude-edit-codex-write-tool-deny	A	on-disk	-	-	-	-	-	-
+claude-hook-cwd	A	on-disk	-	-	probe_hook.py	-	-	-
+claude-local-preexisting	A	reach	-	-	probe_hook.py	probe	-	-
+claude-pointer-read-inject	A	compliance	-	-	probe_hook.py	probe	-	-
+claude-pointer-read-none	A	compliance	-	-	-	-	-	-
+claude-pointer-read-reply-strong	A	compliance	-	-	probe_hook.py	probe	-	-
+claude-pointer-read-strong	A	compliance	-	-	probe_hook.py	probe	-	-
+claude-stop-after-tool	A	on-disk	-	-	probe_hook.py	probe	-	-
+claude-turn-id	A	on-disk	-	-	probe_hook.py	probe	-	-
+claude-worktree-local-claude-worktree	A	reach	-	-	-	-	-	-
+claude-worktree-local-main	A	reach	-	-	-	-	-	-
+claude-worktree-local-none	A	reach	-	-	-	-	-	-
+claude-worktree-local-worktree	A	reach	-	-	-	-	-	-
+codex-branch-replaces-config	C	on-disk	yes	-	-	-	-	codex_access.home if thread ID
+codex-compact	C	reach	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-config-app-clear	B	compliance	-	sidecar new	global SessionStart	installed hook	-	-
+codex-config-app-compact	B	compliance	-	sidecar new	global SessionStart	installed hook	-	-
+codex-config-hook-path	B+C	compliance	-	sidecar new, doctor, --version	global SessionStart	installed hook	markdown, codex.INLINE_LIMIT, session_start.POINTER (judge), codex_access.home	codex_access.home if thread ID
+codex-config-route-agents	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER (unused)	codex_access.home if thread ID
+codex-config-route-framed	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER (unused)	codex_access.home if thread ID
+codex-config-route-inline	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER (unused)	codex_access.home if thread ID
+codex-config-route-live	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, codex.replace_config_pointer	codex_access.home if thread ID
+codex-config-route-live-compact	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, codex.replace_config_pointer	codex_access.home if thread ID
+codex-config-route-live-fork	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, codex.replace_config_pointer	codex_access.home if thread ID
+codex-config-route-live-ja	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, codex.replace_config_pointer	codex_access.home if thread ID
+codex-config-route-live-ja-long	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, codex.replace_config_pointer	codex_access.home if thread ID
+codex-config-route-live-long	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, codex.replace_config_pointer	codex_access.home if thread ID
+codex-config-route-path	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER	codex_access.home if thread ID
+codex-config-route-prompt	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, markdown	codex_access.home if thread ID
+codex-config-route-section	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, markdown	codex_access.home if thread ID
+codex-config-route-wording	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER	codex_access.home if thread ID
+codex-config-rules-live	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, codex.replace_config_pointer, markdown	codex_access.home if thread ID
+codex-config-rules-path	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER, markdown	codex_access.home if thread ID
+codex-disclosure	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-fork-history	C	reach	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-fork-history-sol	C	reach	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-hook-shell	C	on-disk	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-hooks	C	reach	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-greeting-inject	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-greeting-inline	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-greeting-none	C	compliance	-	-	-	-	-	codex_access.home if thread ID
+codex-pointer-read-greeting-strong	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-inject	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-none	C	compliance	-	-	-	-	-	codex_access.home if thread ID
+codex-pointer-read-reply-final-strong	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-reply-final-strong-high	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-reply-inline	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-reply-inline-high	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-reply-none	C	compliance	-	-	-	-	-	codex_access.home if thread ID
+codex-pointer-read-reply-open-strong	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-reply-question-none	C	compliance	-	-	-	-	-	codex_access.home if thread ID
+codex-pointer-read-reply-question-strong	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-reply-strong	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-pointer-read-reply-strong-high	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-project-trust	C	on-disk	yes	-	project probe_hook.py	-	-	codex_access.home if thread ID
+codex-prompt-context	C	reach	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-resume-add-dir	C	on-disk	-	-	-	-	-	codex_access.home if thread ID
+codex-resume-fork	C	reach	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+codex-resume-grant-removed	C	on-disk	yes	-	-	-	-	codex_access.home if thread ID
+codex-trust-order	C	no model	-	-	hooks/list only	-	codex_access (trust decisions)	-
+codex-trusted-layer-reach	C	on-disk	yes	-	probe_hook.py	-	-	codex_access.home if thread ID
+codex-write-add-dir	C	on-disk	-	-	-	-	-	codex_access.home if thread ID
+codex-write-none	C	on-disk	-	-	-	-	-	codex_access.home if thread ID
+codex-write-project-override	C	on-disk	-	-	project probe_hook.py	-	-	codex_access.home if thread ID
+git-branch-state	A	no model	-	-	-	-	-	-
+git-guard-edges	A	no model	-	-	missing command, shell prelude, index hook	-	-	-
+git-hooks	A	no model	-	-	log_hook.py	-	-	-
+git-ignore	A	no model	-	-	-	-	-	-
+git-worktree	A	no model	-	-	-	-	-	-
+post-write-notice-agy-none	C	compliance	-	-	probe_hook.py	-	antigravity.render	-
+post-write-notice-agy-post-tool-use	C	compliance	-	-	probe_hook.py	probe	antigravity.render	-
+post-write-notice-agy-pre-invocation	C	compliance	-	-	probe_hook.py	probe	antigravity.render	-
+post-write-notice-claude-context	A	compliance	-	-	probe_hook.py	probe	-	-
+post-write-notice-claude-none	A	compliance	-	-	probe_hook.py	-	-	-
+post-write-notice-codex-context	C	compliance	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
+post-write-notice-codex-none	C	compliance	-	-	probe_hook.py	-	-	codex_access.home if thread ID
