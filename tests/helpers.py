@@ -198,10 +198,9 @@ class FakeGh:
             json.dumps(args): {"out": out} for args, out in (initial or {}).items()
         }
         self._save()
-        write_executable(
-            self.path,
-            f"#!{sys.executable}\n" + _FAKE_GH.format(log=self.log, spec=self.spec),
-        )
+        script = _FAKE_GH.format(log=self.log, spec=self.spec)
+        command = shlex.join([sys.executable, "-I", "-c", script])
+        write_executable(self.path, f'#!/bin/sh\nexec {command} "$@"\n')
 
     def answer(
         self,
