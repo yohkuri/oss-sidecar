@@ -242,13 +242,6 @@
     "expected": "\\x00\\x1b\\x7f\\x85\\x9f\\  ",
     "operation": "one_line"
   },
-  "one_line_empty": {
-    "args": [
-      ""
-    ],
-    "expected": "",
-    "operation": "one_line"
-  },
   "one_line_spaces": {
     "args": [
       "\u001c 　a b\t​"

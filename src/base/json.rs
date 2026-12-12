@@ -43,8 +43,8 @@ pub fn loads_payload(data: &[u8]) -> Result<Value, Error> {
     loads_bytes(&replace_lone_surrogates(data))
 }
 
-fn hex4(data: &[u8]) -> Option<u16> {
-    let digits = data.get(..4)?;
+fn unicode_escape(data: &[u8]) -> Option<u16> {
+    let digits = data.strip_prefix(b"\\u")?.get(..4)?;
     if !digits.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
@@ -54,43 +54,28 @@ fn hex4(data: &[u8]) -> Option<u16> {
 /// Replaces each `\uXXXX` escape of a surrogate that is not half of a pair
 /// with `\ufffd`, leaving the rest of the bytes as they are.
 fn replace_lone_surrogates(data: &[u8]) -> Cow<'_, [u8]> {
-    let maybe = data
-        .windows(3)
-        .any(|w| w[0] == b'\\' && w[1] == b'u' && matches!(w[2], b'd' | b'D'));
-    if !maybe {
-        return Cow::Borrowed(data);
-    }
-    let mut out = Vec::with_capacity(data.len());
+    let mut out = Cow::Borrowed(data);
     let mut i = 0;
     while i < data.len() {
         if data[i] != b'\\' {
-            out.push(data[i]);
             i += 1;
             continue;
         }
-        // A backslash outside a string is a syntax error, so this one starts
-        // an escape, and the byte after it belongs to the escape too.
-        let unicode = data.get(i + 1) == Some(&b'u');
-        let (bytes, used): (&[u8], usize) = match hex4(data.get(i + 2..).unwrap_or_default()) {
-            Some(0xd800..=0xdbff) if unicode => {
-                let paired = data.get(i + 6..i + 8) == Some(b"\\u")
-                    && matches!(hex4(&data[i + 8..]), Some(0xdc00..=0xdfff));
-                if paired {
-                    (&data[i..i + 12], 12)
-                } else {
-                    (b"\\ufffd", 6)
-                }
+        match unicode_escape(&data[i..]) {
+            Some(0xd800..=0xdbff)
+                if matches!(unicode_escape(&data[i + 6..]), Some(0xdc00..=0xdfff)) =>
+            {
+                i += 12;
             }
-            Some(0xdc00..=0xdfff) if unicode => (b"\\ufffd", 6),
-            _ => {
-                let end = (i + 2).min(data.len());
-                (&data[i..end], end - i)
+            Some(0xd800..=0xdfff) => {
+                out.to_mut()[i..i + 6].copy_from_slice(b"\\ufffd");
+                i += 6;
             }
-        };
-        out.extend_from_slice(bytes);
-        i += used;
+            // The byte after a backslash belongs to the same escape.
+            _ => i += 2,
+        }
     }
-    Cow::Owned(out)
+    out
 }
 
 /// The options of `json.dumps` that the tool sets.
@@ -123,7 +108,7 @@ pub fn dumps(value: &Value, options: Dumps) -> String {
     };
     let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
     let written = if options.sort_keys {
-        sorted(value).serialize(&mut serializer)
+        Sorted(value).serialize(&mut serializer)
     } else {
         value.serialize(&mut serializer)
     };
@@ -131,17 +116,20 @@ pub fn dumps(value: &Value, options: Dumps) -> String {
     String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
-fn sorted(value: &Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
-        Value::Object(map) => {
-            let mut map: Map<String, Value> =
-                map.iter().map(|(k, v)| (k.clone(), sorted(v))).collect();
-            // The byte order of UTF-8 is the code point order of Python's str.
-            map.sort_keys();
-            Value::Object(map)
+// Sort references to entries without cloning the keys or their values.
+struct Sorted<'a>(&'a Value);
+
+impl Serialize for Sorted<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Array(items) => serializer.collect_seq(items.iter().map(Sorted)),
+            Value::Object(map) => {
+                let mut entries: Vec<_> = map.iter().collect();
+                entries.sort_unstable_by_key(|&(key, _)| key);
+                serializer.collect_map(entries.into_iter().map(|(k, v)| (k, Sorted(v))))
+            }
+            other => other.serialize(serializer),
         }
-        other => other.clone(),
     }
 }
 
@@ -158,8 +146,12 @@ impl PyFormatter {
     fn newline<W: ?Sized + Write>(&self, w: &mut W) -> io::Result<()> {
         if let Some(width) = self.options.indent {
             w.write_all(b"\n")?;
-            for _ in 0..width * self.level {
-                w.write_all(b" ")?;
+            const SPACES: &[u8] = &[b' '; 64];
+            let mut remaining = width * self.level;
+            while remaining > 0 {
+                let count = remaining.min(SPACES.len());
+                w.write_all(&SPACES[..count])?;
+                remaining -= count;
             }
         }
         Ok(())
@@ -246,29 +238,21 @@ impl serde_json::ser::Formatter for PyFormatter {
             return w.write_all(text.as_bytes());
         }
         // Python's ESCAPE_ASCII keeps only ' ' to '~', so DEL is escaped too.
-        for c in text.chars() {
-            if (' '..='~').contains(&c) {
-                w.write_all(&[c as u8])?;
-            } else {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    write!(w, "\\u{unit:04x}")?;
-                }
+        let mut start = 0;
+        for (i, c) in text.match_indices(|c| !(' '..='~').contains(&c)) {
+            w.write_all(&text.as_bytes()[start..i])?;
+            for unit in c.encode_utf16() {
+                write!(w, "\\u{unit:04x}")?;
             }
+            start = i + c.len();
         }
-        Ok(())
+        w.write_all(&text.as_bytes()[start..])
     }
 }
 
 /// Python's `repr(float)`, which `json.dumps` writes.
 fn float_repr(x: f64) -> String {
-    // A Value never holds these, but json.dumps would write them so.
-    if x.is_nan() {
-        return "NaN".into();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "Infinity" } else { "-Infinity" }.into();
-    }
+    debug_assert!(x.is_finite());
     if x == 0.0 {
         return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
     }
@@ -282,49 +266,41 @@ fn float_repr(x: f64) -> String {
     let mantissa = shortest.split_once('e').map_or("", |(m, _)| m);
     let n = mantissa.bytes().filter(u8::is_ascii_digit).count();
     let rounded = format!("{x:.*e}", n - 1);
-    let chosen = if rounded.parse::<f64>() == Ok(x) {
-        &rounded
+    let mut chosen = if rounded == shortest || rounded.parse::<f64>() == Ok(x) {
+        rounded
     } else {
-        &shortest
+        shortest
     };
     let (mantissa, exponent) = chosen.split_once('e').expect("{:e} writes an exponent");
     let exponent: i32 = exponent.parse().expect("{:e} writes a decimal exponent");
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", mantissa),
-    };
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     // repr writes a plain decimal from 1e-4 up to, but not including, 1e16.
-    let body = if (-4..16).contains(&exponent) {
-        let point = exponent + 1;
-        if point <= 0 {
-            format!("0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
-        } else if point as usize >= digits.len() {
-            format!("{digits}{}.0", "0".repeat(point as usize - digits.len()))
-        } else {
-            let (whole, fraction) = digits.split_at(point as usize);
-            format!("{whole}.{fraction}")
+    if !(-4..16).contains(&exponent) {
+        return format!("{mantissa}e{exponent:+03}");
+    }
+    chosen.truncate(mantissa.len());
+    let sign = usize::from(x.is_sign_negative());
+    chosen.retain(|c| c != '.');
+    let point = exponent + 1;
+    if point <= 0 {
+        for _ in point..0 {
+            chosen.insert(sign, '0');
         }
+        chosen.insert_str(sign, "0.");
     } else {
-        let (first, rest) = digits.split_at(1);
-        let mantissa = if rest.is_empty() {
-            first.to_string()
+        let index = sign + point as usize;
+        if index >= chosen.len() {
+            chosen.extend(std::iter::repeat_n('0', index - chosen.len()));
+            chosen.push_str(".0");
         } else {
-            format!("{first}.{rest}")
-        };
-        let sign = if exponent < 0 { '-' } else { '+' };
-        format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
-    };
-    format!("{sign}{body}")
+            chosen.insert(index, '.');
+        }
+    }
+    chosen
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn string(value: &Value) -> &str {
-        value.as_str().expect("a string")
-    }
 
     #[test]
     fn bytes_may_start_with_a_byte_order_mark_and_text_may_not() {
@@ -346,21 +322,21 @@ mod tests {
     fn a_payload_reads_an_escaped_lone_surrogate_as_a_replacement() {
         let payload = br#"{"cwd": "/a", "x": "a\udcffb\ud800", "y": "\uD83D\uDE00\\udcff"}"#;
         let value = loads_payload(payload).unwrap();
-        assert_eq!(string(&value["cwd"]), "/a");
-        assert_eq!(string(&value["x"]), "a\u{fffd}b\u{fffd}");
+        assert_eq!(value["cwd"], "/a");
+        assert_eq!(value["x"], "a\u{fffd}b\u{fffd}");
         // A pair stays a pair, and an escaped backslash ends no escape.
-        assert_eq!(string(&value["y"]), "\u{1f600}\\udcff");
+        assert_eq!(value["y"], "\u{1f600}\\udcff");
     }
 
     #[test]
     fn a_high_surrogate_before_another_high_one_is_replaced_alone() {
         let value = loads_payload(br#"["\ud800\ud83d\ude00"]"#).unwrap();
-        assert_eq!(string(&value[0]), "\u{fffd}\u{1f600}");
+        assert_eq!(value[0], "\u{fffd}\u{1f600}");
     }
 
     #[test]
     fn a_payload_without_surrogates_is_not_copied() {
-        let data = br#"{"a": "\u00e9"}"#;
+        let data = br#"{"a": "\u00e9\ud000\ud83d\ude00\\udcff"}"#;
         assert!(matches!(replace_lone_surrogates(data), Cow::Borrowed(_)));
     }
 
@@ -464,10 +440,8 @@ mod tests {
         for bits in subnormal.chain(normal) {
             for bits in [bits - 1, bits, bits + 1] {
                 let x = f64::from_bits(bits);
-                if x != 0.0 && x.is_finite() {
-                    assert_eq!(float_repr(x).parse::<f64>(), Ok(x), "{x:e}");
-                    assert_eq!(float_repr(-x).parse::<f64>(), Ok(-x), "{x:e}");
-                }
+                assert_eq!(float_repr(x).parse::<f64>(), Ok(x), "{x:e}");
+                assert_eq!(float_repr(-x).parse::<f64>(), Ok(-x), "{x:e}");
             }
         }
     }
@@ -496,8 +470,6 @@ mod tests {
             // Correct rounding to 16 digits would give ...062e-08, which
             // reads back as the float below 2**-24.
             (2f64.powi(-24), "5.960464477539063e-08"),
-            (f64::NAN, "NaN"),
-            (f64::NEG_INFINITY, "-Infinity"),
         ] {
             assert_eq!(float_repr(x), repr, "{x:e}");
         }

@@ -227,17 +227,19 @@ def add_documents(add):
         )
 
 
+SHELL_TEXT = {
+    "empty": "",
+    "safe": "docs/a.md",
+    "quote": "it's here",
+    "control": "a\nb\t\u2028",
+    "unicode": "文.md",
+}
+
+
 def add_text_and_paths(add):
-    for name, text in {
-        "empty": "",
-        "safe": "docs/a.md",
-        "quote": "it's here",
-        "control": "a\nb\t\u2028",
-        "unicode": "文.md",
-    }.items():
+    for name, text in SHELL_TEXT.items():
         add("text", "quote_" + name, "shlex.quote", shlex.quote, text)
         add("text", "split_" + name, "shlex.split", shlex.split, shlex.quote(text))
-        add("text", "line_" + name, "one_line", report.one_line, text)
         add("text", "read_" + name, "readable", hook.readable, text)
     add("text", "unclosed", "shlex.split", shlex.split, "'open", errors=(ValueError,))
     add("paths", "absolute", "abspath", posixpath.abspath, "/a/../b")
@@ -287,10 +289,10 @@ DUMPS = {
 
 
 def add_json(add):
-    bs = b"\x5c"
-    escapes = b'["' + bs + b"u00e9" + bs + b"ud83d" + bs + b"ude00" + bs + b"/"
-    escapes += bs + b"b" + bs + b"f" + bs + b"n" + bs + b"r" + bs + b"t" + bs + b'"'
-    escapes += bs + bs + b'"]'
+    readers = {
+        "bytes": json_value(json.loads),
+        "text": json_value(lambda raw: json.loads(raw.decode("utf-8"))),
+    }
     for name, raw in {
         "object": b'{"b": 1, "a": [true, false, null], "c": {"d": "e"}}',
         "repeated_key": b'{"a": 1, "b": 2, "a": 3}',
@@ -298,7 +300,7 @@ def add_json(add):
         "scalar": b" 1 ",
         "numbers": b"[0, -1, 1.0, 1E5, 2.5e-3, 18446744073709551615, "
         b"-9223372036854775808, 1765432109.8123457, -0.0]",
-        "escapes": escapes,
+        "escapes": rb'["\u00e9\ud83d\ude00\/\b\f\n\r\t\"\\"]',
         "raw_utf8": '["\N{LATIN SMALL LETTER E WITH ACUTE}\N{GRINNING FACE}"]'.encode(),
         "empty": b"",
         "whitespace": b" \n",
@@ -309,22 +311,15 @@ def add_json(add):
         "trailing_text": b"{} x",
         "single_quotes": b"{'a': 1}",
     }.items():
-        add(
-            "json",
-            "bytes_" + name,
-            "loads_bytes",
-            json_value(json.loads),
-            raw,
-            errors=(ValueError,),
-        )
-        add(
-            "json",
-            "text_" + name,
-            "loads_text",
-            json_value(lambda raw: json.loads(raw.decode("utf-8"))),
-            raw,
-            errors=(ValueError,),
-        )
+        for kind, read in readers.items():
+            add(
+                "json",
+                f"{kind}_{name}",
+                f"loads_{kind}",
+                read,
+                raw,
+                errors=(ValueError,),
+            )
     text = "".join(map(chr, [0x22, 0x5C, 0, 0x1F, 0x7F, 0xE9, 0x1F600, 0x2028, 0xFEFF]))
     for name, value in {
         "nested": b'{"z": [1, 2.5, {}, []], "a": {"y": null, "b": true}, "m": ""}',
@@ -369,8 +364,7 @@ def add_json(add):
 
 
 def add_text(add):
-    for name, text in {
-        "empty": "",
+    samples = {
         "breaks": "a\nb\r\nc\rd\x0be\x0cf\x1cg\x1dh\x1ei\x85j"
         "\N{LINE SEPARATOR}k\N{PARAGRAPH SEPARATOR}l\x1fm",
         "trailing": "a\n\nb\n",
@@ -383,18 +377,19 @@ def add_text(add):
         "case": "Stra\N{LATIN SMALL LETTER SHARP S}e "
         "\N{GREEK CAPITAL LETTER SIGMA}\N{LATIN SMALL LIGATURE FI} "
         "CAFE\N{COMBINING ACUTE ACCENT} \N{HANGUL CHOSEONG KIYEOK}\N{HANGUL JUNGSEONG A}",
-    }.items():
-        add("text", "splitlines_" + name, "splitlines", str.splitlines, text)
-        add("text", "strip_" + name, "strip", str.strip, text)
-        add("text", "one_line_" + name, "one_line", report.one_line, text)
-        add("text", "casefold_" + name, "casefold", str.casefold, text)
-        add(
-            "text",
-            "nfc_" + name,
-            "nfc",
-            lambda t: unicodedata.normalize("NFC", t),
-            text,
-        )
+    }
+    operations = {
+        "splitlines": str.splitlines,
+        "strip": str.strip,
+        "casefold": str.casefold,
+        "nfc": lambda t: unicodedata.normalize("NFC", t),
+    }
+    for name, text in {"empty": "", **samples}.items():
+        for op, fn in operations.items():
+            add("text", f"{op}_{name}", op, fn, text)
+    for prefix, inputs in (("line", SHELL_TEXT), ("one_line", samples)):
+        for name, text in inputs.items():
+            add("text", f"{prefix}_{name}", "one_line", report.one_line, text)
     add(
         "text",
         "isspace",

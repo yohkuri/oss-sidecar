@@ -5,6 +5,8 @@
 //! 3.14: later tables fold and compose characters assigned since then
 //! differently.
 
+use std::fmt::Write;
+
 use unicode_normalization::UnicodeNormalization;
 
 /// `str.isspace()` for one character. Rust's `char::is_whitespace` leaves
@@ -21,13 +23,12 @@ pub fn strip(text: &str) -> &str {
 /// `bytes.strip()`: ASCII whitespace, with the vertical tab, which Rust's
 /// `trim_ascii` keeps.
 pub fn strip_bytes(data: &[u8]) -> &[u8] {
-    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c');
-    let start = data.iter().position(|b| !space(b)).unwrap_or(data.len());
-    let end = data
-        .iter()
-        .rposition(|b| !space(b))
-        .map_or(start, |i| i + 1);
-    &data[start..end]
+    let non_space = |b: &u8| !b.is_ascii_whitespace() && *b != b'\x0b';
+    let Some(start) = data.iter().position(non_space) else {
+        return &[];
+    };
+    let end = data.iter().rposition(non_space).unwrap();
+    &data[start..=end]
 }
 
 /// Whether `str.splitlines()` ends a line at `c`. Besides `\n` and `\r`, it
@@ -81,8 +82,8 @@ pub fn one_line(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             // Category Cc is exactly what is_control matches, all below U+0100.
-            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
-            '\u{2028}' | '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_control() => write!(out, "\\x{:02x}", c as u32).unwrap(),
+            '\u{2028}' | '\u{2029}' => write!(out, "\\u{:04x}", c as u32).unwrap(),
             c => out.push(c),
         }
     }
