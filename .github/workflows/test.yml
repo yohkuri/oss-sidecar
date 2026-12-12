@@ -33,3 +33,11 @@ jobs:
           python-version: "3.14"
       - run: git --version
       - run: python tests/run.py -v
+      - run: python -m unittest difftest.test_normalize
+      - uses: actions/checkout@v7
+        with:
+          ref: f76fb6b617fd01e2f48ea76b766ca43e1635ed99
+          path: .difftest-reference
+          sparse-checkout: src
+          persist-credentials: false
+      - run: python difftest/run.py --reference-src .difftest-reference/src --candidate-src src
