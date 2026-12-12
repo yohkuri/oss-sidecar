@@ -7,6 +7,7 @@ an expected value or an exception. Bytes are tagged hex, never lossy text.
 import argparse
 import dataclasses
 import json
+import math
 import os
 import posixpath
 import shlex
@@ -354,7 +355,9 @@ def add_json(add):
         -991700824265885.25,
         123456.789,
         1e-4,
-        9.999999999999999e15,
+        math.nextafter(1e16, 0.0),
+        1e16,
+        2.0**-24,
     ]:
         add(
             "json",
@@ -374,6 +377,9 @@ def add_text(add):
         "carriage": "\r\r\n\n\r",
         "spaces": "\x1c \N{IDEOGRAPHIC SPACE}a b\x85\t\N{ZERO WIDTH SPACE}",
         "controls": "\x00\x1b\x7f\x85\x9f\\ \N{NO-BREAK SPACE}",
+        # Unicode 16.0.0, which Python 3.14 has: later tables fold the first
+        # and reorder the second.
+        "unicode_16": chr(0xA7CE) + " " + chr(0x1AD9) + chr(0x302F),
         "case": "Stra\N{LATIN SMALL LETTER SHARP S}e "
         "\N{GREEK CAPITAL LETTER SIGMA}\N{LATIN SMALL LIGATURE FI} "
         "CAFE\N{COMBINING ACUTE ACCENT} \N{HANGUL CHOSEONG KIYEOK}\N{HANGUL JUNGSEONG A}",

@@ -81,6 +81,13 @@
     "expected": "a\n\nb\n",
     "operation": "casefold"
   },
+  "casefold_unicode_16": {
+    "args": [
+      "꟎ ᫙〯"
+    ],
+    "expected": "꟎ ᫙〯",
+    "operation": "casefold"
+  },
   "isspace": {
     "args": [],
     "expected": [
@@ -200,6 +207,13 @@
     "expected": "a\n\nb\n",
     "operation": "nfc"
   },
+  "nfc_unicode_16": {
+    "args": [
+      "꟎ ᫙〯"
+    ],
+    "expected": "꟎ ᫙〯",
+    "operation": "nfc"
+  },
   "one_line_breaks": {
     "args": [
       "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm"
@@ -247,6 +261,13 @@
       "a\n\nb\n"
     ],
     "expected": "a\\n\\nb\\n",
+    "operation": "one_line"
+  },
+  "one_line_unicode_16": {
+    "args": [
+      "꟎ ᫙〯"
+    ],
+    "expected": "꟎ ᫙〯",
     "operation": "one_line"
   },
   "quote_control": {
@@ -453,6 +474,15 @@
     ],
     "operation": "splitlines"
   },
+  "splitlines_unicode_16": {
+    "args": [
+      "꟎ ᫙〯"
+    ],
+    "expected": [
+      "꟎ ᫙〯"
+    ],
+    "operation": "splitlines"
+  },
   "strip_breaks": {
     "args": [
       "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm"
@@ -500,6 +530,13 @@
       "a\n\nb\n"
     ],
     "expected": "a\n\nb",
+    "operation": "strip"
+  },
+  "strip_unicode_16": {
+    "args": [
+      "꟎ ᫙〯"
+    ],
+    "expected": "꟎ ᫙〯",
     "operation": "strip"
   },
   "unclosed": {

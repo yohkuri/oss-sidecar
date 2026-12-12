@@ -151,6 +151,12 @@ mod tests {
     }
 
     #[test]
+    fn the_tables_are_those_of_python_3_14() {
+        assert_eq!(caseless::UNICODE_VERSION, (16, 0, 0));
+        assert_eq!(unicode_normalization::UNICODE_VERSION, (16, 0, 0));
+    }
+
+    #[test]
     fn casefold_and_nfc() {
         assert_eq!(casefold("Stra\u{df}e \u{3a3}\u{fb01}"), "strasse \u{3c3}fi");
         assert_eq!(nfc("cafe\u{301}"), "caf\u{e9}");

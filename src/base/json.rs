@@ -275,12 +275,19 @@ fn float_repr(x: f64) -> String {
     // `{:e}` finds the fewest digits n that read back as x. When two n-digit
     // numbers are equally near, it rounds the tie up and Python rounds it to
     // even; `{:.(n-1)e}` rounds x correctly to n digits, which picks the even
-    // one and, as n digits suffice, still reads back as x.
+    // one. Just above a power of two the floats below are closer together
+    // than those above, so the correctly rounded number can read back as the
+    // float below; there `{:e}` is already the one Python writes.
     let shortest = format!("{x:e}");
     let mantissa = shortest.split_once('e').map_or("", |(m, _)| m);
     let n = mantissa.bytes().filter(u8::is_ascii_digit).count();
     let rounded = format!("{x:.*e}", n - 1);
-    let (mantissa, exponent) = rounded.split_once('e').expect("{:e} writes an exponent");
+    let chosen = if rounded.parse::<f64>() == Ok(x) {
+        &rounded
+    } else {
+        &shortest
+    };
+    let (mantissa, exponent) = chosen.split_once('e').expect("{:e} writes an exponent");
     let exponent: i32 = exponent.parse().expect("{:e} writes a decimal exponent");
     let (sign, mantissa) = match mantissa.strip_prefix('-') {
         Some(rest) => ("-", rest),
@@ -450,6 +457,22 @@ mod tests {
     }
 
     #[test]
+    fn every_power_of_two_and_its_neighbors_read_back() {
+        // The subnormal powers of two, then the normal ones up to 2**1023.
+        let subnormal = (0..52).map(|k| 1u64 << k);
+        let normal = (1..2047).map(|exponent| exponent << 52);
+        for bits in subnormal.chain(normal) {
+            for bits in [bits - 1, bits, bits + 1] {
+                let x = f64::from_bits(bits);
+                if x != 0.0 && x.is_finite() {
+                    assert_eq!(float_repr(x).parse::<f64>(), Ok(x), "{x:e}");
+                    assert_eq!(float_repr(-x).parse::<f64>(), Ok(-x), "{x:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
     // The tie below is written as the float's exact value, which has more
     // digits than its repr.
     #[allow(clippy::excessive_precision)]
@@ -470,6 +493,9 @@ mod tests {
             (-1765432109.25, "-1765432109.25"),
             // A tie between two shortest candidates goes to the even one.
             (-991700824265885.25, "-991700824265885.2"),
+            // Correct rounding to 16 digits would give ...062e-08, which
+            // reads back as the float below 2**-24.
+            (2f64.powi(-24), "5.960464477539063e-08"),
             (f64::NAN, "NaN"),
             (f64::NEG_INFINITY, "-Infinity"),
         ] {

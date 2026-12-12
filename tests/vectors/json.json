@@ -680,6 +680,15 @@
     "expected": "1e-07",
     "operation": "float_repr"
   },
+  "float_5.960464477539063e-08": {
+    "args": [
+      {
+        "hex": "3e70000000000000"
+      }
+    ],
+    "expected": "5.960464477539063e-08",
+    "operation": "float_repr"
+  },
   "float_9007199254740992.0": {
     "args": [
       {
@@ -687,6 +696,15 @@
       }
     ],
     "expected": "9007199254740992.0",
+    "operation": "float_repr"
+  },
+  "float_9999999999999998.0": {
+    "args": [
+      {
+        "hex": "4341c37937e07fff"
+      }
+    ],
+    "expected": "9999999999999998.0",
     "operation": "float_repr"
   },
   "text_bom": {
