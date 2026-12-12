@@ -38,7 +38,8 @@ jobs:
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$name.tar.gz"
           echo "$DENY_SHA256  $RUNNER_TEMP/deny.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/$name/cargo-deny" check
+          # --locked: check the committed Cargo.lock, not one it resolves anew
+          "$RUNNER_TEMP/$name/cargo-deny" --locked check
       # the oldest Rust that Cargo.toml's rust-version claims
       - name: cargo build with the rust-version
         run: |

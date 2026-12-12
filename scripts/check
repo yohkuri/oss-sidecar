@@ -26,8 +26,15 @@ case $# in
    git ls-files -z --cached -- '*.md' >"$tmp/md"
    git checkout-index --all --prefix="$tmp/tree/"
    export UV_PROJECT_ENVIRONMENT="$tmp/venv"
-   # the checkout's own build directory, so that clippy reuses what it built
-   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+   # a build directory of its own, kept between runs so that clippy reuses
+   # the dependencies it built. Sharing the working tree's would let a run
+   # on the index mark older working-tree sources as already checked.
+   case ${CARGO_TARGET_DIR:-} in
+   '') target=$PWD/target ;;
+   /*) target=$CARGO_TARGET_DIR ;;
+   *) target=$PWD/$CARGO_TARGET_DIR ;;
+   esac
+   export CARGO_TARGET_DIR="$target/check-staged"
    cd "$tmp/tree"
    # what uv says while it builds the environment, only when it fails
    out=$(uv sync --locked --only-group dev 2>&1) ||

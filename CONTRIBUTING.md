@@ -77,7 +77,8 @@ npx --yes markdownlint-cli2@0.24.2 --fix <file>
 
 `python3 scripts/check_packages.py` builds the wheel and the sdist and lists
 what `cargo package` would ship, and fails if the Python packages hold a Rust
-or Cargo file or the Cargo package holds a Python one.
+or Cargo file or the Cargo package holds anything but its Rust sources and
+metadata.
 
 Markdown is wrapped at 80 columns; tables and fenced blocks are not.
 

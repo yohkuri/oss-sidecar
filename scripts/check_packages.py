@@ -3,8 +3,8 @@
 The Rust sources live beside the Python package in src/ while the port is in
 progress. Build the wheel and sdist with uv and list what `cargo package`
 would ship, and fail if the Python packages hold a Rust or Cargo file or the
-Cargo package holds a Python one. Metadata both share, such as LICENSE, is
-allowed in both.
+Cargo package holds anything but its Rust sources and metadata. Metadata
+both share, such as LICENSE, is allowed in both.
 """
 
 import subprocess
@@ -15,8 +15,23 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-CARGO_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml"}
-PYTHON_FILES = {"pyproject.toml", "uv.lock"}
+CARGO_FILES = {
+    "Cargo.lock",
+    "Cargo.toml",
+    "Cargo.toml.orig",
+    "deny.toml",
+    "rust-toolchain.toml",
+}
+# What the Cargo package may hold besides src/**/*.rs: its include list and
+# what `cargo package` adds.
+CARGO_METADATA = {
+    ".cargo_vcs_info.json",
+    "Cargo.lock",
+    "Cargo.toml",
+    "Cargo.toml.orig",
+    "LICENSE",
+    "README.md",
+}
 
 
 def rust_files(names):
@@ -24,21 +39,23 @@ def rust_files(names):
     found = []
     for name in names:
         path = PurePosixPath(name)
-        if path.suffix == ".rs" or path.name in CARGO_FILES or "target" in path.parts:
+        if (
+            path.suffix == ".rs"
+            or path.name in CARGO_FILES
+            or ".cargo" in path.parts
+            or path.parts[:1] == ("target",)
+        ):
             found.append(name)
     return found
 
 
-def python_files(names):
-    """The names in the Cargo package that belong to the Python one."""
+def foreign_cargo_files(names):
+    """The names in the Cargo package outside its sources and metadata."""
     found = []
     for name in names:
         path = PurePosixPath(name)
-        if (
-            path.suffix in {".py", ".pyi"}
-            or path.name in PYTHON_FILES
-            or "oss_sidecar" in path.parts
-        ):
+        is_source = path.parts[:1] == ("src",) and path.suffix == ".rs"
+        if not is_source and name not in CARGO_METADATA:
             found.append(name)
     return found
 
@@ -75,22 +92,31 @@ def cargo_package():
 
 def main():
     failed = False
+
+    def fail(message):
+        nonlocal failed
+        print(message, file=sys.stderr)
+        failed = True
+
     with tempfile.TemporaryDirectory() as tmp:
         packages = python_packages(Path(tmp))
     for package, names in packages.items():
-        if "oss_sidecar/entry.py" not in {n.removeprefix("src/") for n in names}:
-            print(f"{package}: oss_sidecar/entry.py is missing", file=sys.stderr)
-            failed = True
+        # the module the console script imports, where each format puts it
+        entry = (
+            "oss_sidecar/entry.py"
+            if package.endswith(".whl")
+            else "src/oss_sidecar/entry.py"
+        )
+        if entry not in names:
+            fail(f"{package}: {entry} is missing")
         for name in rust_files(names):
-            print(f"{package}: Rust file {name}", file=sys.stderr)
-            failed = True
+            fail(f"{package}: Rust file {name}")
     names = cargo_package()
-    if "src/main.rs" not in names:
-        print("cargo package: src/main.rs is missing", file=sys.stderr)
-        failed = True
-    for name in python_files(names):
-        print(f"cargo package: Python file {name}", file=sys.stderr)
-        failed = True
+    for name in ("src/main.rs", "src/lib.rs"):
+        if name not in names:
+            fail(f"cargo package: {name} is missing")
+    for name in foreign_cargo_files(names):
+        fail(f"cargo package: not a Rust source or metadata: {name}")
     return 1 if failed else 0
 
 
