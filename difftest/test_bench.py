@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -54,7 +55,7 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(py.kwargs["samples_ms"], [[7, 0, 0], [10, 0, 0]])
         self.assertEqual(rs.kwargs["samples_ms"], [[8, 0, 0], [9, 0, 0]])
 
-    def test_smoke(self):
+    def run_cases(self, *args):
         result = subprocess.run(
             [
                 sys.executable,
@@ -62,11 +63,62 @@ class BenchmarkTest(unittest.TestCase):
                 "--smoke",
                 "--shell",
                 "/bin/sh",
+                *args,
             ],
             capture_output=True,
             check=False,
             timeout=180,
         )
+        return result
+
+    def test_git_only_never_runs_candidate_setup(self):
+        result = self.run_cases(
+            "--case", "B1/outside/git", "--impl", "rust", "--rust", sys.executable
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        _, row = map(json.loads, result.stdout.splitlines())
+        self.assertEqual(row["impl"], "git")
+
+    def test_outside_direct_can_skip_git_and_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "candidate"
+            bench.helpers.write_executable(
+                str(exe),
+                """#!/bin/sh
+test "$1" = hook || exit 1
+echo '{}'
+""",
+            )
+            name = "B1/outside/antigravity/PreInvocation/direct"
+            result = self.run_cases(
+                "--case", name, "--impl", "rust", "--rust", str(exe)
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            _, row = map(json.loads, result.stdout.splitlines())
+            self.assertEqual(row["git_count"], 0)
+            self.assertEqual(row["case"], name)
+
+    def test_three_git_calls_do_not_prove_a_guard_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "candidate"
+            # The real prelude runs Git twice. The fake guard locates the
+            # checkout, then skips all inspection of the pushed commits.
+            bench.helpers.write_executable(
+                str(exe),
+                """#!/bin/sh
+if test "$1" = setup; then exec sidecar "$@"; fi
+git rev-parse --show-toplevel >/dev/null
+""",
+            )
+            result = self.run_cases(
+                "--case", "B7/push-1", "--impl", "rust", "--rust", str(exe)
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"guard missed control", result.stderr)
+            self.assertEqual(len(result.stdout.splitlines()), 1)
+
+    def test_smoke(self):
+        result = self.run_cases()
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         meta, *rows = map(json.loads, result.stdout.splitlines())
         self.assertIn("git_version", meta)

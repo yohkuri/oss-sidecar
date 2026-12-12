@@ -60,6 +60,19 @@ def summary(samples):
     }
 
 
+def check_guard(f, case: Case, impl):
+    # Run the same command and input with a rule that must catch this workload.
+    # A generic failure (bad config, missing object, etc.) is not a detection.
+    manifest = f.store / ".sidecar/manifest.toml"
+    original = manifest.read_bytes()
+    rule = f"\n[guard]\nforbid = {json.dumps([case.forbidden])}\n"
+    try:
+        manifest.write_bytes(original + rule.encode())
+        invoke(f, case, impl, "control")
+    finally:
+        manifest.write_bytes(original)
+
+
 def invoke(f, case: Case, impl, mode):
     if case.reset:
         case.reset()
@@ -87,6 +100,12 @@ def invoke(f, case: Case, impl, mode):
     )
     elapsed = (time.perf_counter_ns() - start) / 1e6
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    if mode == "control":
+        require(
+            result.returncode == 1 and case.forbidden.encode() in result.stderr,
+            (case.name, impl, "guard missed control", result.stderr[:500]),
+        )
+        return
     require(
         result.returncode == case.code,
         (case.name, impl, result.returncode, result.stdout[:300], result.stderr[:500]),
@@ -97,9 +116,7 @@ def invoke(f, case: Case, impl, mode):
         count = log.stat().st_size
         if case.name.endswith("-empty"):
             require(count == 0, case.name)
-        elif case.name.startswith("B7/"):
-            require(count > 2, (case.name, "guard did not run"))
-        else:
+        elif not case.forbidden and not case.name.startswith("B1/outside/antigravity/"):
             require(count > 0, (case.name, "no Git lookup"))
         return count
     if mode == "rss":
@@ -123,6 +140,8 @@ def batch(f, cases, warmup, runs):
         for impl in case.commands:
             key = case.name, impl
             samples[key] = []
+            if case.forbidden:
+                check_guard(f, case, impl)
             metadata[key] = {
                 "git_count": invoke(f, case, impl, "trace"),
                 "rss_bytes": invoke(f, case, impl, "rss"),
@@ -153,7 +172,11 @@ def run_group(args, group, variant=""):
             f'#!/bin/sh\nprintf x >> {shlex.quote(str(root / "calls"))}\nexec {shlex.quote(args.git)} "$@"\n',
         )
         exes = {"python": args.python or f.exe, "rust": args.rust}
-        w = Workloads(f, {name: exes[name] for name in args.impl.split(",")})
+        w = Workloads(
+            f,
+            {name: exes[name] for name in args.impl.split(",")},
+            lambda name: selected(args, name),
+        )
         if group == "B1":
             available = w.unlinked()
         else:
@@ -161,11 +184,10 @@ def run_group(args, group, variant=""):
             if variant:
                 available = [w.stop(variant) if group == "B6" else w.turn(variant)]
             elif group == "B7":
-                depths = [n for n in (1, 100, 3800) if selected(args, f"B7/push-{n}")]
-                available = w.guards(depths)
+                available = w.guards()
             else:
                 available = w.linked(group)
-        cases = [c for c in available if selected(args, c.name)]
+        cases = list(available)
         if not cases:
             return
         regular = [c for c in cases if c.name not in ("B7/push-100", "B7/push-3800")]

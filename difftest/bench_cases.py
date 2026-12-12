@@ -23,10 +23,17 @@ class Case:
     reset: Callable | None = None
     check: Callable | None = None
     merge: str = ""
+    forbidden: str = ""
 
 
 class Workloads:
-    def __init__(self, f: Fixture, implementations: dict[str, Path]):
+    def __init__(
+        self,
+        f: Fixture,
+        implementations: dict[str, Path],
+        selected: Callable[[str], bool],
+    ):
+        self.selected = selected
         self.f = f
         self.exes = implementations
         self.commands = {}
@@ -38,27 +45,24 @@ class Workloads:
             raw = self.f.run(
                 self.f.checkout, [exe, "setup", agent, "--exe", exe]
             ).stdout
-            if agent == "git":
-                self.commands[key] = self.guard_commands(raw)
-            else:
-                events = next(iter(json.loads(raw).values()))
-                self.commands[key] = {
-                    name: entry.get("hooks", [entry])[0]["command"]
-                    for name, (entry,) in events.items()
-                }
-        return self.commands[key][event]
+            self.commands[key] = raw
+        if agent == "git":
+            return self.guard_command(self.commands[key], event)
+        events = next(iter(json.loads(self.commands[key]).values()))
+        (entry,) = events[event]
+        return entry.get("hooks", [entry])[0]["command"]
 
-    def guard_commands(self, raw):
+    def guard_command(self, raw, event):
         if not raw.startswith(b"[hook "):
             return dict(
                 block.removeprefix("# ").split("\n", 1)
                 for block in raw.decode().strip().split("\n\n")
-            )
+            )[event]
         # Let Git decode the quoting of the config-based hooks.
         path = self.f.root / "hooks.config"
         path.write_bytes(raw)
-        return {
-            event: self.f.git(
+        return (
+            self.f.git(
                 self.f.checkout,
                 "config",
                 "--file",
@@ -69,8 +73,7 @@ class Workloads:
             .decode()
             .rstrip()
             + ' "$@"'
-            for event in ("pre-commit", "commit-msg", "pre-merge-commit", "pre-push")
-        }
+        )
 
     def hook(
         self,
@@ -134,18 +137,19 @@ class Workloads:
 
     def unlinked(self):
         outside = self.f.root / "outside"
-        outside.mkdir()
         for cwd, label, code in [
             (outside, "outside", 128),
             (self.f.checkout, "repo", 1),
         ]:
             prefix = f"B1/{label}/"
-            yield Case(
-                prefix + "git",
-                cwd,
-                {"git": ["git", "config", "--local", "--get", "oss-sidecar.store"]},
-                code=code,
-            )
+            if self.selected(prefix + "git"):
+                cwd.mkdir(exist_ok=True)
+                yield Case(
+                    prefix + "git",
+                    cwd,
+                    {"git": ["git", "config", "--local", "--get", "oss-sidecar.store"]},
+                    code=code,
+                )
             for agent, event, fields in [
                 ("antigravity", "PreInvocation", {"invocationNum": 3}),
                 ("antigravity", "PreInvocation", None),
@@ -157,8 +161,12 @@ class Workloads:
                     suffix = "direct" if direct else "shell"
                     if fields is None:
                         suffix += "-empty"
+                    name = f"{prefix}{agent}/{event}/{suffix}"
+                    if not self.selected(name):
+                        continue
+                    cwd.mkdir(exist_ok=True)
                     yield self.hook(
-                        f"{prefix}{agent}/{event}/{suffix}",
+                        name,
                         agent,
                         event,
                         fields,
@@ -287,54 +295,67 @@ class Workloads:
         )
 
     def linked(self, group):
+        # Build only selected cases: setup may be unavailable for other agents,
+        # and constructing a Stop workload seeds a session on disk.
         if group == "B2":
-            yield self.hook(
-                "B2/bash",
-                "claude",
-                "PostToolUse",
-                {
-                    "tool_name": "Bash",
-                    "tool_input": {"command": "true"},
-                    "tool_response": {},
-                },
-            )
-            yield self.hook(
-                "B2/codex",
-                "codex",
-                "PostToolUse",
-                {"tool_name": "shell", "tool_input": {"command": "true"}},
-            )
-            yield self.hook(
-                "B2/mid", "antigravity", "PreInvocation", {"invocationNum": 3}
-            )
+            if self.selected("B2/bash"):
+                yield self.hook(
+                    "B2/bash",
+                    "claude",
+                    "PostToolUse",
+                    {
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "true"},
+                        "tool_response": {},
+                    },
+                )
+            if self.selected("B2/codex"):
+                yield self.hook(
+                    "B2/codex",
+                    "codex",
+                    "PostToolUse",
+                    {"tool_name": "shell", "tool_input": {"command": "true"}},
+                )
+            if self.selected("B2/mid"):
+                yield self.hook(
+                    "B2/mid", "antigravity", "PreInvocation", {"invocationNum": 3}
+                )
         elif group == "B3":
-            yield self.turn("translations")
-            yield self.hook(
-                "B3/held",
-                "antigravity",
-                "PreInvocation",
-                {"invocationNum": 3},
-                initial=b'{"soon":["held-notice"]}',
-                verify=lambda out, state: (
-                    "held-notice" in str(out) and not state.get("soon")
-                ),
-            )
+            if self.selected("B3/translations"):
+                yield self.turn("translations")
+            if self.selected("B3/held"):
+                yield self.hook(
+                    "B3/held",
+                    "antigravity",
+                    "PreInvocation",
+                    {"invocationNum": 3},
+                    initial=b'{"soon":["held-notice"]}',
+                    verify=lambda out, state: (
+                        "held-notice" in str(out) and not state.get("soon")
+                    ),
+                )
         elif group == "B4":
             for agent in ("claude", "codex"):
-                yield self.hook(
-                    "B4/" + agent,
-                    agent,
-                    "SessionStart",
-                    {},
-                    verify=lambda out, _, a=agent: context(a, out),
-                )
-                yield self.repair(agent)
+                name = "B4/" + agent
+                if self.selected(name):
+                    yield self.hook(
+                        name,
+                        agent,
+                        "SessionStart",
+                        {},
+                        verify=lambda out, _, a=agent: context(a, out),
+                    )
+                if self.selected(name + "-repair"):
+                    yield self.repair(agent)
         elif group == "B5":
-            yield self.write(True)
-            yield self.write(False)
+            if self.selected("B5/public"):
+                yield self.write(True)
+            if self.selected("B5/handoff"):
+                yield self.write(False)
         elif group == "B6":
-            yield self.stop("clean")
-            yield self.stop("block")
+            for label in ("clean", "block"):
+                if self.selected("B6/" + label):
+                    yield self.stop(label)
 
     def turn(self, label):
         return self.hook(
@@ -347,7 +368,7 @@ class Workloads:
             ),
         )
 
-    def guards(self, depths):
+    def guards(self):
         f = self.f
         p = f.checkout
 
@@ -369,19 +390,37 @@ class Workloads:
 
         head = git("rev-parse", "HEAD")
         git("update-ref", "refs/remotes/origin/main", head)
-        (p / "change.txt").write_text("a small change\n")
-        git("add", "change.txt")
-        msg = p / ".git/COMMIT_EDITMSG"
-        msg.write_text("fix: update fixture\n")
-        topic = git("commit-tree", git("write-tree"), "-p", head, "-m", "topic")
-        yield guard("pre-commit", "pre-commit")
-        yield guard("commit-msg", "commit-msg", [str(msg)])
-        yield guard("pre-merge-commit", "pre-merge-commit", merge=topic)
+        if any(
+            self.selected("B7/" + e)
+            for e in ("pre-commit", "commit-msg", "pre-merge-commit")
+        ):
+            staged = "a small change"
+            (p / "change.txt").write_text(staged + "\n")
+            git("add", "change.txt")
+            if self.selected("B7/pre-commit"):
+                yield guard("pre-commit", "pre-commit", forbidden=staged)
+            if self.selected("B7/commit-msg"):
+                msg = p / ".git/COMMIT_EDITMSG"
+                message = "fix: update fixture"
+                msg.write_text(message + "\n")
+                yield guard("commit-msg", "commit-msg", [str(msg)], forbidden=message)
+            if self.selected("B7/pre-merge-commit"):
+                topic = git("commit-tree", git("write-tree"), "-p", head, "-m", "topic")
+                yield guard(
+                    "pre-merge-commit",
+                    "pre-merge-commit",
+                    merge=topic,
+                    forbidden=staged,
+                )
+        depths = [n for n in (1, 100, 3800) if self.selected(f"B7/push-{n}")]
         if not depths:
             return
+        # Only the oldest unpublished commit adds this line. Every later
+        # commit replaces it, so a tip-only inspection misses the control.
+        marker = "first unpublished line"
         stream = []
         for i in range(1, max(depths) + 1):
-            data = f"line {i}\n"
+            data = marker + "\n" if i == 1 else f"line {i}\n"
             parent = f"from {head}\n" if i == 1 else ""
             stream.append(
                 f"commit refs/heads/bench\ncommitter Fixture <test@example.invalid> {1700000000 + i} +0000\ndata 6\nchange\n{parent}M 100644 inline version.txt\ndata {len(data)}\n{data}\n"
@@ -396,6 +435,7 @@ class Workloads:
                 f"push-{n}",
                 "pre-push",
                 ["origin", helpers.ORIGIN],
+                forbidden=marker,
                 data=f"refs/heads/bench {tip} refs/heads/main {head}\n".encode(),
             )
 
