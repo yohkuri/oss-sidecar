@@ -24,8 +24,8 @@ notice = ("the sidecar "
 error = f"sidecar {command}: {error}"
 '''
         rows = [
-            (number, *commands.classify(line[:at], line[at:]))
-            for number, at, line in commands.occurrences(source)
+            (number, role, old)
+            for number, _, role, old, *_ in commands.occurrences(source)
         ]
         self.assertEqual(
             rows,
@@ -35,6 +35,52 @@ error = f"sidecar {command}: {error}"
                 (4, "noun", "sidecar"),
                 (5, "prefix", "sidecar {command}"),
             ],
+        )
+
+    def test_decoded_text_and_physical_columns(self):
+        for source, marker in [
+            (r'value = "Try this:\nsidecar doctor"', "sidecar"),
+            ('value = ("Run sidecar " "doctor.")', "sidecar"),
+            (r'value = "文\x20\x73idecar doc\u0074or"', r"\x73"),
+            ('value = "si" "decar doctor"', "si"),
+            ('文 = f"{{ok}} {name} sidecar " "doctor"', "sidecar"),
+            (r'value = r"\n sidecar doctor"', "sidecar"),
+            (r'value = f"sidecar doctor {value=}"', "sidecar"),
+        ]:
+            with self.subTest(source=source):
+                [row] = commands.occurrences(source)
+                self.assertEqual(
+                    row[:4], (1, source.index(marker), "command", "sidecar doctor")
+                )
+        source = 'value = ("Run "\n         "sidecar "\n         "doctor.")'
+        [row] = commands.occurrences(source)
+        self.assertEqual(row[:4], (2, 10, "command", "sidecar doctor"))
+        self.assertEqual(commands.occurrences(r'value = r"\nsidecar doctor"'), [])
+
+    def test_program_and_defaults_use_expression_structure(self):
+        for literal in ['"sidecar"', "'sidecar'", 'r"sidecar"', '"side" "car"']:
+            with self.subTest(literal=literal):
+                source = f"""parser(prog = {literal}, metavar={literal})
+name = exe or {literal}
+def command(exe: str = {literal}, other=None): pass
+def setup(*, exe={literal}): pass
+"""
+                self.assertEqual(
+                    [row[2] for row in commands.occurrences(source)],
+                    ["program", "noun", "default", "default", "default"],
+                )
+
+    def test_only_the_docstring_is_excluded(self):
+        source = """("help "
+ "sidecar doctor"); msg = "sidecar link"
+def f():
+    ("sidecar new "
+     "sidecar setup")
+    return "sidecar codex"
+"""
+        self.assertEqual(
+            [(row[0], row[3]) for row in commands.occurrences(source)],
+            [(2, "sidecar link"), (6, "sidecar codex")],
         )
 
     def test_stable_names(self):
@@ -62,12 +108,7 @@ error = f"sidecar {command}: {error}"
         )
 
     def test_longer_grant_at_the_inline_limit(self):
-        [(old, new)] = [
-            (old, new)
-            for site, role, old, new, _ in commands.inventory(commands.ROOT)
-            if site.startswith("agents/codex.py:") and role == "command"
-        ]
-        grant = codex.GRANT.replace(old, new)
+        grant = codex.GRANT.replace("`sidecar codex`", "`oss-sidecar codex`")
         self.assertIn("Writing the sidecar needs a grant.", grant)
         self.assertIn("`oss-sidecar codex`", grant)
         self.assertEqual(len(grant.encode()) - len(codex.GRANT.encode()), 4)

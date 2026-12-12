@@ -26,27 +26,118 @@ COMMAND = re.compile(
 )
 
 
-def occurrences(source):
-    # Token positions retain the physical line of each part of a concatenated
-    # literal. Exclude docstrings but keep module constants and f-string text.
-    docs = {
-        node.lineno
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Expr)
-        and isinstance(node.value, ast.Constant)
-        and isinstance(node.value.value, str)
-    }
-    lines = source.split("\n")
+# The AST supplies the decoded text. Retain one source position per character
+# so an escape or an adjacent string does not move a reported site.
+ESCAPE = re.compile(
+    r"""\\(?:\n|[\\'"abfnrtv]|[0-7]{1,3}|x..|u.{4}|U.{8}|N\{[^}]+\})|.""",
+    re.DOTALL,
+)
+
+
+def positions(source):
+    raw = []
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if token.type not in (tokenize.STRING, tokenize.FSTRING_MIDDLE):
+        text = token.string
+        line, col = token.start
+        if token.type == tokenize.FSTRING_START:
+            raw.append("r" in text.lower())
             continue
-        line, column = token.start
-        if line in docs:
+        if token.type == tokenize.FSTRING_END:
+            raw.pop()
             continue
-        for offset, part in enumerate(token.string.split("\n")):
-            for match in NAME.finditer(part):
-                at = match.start() + (0 if offset else column)
-                yield line + offset, at, lines[line + offset - 1]
+        if token.type == tokenize.STRING:
+            prefix = text[: text.index(text[-1])]
+            is_raw = "r" in prefix.lower()
+            quotes = 3 if text[len(prefix) :].startswith(("'''", '"""')) else 1
+            col += len(prefix) + quotes
+            text = text[len(prefix) + quotes : -quotes]
+        elif token.type == tokenize.FSTRING_MIDDLE:
+            is_raw = raw[-1]
+        else:
+            continue
+        start = line, col
+        offsets = []
+        for part in text if is_raw else ESCAPE.findall(text):
+            if part != "\\\n":
+                offsets.append((line, col))
+            if part.endswith("\n"):
+                line += 1
+                col = 0
+            else:
+                col += len(part)
+        yield start, offsets
+
+
+def roles(tree):
+    result = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg == "prog":
+            result[node.value] = "program"
+        elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            if isinstance(node.values[0], ast.Name) and node.values[0].id == "exe":
+                result[node.values[-1]] = "default"
+        elif isinstance(node, ast.arguments):
+            args = [*node.posonlyargs, *node.args]
+            for arg, value in zip(reversed(args), reversed(node.defaults)):
+                if arg.arg == "exe":
+                    result[value] = "default"
+            for arg, value in zip(node.kwonlyargs, node.kw_defaults, strict=True):
+                if arg.arg == "exe" and value is not None:
+                    result[value] = "default"
+    return result
+
+
+def occurrences(source):
+    tree = ast.parse(source)
+    special = roles(tree)
+    docs = set()
+    fields = {}
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            if ast.get_docstring(node, clean=False) is not None:
+                first = node.body[0]
+                if isinstance(first, ast.Expr):
+                    docs.add(first.value)
+        elif isinstance(node, ast.JoinedStr):
+            for left, right in zip(node.values, node.values[1:]):
+                if isinstance(right, ast.FormattedValue):
+                    fields[left] = "{" + ast.unparse(right.value) + "}"
+
+    # AST columns count UTF-8 bytes, tokenize columns count characters.
+    lines = source.split("\n")
+
+    def point(line, col):
+        return line, len(lines[line - 1].encode()[:col].decode())
+
+    parts = list(positions(source))
+    rows = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        if "sidecar" not in node.value or node in docs:
+            continue
+        start = point(node.lineno, node.col_offset)
+        end = point(node.end_lineno, node.end_col_offset)
+        offsets = [pos for key, chunk in parts if start <= key < end for pos in chunk]
+        for match in NAME.finditer(node.value):
+            at = match.start()
+            # A debug field like {value=} appends compiler-generated text
+            # to the preceding constant without adding a literal token.
+            if at >= len(offsets):
+                raise ValueError(f"cannot locate command in string at {start}")
+            line, col = offsets[at]
+            before = node.value[:at]
+            after = node.value[at:] + fields.get(node, "")
+            role, old = classify(before, after)
+            if node.value == "sidecar" and node in special:
+                role = special[node]
+            physical = lines[line - 1]
+            if physical.startswith(old, col):
+                before, after = physical[:col], physical[col:]
+            rows.append((line, col, role, old, before, after[len(old) :]))
+    return sorted(rows)
 
 
 def classify(before, after):
@@ -59,10 +150,6 @@ def classify(before, after):
     for prefix in ("sidecar {command}", "sidecar {args.command}"):
         if after.startswith(prefix):
             return "prefix", prefix
-    if before.endswith('prog="'):
-        return "program", "sidecar"
-    if before.endswith(('exe or "', 'exe: str = "')):
-        return "default", "sidecar"
     if after.startswith("sidecar executable"):
         return "help", "sidecar"
     return "noun", "sidecar"
@@ -77,13 +164,10 @@ def inventory(root):
     yield ("pyproject.toml", "entry", "sidecar", "oss-sidecar", scripts["sidecar"])
     src = root / "src/oss_sidecar"
     for path in sorted(src.rglob("*.py")):
-        for number, at, line in occurrences(path.read_text(encoding="utf-8")):
-            role, old = classify(line[:at], line[at:])
+        for number, at, role, old, before, after in occurrences(
+            path.read_text(encoding="utf-8")
+        ):
             new = old if role in ("identifier", "path", "noun") else "oss-" + old
-            if not line.startswith(old, at):
-                raise ValueError(f"check token position in {path}:{number}")
-            before = line[:at]
-            after = line[at + len(old) :]
             left = " ".join(before.split()[-5:]) + (" " if before.endswith(" ") else "")
             right = (" " if after.startswith(" ") else "") + " ".join(after.split()[:5])
             excerpt = f"{left}[{old}]{right}".strip()
