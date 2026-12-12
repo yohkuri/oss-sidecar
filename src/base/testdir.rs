@@ -1,7 +1,9 @@
 //! A directory of the system's temporary directory for one test, removed
-//! with everything in it when the test ends.
+//! with everything in it when the test ends, and files in it. The library's
+//! unit tests and the tests in tests/ share this file.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub struct TestDir(String);
@@ -30,4 +32,10 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// An empty file with the given permissions.
+pub fn file(path: &str, mode: u32) {
+    fs::write(path, "").unwrap_or_else(|e| panic!("{path}: {e}"));
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }

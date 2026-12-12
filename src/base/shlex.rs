@@ -44,10 +44,6 @@ enum State {
     Word,
     Single,
     Double,
-    /// After a backslash outside quotes.
-    Escape,
-    /// After a backslash in double quotes.
-    DoubleEscape,
 }
 
 /// `shlex.split(text)`. Words are separated by spaces, tabs, carriage
@@ -60,44 +56,43 @@ pub fn split(text: &str) -> Result<Vec<String>, SplitError> {
     let mut word = String::new();
     let mut state = State::Between;
     let mut chars = text.chars();
-    loop {
-        let next = chars.next();
-        state = match (state, next) {
-            (State::Between, None) => break,
-            (State::Word, None) => {
-                words.push(word);
-                break;
-            }
-            (State::Single | State::Double, None) => return Err(SplitError::NoClosingQuotation),
-            (State::Escape | State::DoubleEscape, None) => {
-                return Err(SplitError::NoEscapedCharacter);
-            }
-            (State::Between, Some(' ' | '\t' | '\r' | '\n')) => State::Between,
-            (State::Word, Some(' ' | '\t' | '\r' | '\n')) => {
+    let escaped = |chars: &mut std::str::Chars| chars.next().ok_or(SplitError::NoEscapedCharacter);
+    while let Some(c) = chars.next() {
+        state = match (state, c) {
+            (State::Between, ' ' | '\t' | '\r' | '\n') => State::Between,
+            (State::Word, ' ' | '\t' | '\r' | '\n') => {
                 words.push(std::mem::take(&mut word));
                 State::Between
             }
-            (State::Between | State::Word, Some('\'')) => State::Single,
-            (State::Between | State::Word, Some('"')) => State::Double,
-            (State::Between | State::Word, Some('\\')) => State::Escape,
-            (State::Single, Some('\'')) | (State::Double, Some('"')) => State::Word,
-            (State::Double, Some('\\')) => State::DoubleEscape,
-            (State::DoubleEscape, Some(c)) => {
+            (State::Between | State::Word, '\'') => State::Single,
+            (State::Between | State::Word, '"') => State::Double,
+            (State::Between | State::Word, '\\') => {
+                word.push(escaped(&mut chars)?);
+                State::Word
+            }
+            (State::Single, '\'') | (State::Double, '"') => State::Word,
+            (State::Double, '\\') => {
+                let c = escaped(&mut chars)?;
                 if c != '"' && c != '\\' {
                     word.push('\\');
                 }
                 word.push(c);
                 State::Double
             }
-            (State::Between | State::Word | State::Escape, Some(c)) => {
+            (State::Between | State::Word, c) => {
                 word.push(c);
                 State::Word
             }
-            (State::Single | State::Double, Some(c)) => {
+            (State::Single | State::Double, c) => {
                 word.push(c);
                 state
             }
         };
+    }
+    match state {
+        State::Between => {}
+        State::Word => words.push(word),
+        State::Single | State::Double => return Err(SplitError::NoClosingQuotation),
     }
     Ok(words)
 }

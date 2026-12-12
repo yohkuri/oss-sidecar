@@ -54,9 +54,6 @@ pub fn basename(path: &str) -> &str {
 /// goes even when `a` is a symlink. POSIX leaves a root of exactly two
 /// slashes to the implementation, so it stays two.
 pub fn normpath(path: &str) -> String {
-    if path.is_empty() {
-        return ".".to_owned();
-    }
     let root = if path.starts_with("//") && !path.starts_with("///") {
         "//"
     } else if isabs(path) {
@@ -107,16 +104,13 @@ pub fn relpath(path: &str, start: &str) -> io::Result<String> {
     }
     let path = abspath(path)?;
     let start = abspath(start)?;
-    let parts = |p: &str| -> Vec<String> {
-        p.split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
+    fn parts(p: &str) -> Vec<&str> {
+        p.split('/').filter(|s| !s.is_empty()).collect()
+    }
     let (path, start) = (parts(&path), parts(&start));
     let common = path.iter().zip(&start).take_while(|(a, b)| a == b).count();
     let mut way = vec![".."; start.len() - common];
-    way.extend(path[common..].iter().map(String::as_str));
+    way.extend_from_slice(&path[common..]);
     Ok(if way.is_empty() {
         ".".to_owned()
     } else {
@@ -142,12 +136,10 @@ pub fn realpath(path: &str) -> io::Result<String> {
             "embedded null byte",
         ));
     }
-    let steps = |p: &str| {
-        p.rsplit('/')
-            .map(|s| Step::Name(s.to_owned()))
-            .collect::<Vec<_>>()
-    };
-    let mut rest = steps(path);
+    fn steps(p: &str) -> impl Iterator<Item = Step> + '_ {
+        p.rsplit('/').map(|s| Step::Name(s.to_owned()))
+    }
+    let mut rest: Vec<Step> = steps(path).collect();
     let mut resolved = if isabs(path) {
         "/".to_owned()
     } else {
@@ -173,26 +165,16 @@ pub fn realpath(path: &str) -> io::Result<String> {
             }
             _ => {}
         }
-        let next = if resolved == "/" {
-            format!("/{name}")
-        } else {
-            format!("{resolved}/{name}")
-        };
+        let next = join(&resolved, &name);
         let is_link = fs::symlink_metadata(&next).is_ok_and(|m| m.file_type().is_symlink());
         if !is_link {
             resolved = next;
             continue;
         }
-        match seen.get(&next) {
-            Some(Some(done)) => {
-                resolved = done.clone();
-                continue;
-            }
-            Some(None) => {
-                resolved = next;
-                continue;
-            }
-            None => {}
+        // Resolved before, or a loop back to a link being resolved.
+        if let Some(done) = seen.get(&next) {
+            resolved = done.clone().unwrap_or(next);
+            continue;
         }
         let Ok(target) = fs::read_link(&next) else {
             resolved = next;
@@ -215,25 +197,25 @@ pub fn realpath(path: &str) -> io::Result<String> {
 /// home directory; `~user` takes that user's. A tilde that names no one, and
 /// any other path, is returned as it is.
 pub fn expanduser(path: &str, home: Option<&OsStr>) -> io::Result<String> {
-    if !path.starts_with('~') {
+    let Some(rest) = path.strip_prefix('~') else {
         return Ok(path.to_owned());
-    }
-    let end = path[1..].find('/').map_or(path.len(), |i| i + 1);
-    let found = if end == 1 {
+    };
+    let (user, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let found = if user.is_empty() {
         match home {
             Some(home) => Some(home.to_owned()),
             None => account_home(None)?,
         }
     } else {
-        let name = CString::new(&path[1..end])
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let name =
+            CString::new(user).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         account_home(Some(&name))?
     };
     let Some(found) = found else {
         return Ok(path.to_owned());
     };
     let found = utf8(found)?;
-    let expanded = format!("{}{}", found.trim_end_matches('/'), &path[end..]);
+    let expanded = format!("{}{tail}", found.trim_end_matches('/'));
     Ok(if expanded.is_empty() {
         "/".to_owned()
     } else {
