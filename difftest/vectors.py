@@ -1,0 +1,453 @@
+"""Generate portable cases from the Python reference, or check the saved files.
+
+Each file maps stable case names to an operation, positional inputs and either
+an expected value or an exception. Bytes are tagged hex, never lossy text.
+"""
+
+import argparse
+import dataclasses
+import json
+import os
+import posixpath
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+DIRECTORY = ROOT / "tests" / "vectors"
+sys.path.insert(0, str(ROOT / "src"))
+
+from oss_sidecar import (
+    cli,
+    codex_launch,
+    git,
+    hook,
+    manifest,
+    markdown,
+    prelude,
+    public,
+    report,
+)
+from oss_sidecar.modules import guard, handoff, translations
+
+
+def encode(value):
+    if isinstance(value, bytes):
+        return {"hex": value.hex()}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    raise TypeError(type(value))
+
+
+def matches(repo, url, aliases):
+    parsed = public.parse_public(repo)
+    assert parsed is not None
+    return public.matches(parsed, url, resolve_ssh=aliases.get)
+
+
+def launch(argv, store):
+    parsed = codex_launch.parse(argv)
+    return {"parsed": parsed, "argv": parsed.argv(argv, store)}
+
+
+def status(raw, code):
+    proc = subprocess.CompletedProcess([], code, stdout=raw)
+    with patch.object(git, "run", return_value=proc):
+        return git.status_v2("/", timeout=1)
+
+
+def placement(docs, suffix, fold, limit):
+    key = translations.folded_name if fold else lambda name: name
+    with patch.object(translations, "_name_max", return_value=limit):
+        return translations._placement_problems("/", docs, suffix, key)
+
+
+def realpath(path, links):
+    # Fixtures use paths relative to a temporary directory on both platforms.
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        for name, target in links.items():
+            (base / name).symlink_to(target)
+        return posixpath.relpath(posixpath.realpath(base / path), base)
+
+
+REPO = "github.com/example/foo"
+
+
+def cases():
+    files = {}
+
+    def add(file, name, operation, function, *args, errors=()):
+        rows = files.setdefault(file + ".json", {})
+        if name in rows:
+            raise ValueError(f"duplicate case {file}#{name}")
+        row = rows[name] = {"operation": operation, "args": args}
+        try:
+            result = function(*args)
+        except errors as exc:
+            row["error"] = {"type": type(exc).__name__, "message": str(exc)}
+        else:
+            row["expected"] = result
+
+    add_names_and_urls(add)
+    add_documents(add)
+    add_text_and_paths(add)
+    add_launch(add)
+    add_registration(add, files)
+    add_git(add)
+    add_translations(add)
+    return files
+
+
+def add_names_and_urls(add):
+    for name, branch in {
+        "main": "main",
+        "slash": "feature/login",
+        "upper": "Feature/Login",
+        "unicode": "café",
+        "limit": "a" * 100,
+        "long": "a/" * 40 + "b",
+    }.items():
+        add("names", name, "note_name", handoff.note_name, "refs/heads/" + branch)
+
+    repo = REPO
+    for name, value in {
+        "github": repo,
+        "nested": "gitlab.com/a/b/c",
+        "parent": "github.com/../foo",
+        "empty_part": "github.com//foo",
+        "port": "host:22/example/foo",
+        "wrong_type": 3,
+    }.items():
+        add("public", "id_" + name, "parse_public", public.parse_public, value)
+    for name, url in {
+        "scp": "git@github.com:example/foo.git",
+        "https": "https://GitHub.com/Example/Foo.git",
+        "ssh": "ssh://git@github.com:22/example/foo.git",
+        "port": "https://github.com:8443/example/foo",
+        "double": "https://h.example/o/n.git.git",
+        "slashes": "https://h.example/o/n//",
+        "query": "https://github.com/example/foo?x=1",
+        "file": "file:///srv/example/foo",
+        "alias": "gh:example/foo.git",
+        "alias_port": "alt:example/foo",
+    }.items():
+        add("public", "url_" + name, "parse_url", public.parse_url, url)
+        add(
+            "public",
+            "match_" + name,
+            "matches",
+            matches,
+            repo,
+            url,
+            {"gh": ["github.com", 22], "alt": ["github.com", 2222]},
+        )
+    for name, url in [
+        ("full", "git@gitlab.com:a/b/c.git"),
+        ("partial", "git@gitlab.com:a/b.git"),
+    ]:
+        add("public", "nested_" + name, "matches", matches, "gitlab.com/a/b/c", url, {})
+
+
+def ordered_table(data):
+    # JSON object order is not portable. Manifest diagnostics follow TOML order.
+    return {
+        "entries": [
+            (k, ordered_table(v) if isinstance(v, dict) else v) for k, v in data.items()
+        ]
+    }
+
+
+def validate_table(table, path):
+    def decode(value):
+        if isinstance(value, dict):
+            return {key: decode(item) for key, item in value["entries"]}
+        return value
+
+    return manifest.validate(decode(table), path)
+
+
+def add_documents(add):
+    source = b"# Title\r\n~~~py\r\n# code\r\n~~~\r\n"
+    for name, data in {
+        "closed": source,
+        "open": b"## A\n" + b"\x60" * 3 + b"\n# B\n",
+        "invalid_byte": b"# \xff\n",
+    }.items():
+        add("documents", name, "outline", lambda raw: list(markdown.outline(raw)), data)
+    for name, translated in {
+        "same": source.replace(b"Title", b"A"),
+        "level": b"## A\n",
+        "code": source.replace(b"code", b"other"),
+        "missing": b"# A\n",
+    }.items():
+        add(
+            "documents",
+            "structure_" + name,
+            "structure_mismatch",
+            markdown.structure_mismatch,
+            source,
+            translated,
+        )
+
+    for name, extra in {
+        "base": {},
+        "future": {"version": 2},
+        "boolean": {"version": True},
+        "bad_public": {"public": "owner/name"},
+        "modules": {
+            "handoff": {"sections": ["Next", "Rejected", "Done"]},
+            "translations": {"lang": "ja", "suffix": "-ja"},
+            "guard": {"forbid": ["private"]},
+        },
+        "unknown_order": {"z-extra": 1, "a-extra": 2, "guard": {"z": 1, "a": 2}},
+        "invalid": {
+            "handoff": {"sections": ["A", "B", "A"]},
+            "translations": {"lang": "ja", "suffix": "/"},
+            "guard": {"forbid": [1]},
+            "extra": 1,
+        },
+    }.items():
+        add(
+            "manifest",
+            name,
+            "validate",
+            validate_table,
+            ordered_table({"public": REPO, "version": 1, **extra}),
+            manifest.MANIFEST_PATH,
+            errors=(manifest.ManifestError,),
+        )
+
+
+def add_text_and_paths(add):
+    for name, text in {
+        "empty": "",
+        "safe": "docs/a.md",
+        "quote": "it's here",
+        "control": "a\nb\t\u2028",
+        "unicode": "文.md",
+    }.items():
+        add("text", "quote_" + name, "shlex.quote", shlex.quote, text)
+        add("text", "split_" + name, "shlex.split", shlex.split, shlex.quote(text))
+        add("text", "line_" + name, "one_line", report.one_line, text)
+        add("text", "read_" + name, "readable", hook.readable, text)
+    add("text", "unclosed", "shlex.split", shlex.split, "'open", errors=(ValueError,))
+    add("paths", "absolute", "abspath", posixpath.abspath, "/a/../b")
+    # Preserve undecodable path bytes without putting lone surrogates in JSON.
+    add(
+        "text",
+        "raw",
+        "readable_bytes",
+        lambda raw: hook.readable(raw.decode("utf8", "surrogateescape")),
+        b"a\xff",
+    )
+    for name, path in {
+        "empty": "",
+        "double": "//host/a/../b",
+        "parents": "a/../../c/",
+        "root": "///",
+    }.items():
+        for op in ("normpath", "dirname", "basename", "split", "isabs"):
+            add("paths", op + "_" + name, op, getattr(posixpath, op), path)
+    add("paths", "relative", "relpath", posixpath.relpath, "/a/b", "/a/c")
+    add("paths", "absolute_component", "join", posixpath.join, "/a", "b", "/c")
+    add(
+        "paths",
+        "missing",
+        "realpath",
+        realpath,
+        "link/../file",
+        {"link": "missing/sub"},
+    )
+    add("paths", "loop", "realpath", realpath, "a/file", {"a": "b", "b": "a"})
+
+
+def add_launch(add):
+    for name, argv in {
+        "empty": [],
+        "prompt": ["-m", "o3", "fix it"],
+        "exec": ["-c", "x=1", "exec", "--json", "go"],
+        "short": ["e", "go"],
+        "resume": ["exec", "resume", "--last"],
+        "profile": ["-p", "work", "exec", "go"],
+        "cwd": ["-C", "elsewhere"],
+        "separator": ["exec", "--", "resume"],
+        "unknown": ["--no-such-option"],
+        "image_many": ["exec", "-i", "a.png", "-", "review"],
+        "image_attached": ["-ia.png", "b.png", "login"],
+        "image_long_equals": ["--image=a.png", "login"],
+        "image_short_equals": ["-i=a.png", "login"],
+        "image_review": ["-i=a.png", "review", "--help"],
+    }.items():
+        add(
+            "launch",
+            name,
+            "codex_launch.parse",
+            launch,
+            argv,
+            "/s",
+            errors=(codex_launch.Refused,),
+        )
+
+
+def add_registration(add, files):
+    home = "/home/example"
+    exe = home + "/.local/bin/sidecar"
+    with (
+        patch.dict(os.environ, HOME=home),
+        patch.object(prelude, "executable_file", return_value=True),
+    ):
+        add(
+            "paths",
+            "tilde",
+            "expanduser",
+            lambda p, _home: posixpath.expanduser(p),
+            "~/docs",
+            home,
+        )
+        for agent, adapter in hook.AGENTS.items():
+            for event in adapter.EVENTS:
+                add(
+                    "registration",
+                    agent + "_" + event,
+                    "prelude.agent",
+                    prelude.agent,
+                    agent,
+                    event,
+                    exe,
+                )
+            add(
+                "registration",
+                agent,
+                "setup",
+                lambda a, p: json.dumps(cli.setup(a, p), indent=2) + "\n",
+                agent,
+                exe,
+            )
+        for event in guard.EVENTS:
+            add("registration", event, "git_guard", prelude.git_guard, event, exe)
+        for scripts in (True, False):
+            add(
+                "registration",
+                "scripts" if scripts else "config",
+                "setup_git",
+                lambda path, old: cli.setup_git(path, scripts=old) + "\n",
+                exe,
+                scripts,
+            )
+        add("registration", "chain", "chained_pre_push", prelude.chained_pre_push, exe)
+    files["registration.json"] = {
+        name: {"home": home, **row} for name, row in files["registration.json"].items()
+    }
+
+
+def add_git(add):
+    oid = "a" * 40
+    zero = "0" * 40
+    raw = f":000000 100644 {zero} {oid} A\0a b\0:100644 000000 {oid} {zero} D\0gone\0"
+    add("git", "raw", "staged_entries", guard.staged_entries, raw)
+    add(
+        "git",
+        "symlink",
+        "staged_entries",
+        guard.staged_entries,
+        f":000000 120000 {zero} {oid} A\0link\0",
+    )
+    patch_text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n-old\n-gone\n+++ looks like a header\n+second\n+third\n\\ No newline at end of file\ndiff --git a/dir/b.txt b/dir/b.txt\nnew file mode 100644\n--- /dev/null\n+++ b/dir/b.txt\n@@ -0,0 +7 @@\n+only\n"
+    add(
+        "git",
+        "hunks",
+        "added_lines",
+        lambda text: list(guard.added_lines(text)),
+        patch_text,
+    )
+    scissors = "------------------------ >8 ------------------------"
+    message = f"subject\n\n# On branch x\nbody\n# {scissors}\n+diff\n"
+    for name, text, comment in [
+        ("cut", message, "#"),
+        ("auto", message.replace("# -", "; -"), "auto"),
+        ("not_cut", f"a\n# {scissors} x\nb\n", "#"),
+    ]:
+        add("git", name, "message_lines", guard.message_lines, text, comment)
+    for name, line in {
+        "empty": "",
+        "multiline": f"HEAD^{{/a\n\nb}} {oid} refs/heads/x {zero}\nmain {oid} refs/heads/main {oid}\n",
+        "broken": f"main {oid} refs/heads/main {oid}\ngarbage\n",
+        "delete": f"(delete) {zero} refs/heads/x {oid}\n",
+    }.items():
+        add(
+            "git",
+            "update_" + name,
+            "Update.read",
+            guard.Update.read,
+            line.encode(),
+            errors=(guard.Stop,),
+        )
+    porcelain = f"# branch.oid {oid}\0# branch.head (detached)\x001 .M N... 100644 100644 100644 {oid} {oid} file a\x002 R. N... 100644 100644 100644 {oid} {oid} R100 new\0old\0? other\0u UU conflict\0"
+    add("git", "detached", "status_v2", status, porcelain.encode(), 0)
+    add("git", "unborn", "status_v2", status, b"# branch.oid (initial)\0? a\0", 0)
+    add("git", "failed", "status_v2", status, b"", 1)
+
+
+def add_translations(add):
+    add(
+        "translations",
+        "name",
+        "translation_name",
+        translations.translation_name,
+        "docs/a.md",
+        "-ja",
+    )
+    for name, docs, fold in [
+        ("case", ["A.md", "a.md", "b.md"], True),
+        ("exact", ["A.md", "a.md"], False),
+        ("directory", ["x.md", "x-ja.md/y.md", ".record.json/z.md"], False),
+        ("unicode", ["café.md", "cafe\u0301.md"], True),
+        ("long", ["a" * 250 + ".md", "a" * 249 + ".md"], False),
+    ]:
+        add("translations", name, "placement", placement, docs, "-ja", fold, 255)
+
+
+def render():
+    return {
+        file: (
+            json.dumps(
+                rows, default=encode, ensure_ascii=False, indent=2, sort_keys=True
+            )
+            + "\n"
+        ).encode()
+        for file, rows in cases().items()
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check", action="store_true", help="report differences without writing"
+    )
+    args = parser.parse_args()
+    if sys.version_info[:2] != (3, 14):
+        parser.error("use Python 3.14")
+    expected = render()
+    if not args.check:
+        DIRECTORY.mkdir(exist_ok=True)
+        for file, raw in expected.items():
+            (DIRECTORY / file).write_bytes(raw)
+    changed = [
+        name
+        for name, raw in expected.items()
+        if not (DIRECTORY / name).is_file() or (DIRECTORY / name).read_bytes() != raw
+    ]
+    changed.extend(p.name for p in DIRECTORY.glob("*.json") if p.name not in expected)
+    if changed:
+        sys.exit("Unexpected or stale vectors: " + ", ".join(sorted(changed)))
+    print(
+        f"{sum(len(json.loads(raw)) for raw in expected.values())} cases in {len(expected)} files"
+    )
+
+
+if __name__ == "__main__":
+    main()

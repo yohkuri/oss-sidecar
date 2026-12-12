@@ -1,0 +1,44 @@
+{
+  "limit": {
+    "args": [
+      "refs/heads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "operation": "note_name"
+  },
+  "long": {
+    "args": [
+      "refs/heads/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/b"
+    ],
+    "expected": "a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_a_+e2dad08f2119e395",
+    "operation": "note_name"
+  },
+  "main": {
+    "args": [
+      "refs/heads/main"
+    ],
+    "expected": "main",
+    "operation": "note_name"
+  },
+  "slash": {
+    "args": [
+      "refs/heads/feature/login"
+    ],
+    "expected": "feature%2Flogin",
+    "operation": "note_name"
+  },
+  "unicode": {
+    "args": [
+      "refs/heads/café"
+    ],
+    "expected": "caf_+cbd8ed43cc2176a7",
+    "operation": "note_name"
+  },
+  "upper": {
+    "args": [
+      "refs/heads/Feature/Login"
+    ],
+    "expected": "_eature_ogin+4d5585f571b4ae18",
+    "operation": "note_name"
+  }
+}

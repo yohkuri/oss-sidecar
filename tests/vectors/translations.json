@@ -1,0 +1,88 @@
+{
+  "case": {
+    "args": [
+      [
+        "A.md",
+        "a.md",
+        "b.md"
+      ],
+      "-ja",
+      true,
+      255
+    ],
+    "expected": {
+      "A.md": "its translation would meet that of a.md",
+      "a.md": "its translation a-ja.md would meet that of A.md"
+    },
+    "operation": "placement"
+  },
+  "directory": {
+    "args": [
+      [
+        "x.md",
+        "x-ja.md/y.md",
+        ".record.json/z.md"
+      ],
+      "-ja",
+      false,
+      255
+    ],
+    "expected": {
+      ".record.json/z.md": "its translation needs a directory .record.json/ where the record is",
+      "x-ja.md/y.md": "its translation needs a directory x-ja.md/ where the translation of x.md is"
+    },
+    "operation": "placement"
+  },
+  "exact": {
+    "args": [
+      [
+        "A.md",
+        "a.md"
+      ],
+      "-ja",
+      false,
+      255
+    ],
+    "expected": {},
+    "operation": "placement"
+  },
+  "long": {
+    "args": [
+      [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md"
+      ],
+      "-ja",
+      false,
+      255
+    ],
+    "expected": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md": "its translation's name, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ja.md, is longer than 255 bytes"
+    },
+    "operation": "placement"
+  },
+  "name": {
+    "args": [
+      "docs/a.md",
+      "-ja"
+    ],
+    "expected": "docs/a-ja.md",
+    "operation": "translation_name"
+  },
+  "unicode": {
+    "args": [
+      [
+        "café.md",
+        "café.md"
+      ],
+      "-ja",
+      true,
+      255
+    ],
+    "expected": {
+      "café.md": "its translation café-ja.md would meet that of café.md",
+      "café.md": "its translation would meet that of café.md"
+    },
+    "operation": "placement"
+  }
+}

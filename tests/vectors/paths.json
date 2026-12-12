@@ -1,0 +1,207 @@
+{
+  "absolute": {
+    "args": [
+      "/a/../b"
+    ],
+    "expected": "/b",
+    "operation": "abspath"
+  },
+  "absolute_component": {
+    "args": [
+      "/a",
+      "b",
+      "/c"
+    ],
+    "expected": "/c",
+    "operation": "join"
+  },
+  "basename_double": {
+    "args": [
+      "//host/a/../b"
+    ],
+    "expected": "b",
+    "operation": "basename"
+  },
+  "basename_empty": {
+    "args": [
+      ""
+    ],
+    "expected": "",
+    "operation": "basename"
+  },
+  "basename_parents": {
+    "args": [
+      "a/../../c/"
+    ],
+    "expected": "",
+    "operation": "basename"
+  },
+  "basename_root": {
+    "args": [
+      "///"
+    ],
+    "expected": "",
+    "operation": "basename"
+  },
+  "dirname_double": {
+    "args": [
+      "//host/a/../b"
+    ],
+    "expected": "//host/a/..",
+    "operation": "dirname"
+  },
+  "dirname_empty": {
+    "args": [
+      ""
+    ],
+    "expected": "",
+    "operation": "dirname"
+  },
+  "dirname_parents": {
+    "args": [
+      "a/../../c/"
+    ],
+    "expected": "a/../../c",
+    "operation": "dirname"
+  },
+  "dirname_root": {
+    "args": [
+      "///"
+    ],
+    "expected": "///",
+    "operation": "dirname"
+  },
+  "isabs_double": {
+    "args": [
+      "//host/a/../b"
+    ],
+    "expected": true,
+    "operation": "isabs"
+  },
+  "isabs_empty": {
+    "args": [
+      ""
+    ],
+    "expected": false,
+    "operation": "isabs"
+  },
+  "isabs_parents": {
+    "args": [
+      "a/../../c/"
+    ],
+    "expected": false,
+    "operation": "isabs"
+  },
+  "isabs_root": {
+    "args": [
+      "///"
+    ],
+    "expected": true,
+    "operation": "isabs"
+  },
+  "loop": {
+    "args": [
+      "a/file",
+      {
+        "a": "b",
+        "b": "a"
+      }
+    ],
+    "expected": "a/file",
+    "operation": "realpath"
+  },
+  "missing": {
+    "args": [
+      "link/../file",
+      {
+        "link": "missing/sub"
+      }
+    ],
+    "expected": "missing/file",
+    "operation": "realpath"
+  },
+  "normpath_double": {
+    "args": [
+      "//host/a/../b"
+    ],
+    "expected": "//host/b",
+    "operation": "normpath"
+  },
+  "normpath_empty": {
+    "args": [
+      ""
+    ],
+    "expected": ".",
+    "operation": "normpath"
+  },
+  "normpath_parents": {
+    "args": [
+      "a/../../c/"
+    ],
+    "expected": "../c",
+    "operation": "normpath"
+  },
+  "normpath_root": {
+    "args": [
+      "///"
+    ],
+    "expected": "/",
+    "operation": "normpath"
+  },
+  "relative": {
+    "args": [
+      "/a/b",
+      "/a/c"
+    ],
+    "expected": "../b",
+    "operation": "relpath"
+  },
+  "split_double": {
+    "args": [
+      "//host/a/../b"
+    ],
+    "expected": [
+      "//host/a/..",
+      "b"
+    ],
+    "operation": "split"
+  },
+  "split_empty": {
+    "args": [
+      ""
+    ],
+    "expected": [
+      "",
+      ""
+    ],
+    "operation": "split"
+  },
+  "split_parents": {
+    "args": [
+      "a/../../c/"
+    ],
+    "expected": [
+      "a/../../c",
+      ""
+    ],
+    "operation": "split"
+  },
+  "split_root": {
+    "args": [
+      "///"
+    ],
+    "expected": [
+      "///",
+      ""
+    ],
+    "operation": "split"
+  },
+  "tilde": {
+    "args": [
+      "~/docs",
+      "/home/example"
+    ],
+    "expected": "/home/example/docs",
+    "operation": "expanduser"
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "line_control": {
+    "args": [
+      "a\nb\t "
+    ],
+    "expected": "a\\nb\\t\\u2028",
+    "operation": "one_line"
+  },
+  "line_empty": {
+    "args": [
+      ""
+    ],
+    "expected": "",
+    "operation": "one_line"
+  },
+  "line_quote": {
+    "args": [
+      "it's here"
+    ],
+    "expected": "it's here",
+    "operation": "one_line"
+  },
+  "line_safe": {
+    "args": [
+      "docs/a.md"
+    ],
+    "expected": "docs/a.md",
+    "operation": "one_line"
+  },
+  "line_unicode": {
+    "args": [
+      "文.md"
+    ],
+    "expected": "文.md",
+    "operation": "one_line"
+  },
+  "quote_control": {
+    "args": [
+      "a\nb\t "
+    ],
+    "expected": "'a\nb\t '",
+    "operation": "shlex.quote"
+  },
+  "quote_empty": {
+    "args": [
+      ""
+    ],
+    "expected": "''",
+    "operation": "shlex.quote"
+  },
+  "quote_quote": {
+    "args": [
+      "it's here"
+    ],
+    "expected": "'it'\"'\"'s here'",
+    "operation": "shlex.quote"
+  },
+  "quote_safe": {
+    "args": [
+      "docs/a.md"
+    ],
+    "expected": "docs/a.md",
+    "operation": "shlex.quote"
+  },
+  "quote_unicode": {
+    "args": [
+      "文.md"
+    ],
+    "expected": "'文.md'",
+    "operation": "shlex.quote"
+  },
+  "raw": {
+    "args": [
+      {
+        "hex": "61ff"
+      }
+    ],
+    "expected": "a\\udcff",
+    "operation": "readable_bytes"
+  },
+  "read_control": {
+    "args": [
+      "a\nb\t "
+    ],
+    "expected": "a\nb\t ",
+    "operation": "readable"
+  },
+  "read_empty": {
+    "args": [
+      ""
+    ],
+    "expected": "",
+    "operation": "readable"
+  },
+  "read_quote": {
+    "args": [
+      "it's here"
+    ],
+    "expected": "it's here",
+    "operation": "readable"
+  },
+  "read_safe": {
+    "args": [
+      "docs/a.md"
+    ],
+    "expected": "docs/a.md",
+    "operation": "readable"
+  },
+  "read_unicode": {
+    "args": [
+      "文.md"
+    ],
+    "expected": "文.md",
+    "operation": "readable"
+  },
+  "split_control": {
+    "args": [
+      "'a\nb\t '"
+    ],
+    "expected": [
+      "a\nb\t "
+    ],
+    "operation": "shlex.split"
+  },
+  "split_empty": {
+    "args": [
+      "''"
+    ],
+    "expected": [
+      ""
+    ],
+    "operation": "shlex.split"
+  },
+  "split_quote": {
+    "args": [
+      "'it'\"'\"'s here'"
+    ],
+    "expected": [
+      "it's here"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_safe": {
+    "args": [
+      "docs/a.md"
+    ],
+    "expected": [
+      "docs/a.md"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_unicode": {
+    "args": [
+      "'文.md'"
+    ],
+    "expected": [
+      "文.md"
+    ],
+    "operation": "shlex.split"
+  },
+  "unclosed": {
+    "args": [
+      "'open"
+    ],
+    "error": {
+      "message": "No closing quotation",
+      "type": "ValueError"
+    },
+    "operation": "shlex.split"
+  }
+}
