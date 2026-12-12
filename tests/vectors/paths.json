@@ -599,12 +599,12 @@
   },
   "realpath_revisit": {
     "args": [
-      "a/../a/x",
+      "a/../../a/x",
       {
         "a": "d/e"
       }
     ],
-    "expected": "d/a/x",
+    "expected": "d/e/x",
     "operation": "realpath"
   },
   "realpath_self": {
@@ -615,6 +615,16 @@
       }
     ],
     "expected": "self",
+    "operation": "realpath"
+  },
+  "realpath_sibling_of_target": {
+    "args": [
+      "a/../a/x",
+      {
+        "a": "d/e"
+      }
+    ],
+    "expected": "d/a/x",
     "operation": "realpath"
   },
   "relative": {

@@ -222,12 +222,12 @@ pub fn expanduser(path: &str, home: Option<&OsStr>) -> io::Result<String> {
     let found = if end == 1 {
         match home {
             Some(home) => Some(home.to_owned()),
-            None => account_home(None),
+            None => account_home(None)?,
         }
     } else {
         let name = CString::new(&path[1..end])
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        account_home(Some(&name))
+        account_home(Some(&name))?
     };
     let Some(found) = found else {
         return Ok(path.to_owned());
@@ -243,8 +243,10 @@ pub fn expanduser(path: &str, home: Option<&OsStr>) -> io::Result<String> {
 
 /// The home directory of the named user, or of the real user ID, from the
 /// password database. None when there is no entry or it cannot be read, as
-/// Python's `pwd` raises `KeyError` for both.
-fn account_home(name: Option<&CStr>) -> Option<OsString> {
+/// Python's `pwd` raises `KeyError` for both. The buffer grows for as long
+/// as the entry does not fit, and running out of memory is an error, as
+/// Python's `MemoryError` is.
+fn account_home(name: Option<&CStr>) -> io::Result<Option<OsString>> {
     let mut buffer = vec![0u8; 1024];
     loop {
         // SAFETY: an all-zero passwd is a valid value of its plain C fields.
@@ -264,16 +266,20 @@ fn account_home(name: Option<&CStr>) -> Option<OsString> {
                 }
             }
         };
-        if status == libc::ERANGE && buffer.len() < 1 << 20 {
-            buffer.resize(buffer.len() * 2, 0);
+        if status == libc::ERANGE {
+            let more = buffer.len();
+            if buffer.try_reserve_exact(more).is_err() {
+                return Err(io::ErrorKind::OutOfMemory.into());
+            }
+            buffer.resize(buffer.len() + more, 0);
             continue;
         }
         if status != 0 || result.is_null() || entry.pw_dir.is_null() {
-            return None;
+            return Ok(None);
         }
         // SAFETY: pw_dir points to a C string in `buffer`, which is alive.
         let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
-        return Some(OsStr::from_bytes(dir.to_bytes()).to_owned());
+        return Ok(Some(OsStr::from_bytes(dir.to_bytes()).to_owned()));
     }
 }
 
@@ -383,7 +389,9 @@ mod tests {
             ("a", at("dir/sub")),
             ("abs/sub/..", at("dir")),
             ("up/file", at("dir/file")),
-            ("a/../a/../file", at("dir/file")),
+            // `a` again after `..` leaves its target: the resolved path is
+            // reused.
+            ("a/../../a/../file", at("dir/file")),
             ("loop/x", at("loop/x")),
             ("self", at("self")),
             ("broken/..", at("missing")),
@@ -429,16 +437,31 @@ mod tests {
         assert!(expanduser("~a\0b", home).is_err());
     }
 
+    /// What the shell's tilde expansion gives for `~user/a`, an
+    /// implementation of its own.
+    fn shell_home(user: &str) -> String {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf %s ~{user}/a"))
+            .output()
+            .expect("/bin/sh");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
     #[test]
     fn expanduser_without_home_reads_the_password_database() {
-        let account = account_home(None).expect("an entry for the test's user");
-        let account = utf8(account).unwrap();
-        let expanded = expanduser("~/a", None).unwrap();
-        assert_eq!(expanded, format!("{}/a", account.trim_end_matches('/')));
-        let root = account_home(Some(c"root")).expect("a root entry");
-        assert_eq!(
-            expanduser("~root/a", None).unwrap(),
-            format!("{}/a", utf8(root).unwrap().trim_end_matches('/'))
-        );
+        assert_eq!(expanduser("~root/a", None).unwrap(), shell_home("root"));
+        let id = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        if id.status.success() {
+            let user = String::from_utf8(id.stdout).unwrap();
+            let home = shell_home(user.trim_end());
+            assert_eq!(expanduser("~/a", None).unwrap(), home);
+        } else {
+            // No entry for this user ID, as in some containers.
+            assert_eq!(expanduser("~/a", None).unwrap(), "~/a");
+        }
     }
 }

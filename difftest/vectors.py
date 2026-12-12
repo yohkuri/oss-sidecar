@@ -400,7 +400,9 @@ def add_paths(add):
         "relative_up": ("up/x", {"up": "a/..", "a": "sub/deeper"}),
         "self": ("self", {"self": "self"}),
         "chain": ("a/x", {"a": "b", "b": "c"}),
-        "revisit": ("a/../a/x", {"a": "d/e"}),
+        "sibling_of_target": ("a/../a/x", {"a": "d/e"}),
+        # The second `a` is the link already resolved.
+        "revisit": ("a/../../a/x", {"a": "d/e"}),
         "dot_target": ("a/x", {"a": "."}),
         "nested_loop": ("a/x", {"a": "b/y", "b": "a"}),
     }.items():

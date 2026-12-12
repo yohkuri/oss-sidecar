@@ -223,7 +223,7 @@ fn which_among(command: &str, path: &str, files: &Value) -> Value {
         }
     }
     let _cwd = WorkingDir::enter(dir.path());
-    Value::from(which::which(command, Some(path)))
+    Value::from(which::which(command, Some(OsStr::new(path))))
 }
 
 #[test]

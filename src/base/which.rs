@@ -1,6 +1,7 @@
 //! Python's `shutil.which` on POSIX.
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 
@@ -18,9 +19,9 @@ use super::posix_path;
 /// `codex` (from an empty entry) are results, which the caller runs as they
 /// are.
 ///
-/// An entry of `PATH` that is not UTF-8 is skipped, since what it would
-/// find could not be returned.
-pub fn which(command: &str, path: Option<&str>) -> Option<String> {
+/// An entry of the search path that is not UTF-8 is skipped, since what it
+/// would find could not be returned.
+pub fn which(command: &str, path: Option<&OsStr>) -> Option<String> {
     let (dir, name) = posix_path::split(command);
     let dirs = if !dir.is_empty() {
         vec![dir.to_owned()]
@@ -33,7 +34,7 @@ pub fn which(command: &str, path: Option<&str>) -> Option<String> {
 }
 
 /// The directories to search, or None for an empty search path.
-fn search_path(path: Option<&str>) -> Option<Vec<String>> {
+fn search_path(path: Option<&OsStr>) -> Option<Vec<String>> {
     match path {
         Some(path) => entries(path.as_bytes()),
         None => match env::var_os("PATH") {
@@ -85,6 +86,11 @@ mod tests {
     use super::*;
     use crate::base::testdir::TestDir;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::process::Command;
+
+    fn os(text: &str) -> Option<&OsStr> {
+        Some(OsStr::new(text))
+    }
 
     fn file(path: &str, mode: u32) {
         fs::write(path, "").unwrap();
@@ -105,13 +111,13 @@ mod tests {
         symlink("../exec/tool", at("links/linked")).unwrap();
 
         let path = [at("subdir"), at("links"), at("plain"), at("exec/")].join(":");
-        assert_eq!(which("tool", Some(&path)), Some(at("exec/tool")));
-        assert_eq!(which("linked", Some(&path)), Some(at("links/linked")));
-        assert_eq!(which("tool", Some(&at("plain"))), None);
-        assert_eq!(which("tool", Some("")), None);
+        assert_eq!(which("tool", os(&path)), Some(at("exec/tool")));
+        assert_eq!(which("linked", os(&path)), Some(at("links/linked")));
+        assert_eq!(which("tool", os(&at("plain"))), None);
+        assert_eq!(which("tool", os("")), None);
 
         let double = format!("{}//", at("exec"));
-        assert_eq!(which("tool", Some(&double)), Some(format!("{double}tool")));
+        assert_eq!(which("tool", os(&double)), Some(format!("{double}tool")));
     }
 
     #[test]
@@ -119,7 +125,7 @@ mod tests {
         let dir = TestDir::new();
         let at = |p: &str| posix_path::join(dir.path(), p);
         file(&at("tool"), 0o755);
-        assert_eq!(which(&at("tool"), Some("")), Some(at("tool")));
+        assert_eq!(which(&at("tool"), os("")), Some(at("tool")));
         assert_eq!(
             which(&format!("{}//tool", dir.path()), None),
             Some(at("tool"))
@@ -134,6 +140,69 @@ mod tests {
         assert_eq!(entries(b"/a:/\xff::b").unwrap(), ["/a", "", "b"]);
         assert_eq!(entries(b":").unwrap(), ["", ""]);
         assert_eq!(entries(b""), None);
+    }
+
+    /// The marker before the child's result on its standard output.
+    const RESULT: &str = "which result: ";
+
+    /// Run in a child of the test below, whose environment it reads: it
+    /// prints `which` of the command in `OSS_SIDECAR_WHICH` with no explicit
+    /// path. Without that variable, as in every ordinary run, it does
+    /// nothing.
+    #[test]
+    fn child_prints_which_from_the_environment() {
+        if let Some(command) = env::var_os("OSS_SIDECAR_WHICH") {
+            println!("{RESULT}{:?}", which(command.to_str().unwrap(), None));
+        }
+    }
+
+    /// `which` of `command` in a child whose `PATH` is `path`, or unset.
+    fn which_in_child(command: &str, path: Option<&OsStr>) -> String {
+        let mut child = Command::new(env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "base::which::tests::child_prints_which_from_the_environment",
+            ])
+            .args(["--nocapture", "--test-threads=1"])
+            .env("OSS_SIDECAR_WHICH", command);
+        match path {
+            Some(path) => child.env("PATH", path),
+            None => child.env_remove("PATH"),
+        };
+        let out = child.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        // libtest writes the test's name on the same line first.
+        let line = stdout.lines().find_map(|l| Some(l.split_once(RESULT)?.1));
+        line.unwrap_or_else(|| panic!("no result in {stdout}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn without_a_path_the_environment_or_the_default_is_searched() {
+        let dir = TestDir::new();
+        let tool = posix_path::join(dir.path(), "tool");
+        file(&tool, 0o755);
+        let found = format!("{:?}", Some(&tool));
+        assert_eq!(which_in_child("tool", os(dir.path())), found);
+        assert_eq!(which_in_child("tool", os("")), "None");
+        assert_eq!(which_in_child("sh", os("")), "None");
+        let mut skipped = b"/\xff:".to_vec();
+        skipped.extend(dir.path().as_bytes());
+        assert_eq!(
+            which_in_child("tool", Some(OsStr::from_bytes(&skipped))),
+            found
+        );
+
+        let default = String::from_utf8(default_path().unwrap()).unwrap();
+        let sh = default
+            .split(':')
+            .map(|d| posix_path::join(d, "sh"))
+            .find(|sh| fs::metadata(sh).is_ok())
+            .expect("sh in the default path");
+        assert_eq!(which_in_child("sh", None), format!("{:?}", Some(sh)));
+        assert_eq!(which_in_child("tool", None), "None");
     }
 
     #[test]
