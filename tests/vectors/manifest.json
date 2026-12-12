@@ -2,8 +2,16 @@
   "bad_public": {
     "args": [
       {
-        "public": "owner/name",
-        "version": 1
+        "entries": [
+          [
+            "public",
+            "owner/name"
+          ],
+          [
+            "version",
+            1
+          ]
+        ]
       },
       ".sidecar/manifest.toml"
     ],
@@ -16,8 +24,16 @@
   "base": {
     "args": [
       {
-        "public": "github.com/example/foo",
-        "version": 1
+        "entries": [
+          [
+            "public",
+            "github.com/example/foo"
+          ],
+          [
+            "version",
+            1
+          ]
+        ]
       },
       ".sidecar/manifest.toml"
     ],
@@ -44,8 +60,16 @@
   "boolean": {
     "args": [
       {
-        "public": "github.com/example/foo",
-        "version": true
+        "entries": [
+          [
+            "public",
+            "github.com/example/foo"
+          ],
+          [
+            "version",
+            true
+          ]
+        ]
       },
       ".sidecar/manifest.toml"
     ],
@@ -58,8 +82,16 @@
   "future": {
     "args": [
       {
-        "public": "github.com/example/foo",
-        "version": 2
+        "entries": [
+          [
+            "public",
+            "github.com/example/foo"
+          ],
+          [
+            "version",
+            2
+          ]
+        ]
       },
       ".sidecar/manifest.toml"
     ],
@@ -86,24 +118,63 @@
   "invalid": {
     "args": [
       {
-        "extra": 1,
-        "guard": {
-          "forbid": [
+        "entries": [
+          [
+            "public",
+            "github.com/example/foo"
+          ],
+          [
+            "version",
+            1
+          ],
+          [
+            "handoff",
+            {
+              "entries": [
+                [
+                  "sections",
+                  [
+                    "A",
+                    "B",
+                    "A"
+                  ]
+                ]
+              ]
+            }
+          ],
+          [
+            "translations",
+            {
+              "entries": [
+                [
+                  "lang",
+                  "ja"
+                ],
+                [
+                  "suffix",
+                  "/"
+                ]
+              ]
+            }
+          ],
+          [
+            "guard",
+            {
+              "entries": [
+                [
+                  "forbid",
+                  [
+                    1
+                  ]
+                ]
+              ]
+            }
+          ],
+          [
+            "extra",
             1
           ]
-        },
-        "handoff": {
-          "sections": [
-            "A",
-            "B",
-            "A"
-          ]
-        },
-        "public": "github.com/example/foo",
-        "translations": {
-          "suffix": "/"
-        },
-        "version": 1
+        ]
       },
       ".sidecar/manifest.toml"
     ],
@@ -114,7 +185,7 @@
       "invalid": {
         "guard": "forbid must be a list of non-empty, one-line strings",
         "handoff": "sections must be distinct",
-        "translations": "lang must be a BCP 47 language tag"
+        "translations": "suffix must be non-empty, with no path separator or control character"
       },
       "path": ".sidecar/manifest.toml",
       "public": {
@@ -136,24 +207,59 @@
   "modules": {
     "args": [
       {
-        "guard": {
-          "forbid": [
-            "private"
+        "entries": [
+          [
+            "public",
+            "github.com/example/foo"
+          ],
+          [
+            "version",
+            1
+          ],
+          [
+            "handoff",
+            {
+              "entries": [
+                [
+                  "sections",
+                  [
+                    "Next",
+                    "Rejected",
+                    "Done"
+                  ]
+                ]
+              ]
+            }
+          ],
+          [
+            "translations",
+            {
+              "entries": [
+                [
+                  "lang",
+                  "ja"
+                ],
+                [
+                  "suffix",
+                  "-ja"
+                ]
+              ]
+            }
+          ],
+          [
+            "guard",
+            {
+              "entries": [
+                [
+                  "forbid",
+                  [
+                    "private"
+                  ]
+                ]
+              ]
+            }
           ]
-        },
-        "handoff": {
-          "sections": [
-            "Next",
-            "Rejected",
-            "Done"
-          ]
-        },
-        "public": "github.com/example/foo",
-        "translations": {
-          "lang": "ja",
-          "suffix": "-ja"
-        },
-        "version": 1
+        ]
       },
       ".sidecar/manifest.toml"
     ],
@@ -185,6 +291,70 @@
         "suffix": "-ja"
       },
       "unknown_keys": [],
+      "version": 1
+    },
+    "operation": "validate"
+  },
+  "unknown_order": {
+    "args": [
+      {
+        "entries": [
+          [
+            "public",
+            "github.com/example/foo"
+          ],
+          [
+            "version",
+            1
+          ],
+          [
+            "z-extra",
+            1
+          ],
+          [
+            "a-extra",
+            2
+          ],
+          [
+            "guard",
+            {
+              "entries": [
+                [
+                  "z",
+                  1
+                ],
+                [
+                  "a",
+                  2
+                ]
+              ]
+            }
+          ]
+        ]
+      },
+      ".sidecar/manifest.toml"
+    ],
+    "expected": {
+      "guard_forbid": [],
+      "handoff": null,
+      "has_handoff": false,
+      "invalid": {},
+      "path": ".sidecar/manifest.toml",
+      "public": {
+        "host": "github.com",
+        "path": [
+          "example",
+          "foo"
+        ],
+        "ssh": false
+      },
+      "translations": null,
+      "unknown_keys": [
+        "z-extra",
+        "a-extra",
+        "guard.z",
+        "guard.a"
+      ],
       "version": 1
     },
     "operation": "validate"

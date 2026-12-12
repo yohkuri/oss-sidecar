@@ -81,7 +81,7 @@
 "test_codex_launch.MainTest.test_without_a_home_for_codex_it_is_refused" = "pending"
 "test_codex_launch.MainTest.test_without_a_usable_state_directory_it_warns_every_time" = "pending"
 "test_codex_launch.ParseTest.test_a_new_session_gets_the_grant_first" = ["vectors:launch.json#empty", "vectors:launch.json#prompt"]
-"test_codex_launch.ParseTest.test_a_short_image_value_given_with_equals_takes_one" = "pending"
+"test_codex_launch.ParseTest.test_a_short_image_value_given_with_equals_takes_one" = ["vectors:launch.json#image_review", "vectors:launch.json#image_short_equals"]
 "test_codex_launch.ParseTest.test_a_subcommand_after_a_prompt_counts" = "pending"
 "test_codex_launch.ParseTest.test_another_directory_is_refused_in_every_form" = "pending"
 "test_codex_launch.ParseTest.test_c_in_a_value_is_not_refused" = "pending"
@@ -89,7 +89,7 @@
 "test_codex_launch.ParseTest.test_exec_gets_the_grant_after_the_subcommand" = ["vectors:launch.json#exec", "vectors:launch.json#short"]
 "test_codex_launch.ParseTest.test_exec_review_is_a_new_session" = "pending"
 "test_codex_launch.ParseTest.test_hidden_aliases_are_known" = "pending"
-"test_codex_launch.ParseTest.test_image_values" = "pending"
+"test_codex_launch.ParseTest.test_image_values" = ["vectors:launch.json#image_many", "vectors:launch.json#image_attached", "vectors:launch.json#image_long_equals"]
 "test_codex_launch.ParseTest.test_other_subcommands_are_refused" = "pending"
 "test_codex_launch.ParseTest.test_profiles_are_collected_at_every_level" = "pending"
 "test_codex_launch.ParseTest.test_profiles_of_a_continued_session_are_collected" = "pending"

@@ -152,6 +152,24 @@ def add_names_and_urls(add):
         add("public", "nested_" + name, "matches", matches, "gitlab.com/a/b/c", url, {})
 
 
+def ordered_table(data):
+    # JSON object order is not portable. Manifest diagnostics follow TOML order.
+    return {
+        "entries": [
+            (k, ordered_table(v) if isinstance(v, dict) else v) for k, v in data.items()
+        ]
+    }
+
+
+def validate_table(table, path):
+    def decode(value):
+        if isinstance(value, dict):
+            return {key: decode(item) for key, item in value["entries"]}
+        return value
+
+    return manifest.validate(decode(table), path)
+
+
 def add_documents(add):
     source = b"# Title\r\n~~~py\r\n# code\r\n~~~\r\n"
     for name, data in {
@@ -185,9 +203,10 @@ def add_documents(add):
             "translations": {"lang": "ja", "suffix": "-ja"},
             "guard": {"forbid": ["private"]},
         },
+        "unknown_order": {"z-extra": 1, "a-extra": 2, "guard": {"z": 1, "a": 2}},
         "invalid": {
             "handoff": {"sections": ["A", "B", "A"]},
-            "translations": {"suffix": "/"},
+            "translations": {"lang": "ja", "suffix": "/"},
             "guard": {"forbid": [1]},
             "extra": 1,
         },
@@ -196,8 +215,8 @@ def add_documents(add):
             "manifest",
             name,
             "validate",
-            manifest.validate,
-            {"public": REPO, "version": 1, **extra},
+            validate_table,
+            ordered_table({"public": REPO, "version": 1, **extra}),
             manifest.MANIFEST_PATH,
             errors=(manifest.ManifestError,),
         )
@@ -257,6 +276,11 @@ def add_launch(add):
         "cwd": ["-C", "elsewhere"],
         "separator": ["exec", "--", "resume"],
         "unknown": ["--no-such-option"],
+        "image_many": ["exec", "-i", "a.png", "-", "review"],
+        "image_attached": ["-ia.png", "b.png", "login"],
+        "image_long_equals": ["--image=a.png", "login"],
+        "image_short_equals": ["-i=a.png", "login"],
+        "image_review": ["-i=a.png", "review", "--help"],
     }.items():
         add(
             "launch",
@@ -340,11 +364,12 @@ def add_git(add):
         lambda text: list(guard.added_lines(text)),
         patch_text,
     )
-    message = f"subject\n\n# On branch x\nbody\n# {guard.SCISSORS}\n+diff\n"
+    scissors = "------------------------ >8 ------------------------"
+    message = f"subject\n\n# On branch x\nbody\n# {scissors}\n+diff\n"
     for name, text, comment in [
         ("cut", message, "#"),
         ("auto", message.replace("# -", "; -"), "auto"),
-        ("not_cut", f"a\n# {guard.SCISSORS} x\nb\n", "#"),
+        ("not_cut", f"a\n# {scissors} x\nb\n", "#"),
     ]:
         add("git", name, "message_lines", guard.message_lines, text, comment)
     for name, line in {

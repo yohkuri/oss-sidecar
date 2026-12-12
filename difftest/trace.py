@@ -41,7 +41,32 @@ def discover():
     return set(ids)
 
 
-def rust_ids(output):
+def cargo(*args):
+    return subprocess.check_output(["cargo", *args], cwd=ROOT, text=True)
+
+
+def rust_ids():
+    """Qualify libtest names as package/kind/target::test."""
+    metadata = json.loads(
+        cargo("metadata", "--locked", "--no-deps", "--format-version", "1")
+    )
+    for package in metadata["packages"]:
+        name = package["name"]
+        for target in package["targets"]:
+            if not target["test"]:
+                continue
+            kind = target["kind"][0]
+            if kind in ("bin", "test", "example", "bench"):
+                selector = ["--" + kind, target["name"]]
+            else:
+                kind = "lib"
+                selector = ["--lib"]
+            listing = cargo("test", "--locked", "-p", name, *selector, "--", "--list")
+            for case in test_names(listing):
+                yield f"{name}/{kind}/{target['name']}::{case}"
+
+
+def test_names(output):
     return {
         line.removesuffix(": test")
         for line in output.splitlines()
@@ -64,10 +89,7 @@ def destinations():
                 raise ValueError(f"invalid vector {path.name}#{name}")
             targets.add(f"vectors:{path.name}#{name}")
     if (ROOT / "Cargo.toml").is_file():
-        listing = subprocess.check_output(
-            ["cargo", "test", "--locked", "--", "--list"], cwd=ROOT, text=True
-        )
-        targets.update("rust:" + name for name in rust_ids(listing))
+        targets.update("rust:" + name for name in rust_ids())
     return targets
 
 

@@ -60,6 +60,103 @@
     },
     "operation": "codex_launch.parse"
   },
+  "image_attached": {
+    "args": [
+      [
+        "-ia.png",
+        "b.png",
+        "login"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "--add-dir",
+        "/s",
+        "-ia.png",
+        "b.png",
+        "login"
+      ],
+      "parsed": {
+        "grant_at": 0,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "image_long_equals": {
+    "args": [
+      [
+        "--image=a.png",
+        "login"
+      ],
+      "/s"
+    ],
+    "error": {
+      "message": "sidecar codex starts sessions; run codex login directly",
+      "type": "Refused"
+    },
+    "operation": "codex_launch.parse"
+  },
+  "image_many": {
+    "args": [
+      [
+        "exec",
+        "-i",
+        "a.png",
+        "-",
+        "review"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "exec",
+        "--add-dir",
+        "/s",
+        "-i",
+        "a.png",
+        "-",
+        "review"
+      ],
+      "parsed": {
+        "grant_at": 1,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "image_review": {
+    "args": [
+      [
+        "-i=a.png",
+        "review",
+        "--help"
+      ],
+      "/s"
+    ],
+    "error": {
+      "message": "sidecar codex starts sessions; run codex review directly",
+      "type": "Refused"
+    },
+    "operation": "codex_launch.parse"
+  },
+  "image_short_equals": {
+    "args": [
+      [
+        "-i=a.png",
+        "login"
+      ],
+      "/s"
+    ],
+    "error": {
+      "message": "sidecar codex starts sessions; run codex login directly",
+      "type": "Refused"
+    },
+    "operation": "codex_launch.parse"
+  },
   "profile": {
     "args": [
       [
