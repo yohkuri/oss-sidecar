@@ -416,6 +416,12 @@ mod tests {
     }
 
     #[test]
+    fn ascii_between_escapes_is_kept() {
+        let value = Value::from("a\u{e9}B\u{1f600}z");
+        assert_eq!(dumps(&value, Dumps::DEFAULT), r#""a\u00e9B\ud83d\ude00z""#);
+    }
+
+    #[test]
     fn characters_beyond_the_basic_plane_are_escaped_as_pairs() {
         let value = Value::from("\u{1f600}\u{2028}\"\\\n\u{1}");
         assert_eq!(

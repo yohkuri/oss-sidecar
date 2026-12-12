@@ -178,6 +178,16 @@
     "expected": "{}",
     "operation": "dumps"
   },
+  "dumps_hook_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {}
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
+    "operation": "dumps"
+  },
   "dumps_hook_nested": {
     "args": [
       {
@@ -242,6 +252,19 @@
       }
     ],
     "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_record_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "indent": 2,
+        "sort_keys": true
+      }
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
     "operation": "dumps"
   },
   "dumps_record_nested": {
@@ -320,6 +343,18 @@
     "expected": "{}",
     "operation": "dumps"
   },
+  "dumps_session_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "sort_keys": true
+      }
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
+    "operation": "dumps"
+  },
   "dumps_session_nested": {
     "args": [
       {
@@ -392,6 +427,19 @@
       }
     ],
     "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_settings_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "ensure_ascii": false,
+        "indent": 2
+      }
+    ],
+    "expected": "\"aéB😀z\"",
     "operation": "dumps"
   },
   "dumps_settings_nested": {
@@ -470,6 +518,18 @@
     "expected": "{}",
     "operation": "dumps"
   },
+  "dumps_setup_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "indent": 2
+      }
+    ],
+    "expected": "\"a\\u00e9B\\ud83d\\ude00z\"",
+    "operation": "dumps"
+  },
   "dumps_setup_nested": {
     "args": [
       {
@@ -540,6 +600,18 @@
       }
     ],
     "expected": "{}",
+    "operation": "dumps"
+  },
+  "dumps_toml_mixed": {
+    "args": [
+      {
+        "hex": "22615c7530306539425c75643833645c75646530307a22"
+      },
+      {
+        "ensure_ascii": false
+      }
+    ],
+    "expected": "\"aéB😀z\"",
     "operation": "dumps"
   },
   "dumps_toml_nested": {

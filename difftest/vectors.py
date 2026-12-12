@@ -324,6 +324,8 @@ def add_json(add):
     for name, value in {
         "nested": b'{"z": [1, 2.5, {}, []], "a": {"y": null, "b": true}, "m": ""}',
         "strings": json.dumps({"s": text, text: 1}).encode(),
+        # Printable ASCII on both sides of each escaped character.
+        "mixed": json.dumps("a" + chr(0xE9) + "B" + chr(0x1F600) + "z").encode(),
         "empty_object": b"{}",
         "empty_array": b"[]",
         "string": b'"x"',
