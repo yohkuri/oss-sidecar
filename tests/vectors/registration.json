@@ -1,0 +1,211 @@
+{
+  "antigravity": {
+    "args": [
+      "antigravity",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "{\n  \"oss-sidecar\": {\n    \"SessionStart\": [\n      {\n        \"type\": \"command\",\n        \"command\": \"[ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook antigravity SessionStart\",\n        \"timeout\": 7\n      }\n    ],\n    \"PreInvocation\": [\n      {\n        \"type\": \"command\",\n        \"command\": \"[ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook antigravity PreInvocation\",\n        \"timeout\": 4\n      }\n    ],\n    \"PostToolUse\": [\n      {\n        \"matcher\": \"*\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"[ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook antigravity PostToolUse\",\n            \"timeout\": 4\n          }\n        ]\n      }\n    ],\n    \"Stop\": [\n      {\n        \"type\": \"command\",\n        \"command\": \"[ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook antigravity Stop\",\n        \"timeout\": 7\n      }\n    ]\n  }\n}\n",
+    "home": "/home/example",
+    "operation": "setup"
+  },
+  "antigravity_PostToolUse": {
+    "args": [
+      "antigravity",
+      "PostToolUse",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "[ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook antigravity PostToolUse",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "antigravity_PreInvocation": {
+    "args": [
+      "antigravity",
+      "PreInvocation",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "[ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook antigravity PreInvocation",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "antigravity_SessionStart": {
+    "args": [
+      "antigravity",
+      "SessionStart",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "[ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook antigravity SessionStart",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "antigravity_Stop": {
+    "args": [
+      "antigravity",
+      "Stop",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "[ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook antigravity Stop",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "chain": {
+    "args": [
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "in=$(mktemp) || exit\ncat >\"$in\" && \"$(dirname \"$0\")\"/pre-push.orig \"$@\" <\"$in\" || {\n    s=$?\n    rm -f \"$in\"\n    exit \"$s\"\n}\nexec <\"$in\"\nrm -f \"$in\"\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"",
+    "home": "/home/example",
+    "operation": "chained_pre_push"
+  },
+  "claude": {
+    "args": [
+      "claude",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "{\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \\\"${CLAUDE_PROJECT_DIR:-}\\\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \\\"$CLAUDE_PROJECT_DIR\\\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook claude SessionStart\",\n            \"timeout\": 7\n          }\n        ]\n      }\n    ],\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \\\"${CLAUDE_PROJECT_DIR:-}\\\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \\\"$CLAUDE_PROJECT_DIR\\\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook claude UserPromptSubmit\",\n            \"timeout\": 4\n          }\n        ]\n      }\n    ],\n    \"PostToolUse\": [\n      {\n        \"matcher\": \"Write|Edit|Bash\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \\\"${CLAUDE_PROJECT_DIR:-}\\\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \\\"$CLAUDE_PROJECT_DIR\\\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook claude PostToolUse\",\n            \"timeout\": 4\n          }\n        ]\n      }\n    ],\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \\\"${CLAUDE_PROJECT_DIR:-}\\\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \\\"$CLAUDE_PROJECT_DIR\\\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook claude Stop\",\n            \"timeout\": 7\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+    "home": "/home/example",
+    "operation": "setup"
+  },
+  "claude_PostToolUse": {
+    "args": [
+      "claude",
+      "PostToolUse",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \"${CLAUDE_PROJECT_DIR:-}\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \"$CLAUDE_PROJECT_DIR\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook claude PostToolUse",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "claude_SessionStart": {
+    "args": [
+      "claude",
+      "SessionStart",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \"${CLAUDE_PROJECT_DIR:-}\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \"$CLAUDE_PROJECT_DIR\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook claude SessionStart",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "claude_Stop": {
+    "args": [
+      "claude",
+      "Stop",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \"${CLAUDE_PROJECT_DIR:-}\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \"$CLAUDE_PROJECT_DIR\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook claude Stop",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "claude_UserPromptSubmit": {
+    "args": [
+      "claude",
+      "UserPromptSubmit",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || { [ -n \"${CLAUDE_PROJECT_DIR:-}\" ] && env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git -C \"$CLAUDE_PROJECT_DIR\" config --local --get oss-sidecar.store >/dev/null 2>&1; } || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook claude UserPromptSubmit",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "codex": {
+    "args": [
+      "codex",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "{\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook codex SessionStart\",\n            \"timeout\": 7\n          }\n        ]\n      }\n    ],\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook codex UserPromptSubmit\",\n            \"timeout\": 4\n          }\n        ]\n      }\n    ],\n    \"PostToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook codex PostToolUse\",\n            \"timeout\": 4\n          }\n        ]\n      }\n    ],\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \\\"$HOME\\\"/.local/bin/sidecar ] || exit 0; exec \\\"$HOME\\\"/.local/bin/sidecar hook codex Stop\",\n            \"timeout\": 7\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+    "home": "/home/example",
+    "operation": "setup"
+  },
+  "codex_PostToolUse": {
+    "args": [
+      "codex",
+      "PostToolUse",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook codex PostToolUse",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "codex_SessionStart": {
+    "args": [
+      "codex",
+      "SessionStart",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook codex SessionStart",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "codex_Stop": {
+    "args": [
+      "codex",
+      "Stop",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook codex Stop",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "codex_UserPromptSubmit": {
+    "args": [
+      "codex",
+      "UserPromptSubmit",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "env -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_CONFIG -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT -u GIT_OBJECT_DIRECTORY -u GIT_DIR -u GIT_WORK_TREE -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_INDEX_FILE -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE -u GIT_PREFIX -u GIT_SHALLOW_FILE -u GIT_COMMON_DIR git config --local --get oss-sidecar.store >/dev/null 2>&1 || exit 0; [ -x \"$HOME\"/.local/bin/sidecar ] || exit 0; exec \"$HOME\"/.local/bin/sidecar hook codex UserPromptSubmit",
+    "home": "/home/example",
+    "operation": "prelude.agent"
+  },
+  "commit-msg": {
+    "args": [
+      "commit-msg",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; done; exit 0; }; oss_sidecar_guard",
+    "home": "/home/example",
+    "operation": "git_guard"
+  },
+  "config": {
+    "args": [
+      "/home/example/.local/bin/sidecar",
+      false
+    ],
+    "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
+    "home": "/home/example",
+    "operation": "setup_git"
+  },
+  "pre-commit": {
+    "args": [
+      "pre-commit",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; done; exit 0; }; oss_sidecar_guard",
+    "home": "/home/example",
+    "operation": "git_guard"
+  },
+  "pre-merge-commit": {
+    "args": [
+      "pre-merge-commit",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; done; exit 0; }; oss_sidecar_guard",
+    "home": "/home/example",
+    "operation": "git_guard"
+  },
+  "pre-push": {
+    "args": [
+      "pre-push",
+      "/home/example/.local/bin/sidecar"
+    ],
+    "expected": "oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard",
+    "home": "/home/example",
+    "operation": "git_guard"
+  },
+  "scripts": {
+    "args": [
+      "/home/example/.local/bin/sidecar",
+      true
+    ],
+    "expected": "# pre-commit\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# pre-merge-commit\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# commit-msg\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# pre-push\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n",
+    "home": "/home/example",
+    "operation": "setup_git"
+  }
+}

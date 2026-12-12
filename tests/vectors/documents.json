@@ -1,0 +1,115 @@
+{
+  "closed": {
+    "args": [
+      {
+        "hex": "23205469746c650d0a7e7e7e70790d0a2320636f64650d0a7e7e7e0d0a"
+      }
+    ],
+    "expected": [
+      {
+        "level": 1,
+        "line": 1,
+        "text": {
+          "hex": ""
+        }
+      },
+      {
+        "level": 0,
+        "line": 2,
+        "text": {
+          "hex": "7e7e7e70790d0a2320636f64650d0a7e7e7e0d0a"
+        }
+      }
+    ],
+    "operation": "outline"
+  },
+  "invalid_byte": {
+    "args": [
+      {
+        "hex": "2320ff0a"
+      }
+    ],
+    "expected": [
+      {
+        "level": 1,
+        "line": 1,
+        "text": {
+          "hex": ""
+        }
+      }
+    ],
+    "operation": "outline"
+  },
+  "open": {
+    "args": [
+      {
+        "hex": "232320410a6060600a2320420a"
+      }
+    ],
+    "expected": [
+      {
+        "level": 2,
+        "line": 1,
+        "text": {
+          "hex": ""
+        }
+      },
+      {
+        "level": 0,
+        "line": 2,
+        "text": {
+          "hex": "6060600a2320420a"
+        }
+      }
+    ],
+    "operation": "outline"
+  },
+  "structure_code": {
+    "args": [
+      {
+        "hex": "23205469746c650d0a7e7e7e70790d0a2320636f64650d0a7e7e7e0d0a"
+      },
+      {
+        "hex": "23205469746c650d0a7e7e7e70790d0a23206f746865720d0a7e7e7e0d0a"
+      }
+    ],
+    "expected": "the fenced block at source line 2 differs from the one at translation line 2",
+    "operation": "structure_mismatch"
+  },
+  "structure_level": {
+    "args": [
+      {
+        "hex": "23205469746c650d0a7e7e7e70790d0a2320636f64650d0a7e7e7e0d0a"
+      },
+      {
+        "hex": "232320410a"
+      }
+    ],
+    "expected": "source line 1 has a level 1 heading, and translation line 1 a level 2 heading",
+    "operation": "structure_mismatch"
+  },
+  "structure_missing": {
+    "args": [
+      {
+        "hex": "23205469746c650d0a7e7e7e70790d0a2320636f64650d0a7e7e7e0d0a"
+      },
+      {
+        "hex": "2320410a"
+      }
+    ],
+    "expected": "the translation lacks a fenced block for source line 2",
+    "operation": "structure_mismatch"
+  },
+  "structure_same": {
+    "args": [
+      {
+        "hex": "23205469746c650d0a7e7e7e70790d0a2320636f64650d0a7e7e7e0d0a"
+      },
+      {
+        "hex": "2320410d0a7e7e7e70790d0a2320636f64650d0a7e7e7e0d0a"
+      }
+    ],
+    "expected": null,
+    "operation": "structure_mismatch"
+  }
+}

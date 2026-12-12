@@ -1,0 +1,201 @@
+{
+  "cwd": {
+    "args": [
+      [
+        "-C",
+        "elsewhere"
+      ],
+      "/s"
+    ],
+    "error": {
+      "message": "-C and --cd start Codex in another directory than the one sidecar codex checks; cd there and run it again",
+      "type": "Refused"
+    },
+    "operation": "codex_launch.parse"
+  },
+  "empty": {
+    "args": [
+      [],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "--add-dir",
+        "/s"
+      ],
+      "parsed": {
+        "grant_at": 0,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "exec": {
+    "args": [
+      [
+        "-c",
+        "x=1",
+        "exec",
+        "--json",
+        "go"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "-c",
+        "x=1",
+        "exec",
+        "--add-dir",
+        "/s",
+        "--json",
+        "go"
+      ],
+      "parsed": {
+        "grant_at": 3,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "profile": {
+    "args": [
+      [
+        "-p",
+        "work",
+        "exec",
+        "go"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "-p",
+        "work",
+        "exec",
+        "--add-dir",
+        "/s",
+        "go"
+      ],
+      "parsed": {
+        "grant_at": 3,
+        "markers": false,
+        "profiles": [
+          "work"
+        ]
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "prompt": {
+    "args": [
+      [
+        "-m",
+        "o3",
+        "fix it"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "--add-dir",
+        "/s",
+        "-m",
+        "o3",
+        "fix it"
+      ],
+      "parsed": {
+        "grant_at": 0,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "resume": {
+    "args": [
+      [
+        "exec",
+        "resume",
+        "--last"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "exec",
+        "resume",
+        "--last"
+      ],
+      "parsed": {
+        "grant_at": null,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "separator": {
+    "args": [
+      [
+        "exec",
+        "--",
+        "resume"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "exec",
+        "--add-dir",
+        "/s",
+        "--",
+        "resume"
+      ],
+      "parsed": {
+        "grant_at": 1,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "short": {
+    "args": [
+      [
+        "e",
+        "go"
+      ],
+      "/s"
+    ],
+    "expected": {
+      "argv": [
+        "e",
+        "--add-dir",
+        "/s",
+        "go"
+      ],
+      "parsed": {
+        "grant_at": 1,
+        "markers": false,
+        "profiles": []
+      }
+    },
+    "operation": "codex_launch.parse"
+  },
+  "unknown": {
+    "args": [
+      [
+        "--no-such-option"
+      ],
+      "/s"
+    ],
+    "error": {
+      "message": "sidecar codex does not know --no-such-option, so it cannot tell whether the next argument is its value; give it as --no-such-option=<value> if it takes one",
+      "type": "Refused"
+    },
+    "operation": "codex_launch.parse"
+  }
+}

@@ -1,0 +1,245 @@
+{
+  "auto": {
+    "args": [
+      "subject\n\n# On branch x\nbody\n; ------------------------ >8 ------------------------\n+diff\n",
+      "auto"
+    ],
+    "expected": [
+      [
+        1,
+        "subject",
+        false
+      ],
+      [
+        2,
+        "",
+        false
+      ],
+      [
+        3,
+        "# On branch x",
+        false
+      ],
+      [
+        4,
+        "body",
+        false
+      ]
+    ],
+    "operation": "message_lines"
+  },
+  "cut": {
+    "args": [
+      "subject\n\n# On branch x\nbody\n# ------------------------ >8 ------------------------\n+diff\n",
+      "#"
+    ],
+    "expected": [
+      [
+        1,
+        "subject",
+        false
+      ],
+      [
+        2,
+        "",
+        false
+      ],
+      [
+        3,
+        "# On branch x",
+        true
+      ],
+      [
+        4,
+        "body",
+        false
+      ]
+    ],
+    "operation": "message_lines"
+  },
+  "detached": {
+    "args": [
+      {
+        "hex": "23206272616e63682e6f696420616161616161616161616161616161616161616161616161616161616161616161616161616161610023206272616e63682e6865616420286465746163686564290031202e4d204e2e2e2e203130303634342031303036343420313030363434206161616161616161616161616161616161616161616161616161616161616161616161616161616120616161616161616161616161616161616161616161616161616161616161616161616161616161612066696c652061003220522e204e2e2e2e203130303634342031303036343420313030363434206161616161616161616161616161616161616161616161616161616161616161616161616161616120616161616161616161616161616161616161616161616161616161616161616161616161616161612052313030206e6577006f6c64003f206f74686572007520555520636f6e666c69637400"
+      },
+      0
+    ],
+    "expected": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      true,
+      [
+        "file a",
+        "new",
+        "other"
+      ]
+    ],
+    "operation": "status_v2"
+  },
+  "failed": {
+    "args": [
+      {
+        "hex": ""
+      },
+      1
+    ],
+    "expected": null,
+    "operation": "status_v2"
+  },
+  "hunks": {
+    "args": [
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n-old\n-gone\n+++ looks like a header\n+second\n+third\n\\ No newline at end of file\ndiff --git a/dir/b.txt b/dir/b.txt\nnew file mode 100644\n--- /dev/null\n+++ b/dir/b.txt\n@@ -0,0 +7 @@\n+only\n"
+    ],
+    "expected": [
+      [
+        "a.txt",
+        1,
+        "++ looks like a header"
+      ],
+      [
+        "a.txt",
+        2,
+        "second"
+      ],
+      [
+        "a.txt",
+        3,
+        "third"
+      ],
+      [
+        "dir/b.txt",
+        7,
+        "only"
+      ]
+    ],
+    "operation": "added_lines"
+  },
+  "not_cut": {
+    "args": [
+      "a\n# ------------------------ >8 ------------------------ x\nb\n",
+      "#"
+    ],
+    "expected": [
+      [
+        1,
+        "a",
+        false
+      ],
+      [
+        2,
+        "# ------------------------ >8 ------------------------ x",
+        true
+      ],
+      [
+        3,
+        "b",
+        false
+      ],
+      [
+        4,
+        "",
+        false
+      ]
+    ],
+    "operation": "message_lines"
+  },
+  "raw": {
+    "args": [
+      ":000000 100644 0000000000000000000000000000000000000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa A\u0000a b\u0000:100644 000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0000000000000000000000000000000000000000 D\u0000gone\u0000"
+    ],
+    "expected": [
+      [
+        "A",
+        "a b",
+        "100644",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    ],
+    "operation": "staged_entries"
+  },
+  "symlink": {
+    "args": [
+      ":000000 120000 0000000000000000000000000000000000000000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa A\u0000link\u0000"
+    ],
+    "expected": [
+      [
+        "A",
+        "link",
+        "120000",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    ],
+    "operation": "staged_entries"
+  },
+  "unborn": {
+    "args": [
+      {
+        "hex": "23206272616e63682e6f69642028696e697469616c29003f206100"
+      },
+      0
+    ],
+    "expected": [
+      null,
+      false,
+      [
+        "a"
+      ]
+    ],
+    "operation": "status_v2"
+  },
+  "update_broken": {
+    "args": [
+      {
+        "hex": "6d61696e206161616161616161616161616161616161616161616161616161616161616161616161616161616120726566732f68656164732f6d61696e20616161616161616161616161616161616161616161616161616161616161616161616161616161610a676172626167650a"
+      }
+    ],
+    "error": {
+      "message": "cannot read the pre-push line 'garbage\\n'",
+      "type": "Stop"
+    },
+    "operation": "Update.read"
+  },
+  "update_delete": {
+    "args": [
+      {
+        "hex": "2864656c65746529203030303030303030303030303030303030303030303030303030303030303030303030303030303020726566732f68656164732f7820616161616161616161616161616161616161616161616161616161616161616161616161616161610a"
+      }
+    ],
+    "expected": [
+      {
+        "local": "0000000000000000000000000000000000000000",
+        "remote": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "remote_ref": "refs/heads/x"
+      }
+    ],
+    "operation": "Update.read"
+  },
+  "update_empty": {
+    "args": [
+      {
+        "hex": ""
+      }
+    ],
+    "expected": [],
+    "operation": "Update.read"
+  },
+  "update_multiline": {
+    "args": [
+      {
+        "hex": "484541445e7b2f610a0a627d206161616161616161616161616161616161616161616161616161616161616161616161616161616120726566732f68656164732f7820303030303030303030303030303030303030303030303030303030303030303030303030303030300a6d61696e206161616161616161616161616161616161616161616161616161616161616161616161616161616120726566732f68656164732f6d61696e20616161616161616161616161616161616161616161616161616161616161616161616161616161610a"
+      }
+    ],
+    "expected": [
+      {
+        "local": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "remote": "0000000000000000000000000000000000000000",
+        "remote_ref": "refs/heads/x"
+      },
+      {
+        "local": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "remote": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "remote_ref": "refs/heads/main"
+      }
+    ],
+    "operation": "Update.read"
+  }
+}

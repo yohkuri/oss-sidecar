@@ -1,0 +1,192 @@
+{
+  "bad_public": {
+    "args": [
+      {
+        "public": "owner/name",
+        "version": 1
+      },
+      ".sidecar/manifest.toml"
+    ],
+    "error": {
+      "message": ".sidecar/manifest.toml: public must look like host/owner/name",
+      "type": "ManifestError"
+    },
+    "operation": "validate"
+  },
+  "base": {
+    "args": [
+      {
+        "public": "github.com/example/foo",
+        "version": 1
+      },
+      ".sidecar/manifest.toml"
+    ],
+    "expected": {
+      "guard_forbid": [],
+      "handoff": null,
+      "has_handoff": false,
+      "invalid": {},
+      "path": ".sidecar/manifest.toml",
+      "public": {
+        "host": "github.com",
+        "path": [
+          "example",
+          "foo"
+        ],
+        "ssh": false
+      },
+      "translations": null,
+      "unknown_keys": [],
+      "version": 1
+    },
+    "operation": "validate"
+  },
+  "boolean": {
+    "args": [
+      {
+        "public": "github.com/example/foo",
+        "version": true
+      },
+      ".sidecar/manifest.toml"
+    ],
+    "error": {
+      "message": ".sidecar/manifest.toml: version must be a positive integer",
+      "type": "ManifestError"
+    },
+    "operation": "validate"
+  },
+  "future": {
+    "args": [
+      {
+        "public": "github.com/example/foo",
+        "version": 2
+      },
+      ".sidecar/manifest.toml"
+    ],
+    "expected": {
+      "guard_forbid": [],
+      "handoff": null,
+      "has_handoff": false,
+      "invalid": {},
+      "path": ".sidecar/manifest.toml",
+      "public": {
+        "host": "github.com",
+        "path": [
+          "example",
+          "foo"
+        ],
+        "ssh": false
+      },
+      "translations": null,
+      "unknown_keys": [],
+      "version": 2
+    },
+    "operation": "validate"
+  },
+  "invalid": {
+    "args": [
+      {
+        "extra": 1,
+        "guard": {
+          "forbid": [
+            1
+          ]
+        },
+        "handoff": {
+          "sections": [
+            "A",
+            "B",
+            "A"
+          ]
+        },
+        "public": "github.com/example/foo",
+        "translations": {
+          "suffix": "/"
+        },
+        "version": 1
+      },
+      ".sidecar/manifest.toml"
+    ],
+    "expected": {
+      "guard_forbid": [],
+      "handoff": null,
+      "has_handoff": true,
+      "invalid": {
+        "guard": "forbid must be a list of non-empty, one-line strings",
+        "handoff": "sections must be distinct",
+        "translations": "lang must be a BCP 47 language tag"
+      },
+      "path": ".sidecar/manifest.toml",
+      "public": {
+        "host": "github.com",
+        "path": [
+          "example",
+          "foo"
+        ],
+        "ssh": false
+      },
+      "translations": null,
+      "unknown_keys": [
+        "extra"
+      ],
+      "version": 1
+    },
+    "operation": "validate"
+  },
+  "modules": {
+    "args": [
+      {
+        "guard": {
+          "forbid": [
+            "private"
+          ]
+        },
+        "handoff": {
+          "sections": [
+            "Next",
+            "Rejected",
+            "Done"
+          ]
+        },
+        "public": "github.com/example/foo",
+        "translations": {
+          "lang": "ja",
+          "suffix": "-ja"
+        },
+        "version": 1
+      },
+      ".sidecar/manifest.toml"
+    ],
+    "expected": {
+      "guard_forbid": [
+        "private"
+      ],
+      "handoff": {
+        "max_section_lines": null,
+        "sections": [
+          "Next",
+          "Rejected",
+          "Done"
+        ]
+      },
+      "has_handoff": true,
+      "invalid": {},
+      "path": ".sidecar/manifest.toml",
+      "public": {
+        "host": "github.com",
+        "path": [
+          "example",
+          "foo"
+        ],
+        "ssh": false
+      },
+      "translations": {
+        "lang": "ja",
+        "suffix": "-ja"
+      },
+      "unknown_keys": [],
+      "version": 1
+    },
+    "operation": "validate"
+  }
+}

@@ -1,0 +1,369 @@
+{
+  "id_empty_part": {
+    "args": [
+      "github.com//foo"
+    ],
+    "expected": null,
+    "operation": "parse_public"
+  },
+  "id_github": {
+    "args": [
+      "github.com/example/foo"
+    ],
+    "expected": {
+      "host": "github.com",
+      "path": [
+        "example",
+        "foo"
+      ],
+      "ssh": false
+    },
+    "operation": "parse_public"
+  },
+  "id_nested": {
+    "args": [
+      "gitlab.com/a/b/c"
+    ],
+    "expected": {
+      "host": "gitlab.com",
+      "path": [
+        "a",
+        "b",
+        "c"
+      ],
+      "ssh": false
+    },
+    "operation": "parse_public"
+  },
+  "id_parent": {
+    "args": [
+      "github.com/../foo"
+    ],
+    "expected": null,
+    "operation": "parse_public"
+  },
+  "id_port": {
+    "args": [
+      "host:22/example/foo"
+    ],
+    "expected": null,
+    "operation": "parse_public"
+  },
+  "id_wrong_type": {
+    "args": [
+      3
+    ],
+    "expected": null,
+    "operation": "parse_public"
+  },
+  "match_alias": {
+    "args": [
+      "github.com/example/foo",
+      "gh:example/foo.git",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": true,
+    "operation": "matches"
+  },
+  "match_alias_port": {
+    "args": [
+      "github.com/example/foo",
+      "alt:example/foo",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": false,
+    "operation": "matches"
+  },
+  "match_double": {
+    "args": [
+      "github.com/example/foo",
+      "https://h.example/o/n.git.git",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": false,
+    "operation": "matches"
+  },
+  "match_file": {
+    "args": [
+      "github.com/example/foo",
+      "file:///srv/example/foo",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": false,
+    "operation": "matches"
+  },
+  "match_https": {
+    "args": [
+      "github.com/example/foo",
+      "https://GitHub.com/Example/Foo.git",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": true,
+    "operation": "matches"
+  },
+  "match_port": {
+    "args": [
+      "github.com/example/foo",
+      "https://github.com:8443/example/foo",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": false,
+    "operation": "matches"
+  },
+  "match_query": {
+    "args": [
+      "github.com/example/foo",
+      "https://github.com/example/foo?x=1",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": false,
+    "operation": "matches"
+  },
+  "match_scp": {
+    "args": [
+      "github.com/example/foo",
+      "git@github.com:example/foo.git",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": true,
+    "operation": "matches"
+  },
+  "match_slashes": {
+    "args": [
+      "github.com/example/foo",
+      "https://h.example/o/n//",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": false,
+    "operation": "matches"
+  },
+  "match_ssh": {
+    "args": [
+      "github.com/example/foo",
+      "ssh://git@github.com:22/example/foo.git",
+      {
+        "alt": [
+          "github.com",
+          2222
+        ],
+        "gh": [
+          "github.com",
+          22
+        ]
+      }
+    ],
+    "expected": true,
+    "operation": "matches"
+  },
+  "nested_full": {
+    "args": [
+      "gitlab.com/a/b/c",
+      "git@gitlab.com:a/b/c.git",
+      {}
+    ],
+    "expected": true,
+    "operation": "matches"
+  },
+  "nested_partial": {
+    "args": [
+      "gitlab.com/a/b/c",
+      "git@gitlab.com:a/b.git",
+      {}
+    ],
+    "expected": false,
+    "operation": "matches"
+  },
+  "url_alias": {
+    "args": [
+      "gh:example/foo.git"
+    ],
+    "expected": {
+      "host": "gh",
+      "path": [
+        "example",
+        "foo"
+      ],
+      "ssh": true
+    },
+    "operation": "parse_url"
+  },
+  "url_alias_port": {
+    "args": [
+      "alt:example/foo"
+    ],
+    "expected": {
+      "host": "alt",
+      "path": [
+        "example",
+        "foo"
+      ],
+      "ssh": true
+    },
+    "operation": "parse_url"
+  },
+  "url_double": {
+    "args": [
+      "https://h.example/o/n.git.git"
+    ],
+    "expected": {
+      "host": "h.example",
+      "path": [
+        "o",
+        "n.git"
+      ],
+      "ssh": false
+    },
+    "operation": "parse_url"
+  },
+  "url_file": {
+    "args": [
+      "file:///srv/example/foo"
+    ],
+    "expected": null,
+    "operation": "parse_url"
+  },
+  "url_https": {
+    "args": [
+      "https://GitHub.com/Example/Foo.git"
+    ],
+    "expected": {
+      "host": "github.com",
+      "path": [
+        "Example",
+        "Foo"
+      ],
+      "ssh": false
+    },
+    "operation": "parse_url"
+  },
+  "url_port": {
+    "args": [
+      "https://github.com:8443/example/foo"
+    ],
+    "expected": null,
+    "operation": "parse_url"
+  },
+  "url_query": {
+    "args": [
+      "https://github.com/example/foo?x=1"
+    ],
+    "expected": null,
+    "operation": "parse_url"
+  },
+  "url_scp": {
+    "args": [
+      "git@github.com:example/foo.git"
+    ],
+    "expected": {
+      "host": "github.com",
+      "path": [
+        "example",
+        "foo"
+      ],
+      "ssh": true
+    },
+    "operation": "parse_url"
+  },
+  "url_slashes": {
+    "args": [
+      "https://h.example/o/n//"
+    ],
+    "expected": null,
+    "operation": "parse_url"
+  },
+  "url_ssh": {
+    "args": [
+      "ssh://git@github.com:22/example/foo.git"
+    ],
+    "expected": {
+      "host": "github.com",
+      "path": [
+        "example",
+        "foo"
+      ],
+      "ssh": true
+    },
+    "operation": "parse_url"
+  }
+}

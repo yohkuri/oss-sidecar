@@ -33,7 +33,10 @@ jobs:
           python-version: "3.14"
       - run: git --version
       - run: python tests/run.py -v
-      - run: python -m unittest difftest.test_normalize
+      - run: python -m unittest difftest.test_normalize difftest.test_trace
+      - run: python difftest/vectors.py --check
+      # Lower this ceiling as tests move. Remove the flag for final acceptance.
+      - run: python difftest/trace.py --check --max-pending 923
       - uses: actions/checkout@v7
         with:
           ref: f76fb6b617fd01e2f48ea76b766ca43e1635ed99
