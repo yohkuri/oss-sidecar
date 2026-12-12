@@ -18,7 +18,46 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+      # the toolchain rust-toolchain.toml pins, with rustfmt and clippy
+      - run: rustup toolchain install
       - run: scripts/check
+
+  rust:
+    runs-on: ubuntu-latest
+    env:
+      DENY_VERSION: 0.22.3
+      DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: rustup toolchain install
+      - name: cargo deny check
+        run: |
+          name=cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl
+          curl -sSfL -o "$RUNNER_TEMP/deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$name.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/deny.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$name/cargo-deny" check
+      # the oldest Rust that Cargo.toml's rust-version claims
+      - name: cargo build with the rust-version
+        run: |
+          msrv=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "oss-sidecar") | .rust_version')
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" build --locked --release
+      - run: python3 scripts/check_packages.py
+
+  rust-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: cargo test --locked
 
   test:
     strategy:
@@ -38,6 +77,8 @@ jobs:
       - run: python -m unittest difftest.test_bench
       - run: python difftest/commands.py
       - run: python difftest/vectors.py --check
+      # trace.py lists the Rust tests with cargo
+      - run: rustup toolchain install
       # Lower this ceiling as tests move. Remove the flag for final acceptance.
       - run: python difftest/trace.py --check --max-pending 921
       - uses: actions/checkout@v7

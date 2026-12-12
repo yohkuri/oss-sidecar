@@ -1,0 +1,28 @@
+[package]
+name = "oss-sidecar"
+version = "0.2.0-dev"
+edition = "2024"
+# The oldest Rust that builds the release binary from Cargo.lock; CI checks it.
+rust-version = "1.88"
+description = "Link a public open source checkout to a private sidecar repository for coding agents"
+license = "MIT"
+# Distributed as prebuilt binaries, not through crates.io.
+publish = false
+# The Rust sources live beside the Python package in src/; keep it out.
+include = ["/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/src/**/*.rs"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "oss-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+# Required: hooks fail open and the CLI exits 2 by catching panics.
+panic = "unwind"

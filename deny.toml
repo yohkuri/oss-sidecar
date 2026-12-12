@@ -1,0 +1,16 @@
+# cargo-deny's checks of the dependencies, run in CI. Add a license here only
+# when a dependency brings it in, after reading its terms.
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT"]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
