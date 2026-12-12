@@ -5,4 +5,10 @@
 //! callers report such a path as an error before it gets this far.
 
 pub mod json;
+pub mod posix_path;
+pub mod shlex;
 pub mod text;
+pub mod which;
+
+#[cfg(test)]
+mod testdir;

@@ -11,6 +11,7 @@ import math
 import os
 import posixpath
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -242,6 +243,7 @@ def add_text_and_paths(add):
         add("text", "split_" + name, "shlex.split", shlex.split, shlex.quote(text))
         add("text", "read_" + name, "readable", hook.readable, text)
     add("text", "unclosed", "shlex.split", shlex.split, "'open", errors=(ValueError,))
+    add_shell(add)
     add("paths", "absolute", "abspath", posixpath.abspath, "/a/../b")
     # Preserve undecodable path bytes without putting lone surrogates in JSON.
     add(
@@ -270,6 +272,168 @@ def add_text_and_paths(add):
         {"link": "missing/sub"},
     )
     add("paths", "loop", "realpath", realpath, "a/file", {"a": "b", "b": "a"})
+    add_paths(add)
+
+
+def add_shell(add):
+    for name, text in {
+        "space": "a b",
+        "dollar": "$HOME",
+        "safe_all": "%+,-./:=@_09AZaz",
+        "tilde": "~",
+        "quotes": "'\"'",
+        "backslash": "a\\b",
+        "accent": "caf\N{LATIN SMALL LETTER E WITH ACUTE}",
+    }.items():
+        add("text", "quote_" + name, "shlex.quote", shlex.quote, text)
+    for name, text in {
+        "blank": " \t\r\n",
+        "words": " a\tb\r\nc  ",
+        "empty_quotes": "'' \"\"",
+        "joined": "a'b c'\"d\"",
+        "escapes": "a\\ b \\'",
+        "double_escapes": '"a\\"b\\\\c\\d\\$"',
+        "single_backslash": "'a\\b'",
+        "hash": "a#b # c",
+        "other_space": "a\N{NO-BREAK SPACE}b\x0bc",
+        "escaped_newline": "\\\n",
+        "unclosed_double": 'a "b',
+        "trailing_backslash": "a\\",
+        "backslash_in_double": '"a\\',
+    }.items():
+        add(
+            "text",
+            "split_raw_" + name,
+            "shlex.split",
+            shlex.split,
+            text,
+            errors=(ValueError,),
+        )
+
+
+def expanduser(path, home):
+    with patch.dict(os.environ, HOME=home):
+        return posixpath.expanduser(path)
+
+
+def which(command, path, files):
+    # Fixtures are relative to a temporary working directory, so that what
+    # relative entries find is portable.
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        for name, kind in files.items():
+            target = base / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if kind == "dir":
+                target.mkdir()
+            elif isinstance(kind, dict):
+                target.symlink_to(kind["link"])
+            else:
+                target.write_bytes(b"")
+                target.chmod(0o755 if kind == "exec" else 0o644)
+        cwd = os.getcwd()
+        os.chdir(base)
+        try:
+            return shutil.which(command, path=path)
+        finally:
+            os.chdir(cwd)
+
+
+WHICH_FILES = {
+    "tool": "exec",
+    "exec/tool": "exec",
+    "plain/tool": "file",
+    "subdir/tool": "dir",
+    "links/tool": {"link": "missing"},
+    "links/linked": {"link": "../exec/tool"},
+}
+
+
+def add_paths(add):
+    for name, path in {
+        "slash": "/",
+        "dots": "./a/./b/.",
+        "trailing": "/a/b/",
+        "inner": "a//b",
+        "parent_root": "/../a",
+        "two_parents": "//a/../..",
+        "plain": "a",
+        "dotdot": "..",
+        "tilde": "~/x",
+        "extension": "a/b.c",
+    }.items():
+        for op in ("normpath", "dirname", "basename", "split", "isabs"):
+            add("paths", op + "_" + name, op, getattr(posixpath, op), path)
+    for name, parts in {
+        "two": ("a", "b"),
+        "slash_end": ("a/", "b"),
+        "empty_last": ("a", ""),
+        "empty_first": ("", "b"),
+        "absolute_middle": ("a", "/b", "c"),
+        "double_slash": ("a//", "b"),
+    }.items():
+        add("paths", "join_" + name, "join", posixpath.join, *parts)
+    for name, path in {
+        "dot": "/a/./b/..",
+        "two_slashes": "//a/b",
+        "three_slashes": "///a",
+    }.items():
+        add("paths", "abspath_" + name, "abspath", posixpath.abspath, path)
+    for name, (path, start) in {
+        "same": ("/a", "/a"),
+        "from_deeper": ("/", "/a/b"),
+        "two_slashes": ("//a", "/a"),
+        "prefix": ("/ab", "/a"),
+        "from_root": ("/a/b/c", "/"),
+        "empty": ("", "/a"),
+    }.items():
+        add(
+            "paths",
+            "relpath_" + name,
+            "relpath",
+            posixpath.relpath,
+            path,
+            start,
+            errors=(ValueError,),
+        )
+    for name, (path, links) in {
+        "relative_up": ("up/x", {"up": "a/..", "a": "sub/deeper"}),
+        "self": ("self", {"self": "self"}),
+        "chain": ("a/x", {"a": "b", "b": "c"}),
+        "revisit": ("a/../a/x", {"a": "d/e"}),
+        "dot_target": ("a/x", {"a": "."}),
+        "nested_loop": ("a/x", {"a": "b/y", "b": "a"}),
+    }.items():
+        add("paths", "realpath_" + name, "realpath", realpath, path, links)
+    for name, (path, home) in {
+        "alone": ("~", "/home/example"),
+        "slash": ("~/", "/home/example"),
+        "home_slash": ("~/a", "/home/x/"),
+        "home_empty": ("~", ""),
+        "home_root": ("~/a", "/"),
+        "not_leading": ("a/~", "/home/example"),
+        "nobody": ("~no-such-user-for-vectors/a", "/home/example"),
+    }.items():
+        add("paths", "expanduser_" + name, "expanduser", expanduser, path, home)
+    for name, (command, path) in {
+        "found": ("tool", "exec"),
+        "skips_plain": ("tool", "plain:exec"),
+        "skips_dir_and_links": ("tool", "subdir:links:exec"),
+        "through_link": ("linked", "links"),
+        "empty_path": ("tool", ""),
+        "empty_entry": ("tool", ":"),
+        "dot_entry": ("tool", ".:exec"),
+        "double_slash": ("tool", "exec//"),
+        "not_executable": ("tool", "plain"),
+        "with_dir": ("exec/tool", ""),
+        "with_dot": ("./tool", ""),
+        "with_double_slash": ("exec//tool", ""),
+        "with_dir_not_executable": ("plain/tool", "exec"),
+        "with_dir_a_dir": ("subdir/tool", ""),
+        "missing": ("missing", "exec:plain"),
+        "empty_command": ("", "exec"),
+    }.items():
+        add("paths", "which_" + name, "which", which, command, path, WHICH_FILES)
 
 
 def json_value(loads):

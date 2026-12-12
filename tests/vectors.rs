@@ -2,11 +2,15 @@
 //! Python reference, run against the ported functions. A file's operations
 //! that are not ported yet are listed and skipped; an unknown one fails.
 
+use std::ffi::OsStr;
 use std::fmt::Write;
-use std::path::Path;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oss_sidecar::base::json::{self, Dumps, Value};
-use oss_sidecar::base::text;
+use oss_sidecar::base::{posix_path, shlex, text, which};
 
 fn rows(file: &str) -> json::Map<String, Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -129,9 +133,125 @@ fn text_cases_match_python() {
             // A str is UTF-8 here, so readable() would return it unchanged;
             // text that is not UTF-8 waits for the guard's port.
             "readable" | "readable_bytes" => return None,
-            // Ported with the shlex module.
-            "shlex.quote" | "shlex.split" => return None,
+            "shlex.quote" => Value::from(shlex::quote(str_arg(row))),
+            "shlex.split" => {
+                return Some(shlex::split(str_arg(row)).map(Value::from).map_err(drop));
+            }
             other => panic!("unknown operation {other}"),
         }))
+    });
+}
+
+/// A directory of its own in the system's temporary directory, removed when
+/// dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("oss-sidecar-vectors-{}-{n}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        Scratch(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().expect("a UTF-8 temporary directory")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The working directory, changed for as long as this lives. Only the
+/// `which` cases change it, and no other case in this file depends on it.
+struct WorkingDir(PathBuf);
+
+impl WorkingDir {
+    fn enter(dir: &str) -> Self {
+        let previous = std::env::current_dir().expect("a working directory");
+        std::env::set_current_dir(dir).expect("a directory to enter");
+        WorkingDir(previous)
+    }
+}
+
+impl Drop for WorkingDir {
+    fn drop(&mut self) {
+        std::env::set_current_dir(&self.0).expect("the previous working directory");
+    }
+}
+
+/// `realpath` of `path` among the fixture's symlinks, relative to the
+/// fixture as the generator writes it.
+fn realpath_among(path: &str, links: &Value) -> Result<Value, ()> {
+    let dir = Scratch::new();
+    let base = posix_path::realpath(dir.path()).expect("a readable directory");
+    for (name, target) in links.as_object().expect("links") {
+        let target = target.as_str().expect("a link target");
+        symlink(target, posix_path::join(&base, name)).expect("a new link");
+    }
+    let real = posix_path::realpath(&posix_path::join(&base, path)).map_err(drop)?;
+    posix_path::relpath(&real, &base)
+        .map(Value::from)
+        .map_err(drop)
+}
+
+/// `which` run from a directory made from the fixture's files: `exec` and
+/// `file` with and without execute permission, `dir`, and symlinks.
+fn which_among(command: &str, path: &str, files: &Value) -> Value {
+    let dir = Scratch::new();
+    for (name, kind) in files.as_object().expect("files") {
+        let target = posix_path::join(dir.path(), name);
+        fs::create_dir_all(posix_path::dirname(&target)).expect("a parent");
+        match kind {
+            Value::Object(link) => {
+                symlink(link["link"].as_str().expect("a link target"), &target)
+                    .expect("a new link");
+            }
+            Value::String(kind) if kind == "dir" => fs::create_dir(&target).expect("a new dir"),
+            Value::String(kind) => {
+                let mode = if kind == "exec" { 0o755 } else { 0o644 };
+                fs::write(&target, b"").expect("a new file");
+                fs::set_permissions(&target, fs::Permissions::from_mode(mode))
+                    .expect("permissions");
+            }
+            other => panic!("unknown file kind {other}"),
+        }
+    }
+    let _cwd = WorkingDir::enter(dir.path());
+    Value::from(which::which(command, Some(path)))
+}
+
+#[test]
+fn path_cases_match_python() {
+    check("paths.json", |operation, row| {
+        let args = row["args"].as_array().expect("arguments");
+        let arg = |i: usize| args[i].as_str().expect("a string argument");
+        let result = |r: std::io::Result<String>| r.map(Value::from).map_err(drop);
+        Some(match operation {
+            "normpath" => Ok(Value::from(posix_path::normpath(arg(0)))),
+            "dirname" => Ok(Value::from(posix_path::dirname(arg(0)))),
+            "basename" => Ok(Value::from(posix_path::basename(arg(0)))),
+            "split" => {
+                let (head, tail) = posix_path::split(arg(0));
+                Ok(Value::from(vec![head, tail]))
+            }
+            "isabs" => Ok(Value::from(posix_path::isabs(arg(0)))),
+            "join" => {
+                let joined = (1..args.len())
+                    .fold(arg(0).to_owned(), |path, i| posix_path::join(&path, arg(i)));
+                Ok(Value::from(joined))
+            }
+            "abspath" => result(posix_path::abspath(arg(0))),
+            "relpath" => result(posix_path::relpath(arg(0), arg(1))),
+            "expanduser" => result(posix_path::expanduser(arg(0), Some(OsStr::new(arg(1))))),
+            "realpath" => realpath_among(arg(0), &args[1]),
+            "which" => Ok(which_among(arg(0), arg(1), &args[2])),
+            other => panic!("unknown operation {other}"),
+        })
     });
 }

@@ -263,11 +263,32 @@
     "expected": "꟎ ᫙〯",
     "operation": "one_line"
   },
+  "quote_accent": {
+    "args": [
+      "café"
+    ],
+    "expected": "'café'",
+    "operation": "shlex.quote"
+  },
+  "quote_backslash": {
+    "args": [
+      "a\\b"
+    ],
+    "expected": "'a\\b'",
+    "operation": "shlex.quote"
+  },
   "quote_control": {
     "args": [
       "a\nb\t "
     ],
     "expected": "'a\nb\t '",
+    "operation": "shlex.quote"
+  },
+  "quote_dollar": {
+    "args": [
+      "$HOME"
+    ],
+    "expected": "'$HOME'",
     "operation": "shlex.quote"
   },
   "quote_empty": {
@@ -284,11 +305,39 @@
     "expected": "'it'\"'\"'s here'",
     "operation": "shlex.quote"
   },
+  "quote_quotes": {
+    "args": [
+      "'\"'"
+    ],
+    "expected": "''\"'\"'\"'\"'\"''",
+    "operation": "shlex.quote"
+  },
   "quote_safe": {
     "args": [
       "docs/a.md"
     ],
     "expected": "docs/a.md",
+    "operation": "shlex.quote"
+  },
+  "quote_safe_all": {
+    "args": [
+      "%+,-./:=@_09AZaz"
+    ],
+    "expected": "%+,-./:=@_09AZaz",
+    "operation": "shlex.quote"
+  },
+  "quote_space": {
+    "args": [
+      "a b"
+    ],
+    "expected": "'a b'",
+    "operation": "shlex.quote"
+  },
+  "quote_tilde": {
+    "args": [
+      "~"
+    ],
+    "expected": "'~'",
     "operation": "shlex.quote"
   },
   "quote_unicode": {
@@ -366,6 +415,130 @@
     ],
     "expected": [
       "it's here"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_backslash_in_double": {
+    "args": [
+      "\"a\\"
+    ],
+    "error": {
+      "message": "No escaped character",
+      "type": "ValueError"
+    },
+    "operation": "shlex.split"
+  },
+  "split_raw_blank": {
+    "args": [
+      " \t\r\n"
+    ],
+    "expected": [],
+    "operation": "shlex.split"
+  },
+  "split_raw_double_escapes": {
+    "args": [
+      "\"a\\\"b\\\\c\\d\\$\""
+    ],
+    "expected": [
+      "a\"b\\c\\d\\$"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_empty_quotes": {
+    "args": [
+      "'' \"\""
+    ],
+    "expected": [
+      "",
+      ""
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_escaped_newline": {
+    "args": [
+      "\\\n"
+    ],
+    "expected": [
+      "\n"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_escapes": {
+    "args": [
+      "a\\ b \\'"
+    ],
+    "expected": [
+      "a b",
+      "'"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_hash": {
+    "args": [
+      "a#b # c"
+    ],
+    "expected": [
+      "a#b",
+      "#",
+      "c"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_joined": {
+    "args": [
+      "a'b c'\"d\""
+    ],
+    "expected": [
+      "ab cd"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_other_space": {
+    "args": [
+      "a b\u000bc"
+    ],
+    "expected": [
+      "a b\u000bc"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_single_backslash": {
+    "args": [
+      "'a\\b'"
+    ],
+    "expected": [
+      "a\\b"
+    ],
+    "operation": "shlex.split"
+  },
+  "split_raw_trailing_backslash": {
+    "args": [
+      "a\\"
+    ],
+    "error": {
+      "message": "No escaped character",
+      "type": "ValueError"
+    },
+    "operation": "shlex.split"
+  },
+  "split_raw_unclosed_double": {
+    "args": [
+      "a \"b"
+    ],
+    "error": {
+      "message": "No closing quotation",
+      "type": "ValueError"
+    },
+    "operation": "shlex.split"
+  },
+  "split_raw_words": {
+    "args": [
+      " a\tb\r\nc  "
+    ],
+    "expected": [
+      "a",
+      "b",
+      "c"
     ],
     "operation": "shlex.split"
   },
