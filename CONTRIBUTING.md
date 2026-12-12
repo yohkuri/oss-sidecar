@@ -14,6 +14,11 @@ This guide is for working on oss-sidecar itself. To use the tool, see the
   versions of ruff and ty that `uv.lock` pins.
 - Node 22 or later, for the Markdown check, which runs markdownlint-cli2
   through `npx`.
+- [rustup](https://rustup.rs/), for the Rust implementation that is replacing
+  the Python one. `rust-toolchain.toml` pins the toolchain, with rustfmt and
+  clippy; `rustup toolchain install` installs it. Until the Rust version is
+  accepted, the Python one in `src/oss_sidecar` stays the reference, and the
+  Rust sources share `src/` with it.
 
 To try a command from your checkout without installing it:
 
@@ -39,6 +44,12 @@ test's time is spent waiting for the Git commands it starts. The whole suite
 takes about two minutes this way on a 10-core Mac, and several times longer in
 one process.
 
+The Rust tests run with Cargo:
+
+```sh
+cargo test --locked
+```
+
 A test that runs Git, the CLI or `gh` should derive from `RepoTestCase` in
 `tests/helpers.py`. It gives each test a throwaway directory, `HOME` and global
 Git config, so your own Git and agent configuration stays out, and puts a stub
@@ -53,14 +64,21 @@ scripts/check            # the working tree
 scripts/check --staged   # what the index holds, as a commit would get it
 ```
 
-`scripts/check` runs `ruff format --check`, `ruff check`, `ty check` and
+`scripts/check` runs `ruff format --check`, `ruff check`, `ty check`,
+`cargo fmt --check`, `cargo clippy` with warnings as errors and
 markdownlint-cli2, and only reports. To fix what can be fixed:
 
 ```sh
 uv run --only-group dev ruff format .
 uv run --only-group dev ruff check --fix .
+cargo fmt
 npx --yes markdownlint-cli2@0.24.2 --fix <file>
 ```
+
+`python3 scripts/check_packages.py` builds the wheel and the sdist and lists
+what `cargo package` would ship, and fails if the Python packages hold a Rust
+or Cargo file or the Cargo package holds anything but its Rust sources and
+metadata.
 
 Markdown is wrapped at 80 columns; tables and fenced blocks are not.
 
@@ -75,9 +93,14 @@ exec scripts/check --staged
 
 ## CI
 
-Every pull request and every push to `main` runs three jobs:
+Every pull request and every push to `main` runs these jobs:
 
 - `check`: `scripts/check` on Ubuntu.
+- `rust`: on Ubuntu, `cargo deny check`, a release build with the oldest Rust
+  that `rust-version` in `Cargo.toml` claims, and
+  `scripts/check_packages.py`.
+- `rust-test (ubuntu-latest)` and `rust-test (macos-latest)`:
+  `cargo test --locked`.
 - `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
   with Python 3.14.
 
