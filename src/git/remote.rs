@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::run::{Call, Error, Git, failed};
+use super::run::{Call, Error, Git, failed, stdout_text};
 use crate::base::text;
 use crate::rt::Expired;
 use crate::rt::proc::{self, Options};
@@ -59,9 +59,7 @@ impl Git<'_> {
             1 => return Ok(None),
             _ => return Err(failed(&args, &output)),
         }
-        let mut value = String::from_utf8(output.stdout).map_err(|_| Error::NotUtf8)?;
-        value.truncate(value.trim_end_matches('\n').len());
-        Ok(Some(value))
+        stdout_text(output.stdout).map(Some)
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves
@@ -104,13 +102,13 @@ impl Git<'_> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use std::fs;
+    use std::io::Write;
 
     use super::*;
     use crate::base::posix_path::join;
-    use crate::base::testdir::executable;
-    use crate::git::fixture::Fixture;
+    use crate::git::fixture::{Fixture, UNREADABLE_CONFIG};
     use crate::rt::Deadline;
 
     #[test]
@@ -176,9 +174,8 @@ pub(crate) mod tests {
         let fx = Fixture::repo();
         fx.setup(&["config", "oss-sidecar.public", "h.example/o/n"]);
         let config = join(fx.path(), ".git/config");
-        let mut text = fs::read_to_string(&config).unwrap();
-        text.push_str("[broken\n");
-        fs::write(&config, text).unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&config).unwrap();
+        file.write_all(b"[broken\n").unwrap();
         let got = fx.git().config_get(fx.path(), "oss-sidecar.public");
         assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
 
@@ -189,19 +186,9 @@ pub(crate) mod tests {
         assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
     }
 
-    /// `git` that lists no remote and fails to read the config with an
-    /// exit status that is neither 1 nor 128.
-    pub(crate) const UNREADABLE_CONFIG: &str = r#"#!/bin/sh
-case " $* " in
-*" remote "*) exit 0 ;;
-*" config "*) echo 'cannot read the config' >&2; exit 2 ;;
-esac
-exit 9
-"#;
-
     #[test]
     fn any_failure_but_an_unset_key_is_an_error() {
-        let fx = Fixture::with_git(UNREADABLE_CONFIG);
+        let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
         let got = fx.git().config_get(fx.path(), "oss-sidecar.public");
         assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
     }
@@ -245,12 +232,7 @@ esac
 
     /// A fixture whose PATH finds `ssh` only in its directory, as `body`.
     fn with_ssh(body: Option<&str>) -> Fixture {
-        let mut fx = Fixture::new();
-        if let Some(body) = body {
-            executable(&join(fx.path(), "ssh"), body, 0o755);
-        }
-        let path = fx.path().to_owned();
-        fx.set_env("PATH", path);
+        let mut fx = Fixture::with_program("ssh", body);
         fx.set_env("OSS_SIDECAR_TEST", "env.example");
         fx
     }

@@ -487,33 +487,32 @@ fn settled(pid: libc::pid_t, limit: Instant) -> io::Result<Option<Leader>> {
 fn stop(child: &mut Child, own_session: bool) -> Option<ExitStatus> {
     #[cfg(test)]
     tests::event(tests::Event::Stopping);
-    let status = if own_session {
-        stop_group(child)
-    } else if matches!(
+    let unreaped = matches!(
         leader(child.id() as libc::pid_t),
         Ok(Leader::Running | Leader::Exited)
-    ) {
+    );
+    // Reaped elsewhere, its id may name another process by now.
+    let status = if !unreaped {
+        None
+    } else if own_session {
+        stop_group(child)
+    } else {
         #[cfg(test)]
         tests::event(tests::Event::Signal(libc::SIGKILL));
         let _ = child.kill();
         child.wait().ok()
-    } else {
-        // Reaped elsewhere: its id may name another process by now.
-        None
     };
     #[cfg(test)]
     tests::event(tests::Event::Stopped(status));
     status
 }
 
-/// SIGTERM to the child's group, SIGKILL after the grace, and the leader's
-/// status if it exits in time. Nothing is sent once the leader is gone
-/// without being reaped here, as its id may name another process by then.
+/// SIGTERM to the group of a child not yet reaped, SIGKILL after the
+/// grace, and the leader's status if it exits in time. Nothing more is sent
+/// once the leader is gone without being reaped here, as its id may name
+/// another process by then.
 fn stop_group(child: &mut Child) -> Option<ExitStatus> {
     let group = child.id() as libc::pid_t;
-    if !matches!(leader(group), Ok(Leader::Running | Leader::Exited)) {
-        return None;
-    }
     signal_group(group, libc::SIGTERM);
     if let Ok(Some(Leader::Gone)) = settled(group, Instant::now() + GRACE) {
         return None;
@@ -582,7 +581,7 @@ pub(crate) mod tests {
     use crate::base::testdir::{TestDir, executable};
 
     /// The steps of `run` at which a test can act.
-    pub(crate) enum Event {
+    pub(super) enum Event {
         /// The child started; its pid.
         Spawned(u32),
         /// A wait for the pipes ended.
@@ -610,7 +609,7 @@ pub(crate) mod tests {
     }
 
     /// Lets the test act at each step of the runs on its thread.
-    pub(crate) fn on_event(hook: impl Fn(&Event) + 'static) {
+    fn on_event(hook: impl Fn(&Event) + 'static) {
         HOOK.set(Some(Box::new(hook)));
     }
 
@@ -620,6 +619,19 @@ pub(crate) mod tests {
                 hook(*pid);
             }
         });
+    }
+
+    /// Reaps the child `pid` behind the back of std's handle, as the system
+    /// does with SIGCHLD ignored.
+    fn reap(pid: u32) {
+        let pid = pid as libc::pid_t;
+        // SAFETY: a plain system call on a child of this process.
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+    }
+
+    /// Makes every child that a run on this thread starts reaped elsewhere.
+    pub(crate) fn reap_on_spawn() {
+        on_spawn(reap);
     }
 
     fn sh<'a>(script: &'a str, args: &[&'a str]) -> Vec<&'a str> {
@@ -1112,14 +1124,10 @@ pub(crate) mod tests {
             }
         });
         let mut child = Command::new("true").process_group(0).spawn().unwrap();
-        let pid = child.id() as libc::pid_t;
-        // SAFETY: reaps the child behind the back of std's handle.
-        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        reap(child.id());
         assert_eq!(stop(&mut child, true), None);
         let mut alone = Command::new("true").spawn().unwrap();
-        let pid = alone.id() as libc::pid_t;
-        // SAFETY: as above.
-        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        reap(alone.id());
         assert_eq!(stop(&mut alone, false), None);
         assert!(signals.borrow().is_empty(), "{:?}", signals.borrow());
     }
@@ -1133,24 +1141,17 @@ pub(crate) mod tests {
             (Deadline::unarmed(), timeout(Duration::from_secs(60))),
             (armed(Duration::from_secs(60)), Options::default()),
         ];
+        on_event(|event| match event {
+            Event::Spawned(pid) => reap(*pid),
+            Event::Stopping | Event::Signal(_) => panic!("a lost child is stopped"),
+            _ => {}
+        });
         for (deadline, options) in cases {
-            let stopping = Rc::new(Cell::new(false));
-            let seen = stopping.clone();
-            on_event(move |event| match event {
-                Event::Spawned(pid) => {
-                    let pid = *pid as libc::pid_t;
-                    // SAFETY: reaps the child behind the back of std's handle.
-                    assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
-                }
-                Event::Stopping | Event::Signal(_) => seen.set(true),
-                _ => {}
-            });
             let result = run(&deadline, &["true"], options);
             assert!(
                 matches!(result, Err(Error::Lost)),
                 "{options:?}: {result:?}"
             );
-            assert!(!stopping.get(), "{options:?}");
         }
     }
 

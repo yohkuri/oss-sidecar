@@ -9,8 +9,6 @@ mod run;
 
 #[cfg(test)]
 pub(crate) mod fixture;
-#[cfg(test)]
-pub(crate) use remote::tests as remote_tests;
 
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
 pub use run::{Call, Error, Git, decode};

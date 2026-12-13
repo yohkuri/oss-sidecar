@@ -168,11 +168,15 @@ impl<'c> Git<'c> {
         cwd: &str,
         call: Call<'_>,
     ) -> Result<String, Error> {
-        let output = self.run(args, cwd, call)?;
-        let mut text = String::from_utf8(output.stdout).map_err(|_| Error::NotUtf8)?;
-        text.truncate(text.trim_end_matches('\n').len());
-        Ok(text)
+        stdout_text(self.run(args, cwd, call)?.stdout)
     }
+}
+
+/// Git's stdout as text, without the line feeds that end it.
+pub(super) fn stdout_text(stdout: Vec<u8>) -> Result<String, Error> {
+    let mut text = String::from_utf8(stdout).map_err(|_| Error::NotUtf8)?;
+    text.truncate(text.trim_end_matches('\n').len());
+    Ok(text)
 }
 
 /// The error of a command that exited with a failure.
@@ -235,6 +239,7 @@ mod tests {
     /// call checks the exit status or not. Python reports an unchecked call
     /// as exit status 128 instead.
     fn not_started(git: &Git, args: &[&str], cwd: &str, errno: i32) {
+        let expected = format!("git {} in {cwd}", args.join(" "));
         for call in [Call::CHECKED, Call::UNCHECKED] {
             let result = git.run(args, cwd, call);
             let Err(Error::Child {
@@ -244,19 +249,15 @@ mod tests {
             else {
                 panic!("{call:?}: {result:?}");
             };
-            assert_eq!(command, &format!("git {} in {cwd}", args.join(" ")));
+            assert_eq!(command, &expected);
             assert_eq!(e.raw_os_error(), Some(errno), "{call:?}");
         }
     }
 
     /// That nothing started for input no program can be given.
     fn refused_input(git: &Git, args: &[&str], cwd: &str, env: Option<&[(OsString, OsString)]>) {
-        for check in [true, false] {
-            let call = Call {
-                check,
-                env,
-                timeout: None,
-            };
+        for call in [Call::CHECKED, Call::UNCHECKED] {
+            let call = Call { env, ..call };
             let result = git.run(args, cwd, call);
             assert!(
                 matches!(result, Err(Error::Invalid(_))),
@@ -320,30 +321,26 @@ mod tests {
 
     #[test]
     fn a_failure_names_the_command_and_what_git_said_or_its_status() {
-        let output = |code, stderr: &str| Output {
-            code,
-            stdout: Vec::new(),
-            stderr: stderr.as_bytes().to_vec(),
+        let message = |code, stderr: &str| {
+            let output = Output {
+                code,
+                stdout: Vec::new(),
+                stderr: stderr.as_bytes().to_vec(),
+            };
+            match failed(&["config", "--get", "a"], &output) {
+                Error::Failed(message) => message,
+                e => panic!("{e:?}"),
+            }
         };
-        let message = |output| match failed(&["config", "--get", "a"], &output) {
-            Error::Failed(message) => message,
-            e => panic!("{e:?}"),
-        };
-        assert_eq!(message(output(1, "")), "git config --get a: exit 1");
-        assert_eq!(message(output(1, " \n ")), "git config --get a: exit 1");
-        assert_eq!(message(output(3, " \n why \n")), "git config --get a: why");
+        assert_eq!(message(1, ""), "git config --get a: exit 1");
+        assert_eq!(message(1, " \n "), "git config --get a: exit 1");
+        assert_eq!(message(3, " \n why \n"), "git config --get a: why");
     }
 
     #[test]
     fn git_reaped_elsewhere_is_lost_whether_checked_or_not() {
         let fx = Fixture::new();
-        crate::rt::proc::tests::on_event(|event| {
-            if let crate::rt::proc::tests::Event::Spawned(pid) = event {
-                let pid = *pid as libc::pid_t;
-                // SAFETY: reaps the child behind the back of std's handle.
-                assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
-            }
-        });
+        crate::rt::proc::tests::reap_on_spawn();
         for call in [Call::CHECKED, Call::UNCHECKED] {
             let result = fx.git().run(&["--version"], fx.path(), call);
             assert!(
