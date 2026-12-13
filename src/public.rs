@@ -258,8 +258,8 @@ pub struct Check {
 }
 
 /// Whether the checkout's remotes, or its provisional binding when it has
-/// no remote, match `public`. Git's failure to list the remotes is an
-/// error, never a checkout without remotes.
+/// no remote, match `public`. Git's failure to list the remotes or read
+/// the binding is an error, never a checkout without remotes or a binding.
 pub fn check_checkout(
     git: &Git,
     public: &RepoId,
