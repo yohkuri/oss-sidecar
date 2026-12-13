@@ -152,8 +152,9 @@ pub fn run<S: AsRef<OsStr>>(
     let limit = earliest(deadline.limit(), until);
     let finished = communicate(&mut child, limit);
     if finished.is_err() {
-        // The pipes still open close with the child, after it is stopped.
         stop(&mut child, own_session);
+        // The pipes still open close with it, before the last check.
+        drop(child);
     }
     deadline.check()?;
     finished
@@ -308,8 +309,9 @@ fn pause_until<T>(
     }
 }
 
-/// Where the child stands once it no longer runs; `None` when `limit`
-/// comes first.
+/// The first state seen that is not running; `None` when the child still
+/// runs once `limit` has passed. A state seen after a late pause may come
+/// past the limit, which is why [`wait`] checks the time again.
 fn settled(pid: libc::pid_t, limit: Instant) -> io::Result<Option<Leader>> {
     pause_until(limit, || {
         Ok(Some(leader(pid)?).filter(|state| *state != Leader::Running))
@@ -664,13 +666,16 @@ mod tests {
     #[test]
     fn a_child_inside_a_held_block_outlives_the_deadline() {
         let deadline = armed(Duration::from_millis(100));
+        let mut completed = false;
         let held = deadline.held(|| {
             let script = sh("sleep 0.3; echo done", &[]);
             let output = run(&deadline, &script, Options::default()).unwrap();
             assert_eq!(output.stdout, b"done\n");
+            completed = true;
             Ok::<_, Expired>(())
         });
         assert_eq!(held, Err(Expired));
+        assert!(completed);
     }
 
     #[test]

@@ -189,13 +189,16 @@ mod tests {
     #[test]
     fn nothing_expires_inside_nested_held_blocks() {
         let deadline = Deadline::passed();
+        let mut completed = false;
         let outer = deadline.held(|| {
             assert_eq!(deadline.check(), Ok(()));
             assert_eq!(deadline.held(|| deadline.check()), Ok(()));
             assert_eq!(deadline.check(), Ok(()));
+            completed = true;
             Ok::<_, Expired>(())
         });
         assert_eq!(outer, Err(Expired));
+        assert!(completed);
     }
 
     #[test]
