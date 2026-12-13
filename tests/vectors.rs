@@ -11,6 +11,8 @@ use std::os::unix::fs::symlink;
 
 use oss_sidecar::base::json::{self, Dumps, Value};
 use oss_sidecar::base::{posix_path, shlex, text};
+use oss_sidecar::manifest::{self, Handoff, Manifest};
+use oss_sidecar::public::{RepoId, parse_public};
 use support::{TestDir, check, hex, str_arg};
 
 fn dumps_options(options: &Value) -> Dumps {
@@ -135,6 +137,106 @@ fn path_cases_match_python() {
             // directory.
             "which" => return None,
             other => panic!("unknown operation {other}"),
+        })
+    });
+}
+
+fn repo_value(id: &RepoId) -> Value {
+    serde_json::json!({"host": id.host, "path": id.path, "ssh": id.ssh})
+}
+
+#[test]
+fn public_cases_match_python() {
+    check("public.json", |operation, row| {
+        Some(Ok(match operation {
+            "parse_public" => row["args"][0]
+                .as_str()
+                .and_then(parse_public)
+                .as_ref()
+                .map_or(Value::Null, repo_value),
+            // Not ported yet.
+            "parse_url" | "matches" => return None,
+            other => panic!("unknown operation {other}"),
+        }))
+    });
+}
+
+/// The TOML data the generator writes as `{"entries": [[key, value], ...]}`,
+/// which keeps the keys' order.
+fn toml_table(value: &Value) -> toml::Table {
+    let entries = value["entries"].as_array().expect("entries");
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                entry[0].as_str().expect("a key").to_owned(),
+                toml_value(&entry[1]),
+            )
+        })
+        .collect()
+}
+
+fn toml_value(value: &Value) -> toml::Value {
+    match value {
+        Value::Bool(b) => toml::Value::Boolean(*b),
+        Value::Number(n) => toml::Value::Integer(n.as_i64().expect("an integer")),
+        Value::String(s) => toml::Value::String(s.clone()),
+        Value::Array(items) => toml::Value::Array(items.iter().map(toml_value).collect()),
+        Value::Object(_) => toml::Value::Table(toml_table(value)),
+        Value::Null => panic!("TOML has no null"),
+    }
+}
+
+/// The fields of Python's `Manifest` dataclass, but `has_handoff`, which
+/// [`Handoff`] folds in.
+fn manifest_value(m: &Manifest) -> Value {
+    let handoff = match &m.handoff {
+        Handoff::On(settings) => serde_json::json!({
+            "max_section_lines": settings.max_section_lines,
+            "sections": settings.sections,
+        }),
+        Handoff::Off | Handoff::PathOnly => Value::Null,
+    };
+    let translations = m.translations.as_ref().map_or(
+        Value::Null,
+        |t| serde_json::json!({"lang": t.lang, "suffix": t.suffix}),
+    );
+    let invalid: json::Map<String, Value> = m
+        .invalid
+        .iter()
+        .map(|(name, reason)| ((*name).to_owned(), Value::from(*reason)))
+        .collect();
+    serde_json::json!({
+        "guard_forbid": m.guard_forbid,
+        "handoff": handoff,
+        "invalid": invalid,
+        "path": m.path,
+        "public": repo_value(&m.public),
+        "translations": translations,
+        "unknown_keys": m.unknown_keys,
+        "version": m.version,
+    })
+}
+
+#[test]
+fn manifest_cases_match_python() {
+    check("manifest.json", |operation, row| {
+        assert_eq!(operation, "validate", "unknown operation");
+        let data = toml_table(&row["args"][0]);
+        Some(match manifest::validate(&data, str_arg(row, 1)) {
+            Ok(m) => {
+                // Python's `has_handoff`, which only a newer manifest shows.
+                let has_handoff = data.get("handoff").is_some_and(toml::Value::is_table);
+                assert_eq!(m.handoff == Handoff::PathOnly, m.newer() && has_handoff);
+                let mut got = manifest_value(&m);
+                got["has_handoff"] = Value::from(has_handoff);
+                Ok(got)
+            }
+            Err(e) => {
+                let want = row["error"]["message"].as_str();
+                assert_eq!(Some(e.to_string().as_str()), want);
+                Err(())
+            }
         })
     });
 }
