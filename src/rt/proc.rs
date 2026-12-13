@@ -149,10 +149,11 @@ fn spawn<S: AsRef<OsStr>>(
             "no program to run",
         ));
     };
-    let exec = Exec::new(argv, options.env)?;
+    let exec = Exec::new(program, args, options.env)?;
+    // Only std's checks and set-up read the command: the closure below
+    // execs the program with the arguments `exec` holds.
     let mut command = Command::new(program);
     command
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -185,8 +186,12 @@ struct Exec {
 }
 
 impl Exec {
-    fn new<S: AsRef<OsStr>>(argv: &[S], env: Option<&[(OsString, OsString)]>) -> io::Result<Exec> {
-        let argv: Vec<&[u8]> = argv.iter().map(|arg| arg.as_ref().as_bytes()).collect();
+    fn new<S: AsRef<OsStr>>(
+        program: &S,
+        args: &[S],
+        env: Option<&[(OsString, OsString)]>,
+    ) -> io::Result<Exec> {
+        let program = program.as_ref().as_bytes();
         // A name given twice keeps its first place and its last value, as
         // in a Python dict, so that the PATH searched is the one the child
         // gets.
@@ -213,12 +218,10 @@ impl Exec {
                     .map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes()].concat()),
             )
         });
+        let args = args.iter().map(|arg| arg.as_ref().as_bytes().to_vec());
         Ok(Exec {
-            candidates: candidates(argv[0], path.as_deref())
-                .into_iter()
-                .map(c_string)
-                .collect::<io::Result<_>>()?,
-            argv: CStrings::new(argv.iter().map(|arg| arg.to_vec()))?,
+            candidates: candidates(program, path.as_deref())?,
+            argv: CStrings::new(std::iter::once(program.to_vec()).chain(args))?,
             envp: envp.transpose()?,
         })
     }
@@ -252,9 +255,9 @@ impl Exec {
 /// Python's `executable_list`: the name alone when it has a slash, else the
 /// name joined, as `posixpath.join` does, to each directory of `path`, or
 /// of [`DEFAULT_PATH`] when there is none.
-fn candidates(name: &[u8], path: Option<&[u8]>) -> Vec<Vec<u8>> {
+fn candidates(name: &[u8], path: Option<&[u8]>) -> io::Result<Vec<CString>> {
     if name.contains(&b'/') {
-        return vec![name.to_vec()];
+        return Ok(vec![c_string(name.to_vec())?]);
     }
     path.unwrap_or(DEFAULT_PATH)
         .split(|&byte| byte == b':')
@@ -264,7 +267,7 @@ fn candidates(name: &[u8], path: Option<&[u8]>) -> Vec<Vec<u8>> {
                 candidate.push(b'/');
             }
             candidate.extend_from_slice(name);
-            candidate
+            c_string(candidate)
         })
         .collect()
 }
@@ -556,6 +559,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
     use super::*;
@@ -902,13 +906,13 @@ mod tests {
     /// forks meanwhile, and Linux refuses to exec it while it is open there
     /// (ETXTBSY).
     fn executable(path: &str, body: &str, mode: u32) {
-        let script = r#"printf '%s' "$2" > "$1" && chmod "$3" "$1""#;
-        let mode = format!("{mode:o}");
+        let script = r#"printf '%s' "$2" > "$1""#;
         let status = Command::new("/bin/sh")
-            .args(["-c", script, "sh", path, body, &mode])
+            .args(["-c", script, "sh", path, body])
             .status()
             .unwrap();
         assert!(status.success(), "{path}: {status}");
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// `dir/prog`, of `body` with `mode`.
@@ -978,8 +982,9 @@ mod tests {
     fn the_candidates_are_pythons_executable_list() {
         let list = |name: &str, path: Option<&str>| {
             candidates(name.as_bytes(), path.map(str::as_bytes))
+                .unwrap()
                 .into_iter()
-                .map(|candidate| String::from_utf8(candidate).unwrap())
+                .map(|candidate| candidate.into_string().unwrap())
                 .collect::<Vec<_>>()
         };
         assert_eq!(list("git", None), ["/bin/git", "/usr/bin/git"]);
@@ -991,29 +996,23 @@ mod tests {
         assert_eq!(list("./git", Some("/bin")), ["./git"]);
         assert_eq!(list("/usr/bin/git", None), ["/usr/bin/git"]);
         // Bytes that are no UTF-8 are kept as they are.
-        assert_eq!(
-            candidates(b"prog", Some(b"\xff:/good")),
-            [b"\xff/prog".to_vec(), b"/good/prog".to_vec()]
-        );
+        let bytes = candidates(b"prog", Some(b"\xff:/good")).unwrap();
+        let bytes: Vec<_> = bytes.iter().map(|c| c.as_bytes()).collect();
+        assert_eq!(bytes, [&b"\xff/prog"[..], b"/good/prog"]);
     }
 
     #[test]
     fn with_no_environment_given_this_processs_path_is_searched() {
         let path = std::env::var_os("PATH");
-        let exec = Exec::new(&["git"], None).unwrap();
+        let exec = Exec::new(&"git", &[], None).unwrap();
         let want = candidates(b"git", path.as_deref().map(OsStrExt::as_bytes));
-        let got: Vec<_> = exec
-            .candidates
-            .iter()
-            .map(|c| c.as_bytes().to_vec())
-            .collect();
-        assert_eq!(got, want);
+        assert_eq!(exec.candidates, want.unwrap());
         assert!(exec.envp.is_none());
     }
 
     #[test]
     fn with_no_path_the_default_one_is_searched() {
-        let exec = Exec::new(&["true"], Some(&[])).unwrap();
+        let exec = Exec::new(&"true", &[], Some(&[])).unwrap();
         let got: Vec<_> = exec.candidates.iter().map(|c| c.to_bytes()).collect();
         assert_eq!(got, [&b"/bin/true"[..], b"/usr/bin/true"]);
         let output = run(
@@ -1060,8 +1059,10 @@ mod tests {
         // given has no env, so it is named in full.
         let output = run(&Deadline::unarmed(), &["/usr/bin/env"], options).unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
-        let mut lines: Vec<_> = text.lines().collect();
-        lines.retain(|line| line.starts_with("ONE=") || line.starts_with("PATH="));
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("ONE=") || line.starts_with("PATH="))
+            .collect();
         assert_eq!(lines, [format!("PATH={good}"), "ONE=last".to_owned()]);
     }
 
@@ -1073,8 +1074,8 @@ mod tests {
         let bad_env = [(OsString::from("A"), OsString::from("b\0c"))];
         let cases = [
             (vec!["a\0b"], None),
-            (vec!["sh", "-c", "true", "a\0b"], None),
-            (vec!["sh", "-c", "true"], Some(&bad_env[..])),
+            (sh("true", &["a\0b"]), None),
+            (sh("true", &[]), Some(&bad_env[..])),
         ];
         for (argv, env) in cases {
             let options = Options {
