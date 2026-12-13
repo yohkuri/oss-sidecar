@@ -21,9 +21,11 @@ path = "src/main.rs"
 [dependencies]
 caseless = "=0.2.2"
 libc = "0.2.191"
+regex = { version = "1.13.2", default-features = false, features = ["std"] }
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde = "1"
 serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
+toml = { version = "=0.8.23", default-features = false, features = ["parse", "preserve_order"] }
 unicode-normalization = "=0.1.24"
 
 [profile.release]

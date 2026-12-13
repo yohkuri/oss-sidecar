@@ -11,6 +11,8 @@ use std::os::unix::fs::symlink;
 
 use oss_sidecar::base::json::{self, Dumps, Value};
 use oss_sidecar::base::{posix_path, shlex, text};
+use oss_sidecar::manifest::{self, Handoff, Manifest};
+use oss_sidecar::public::{RepoId, parse_public};
 use support::{TestDir, check, hex, str_arg};
 
 fn dumps_options(options: &Value) -> Dumps {
@@ -135,6 +137,108 @@ fn path_cases_match_python() {
             // directory.
             "which" => return None,
             other => panic!("unknown operation {other}"),
+        })
+    });
+}
+
+fn repo_value(id: &RepoId) -> Value {
+    serde_json::json!({"host": id.host, "path": id.path, "ssh": id.ssh})
+}
+
+#[test]
+fn public_cases_match_python() {
+    check("public.json", |operation, row| {
+        Some(Ok(match operation {
+            "parse_public" => row["args"][0]
+                .as_str()
+                .and_then(parse_public)
+                .as_ref()
+                .map_or(Value::Null, repo_value),
+            // Not ported yet.
+            "parse_url" | "matches" => return None,
+            other => panic!("unknown operation {other}"),
+        }))
+    });
+}
+
+/// The TOML data the generator writes as `{"entries": [[key, value], ...]}`,
+/// which keeps the keys' order.
+fn toml_table(value: &Value) -> toml::Table {
+    let entries = value["entries"].as_array().expect("entries");
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                entry[0].as_str().expect("a key").to_owned(),
+                toml_value(&entry[1]),
+            )
+        })
+        .collect()
+}
+
+fn toml_value(value: &Value) -> toml::Value {
+    match value {
+        Value::Bool(b) => toml::Value::Boolean(*b),
+        Value::Number(n) => toml::Value::Integer(n.as_i64().expect("an integer")),
+        Value::String(s) => toml::Value::String(s.clone()),
+        Value::Array(items) => toml::Value::Array(items.iter().map(toml_value).collect()),
+        Value::Object(_) => toml::Value::Table(toml_table(value)),
+        Value::Null => panic!("TOML has no null"),
+    }
+}
+
+/// The fields of Python's `Manifest` dataclass. [`Handoff`] folds in
+/// `has_handoff`, which Python takes from whether `[handoff]` is a table.
+fn manifest_value(m: &Manifest, has_handoff: bool) -> Value {
+    let handoff = match &m.handoff {
+        Handoff::On(settings) => serde_json::json!({
+            "max_section_lines": settings.max_section_lines,
+            "sections": settings.sections,
+        }),
+        Handoff::Off | Handoff::PathOnly => Value::Null,
+    };
+    let translations = m
+        .translations
+        .as_ref()
+        .map(|t| serde_json::json!({"lang": t.lang, "suffix": t.suffix}));
+    let invalid = m
+        .invalid
+        .iter()
+        .map(|(name, reason)| ((*name).to_owned(), Value::from(*reason)))
+        .collect();
+    let fields = [
+        ("guard_forbid", Value::from(m.guard_forbid.clone())),
+        ("handoff", handoff),
+        ("has_handoff", Value::from(has_handoff)),
+        ("invalid", Value::Object(invalid)),
+        ("path", Value::from(m.path.clone())),
+        ("public", repo_value(&m.public)),
+        ("translations", Value::from(translations)),
+        ("unknown_keys", Value::from(m.unknown_keys.clone())),
+        ("version", Value::from(m.version)),
+    ];
+    Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+#[test]
+fn manifest_cases_match_python() {
+    check("manifest.json", |operation, row| {
+        assert_eq!(operation, "validate", "unknown operation");
+        let data = toml_table(&row["args"][0]);
+        Some(match manifest::validate(&data, str_arg(row, 1)) {
+            Ok(m) => {
+                let has_handoff = data.get("handoff").is_some_and(toml::Value::is_table);
+                // Only a newer manifest shows the note of a `[handoff]` it
+                // does not read.
+                let path_only = m.newer() && has_handoff;
+                assert_eq!(m.handoff == Handoff::PathOnly, path_only, "{row}");
+                Ok(manifest_value(&m, has_handoff))
+            }
+            Err(e) => {
+                let want = row["error"]["message"].as_str();
+                assert_eq!(Some(e.to_string().as_str()), want, "{row}");
+                Err(())
+            }
         })
     });
 }
