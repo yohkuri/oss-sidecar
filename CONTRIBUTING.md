@@ -103,6 +103,11 @@ Every pull request and every push to `main` runs these jobs:
   `cargo test --locked`.
 - `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
   with Python 3.14.
+- `git-versions (2.45.4, …)` and `git-versions (2.54.1, …)`: on Ubuntu, the
+  Python and Rust tests with Git built from source, at the oldest version the
+  tool supports and at the first that runs config-based hooks. With 2.54.1,
+  `REQUIRE_CONFIG_HOOKS` makes the tests of config-based hooks fail instead of
+  skipping.
 
 ## Pull requests
 

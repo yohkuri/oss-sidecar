@@ -14,7 +14,6 @@ from helpers import (
     RepoTestCase,
     found,
     git,
-    git_version,
     read,
     run_cli,
     sh,
@@ -1673,8 +1672,7 @@ class DoctorGuardTest(GuardTestCase):
         return report
 
     def test_unregistered_outdated_disabled_and_missing(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
+        self.need_config_hooks()
         self.assertEqual(len(found(self.check(), "unregistered")), len(guard.EVENTS))
         self.register_guard(self.exe)
         self.assertFalse(self.check().attention)
@@ -1709,8 +1707,7 @@ class DoctorGuardTest(GuardTestCase):
         self.assertEqual(len(found(self.check(), "missing")), len(guard.EVENTS))
 
     def test_a_worktree_config(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
+        self.need_config_hooks()
         self.register_guard(self.exe)
         git(self.checkout, "config", "--local", "extensions.worktreeConfig", "true")
         wt = os.path.join(self.work, "wt")
@@ -1731,8 +1728,7 @@ class DoctorGuardTest(GuardTestCase):
         )
 
     def test_the_global_view_ignores_the_repository_the_environment_names(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
+        self.need_config_hooks()
         local = self.make_checkout("bar", remote=None)
         self.register_guard(self.exe, os.path.join(local, ".git", "config"))
         report = Report()
@@ -1743,8 +1739,7 @@ class DoctorGuardTest(GuardTestCase):
         self.assertEqual(len(found(report, "unregistered")), len(guard.EVENTS))
 
     def test_a_disabled_entry_beside_one_that_runs(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
+        self.need_config_hooks()
         self.register_guard(self.exe)
         git(
             self.checkout,
@@ -1770,8 +1765,7 @@ class DoctorGuardTest(GuardTestCase):
         )
 
     def test_a_hook_script_in_the_hook_directory(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
+        self.need_config_hooks()
         hooks = os.path.join(self.tmp, "hooks")
         for block in cli.setup_git(self.exe, scripts=True).split("\n\n"):
             header, command = block.split("\n", 1)
@@ -1788,8 +1782,7 @@ class DoctorGuardTest(GuardTestCase):
         self.assertFalse(report.attention, report.lines)
 
     def test_a_commented_out_hook_script(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
+        self.need_config_hooks()
         hooks = os.path.join(self.tmp, "hooks")
         command = prelude.git_guard("pre-commit", self.exe) + ' "$@"'
         write_executable(os.path.join(hooks, "pre-commit"), f"#!/bin/sh\n# {command}\n")
@@ -1805,8 +1798,7 @@ class DoctorGuardTest(GuardTestCase):
         self.assertIn("git pre-commit", found(self.check(), "ok"))
 
     def test_global_hook_scripts_outside_a_repository(self):
-        if git_version() < guard.CONFIG_HOOKS:
-            self.skipTest("config-based hooks need Git 2.54")
+        self.need_config_hooks()
         hooks = os.path.join(self.tmp, "hooks")
         for block in cli.setup_git(self.exe, scripts=True).split("\n\n"):
             header, command = block.split("\n", 1)

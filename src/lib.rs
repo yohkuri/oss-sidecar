@@ -8,6 +8,7 @@ compile_error!("oss-sidecar must be built with panic = \"unwind\"");
 
 pub mod base;
 pub mod fsx;
+pub mod git;
 pub mod rt;
 
 /// The program name, the first word of `--version`.

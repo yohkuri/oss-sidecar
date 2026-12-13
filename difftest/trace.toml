@@ -424,7 +424,7 @@
 "test_guard.EndToEndTest.test_merge_commit" = "pending"
 "test_guard.EndToEndTest.test_pulling_published_work" = "pending"
 "test_guard.EndToEndTest.test_push" = "pending"
-"test_guard.GitHelpersTest.test_an_argument_list_too_long_is_a_git_error" = "pending"
+"test_guard.GitHelpersTest.test_an_argument_list_too_long_is_a_git_error" = "rust:oss-sidecar/lib/oss_sidecar::git::run::tests::an_argument_list_too_long_is_a_git_error"
 "test_guard.GitHelpersTest.test_objects_skip_names_git_cannot_find" = "pending"
 "test_guard.GitHelpersTest.test_present_objects_in_an_older_partial_clone" = "pending"
 "test_guard.IndexTest.test_a_clean_change_passes" = "pending"
