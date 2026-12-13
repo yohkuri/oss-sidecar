@@ -586,6 +586,9 @@ def fsx_case(operation, *args):
 
 
 def add_fsx(add):
+    def case(name, operation, *args):
+        add("fsx", name, operation, functools.partial(fsx_case, operation), *args)
+
     add("fsx", "fixture", "fixture", lambda: FSX_ENTRIES)
     paths = [
         *FSX_NAMES,
@@ -599,7 +602,7 @@ def add_fsx(add):
     ]
     for path in paths:
         for operation in ("path_kind", "dir_open"):
-            add("fsx", f"{operation}_{path}", operation, fsx_case, operation, path)
+            case(f"{operation}_{path}", operation, path)
     for parts in [
         ["dir"],
         ["missing"],
@@ -615,9 +618,7 @@ def add_fsx(add):
     ]:
         for mode in (None, 0o700):
             name = "/".join(parts) + ("_create" if mode else "")
-            add(
-                "fsx", "open_dir_" + name, "open_dir", fsx_case, "open_dir", parts, mode
-            )
+            case("open_dir_" + name, "open_dir", parts, mode)
     for name in FSX_NAMES:
         for operation in (
             "read_nofollow",
@@ -628,7 +629,7 @@ def add_fsx(add):
             # Opening a FIFO for reading and writing is not portable.
             if operation == "open_lockable" and name == "fifo":
                 continue
-            add("fsx", f"{operation}_{name}", operation, fsx_case, operation, name)
+            case(f"{operation}_{name}", operation, name)
     for a, b in [
         ("file", "file"),
         ("file", "hard"),
@@ -636,7 +637,7 @@ def add_fsx(add):
         ("dir", "link-dir"),
         ("file", "missing"),
     ]:
-        add("fsx", f"same_file_{a}_{b}", "same_file", fsx_case, "same_file", a, b)
+        case(f"same_file_{a}_{b}", "same_file", a, b)
     for a, b in [
         ("file", "new"),
         ("file", "hard"),
@@ -646,9 +647,9 @@ def add_fsx(add):
         ("file", "dir"),
         ("missing", "new"),
     ]:
-        add("fsx", f"rename_{a}_{b}", "rename", fsx_case, "rename", a, b)
+        case(f"rename_{a}_{b}", "rename", a, b)
     for name in ["file", "hard", "link-dir", "dangling", "fifo", "missing"]:
-        add("fsx", f"unlink_{name}", "unlink", fsx_case, "unlink", name)
+        case(f"unlink_{name}", "unlink", name)
 
 
 def json_value(loads):

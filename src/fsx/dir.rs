@@ -96,27 +96,27 @@ impl Dir {
     /// waiting for a writer when it is a FIFO. It may be any type of entry,
     /// a directory included: the caller checks what it opened.
     pub fn read_nofollow(&self, name: Component) -> io::Result<File> {
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        self.open_file(name, flags, Mode::empty())
+        self.open_file(name, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty())
     }
 
     /// Opens `name` for reading and writing, made with `mode` when missing,
     /// without following a symlink: the file `session._lock` locks.
     pub fn open_lockable(&self, name: Component, mode: Mode) -> io::Result<File> {
-        let flags =
-            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NONBLOCK;
         self.open_file(name, flags, mode)
     }
 
     /// Makes `name` as a new file with `mode` and opens it for writing. Any
     /// entry already there, a symlink included, is an error.
     pub fn create_excl(&self, name: Component, mode: Mode) -> io::Result<File> {
-        let flags =
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
         self.open_file(name, flags, mode)
     }
 
+    /// Opens the file `name` with `flags`, never following a symlink there
+    /// and never inherited by a program the tool runs.
     fn open_file(&self, name: Component, flags: OFlags, mode: Mode) -> io::Result<File> {
+        let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         Ok(File::from(retry_on_intr(|| {
             openat(self, name.0, flags, mode)
         })?))
@@ -158,14 +158,16 @@ mod tests {
 
     use super::*;
     use crate::base::posix_path::join;
-    use crate::base::testdir::{TestDir, file};
+    use crate::base::testdir::{TestDir, fifo, file};
     use crate::fsx::{FileType, fstat, lock_exclusive};
 
-    fn c(name: &str) -> Component<'_> {
-        Component::new(name).expect("one plain name")
-    }
-
     const PRIVATE: Mode = Mode::from_raw_mode(0o700);
+    const PRIVATE_FILE: Mode = Mode::from_raw_mode(0o600);
+
+    /// The permission bits of what `path` names.
+    fn mode_of(path: &str) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
 
     #[test]
     fn a_component_is_one_plain_name() {
@@ -184,15 +186,15 @@ mod tests {
         let dir = TestDir::new();
         file(&join(dir.path(), "file"), 0o644);
         let base = Dir::open(dir.path()).unwrap();
-        let child = base.child(c("sub"), Some(PRIVATE)).unwrap();
+        let child = base.child(Component::of("sub"), Some(PRIVATE)).unwrap();
         assert!(fcntl_getfd(&base).unwrap().contains(FdFlags::CLOEXEC));
-        let fds: Vec<OwnedFd> = vec![
+        let fds: [OwnedFd; 4] = [
             child.0,
-            base.read_nofollow(c("file")).unwrap().into(),
-            base.open_lockable(c("lock"), Mode::from_raw_mode(0o600))
+            base.read_nofollow(Component::of("file")).unwrap().into(),
+            base.open_lockable(Component::of("lock"), PRIVATE_FILE)
                 .unwrap()
                 .into(),
-            base.create_excl(c("new"), Mode::from_raw_mode(0o600))
+            base.create_excl(Component::of("new"), PRIVATE_FILE)
                 .unwrap()
                 .into(),
         ];
@@ -204,21 +206,16 @@ mod tests {
     #[test]
     fn missing_parts_are_made_with_the_mode_or_not_at_all() {
         let dir = TestDir::new();
-        let parts = [c(".state"), c("sessions")];
+        let parts = [Component::of(".state"), Component::of("sessions")];
         let err = Dir::open_under(dir.path(), &parts, None).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         assert!(!fs::exists(join(dir.path(), ".state")).unwrap());
 
         let made = Dir::open_under(dir.path(), &parts, Some(PRIVATE)).unwrap();
         for path in [".state", ".state/sessions"] {
-            let mode = fs::metadata(join(dir.path(), path))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o700, "{path}");
+            assert_eq!(mode_of(&join(dir.path(), path)), 0o700, "{path}");
         }
-        made.create_excl(c("x"), Mode::from_raw_mode(0o600))
-            .unwrap();
+        made.create_excl(Component::of("x"), PRIVATE_FILE).unwrap();
         assert!(fs::exists(join(dir.path(), ".state/sessions/x")).unwrap());
         // A part that is there already is opened, not made again.
         Dir::open_under(dir.path(), &parts, Some(PRIVATE)).unwrap();
@@ -234,7 +231,7 @@ mod tests {
         let locked = join(dir.path(), "locked");
         fs::create_dir(&locked).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
-        let made = Dir::open_under(&locked, &[c("new")], Some(PRIVATE));
+        let made = Dir::open_under(&locked, &[Component::of("new")], Some(PRIVATE));
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
@@ -246,7 +243,12 @@ mod tests {
         fs::create_dir(&target).unwrap();
         symlink("target", join(dir.path(), "link")).unwrap();
         for create in [None, Some(PRIVATE)] {
-            let err = Dir::open_under(dir.path(), &[c("link"), c("x")], create).unwrap_err();
+            let err = Dir::open_under(
+                dir.path(),
+                &[Component::of("link"), Component::of("x")],
+                create,
+            )
+            .unwrap_err();
             assert!(
                 matches!(
                     Errno::from_io_error(&err),
@@ -271,27 +273,28 @@ mod tests {
         fs::rename(at("sub"), at("moved")).unwrap();
         symlink("other", at("sub")).unwrap();
 
-        held.create_excl(c("new"), Mode::from_raw_mode(0o600))
+        held.create_excl(Component::of("new"), PRIVATE_FILE)
             .unwrap()
             .write_all(b"new")
             .unwrap();
-        held.rename(c("new"), c("renamed")).unwrap();
+        held.rename(Component::of("new"), Component::of("renamed"))
+            .unwrap();
         let mut text = String::new();
-        held.read_nofollow(c("old"))
+        held.read_nofollow(Component::of("old"))
             .unwrap()
             .read_to_string(&mut text)
             .unwrap();
         assert_eq!(text, "old");
-        held.unlink(c("old")).unwrap();
-        assert!(held.stat_nofollow(c("renamed")).unwrap().kind() == FileType::RegularFile);
+        held.unlink(Component::of("old")).unwrap();
+        assert!(
+            held.stat_nofollow(Component::of("renamed")).unwrap().kind() == FileType::RegularFile
+        );
 
         let names = |path: &str| {
-            let mut names: Vec<String> = fs::read_dir(at(path))
+            fs::read_dir(at(path))
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect();
-            names.sort();
-            names
+                .collect::<Vec<_>>()
         };
         assert_eq!(names("moved"), ["renamed"]);
         assert!(names("other").is_empty());
@@ -302,29 +305,29 @@ mod tests {
         let dir = TestDir::new();
         fs::write(join(dir.path(), "state"), "content").unwrap();
         let base = Dir::open(dir.path()).unwrap();
-        let private = Mode::from_raw_mode(0o600);
         let access = |file: &File| {
             let flags = fcntl_getfl(file).unwrap();
             (flags & OFlags::RWMODE, flags.contains(OFlags::NONBLOCK))
         };
 
-        let mut lockable = base.open_lockable(c("state"), private).unwrap();
+        let mut lockable = base
+            .open_lockable(Component::of("state"), PRIVATE_FILE)
+            .unwrap();
         assert_eq!(access(&lockable), (OFlags::RDWR, true));
         assert_eq!(fstat(&lockable).unwrap().size(), 7);
         let mut text = String::new();
         lockable.read_to_string(&mut text).unwrap();
         assert_eq!(text, "content");
-        let read = base.read_nofollow(c("state")).unwrap();
+        let read = base.read_nofollow(Component::of("state")).unwrap();
         assert_eq!(access(&read), (OFlags::RDONLY, true));
-        let created = base.create_excl(c("new"), private).unwrap();
+        let created = base
+            .create_excl(Component::of("new"), PRIVATE_FILE)
+            .unwrap();
         assert_eq!(access(&created), (OFlags::WRONLY, false));
-        base.open_lockable(c("lock"), private).unwrap();
+        base.open_lockable(Component::of("lock"), PRIVATE_FILE)
+            .unwrap();
         for name in ["new", "lock"] {
-            let mode = fs::metadata(join(dir.path(), name))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600, "{name}");
+            assert_eq!(mode_of(&join(dir.path(), name)), 0o600, "{name}");
         }
     }
 
@@ -332,58 +335,43 @@ mod tests {
     fn a_file_replaced_under_its_name_is_another_file() {
         let dir = TestDir::new();
         let base = Dir::open(dir.path()).unwrap();
-        let private = Mode::from_raw_mode(0o600);
-        let held = fstat(&base.open_lockable(c("state"), private).unwrap()).unwrap();
-        assert!(held.same_file(&base.stat_nofollow(c("state")).unwrap()));
-        base.create_excl(c("tmp"), private).unwrap();
-        base.rename(c("tmp"), c("state")).unwrap();
-        assert!(!held.same_file(&base.stat_nofollow(c("state")).unwrap()));
+        let held = fstat(
+            &base
+                .open_lockable(Component::of("state"), PRIVATE_FILE)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(held.same_file(&base.stat_nofollow(Component::of("state")).unwrap()));
+        base.create_excl(Component::of("tmp"), PRIVATE_FILE)
+            .unwrap();
+        base.rename(Component::of("tmp"), Component::of("state"))
+            .unwrap();
+        assert!(!held.same_file(&base.stat_nofollow(Component::of("state")).unwrap()));
     }
 
     #[test]
     fn the_same_inode_on_another_device_is_another_file() {
-        use std::os::unix::fs::MetadataExt;
-        // The roots of file systems often share an inode number.
-        let roots: Vec<_> = [
-            "/",
-            "/proc",
-            "/sys",
-            "/dev",
-            "/System/Volumes/VM",
-            "/System/Volumes/Preboot",
-        ]
-        .into_iter()
-        .filter(|path| Dir::open(path).and_then(|dir| fstat(&dir)).is_ok())
-        .filter_map(|path| Some((path, fs::metadata(path).ok()?)))
-        .collect();
-        let pair = roots.iter().enumerate().find_map(|(i, (a, ma))| {
-            roots[i + 1..]
-                .iter()
-                .find(|(_, mb)| ma.ino() == mb.ino() && ma.dev() != mb.dev())
-                .map(|(b, _)| (*a, *b))
-        });
-        let Some((a, b)) = pair else {
-            return; // no such pair here
-        };
-        let stat = |path| fstat(&Dir::open(path).unwrap()).unwrap();
-        assert!(!stat(a).same_file(&stat(b)), "{a} and {b}");
-        assert!(stat(a).same_file(&stat(a)));
+        let dir = TestDir::new();
+        let base = Dir::open(dir.path()).unwrap();
+        let a = fstat(&base).unwrap();
+        let mut b = fstat(&base).unwrap();
+        assert!(a.same_file(&b));
+        b.0.st_dev ^= 1;
+        assert!(!a.same_file(&b));
     }
 
     #[test]
     fn a_fifo_opens_without_a_writer() {
         let dir = TestDir::new();
-        let path = std::ffi::CString::new(join(dir.path(), "fifo")).unwrap();
-        // SAFETY: a NUL-terminated path, read during the call only.
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        fifo(&join(dir.path(), "fifo"));
         let base = Dir::open(dir.path()).unwrap();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let kind = base
-                .read_nofollow(c("fifo"))
+                .read_nofollow(Component::of("fifo"))
                 .and_then(|f| fstat(&f))
                 .map(|s| s.kind());
-            tx.send(kind.map_err(|e| e.to_string())).unwrap();
+            tx.send(kind).unwrap();
         });
         let opened = rx
             .recv_timeout(Duration::from_secs(10))
@@ -395,9 +383,12 @@ mod tests {
     fn a_second_lock_waits_for_the_first() {
         let dir = TestDir::new();
         let base = Dir::open(dir.path()).unwrap();
-        let mode = Mode::from_raw_mode(0o600);
-        let first = base.open_lockable(c("state"), mode).unwrap();
-        let second = base.open_lockable(c("state"), mode).unwrap();
+        let first = base
+            .open_lockable(Component::of("state"), PRIVATE_FILE)
+            .unwrap();
+        let second = base
+            .open_lockable(Component::of("state"), PRIVATE_FILE)
+            .unwrap();
         assert!(fstat(&first).unwrap().same_file(&fstat(&second).unwrap()));
         lock_exclusive(&first).unwrap();
         let held = flock(&second, FlockOperation::NonBlockingLockExclusive);

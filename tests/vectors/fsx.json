@@ -1,7 +1,6 @@
 {
   "create_excl_dangling": {
     "args": [
-      "create_excl",
       "dangling"
     ],
     "expected": {
@@ -22,7 +21,6 @@
   },
   "create_excl_dir": {
     "args": [
-      "create_excl",
       "dir"
     ],
     "expected": {
@@ -43,7 +41,6 @@
   },
   "create_excl_fifo": {
     "args": [
-      "create_excl",
       "fifo"
     ],
     "expected": {
@@ -64,7 +61,6 @@
   },
   "create_excl_file": {
     "args": [
-      "create_excl",
       "file"
     ],
     "expected": {
@@ -85,7 +81,6 @@
   },
   "create_excl_hard": {
     "args": [
-      "create_excl",
       "hard"
     ],
     "expected": {
@@ -106,7 +101,6 @@
   },
   "create_excl_link-dir": {
     "args": [
-      "create_excl",
       "link-dir"
     ],
     "expected": {
@@ -127,7 +121,6 @@
   },
   "create_excl_link-file": {
     "args": [
-      "create_excl",
       "link-file"
     ],
     "expected": {
@@ -148,7 +141,6 @@
   },
   "create_excl_loop": {
     "args": [
-      "create_excl",
       "loop"
     ],
     "expected": {
@@ -169,7 +161,6 @@
   },
   "create_excl_missing": {
     "args": [
-      "create_excl",
       "missing"
     ],
     "expected": {
@@ -191,7 +182,6 @@
   },
   "dir_open_dangling": {
     "args": [
-      "dir_open",
       "dangling"
     ],
     "expected": {
@@ -201,7 +191,6 @@
   },
   "dir_open_dir": {
     "args": [
-      "dir_open",
       "dir"
     ],
     "expected": {
@@ -211,7 +200,6 @@
   },
   "dir_open_fifo": {
     "args": [
-      "dir_open",
       "fifo"
     ],
     "expected": {
@@ -221,7 +209,6 @@
   },
   "dir_open_file": {
     "args": [
-      "dir_open",
       "file"
     ],
     "expected": {
@@ -231,7 +218,6 @@
   },
   "dir_open_file/": {
     "args": [
-      "dir_open",
       "file/"
     ],
     "expected": {
@@ -241,7 +227,6 @@
   },
   "dir_open_file/x": {
     "args": [
-      "dir_open",
       "file/x"
     ],
     "expected": {
@@ -251,7 +236,6 @@
   },
   "dir_open_hard": {
     "args": [
-      "dir_open",
       "hard"
     ],
     "expected": {
@@ -261,7 +245,6 @@
   },
   "dir_open_link-dir": {
     "args": [
-      "dir_open",
       "link-dir"
     ],
     "expected": {
@@ -271,7 +254,6 @@
   },
   "dir_open_link-dir/": {
     "args": [
-      "dir_open",
       "link-dir/"
     ],
     "expected": {
@@ -281,7 +263,6 @@
   },
   "dir_open_link-dir/inner": {
     "args": [
-      "dir_open",
       "link-dir/inner"
     ],
     "expected": {
@@ -291,7 +272,6 @@
   },
   "dir_open_link-file": {
     "args": [
-      "dir_open",
       "link-file"
     ],
     "expected": {
@@ -301,7 +281,6 @@
   },
   "dir_open_loop": {
     "args": [
-      "dir_open",
       "loop"
     ],
     "expected": {
@@ -311,7 +290,6 @@
   },
   "dir_open_loop/": {
     "args": [
-      "dir_open",
       "loop/"
     ],
     "expected": {
@@ -321,7 +299,6 @@
   },
   "dir_open_loop/x": {
     "args": [
-      "dir_open",
       "loop/x"
     ],
     "expected": {
@@ -331,7 +308,6 @@
   },
   "dir_open_missing": {
     "args": [
-      "dir_open",
       "missing"
     ],
     "expected": {
@@ -341,7 +317,6 @@
   },
   "dir_open_missing/x": {
     "args": [
-      "dir_open",
       "missing/x"
     ],
     "expected": {
@@ -376,7 +351,6 @@
   },
   "open_dir_dangling": {
     "args": [
-      "open_dir",
       [
         "dangling"
       ],
@@ -400,7 +374,6 @@
   },
   "open_dir_dangling_create": {
     "args": [
-      "open_dir",
       [
         "dangling"
       ],
@@ -424,7 +397,6 @@
   },
   "open_dir_dir": {
     "args": [
-      "open_dir",
       [
         "dir"
       ],
@@ -448,7 +420,6 @@
   },
   "open_dir_dir/inner": {
     "args": [
-      "open_dir",
       [
         "dir",
         "inner"
@@ -473,7 +444,6 @@
   },
   "open_dir_dir/inner_create": {
     "args": [
-      "open_dir",
       [
         "dir",
         "inner"
@@ -498,7 +468,6 @@
   },
   "open_dir_dir/new": {
     "args": [
-      "open_dir",
       [
         "dir",
         "new"
@@ -523,7 +492,6 @@
   },
   "open_dir_dir/new_create": {
     "args": [
-      "open_dir",
       [
         "dir",
         "new"
@@ -549,7 +517,6 @@
   },
   "open_dir_dir_create": {
     "args": [
-      "open_dir",
       [
         "dir"
       ],
@@ -573,7 +540,6 @@
   },
   "open_dir_fifo": {
     "args": [
-      "open_dir",
       [
         "fifo"
       ],
@@ -597,7 +563,6 @@
   },
   "open_dir_fifo_create": {
     "args": [
-      "open_dir",
       [
         "fifo"
       ],
@@ -621,7 +586,6 @@
   },
   "open_dir_file": {
     "args": [
-      "open_dir",
       [
         "file"
       ],
@@ -645,7 +609,6 @@
   },
   "open_dir_file_create": {
     "args": [
-      "open_dir",
       [
         "file"
       ],
@@ -669,7 +632,6 @@
   },
   "open_dir_link-dir": {
     "args": [
-      "open_dir",
       [
         "link-dir"
       ],
@@ -693,7 +655,6 @@
   },
   "open_dir_link-dir/new": {
     "args": [
-      "open_dir",
       [
         "link-dir",
         "new"
@@ -718,7 +679,6 @@
   },
   "open_dir_link-dir/new_create": {
     "args": [
-      "open_dir",
       [
         "link-dir",
         "new"
@@ -743,7 +703,6 @@
   },
   "open_dir_link-dir_create": {
     "args": [
-      "open_dir",
       [
         "link-dir"
       ],
@@ -767,7 +726,6 @@
   },
   "open_dir_loop": {
     "args": [
-      "open_dir",
       [
         "loop"
       ],
@@ -791,7 +749,6 @@
   },
   "open_dir_loop_create": {
     "args": [
-      "open_dir",
       [
         "loop"
       ],
@@ -815,7 +772,6 @@
   },
   "open_dir_missing": {
     "args": [
-      "open_dir",
       [
         "missing"
       ],
@@ -839,7 +795,6 @@
   },
   "open_dir_missing/deeper": {
     "args": [
-      "open_dir",
       [
         "missing",
         "deeper"
@@ -864,7 +819,6 @@
   },
   "open_dir_missing/deeper_create": {
     "args": [
-      "open_dir",
       [
         "missing",
         "deeper"
@@ -891,7 +845,6 @@
   },
   "open_dir_missing_create": {
     "args": [
-      "open_dir",
       [
         "missing"
       ],
@@ -916,7 +869,6 @@
   },
   "open_lockable_dangling": {
     "args": [
-      "open_lockable",
       "dangling"
     ],
     "expected": {
@@ -937,7 +889,6 @@
   },
   "open_lockable_dir": {
     "args": [
-      "open_lockable",
       "dir"
     ],
     "expected": {
@@ -958,7 +909,6 @@
   },
   "open_lockable_file": {
     "args": [
-      "open_lockable",
       "file"
     ],
     "expected": {
@@ -979,7 +929,6 @@
   },
   "open_lockable_hard": {
     "args": [
-      "open_lockable",
       "hard"
     ],
     "expected": {
@@ -1000,7 +949,6 @@
   },
   "open_lockable_link-dir": {
     "args": [
-      "open_lockable",
       "link-dir"
     ],
     "expected": {
@@ -1021,7 +969,6 @@
   },
   "open_lockable_link-file": {
     "args": [
-      "open_lockable",
       "link-file"
     ],
     "expected": {
@@ -1042,7 +989,6 @@
   },
   "open_lockable_loop": {
     "args": [
-      "open_lockable",
       "loop"
     ],
     "expected": {
@@ -1063,7 +1009,6 @@
   },
   "open_lockable_missing": {
     "args": [
-      "open_lockable",
       "missing"
     ],
     "expected": {
@@ -1085,7 +1030,6 @@
   },
   "path_kind_dangling": {
     "args": [
-      "path_kind",
       "dangling"
     ],
     "expected": {
@@ -1095,7 +1039,6 @@
   },
   "path_kind_dir": {
     "args": [
-      "path_kind",
       "dir"
     ],
     "expected": {
@@ -1105,7 +1048,6 @@
   },
   "path_kind_fifo": {
     "args": [
-      "path_kind",
       "fifo"
     ],
     "expected": {
@@ -1115,7 +1057,6 @@
   },
   "path_kind_file": {
     "args": [
-      "path_kind",
       "file"
     ],
     "expected": {
@@ -1125,7 +1066,6 @@
   },
   "path_kind_file/": {
     "args": [
-      "path_kind",
       "file/"
     ],
     "expected": {
@@ -1135,7 +1075,6 @@
   },
   "path_kind_file/x": {
     "args": [
-      "path_kind",
       "file/x"
     ],
     "expected": {
@@ -1145,7 +1084,6 @@
   },
   "path_kind_hard": {
     "args": [
-      "path_kind",
       "hard"
     ],
     "expected": {
@@ -1155,7 +1093,6 @@
   },
   "path_kind_link-dir": {
     "args": [
-      "path_kind",
       "link-dir"
     ],
     "expected": {
@@ -1165,7 +1102,6 @@
   },
   "path_kind_link-dir/": {
     "args": [
-      "path_kind",
       "link-dir/"
     ],
     "expected": {
@@ -1175,7 +1111,6 @@
   },
   "path_kind_link-dir/inner": {
     "args": [
-      "path_kind",
       "link-dir/inner"
     ],
     "expected": {
@@ -1185,7 +1120,6 @@
   },
   "path_kind_link-file": {
     "args": [
-      "path_kind",
       "link-file"
     ],
     "expected": {
@@ -1195,7 +1129,6 @@
   },
   "path_kind_loop": {
     "args": [
-      "path_kind",
       "loop"
     ],
     "expected": {
@@ -1205,7 +1138,6 @@
   },
   "path_kind_loop/": {
     "args": [
-      "path_kind",
       "loop/"
     ],
     "expected": {
@@ -1215,7 +1147,6 @@
   },
   "path_kind_loop/x": {
     "args": [
-      "path_kind",
       "loop/x"
     ],
     "expected": {
@@ -1225,7 +1156,6 @@
   },
   "path_kind_missing": {
     "args": [
-      "path_kind",
       "missing"
     ],
     "expected": {
@@ -1235,7 +1165,6 @@
   },
   "path_kind_missing/x": {
     "args": [
-      "path_kind",
       "missing/x"
     ],
     "expected": {
@@ -1245,7 +1174,6 @@
   },
   "read_nofollow_dangling": {
     "args": [
-      "read_nofollow",
       "dangling"
     ],
     "expected": {
@@ -1255,7 +1183,6 @@
   },
   "read_nofollow_dir": {
     "args": [
-      "read_nofollow",
       "dir"
     ],
     "expected": {
@@ -1265,7 +1192,6 @@
   },
   "read_nofollow_fifo": {
     "args": [
-      "read_nofollow",
       "fifo"
     ],
     "expected": {
@@ -1275,7 +1201,6 @@
   },
   "read_nofollow_file": {
     "args": [
-      "read_nofollow",
       "file"
     ],
     "expected": {
@@ -1285,7 +1210,6 @@
   },
   "read_nofollow_hard": {
     "args": [
-      "read_nofollow",
       "hard"
     ],
     "expected": {
@@ -1295,7 +1219,6 @@
   },
   "read_nofollow_link-dir": {
     "args": [
-      "read_nofollow",
       "link-dir"
     ],
     "expected": {
@@ -1305,7 +1228,6 @@
   },
   "read_nofollow_link-file": {
     "args": [
-      "read_nofollow",
       "link-file"
     ],
     "expected": {
@@ -1315,7 +1237,6 @@
   },
   "read_nofollow_loop": {
     "args": [
-      "read_nofollow",
       "loop"
     ],
     "expected": {
@@ -1325,7 +1246,6 @@
   },
   "read_nofollow_missing": {
     "args": [
-      "read_nofollow",
       "missing"
     ],
     "expected": {
@@ -1335,7 +1255,6 @@
   },
   "rename_dangling_moved": {
     "args": [
-      "rename",
       "dangling",
       "moved"
     ],
@@ -1357,7 +1276,6 @@
   },
   "rename_file_dir": {
     "args": [
-      "rename",
       "file",
       "dir"
     ],
@@ -1379,7 +1297,6 @@
   },
   "rename_file_hard": {
     "args": [
-      "rename",
       "file",
       "hard"
     ],
@@ -1401,7 +1318,6 @@
   },
   "rename_file_link-file": {
     "args": [
-      "rename",
       "file",
       "link-file"
     ],
@@ -1422,7 +1338,6 @@
   },
   "rename_file_new": {
     "args": [
-      "rename",
       "file",
       "new"
     ],
@@ -1444,7 +1359,6 @@
   },
   "rename_link-dir_moved": {
     "args": [
-      "rename",
       "link-dir",
       "moved"
     ],
@@ -1466,7 +1380,6 @@
   },
   "rename_missing_new": {
     "args": [
-      "rename",
       "missing",
       "new"
     ],
@@ -1488,7 +1401,6 @@
   },
   "same_file_dir_link-dir": {
     "args": [
-      "same_file",
       "dir",
       "link-dir"
     ],
@@ -1499,7 +1411,6 @@
   },
   "same_file_file_file": {
     "args": [
-      "same_file",
       "file",
       "file"
     ],
@@ -1510,7 +1421,6 @@
   },
   "same_file_file_hard": {
     "args": [
-      "same_file",
       "file",
       "hard"
     ],
@@ -1521,7 +1431,6 @@
   },
   "same_file_file_link-file": {
     "args": [
-      "same_file",
       "file",
       "link-file"
     ],
@@ -1532,7 +1441,6 @@
   },
   "same_file_file_missing": {
     "args": [
-      "same_file",
       "file",
       "missing"
     ],
@@ -1543,7 +1451,6 @@
   },
   "stat_nofollow_dangling": {
     "args": [
-      "stat_nofollow",
       "dangling"
     ],
     "expected": {
@@ -1553,7 +1460,6 @@
   },
   "stat_nofollow_dir": {
     "args": [
-      "stat_nofollow",
       "dir"
     ],
     "expected": {
@@ -1563,7 +1469,6 @@
   },
   "stat_nofollow_fifo": {
     "args": [
-      "stat_nofollow",
       "fifo"
     ],
     "expected": {
@@ -1573,7 +1478,6 @@
   },
   "stat_nofollow_file": {
     "args": [
-      "stat_nofollow",
       "file"
     ],
     "expected": {
@@ -1583,7 +1487,6 @@
   },
   "stat_nofollow_hard": {
     "args": [
-      "stat_nofollow",
       "hard"
     ],
     "expected": {
@@ -1593,7 +1496,6 @@
   },
   "stat_nofollow_link-dir": {
     "args": [
-      "stat_nofollow",
       "link-dir"
     ],
     "expected": {
@@ -1603,7 +1505,6 @@
   },
   "stat_nofollow_link-file": {
     "args": [
-      "stat_nofollow",
       "link-file"
     ],
     "expected": {
@@ -1613,7 +1514,6 @@
   },
   "stat_nofollow_loop": {
     "args": [
-      "stat_nofollow",
       "loop"
     ],
     "expected": {
@@ -1623,7 +1523,6 @@
   },
   "stat_nofollow_missing": {
     "args": [
-      "stat_nofollow",
       "missing"
     ],
     "expected": {
@@ -1633,7 +1532,6 @@
   },
   "unlink_dangling": {
     "args": [
-      "unlink",
       "dangling"
     ],
     "expected": {
@@ -1653,7 +1551,6 @@
   },
   "unlink_fifo": {
     "args": [
-      "unlink",
       "fifo"
     ],
     "expected": {
@@ -1673,7 +1570,6 @@
   },
   "unlink_file": {
     "args": [
-      "unlink",
       "file"
     ],
     "expected": {
@@ -1693,7 +1589,6 @@
   },
   "unlink_hard": {
     "args": [
-      "unlink",
       "hard"
     ],
     "expected": {
@@ -1713,7 +1608,6 @@
   },
   "unlink_link-dir": {
     "args": [
-      "unlink",
       "link-dir"
     ],
     "expected": {
@@ -1733,7 +1627,6 @@
   },
   "unlink_missing": {
     "args": [
-      "unlink",
       "missing"
     ],
     "expected": {

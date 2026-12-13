@@ -34,6 +34,14 @@ impl Drop for TestDir {
     }
 }
 
+/// A FIFO that only its owner can read and write.
+pub fn fifo(path: &str) {
+    let c_path = std::ffi::CString::new(path).unwrap();
+    // SAFETY: a NUL-terminated path, read during the call only.
+    let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{path}: {}", std::io::Error::last_os_error());
+}
+
 /// An empty file with the given permissions.
 pub fn file(path: &str, mode: u32) {
     fs::write(path, "").unwrap_or_else(|e| panic!("{path}: {e}"));
