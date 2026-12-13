@@ -39,12 +39,17 @@ impl RepoId {
     /// the path, in lower case too on a host that ignores its case.
     pub fn key(&self) -> (String, Vec<String>) {
         let host = self.host.to_lowercase();
-        let path = if CASE_INSENSITIVE_PATH_HOSTS.contains(&host.as_str()) {
-            self.path.iter().map(|p| p.to_lowercase()).collect()
-        } else {
-            self.path.clone()
-        };
+        let path = path_key(&host, &self.path);
         (host, path)
+    }
+}
+
+/// The path as the key of a repository on `host`, which is in lower case.
+fn path_key(host: &str, path: &[String]) -> Vec<String> {
+    if CASE_INSENSITIVE_PATH_HOSTS.contains(&host) {
+        path.iter().map(|p| p.to_lowercase()).collect()
+    } else {
+        path.to_vec()
     }
 }
 
@@ -113,7 +118,7 @@ fn path_components(path: &str) -> Option<Vec<String>> {
 pub fn parse_url(url: &str) -> Option<RepoId> {
     // A URL would end its path at `#` or `?`, while Git may pass them on
     // as part of it.
-    if url.contains(['#', '?']) || url.chars().any(|c| text::is_space(c) || c < '\u{20}') {
+    if url.contains(['#', '?']) || url.chars().any(|c| text::is_space(c) || c.is_control()) {
         return None;
     }
     let (host, path, ssh) = match url.split_once("://") {
@@ -158,11 +163,13 @@ pub fn parse_url(url: &str) -> Option<RepoId> {
 }
 
 /// The host and port of an authority without its user, if it has no more
-/// than one `@` and no empty user.
+/// than one `@` and no empty user name.
 fn without_user(authority: &str) -> Option<&str> {
     match authority.split_once('@') {
         None => Some(authority),
-        Some((user, host)) if !user.is_empty() && !host.contains('@') => Some(host),
+        Some((user, host)) if !user.is_empty() && !user.starts_with(':') && !host.contains('@') => {
+            Some(host)
+        }
         Some(_) => None,
     }
 }
@@ -217,16 +224,11 @@ pub fn matches(
     // An alias resolves the host only, so the path must already match
     // before `ssh -G` is worth running. With the host matching too, the
     // keys would have been equal.
-    let same_path = RepoId {
-        host: public.host.clone(),
-        path: remote.path.clone(),
-        ssh: false,
-    };
-    if remote.ssh && same_path.key() == key {
-        let real = resolved_alias(&remote, &mut resolve_ssh)?;
-        return Ok(real.is_some_and(|real| real.key() == key));
+    if !remote.ssh || path_key(&key.0, &remote.path) != key.1 {
+        return Ok(false);
     }
-    Ok(false)
+    let real = resolved_alias(&remote, &mut resolve_ssh)?;
+    Ok(real.is_some_and(|real| real.key() == key))
 }
 
 /// The first of the remotes `names` whose fetch URL names `public`.
@@ -291,8 +293,6 @@ pub fn check_checkout(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
     use crate::git::fixture::Fixture;
 
@@ -370,6 +370,9 @@ mod tests {
             "https://github.com:443:443/example/foo",
             "https://a@b@github.com/example/foo",
             "https://@github.com/example/foo",
+            "https://:token@github.com/example/foo",
+            "https://user\u{7f}@github.com/example/foo",
+            "https://user\u{85}@github.com/example/foo",
             "https:///example/foo",
             "https://github.com",
             "https://[github.com]/example/foo",
@@ -418,6 +421,7 @@ mod tests {
         let matched = |url| matches(&foo(), url, aliases).unwrap();
         assert!(matched("gh:example/foo.git"));
         assert!(matched("ssh://gh/example/foo"));
+        assert!(matched("gh:Example/Foo.git"));
         assert!(!matched("https://gh/example/foo"));
         assert!(!matched("other:example/foo.git"));
         assert!(!matched("gh-alt:example/foo.git"));
@@ -426,18 +430,13 @@ mod tests {
 
     #[test]
     fn ssh_alias_is_resolved_only_when_the_path_matches() {
-        let asked = RefCell::new(Vec::new());
-        let resolve = |host: &str| {
-            asked.borrow_mut().push(host.to_owned());
-            Ok(None)
-        };
+        let resolve = |host: &str| panic!("{host} resolved");
         assert_eq!(matches(&foo(), "gh:example/other.git", resolve), Ok(false));
         assert_eq!(matches(&foo(), "GitHub.com:example/foo", resolve), Ok(true));
         assert_eq!(
             matches(&foo(), "GitHub.com:example/bar", resolve),
             Ok(false)
         );
-        assert_eq!(asked.into_inner(), Vec::<String>::new());
     }
 
     #[test]

@@ -143,9 +143,11 @@ mod tests {
     #[test]
     fn a_fetch_url_of_more_than_one_line_is_none() {
         let fx = Fixture::repo();
-        fx.setup(&["config", "remote.origin.url", "https://h.example/o/n\nx"]);
-        let url = fx.git().remote_fetch_url(fx.path(), "origin").unwrap();
-        assert_eq!(url, None);
+        for url in ["https://h.example/o/n\nx", "https://h.example/o/n\n"] {
+            fx.setup(&["config", "remote.origin.url", url]);
+            let got = fx.git().remote_fetch_url(fx.path(), "origin").unwrap();
+            assert_eq!(got, None, "{url:?}");
+        }
     }
 
     #[test]
@@ -177,7 +179,7 @@ no-host) printf 'port 22\n' ;;
 empty-host) printf 'hostname \nport 22\n' ;;
 failing) printf 'hostname h.example\n'; exit 1 ;;
 -dash) printf 'hostname %s\n' "$OSS_SIDECAR_TEST" ;;
-slow) /bin/sleep 5; printf 'hostname late.example\n' ;;
+slow) /bin/sleep 1; printf 'hostname late.example\n' ;;
 *) exit 255 ;;
 esac
 "#;
