@@ -71,21 +71,6 @@ def git_version() -> tuple[int, ...]:
     return tuple(int(x) for x in text.split()[2].split(".")[:2])
 
 
-def need_config_hooks(test: unittest.TestCase) -> None:
-    """Skip test on a Git that runs no config-based hook, older than 2.54.
-
-    The CI job pinned to such a Git sets REQUIRE_CONFIG_HOOKS, so that a
-    Git other than the pinned one fails these tests there instead.
-    """
-    from oss_sidecar.modules import guard
-
-    if git_version() >= guard.CONFIG_HOOKS:
-        return
-    if os.environ.get("REQUIRE_CONFIG_HOOKS"):
-        test.fail(f"config-based hooks need Git 2.54, not {git_version()}")
-    test.skipTest("config-based hooks need Git 2.54")
-
-
 def write(path: str | os.PathLike[str], text: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -375,8 +360,26 @@ class RepoTestCase(unittest.TestCase):
         with open(config or self.global_config, "a", encoding="utf-8") as f:
             f.write(cli.setup_git(exe) + "\n")
 
+    def need_config_hooks(self) -> None:
+        """Skip the test on a Git that runs no config-based hook.
+
+        The CI job pinned to the first Git that runs them sets
+        REQUIRE_CONFIG_HOOKS, so that a Git other than the pinned one fails
+        these tests there instead.
+        """
+        from oss_sidecar.modules import guard
+
+        version = git_version()
+        if version >= guard.CONFIG_HOOKS:
+            return
+        needed = ".".join(map(str, guard.CONFIG_HOOKS))
+        message = f"config-based hooks need Git {needed}"
+        if os.environ.get("REQUIRE_CONFIG_HOOKS"):
+            self.fail(f"{message}, not {'.'.join(map(str, version))}")
+        self.skipTest(message)
+
     def register_config_guard(self) -> str:
-        need_config_hooks(self)
+        self.need_config_hooks()
         exe = os.path.join(self.tmp, "bin", "sidecar")
         write_launcher(exe)
         self.register_guard(exe)
