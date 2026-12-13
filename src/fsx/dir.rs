@@ -1,0 +1,367 @@
+//! Open directories and the names in them.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+
+use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat};
+use rustix::io::{Errno, retry_on_intr};
+
+use super::Stat;
+
+/// One plain name in a directory: not empty, not `.` or `..`, and without a
+/// slash or a NUL. Python's `state_paths.single_component`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Component<'a>(&'a str);
+
+impl<'a> Component<'a> {
+    /// The name, or None when it is not one plain name.
+    pub const fn new(name: &'a str) -> Option<Self> {
+        let bytes = name.as_bytes();
+        if matches!(bytes, [] | [b'.'] | [b'.', b'.']) {
+            return None;
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'/' || bytes[i] == 0 {
+                return None;
+            }
+            i += 1;
+        }
+        Some(Component(name))
+    }
+
+    /// A name the code itself spells, checked when it is compiled.
+    pub const fn of(name: &'a str) -> Self {
+        match Self::new(name) {
+            Some(component) => component,
+            None => panic!("not one plain name"),
+        }
+    }
+
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// How the tool opens a directory: without following a symlink at the end.
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// An open directory. Its names are reached through it, so that it stays
+/// the directory the tool opened even when the path to it changes.
+#[derive(Debug)]
+pub struct Dir(OwnedFd);
+
+impl Dir {
+    /// Opens the directory at `path`. A symlink at the end of the path is an
+    /// error (`ENOTDIR` on macOS and Linux), unless the path ends in a
+    /// slash; one before the end is followed.
+    pub fn open(path: &str) -> io::Result<Dir> {
+        Ok(Dir(retry_on_intr(|| open(path, DIRECTORY, Mode::empty()))?))
+    }
+
+    /// `base/parts...`, following no symlink below `base`. Python's
+    /// `state_paths.open_dir`: with `create`, a missing part is made with
+    /// that mode (before the umask), and one that another process made
+    /// meanwhile is used; without it, a missing part is an error.
+    pub fn open_under(base: &str, parts: &[Component], create: Option<Mode>) -> io::Result<Dir> {
+        let mut dir = Dir::open(base)?;
+        for part in parts {
+            dir = dir.child(*part, create)?;
+        }
+        Ok(dir)
+    }
+
+    /// The directory `name` in this one, made with `create` when missing.
+    pub fn child(&self, name: Component, create: Option<Mode>) -> io::Result<Dir> {
+        let open_child = || retry_on_intr(|| openat(self, name.0, DIRECTORY, Mode::empty()));
+        match (open_child(), create) {
+            (Err(Errno::NOENT), Some(mode)) => {
+                match mkdirat(self, name.0, mode) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                Ok(Dir(open_child()?))
+            }
+            (opened, _) => Ok(Dir(opened?)),
+        }
+    }
+
+    /// Opens `name` for reading without following a symlink, and without
+    /// waiting for a writer when it is a FIFO. It may be any type of entry,
+    /// a directory included: the caller checks what it opened.
+    pub fn read_nofollow(&self, name: Component) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        self.open_file(name, flags, Mode::empty())
+    }
+
+    /// Opens `name` for reading and writing, made with `mode` when missing,
+    /// without following a symlink: the file `session._lock` locks.
+    pub fn open_lockable(&self, name: Component, mode: Mode) -> io::Result<File> {
+        let flags =
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        self.open_file(name, flags, mode)
+    }
+
+    /// Makes `name` as a new file with `mode` and opens it for writing. Any
+    /// entry already there, a symlink included, is an error.
+    pub fn create_excl(&self, name: Component, mode: Mode) -> io::Result<File> {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        self.open_file(name, flags, mode)
+    }
+
+    fn open_file(&self, name: Component, flags: OFlags, mode: Mode) -> io::Result<File> {
+        Ok(File::from(retry_on_intr(|| {
+            openat(self, name.0, flags, mode)
+        })?))
+    }
+
+    /// What `name` is, without following a symlink.
+    pub fn stat_nofollow(&self, name: Component) -> io::Result<Stat> {
+        Ok(Stat(statat(self, name.0, AtFlags::SYMLINK_NOFOLLOW)?))
+    }
+
+    /// Renames `from` to `to` in this directory, replacing what `to` names.
+    pub fn rename(&self, from: Component, to: Component) -> io::Result<()> {
+        Ok(renameat(self, from.0, self, to.0)?)
+    }
+
+    /// Removes the name `name`, which is not a directory.
+    pub fn unlink(&self, name: Component) -> io::Result<()> {
+        Ok(unlinkat(self, name.0, AtFlags::empty())?)
+    }
+}
+
+impl AsFd for Dir {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use rustix::io::{FdFlags, fcntl_getfd};
+
+    use super::*;
+    use crate::base::posix_path::join;
+    use crate::base::testdir::{TestDir, file};
+    use crate::fsx::{FileType, fstat, lock_exclusive};
+
+    fn c(name: &str) -> Component<'_> {
+        Component::new(name).expect("one plain name")
+    }
+
+    const PRIVATE: Mode = Mode::from_raw_mode(0o700);
+
+    #[test]
+    fn a_component_is_one_plain_name() {
+        for name in ["a", ".state", "...", "a b", ".a.json", "é"] {
+            assert_eq!(Component::new(name).map(|c| c.as_str()), Some(name));
+        }
+        for name in ["", ".", "..", "a/b", "/a", "a/", "a\0b"] {
+            assert_eq!(Component::new(name), None, "{name:?}");
+        }
+        const STATE: Component = Component::of(".state");
+        assert_eq!(STATE.as_str(), ".state");
+    }
+
+    #[test]
+    fn every_descriptor_is_closed_on_exec() {
+        let dir = TestDir::new();
+        file(&join(dir.path(), "file"), 0o644);
+        let base = Dir::open(dir.path()).unwrap();
+        let child = base.child(c("sub"), Some(PRIVATE)).unwrap();
+        let fds: Vec<OwnedFd> = vec![
+            base.0.try_clone().unwrap(),
+            child.0,
+            base.read_nofollow(c("file")).unwrap().into(),
+            base.open_lockable(c("lock"), Mode::from_raw_mode(0o600))
+                .unwrap()
+                .into(),
+            base.create_excl(c("new"), Mode::from_raw_mode(0o600))
+                .unwrap()
+                .into(),
+        ];
+        for fd in fds {
+            assert!(fcntl_getfd(&fd).unwrap().contains(FdFlags::CLOEXEC));
+        }
+    }
+
+    #[test]
+    fn missing_parts_are_made_with_the_mode_or_not_at_all() {
+        let dir = TestDir::new();
+        let parts = [c(".state"), c("sessions")];
+        let err = Dir::open_under(dir.path(), &parts, None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(!fs::exists(join(dir.path(), ".state")).unwrap());
+
+        let made = Dir::open_under(dir.path(), &parts, Some(PRIVATE)).unwrap();
+        for path in [".state", ".state/sessions"] {
+            let mode = fs::metadata(join(dir.path(), path))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{path}");
+        }
+        made.create_excl(c("x"), Mode::from_raw_mode(0o600))
+            .unwrap();
+        assert!(fs::exists(join(dir.path(), ".state/sessions/x")).unwrap());
+        // A part that is there already is opened, not made again.
+        Dir::open_under(dir.path(), &parts, Some(PRIVATE)).unwrap();
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_made_reports_why() {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root writes anywhere
+        }
+        let dir = TestDir::new();
+        let locked = join(dir.path(), "locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        let made = Dir::open_under(&locked, &[c("new")], Some(PRIVATE));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_symlink_below_the_base_stops_the_walk() {
+        let dir = TestDir::new();
+        let target = join(dir.path(), "target");
+        fs::create_dir(&target).unwrap();
+        symlink("target", join(dir.path(), "link")).unwrap();
+        for create in [None, Some(PRIVATE)] {
+            let err = Dir::open_under(dir.path(), &[c("link"), c("x")], create).unwrap_err();
+            assert!(
+                matches!(
+                    Errno::from_io_error(&err),
+                    Some(Errno::LOOP | Errno::NOTDIR)
+                ),
+                "{err}"
+            );
+        }
+        assert!(!fs::exists(join(&target, "x")).unwrap());
+        // A symlink in the base path itself is followed.
+        Dir::open_under(&join(dir.path(), "link/"), &[], None).unwrap();
+    }
+
+    #[test]
+    fn a_held_directory_stays_the_one_opened() {
+        let dir = TestDir::new();
+        let at = |name: &str| join(dir.path(), name);
+        fs::create_dir(at("sub")).unwrap();
+        fs::create_dir(at("other")).unwrap();
+        fs::write(at("sub/old"), "old").unwrap();
+        let held = Dir::open(&at("sub")).unwrap();
+        fs::rename(at("sub"), at("moved")).unwrap();
+        symlink("other", at("sub")).unwrap();
+
+        held.create_excl(c("new"), Mode::from_raw_mode(0o600))
+            .unwrap()
+            .write_all(b"new")
+            .unwrap();
+        held.rename(c("new"), c("renamed")).unwrap();
+        let mut text = String::new();
+        held.read_nofollow(c("old"))
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "old");
+        held.unlink(c("old")).unwrap();
+        assert!(held.stat_nofollow(c("renamed")).unwrap().kind() == FileType::RegularFile);
+
+        let names = |path: &str| {
+            let mut names: Vec<String> = fs::read_dir(at(path))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names("moved"), ["renamed"]);
+        assert!(names("other").is_empty());
+    }
+
+    #[test]
+    fn the_same_inode_on_another_device_is_another_file() {
+        use std::os::unix::fs::MetadataExt;
+        // The roots of file systems often share an inode number.
+        let roots: Vec<_> = [
+            "/",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/System/Volumes/VM",
+            "/System/Volumes/Preboot",
+        ]
+        .into_iter()
+        .filter_map(|path| Some((path, fs::metadata(path).ok()?)))
+        .collect();
+        let pair = roots.iter().enumerate().find_map(|(i, (a, ma))| {
+            roots[i + 1..]
+                .iter()
+                .find(|(_, mb)| ma.ino() == mb.ino() && ma.dev() != mb.dev())
+                .map(|(b, _)| (*a, *b))
+        });
+        let Some((a, b)) = pair else {
+            return; // no such pair here
+        };
+        let stat = |path| fstat(&Dir::open(path).unwrap()).unwrap();
+        assert!(!stat(a).same_file(&stat(b)), "{a} and {b}");
+        assert!(stat(a).same_file(&stat(a)));
+    }
+
+    #[test]
+    fn a_fifo_opens_without_a_writer() {
+        let dir = TestDir::new();
+        let path = std::ffi::CString::new(join(dir.path(), "fifo")).unwrap();
+        // SAFETY: a NUL-terminated path, read during the call only.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let base = Dir::open(dir.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let kind = base
+                .read_nofollow(c("fifo"))
+                .and_then(|f| fstat(&f))
+                .map(|s| s.kind());
+            tx.send(kind.map_err(|e| e.to_string())).unwrap();
+        });
+        let opened = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("open does not wait");
+        assert!(opened.unwrap() == FileType::Fifo);
+    }
+
+    #[test]
+    fn a_second_lock_waits_for_the_first() {
+        let dir = TestDir::new();
+        let base = Dir::open(dir.path()).unwrap();
+        let mode = Mode::from_raw_mode(0o600);
+        let first = base.open_lockable(c("state"), mode).unwrap();
+        let second = base.open_lockable(c("state"), mode).unwrap();
+        assert!(fstat(&first).unwrap().same_file(&fstat(&second).unwrap()));
+        lock_exclusive(&first).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            lock_exclusive(&second).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the lock once released");
+    }
+}

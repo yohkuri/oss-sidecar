@@ -11,4 +11,4 @@ pub mod text;
 pub mod which;
 
 #[cfg(test)]
-mod testdir;
+pub(crate) mod testdir;
