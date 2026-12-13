@@ -12,7 +12,7 @@ use std::os::unix::fs::symlink;
 use oss_sidecar::base::json::{self, Dumps, Value};
 use oss_sidecar::base::{posix_path, shlex, text};
 use oss_sidecar::manifest::{self, Handoff, Manifest};
-use oss_sidecar::public::{RepoId, parse_public};
+use oss_sidecar::public::{RepoId, matches, parse_public, parse_url};
 use support::{TestDir, check, hex, str_arg};
 
 fn dumps_options(options: &Value) -> Dumps {
@@ -154,8 +154,20 @@ fn public_cases_match_python() {
                 .and_then(parse_public)
                 .as_ref()
                 .map_or(Value::Null, repo_value),
-            // Not ported yet.
-            "parse_url" | "matches" => return None,
+            "parse_url" => parse_url(str_arg(row, 0))
+                .as_ref()
+                .map_or(Value::Null, repo_value),
+            "matches" => {
+                let public = parse_public(str_arg(row, 0)).expect("a public repository");
+                let aliases = &row["args"][2];
+                let resolve = |host: &str| {
+                    Ok(aliases.get(host).map(|real| {
+                        let port = real[1].as_u64().expect("a port");
+                        (real[0].as_str().expect("a host").to_owned(), port as u16)
+                    }))
+                };
+                Value::Bool(matches(&public, str_arg(row, 1), resolve).unwrap())
+            }
             other => panic!("unknown operation {other}"),
         }))
     });

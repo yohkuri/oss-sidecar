@@ -47,3 +47,17 @@ pub fn file(path: &str, mode: u32) {
     fs::write(path, "").unwrap_or_else(|e| panic!("{path}: {e}"));
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
+
+/// A file of `body` with `mode`, written by another process. A file
+/// this one held open for writing could reach a child that another test
+/// forks meanwhile, and Linux refuses to exec it while it is open there
+/// (ETXTBSY).
+pub fn executable(path: &str, body: &str, mode: u32) {
+    let script = r#"printf '%s' "$2" > "$1""#;
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", script, "sh", path, body])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{path}: {status}");
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}

@@ -1,9 +1,14 @@
 //! The git command line, from Python's `git` module.
 //!
-//! For now this is the runner alone: how the tool starts Git and what it
-//! makes of the result. The questions it asks Git come with the callers
-//! that ask them.
+//! The runner, how the tool starts Git and what it makes of the result, and
+//! the questions callers ported so far ask Git. The rest come with the
+//! callers that ask them.
 
+mod remote;
 mod run;
 
+#[cfg(test)]
+pub(crate) mod fixture;
+
+pub use remote::{SSH_PORT, SSH_TIMEOUT};
 pub use run::{Call, Error, Git, decode};

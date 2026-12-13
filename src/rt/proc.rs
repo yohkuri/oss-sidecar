@@ -559,12 +559,11 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
-    use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
     use super::*;
     use crate::base::posix_path::join;
-    use crate::base::testdir::TestDir;
+    use crate::base::testdir::{TestDir, executable};
 
     /// The steps of `run` at which a test can act.
     pub(super) enum Event {
@@ -899,20 +898,6 @@ mod tests {
         assert_eq!(String::from_utf8(output.stdout).unwrap(), want);
         let inherited = run(&Deadline::unarmed(), &argv, Options::default());
         assert!(matches!(inherited, Err(Error::Os(_))), "{inherited:?}");
-    }
-
-    /// A file of `body` with `mode`, written by another process. A file
-    /// this one held open for writing could reach a child that another test
-    /// forks meanwhile, and Linux refuses to exec it while it is open there
-    /// (ETXTBSY).
-    fn executable(path: &str, body: &str, mode: u32) {
-        let script = r#"printf '%s' "$2" > "$1""#;
-        let status = Command::new("/bin/sh")
-            .args(["-c", script, "sh", path, body])
-            .status()
-            .unwrap();
-        assert!(status.success(), "{path}: {status}");
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// `dir/prog`, of `body` with `mode`.
