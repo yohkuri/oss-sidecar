@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
 use super::{Call, Git};
-use crate::base::testdir::TestDir;
+use crate::base::testdir::{TestDir, executable};
 use crate::rt::Deadline;
 
 pub type Env = Vec<(OsString, OsString)>;
@@ -41,6 +41,15 @@ impl Fixture {
             deadline: Deadline::unarmed(),
             env: env(),
         }
+    }
+
+    /// A fixture whose PATH finds only `git` in its directory, as `body`.
+    pub fn with_git(body: &str) -> Fixture {
+        let mut fx = Fixture::new();
+        executable(&format!("{}/git", fx.path()), body, 0o755);
+        let path = fx.path().to_owned();
+        fx.set_env("PATH", path);
+        fx
     }
 
     /// A fixture whose directory is a new repository.

@@ -524,6 +524,13 @@ mod tests {
     }
 
     #[test]
+    fn a_checkout_whose_binding_git_cannot_read_is_an_error() {
+        let fx = Fixture::with_git(crate::git::remote_tests::UNREADABLE_CONFIG);
+        let check = check_checkout(&fx.git(), &foo(), fx.path(), aliases);
+        assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
+    }
+
+    #[test]
     fn a_public_repository_is_a_host_and_a_path() {
         let id = parse_public("github.com/example/foo").unwrap();
         assert_eq!(

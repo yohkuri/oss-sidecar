@@ -308,26 +308,55 @@ mod tests {
 
     #[test]
     fn a_failure_is_an_error_only_when_checked() {
+        // Only the status: Git may warn on stderr where it runs.
         let fx = Fixture::new();
         let git = fx.git();
         let args = ["config", "--get", "no.such"];
         let failed = git.run(&args, fx.path(), Call::CHECKED);
-        let expected = "git config --get no.such: exit 1";
-        assert!(
-            matches!(&failed, Err(Error::Failed(m)) if m == expected),
-            "{failed:?}"
-        );
+        assert!(matches!(failed, Err(Error::Failed(_))), "{failed:?}");
         let output = git.run(&args, fx.path(), Call::UNCHECKED).unwrap();
         assert_eq!((output.code, output.stdout), (1, Vec::new()));
+    }
 
-        let args = with_alias("printf ' \\n why \\n' >&2; exit 3");
-        let failed = git.run(&args, fx.path(), Call::CHECKED);
-        let expected = format!("git {}: why", args.join(" "));
-        assert!(
-            matches!(&failed, Err(Error::Failed(m)) if *m == expected),
-            "{failed:?}"
-        );
-        assert_eq!(git.run(&args, fx.path(), Call::UNCHECKED).unwrap().code, 3);
+    #[test]
+    fn a_failure_names_the_command_and_what_git_said_or_its_status() {
+        let output = |code, stderr: &str| Output {
+            code,
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let message = |output| match failed(&["config", "--get", "a"], &output) {
+            Error::Failed(message) => message,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(message(output(1, "")), "git config --get a: exit 1");
+        assert_eq!(message(output(1, " \n ")), "git config --get a: exit 1");
+        assert_eq!(message(output(3, " \n why \n")), "git config --get a: why");
+    }
+
+    #[test]
+    fn git_reaped_elsewhere_is_lost_whether_checked_or_not() {
+        let fx = Fixture::new();
+        crate::rt::proc::tests::on_event(|event| {
+            if let crate::rt::proc::tests::Event::Spawned(pid) = event {
+                let pid = *pid as libc::pid_t;
+                // SAFETY: reaps the child behind the back of std's handle.
+                assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+            }
+        });
+        for call in [Call::CHECKED, Call::UNCHECKED] {
+            let result = fx.git().run(&["--version"], fx.path(), call);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Child {
+                        source: proc::Error::Lost,
+                        ..
+                    })
+                ),
+                "{call:?}: {result:?}"
+            );
+        }
     }
 
     #[test]

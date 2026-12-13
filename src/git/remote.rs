@@ -104,7 +104,7 @@ impl Git<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use super::*;
@@ -186,6 +186,23 @@ mod tests {
         let got = outside
             .git()
             .config_get(outside.path(), "oss-sidecar.public");
+        assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
+    }
+
+    /// `git` that lists no remote and fails to read the config with an
+    /// exit status that is neither 1 nor 128.
+    pub(crate) const UNREADABLE_CONFIG: &str = r#"#!/bin/sh
+case " $* " in
+*" remote "*) exit 0 ;;
+*" config "*) echo 'cannot read the config' >&2; exit 2 ;;
+esac
+exit 9
+"#;
+
+    #[test]
+    fn any_failure_but_an_unset_key_is_an_error() {
+        let fx = Fixture::with_git(UNREADABLE_CONFIG);
+        let got = fx.git().config_get(fx.path(), "oss-sidecar.public");
         assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
     }
 

@@ -489,9 +489,17 @@ fn stop(child: &mut Child, own_session: bool) -> Option<ExitStatus> {
     tests::event(tests::Event::Stopping);
     let status = if own_session {
         stop_group(child)
-    } else {
+    } else if matches!(
+        leader(child.id() as libc::pid_t),
+        Ok(Leader::Running | Leader::Exited)
+    ) {
+        #[cfg(test)]
+        tests::event(tests::Event::Signal(libc::SIGKILL));
         let _ = child.kill();
         child.wait().ok()
+    } else {
+        // Reaped elsewhere: its id may name another process by now.
+        None
     };
     #[cfg(test)]
     tests::event(tests::Event::Stopped(status));
@@ -563,7 +571,7 @@ fn leader(pid: libc::pid_t) -> io::Result<Leader> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
@@ -574,7 +582,7 @@ mod tests {
     use crate::base::testdir::{TestDir, executable};
 
     /// The steps of `run` at which a test can act.
-    pub(super) enum Event {
+    pub(crate) enum Event {
         /// The child started; its pid.
         Spawned(u32),
         /// A wait for the pipes ended.
@@ -602,7 +610,7 @@ mod tests {
     }
 
     /// Lets the test act at each step of the runs on its thread.
-    fn on_event(hook: impl Fn(&Event) + 'static) {
+    pub(crate) fn on_event(hook: impl Fn(&Event) + 'static) {
         HOOK.set(Some(Box::new(hook)));
     }
 
@@ -1108,6 +1116,11 @@ mod tests {
         // SAFETY: reaps the child behind the back of std's handle.
         assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
         assert_eq!(stop(&mut child, true), None);
+        let mut alone = Command::new("true").spawn().unwrap();
+        let pid = alone.id() as libc::pid_t;
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        assert_eq!(stop(&mut alone, false), None);
         assert!(signals.borrow().is_empty(), "{:?}", signals.borrow());
     }
 
