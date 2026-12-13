@@ -102,13 +102,24 @@ impl<'c> Git<'c> {
     }
 
     /// Runs Git in `cwd`, leaving startup errors and the exit status to the
-    /// caller. `call.check` plays no part here.
+    /// caller. `call.check` plays no part here. What Python refuses with
+    /// `ValueError` before it starts anything, this refuses as an
+    /// `InvalidInput` error with Python's message, unless the deadline has
+    /// passed.
     pub fn invoke<S: AsRef<OsStr>>(
         &self,
         args: &[S],
         cwd: &str,
         call: Call<'_>,
     ) -> Result<Output, proc::Error> {
+        let env = call.env.unwrap_or(self.env);
+        if let Some(why) = refused(args, cwd, env) {
+            self.deadline.check()?;
+            return Err(proc::Error::Os(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                why,
+            )));
+        }
         let argv: Vec<&OsStr> = PREFIX
             .iter()
             .map(OsStr::new)
@@ -116,7 +127,7 @@ impl<'c> Git<'c> {
             .collect();
         let options = proc::Options {
             cwd: Some(Path::new(cwd)),
-            env: Some(call.env.unwrap_or(self.env)),
+            env: Some(env),
             timeout: call.timeout,
         };
         proc::run(self.deadline, &argv, options)
@@ -131,20 +142,11 @@ impl<'c> Git<'c> {
         cwd: &str,
         call: Call<'_>,
     ) -> Result<Output, Error> {
-        // Python refuses a NUL with ValueError before it starts anything.
-        let nul = args.iter().any(|arg| arg.as_ref().as_bytes().contains(&0)) || cwd.contains('\0');
-        let started = if nul {
-            Err(NotStarted {
-                errno: None,
-                text: "embedded null byte".to_owned(),
-            })
-        } else {
-            match self.invoke(args, cwd, call) {
-                Ok(output) => Ok(output),
-                Err(proc::Error::Expired) => return Err(Error::Expired),
-                Err(proc::Error::Timeout) => return Err(Error::Timeout),
-                Err(proc::Error::Os(e)) => Err(NotStarted::from(e)),
-            }
+        let started = match self.invoke(args, cwd, call) {
+            Ok(output) => Ok(output),
+            Err(proc::Error::Expired) => return Err(Error::Expired),
+            Err(proc::Error::Timeout) => return Err(Error::Timeout),
+            Err(proc::Error::Os(e)) => Err(NotStarted::from(e)),
         };
         match started {
             Ok(output) if call.check && output.code != 0 => {
@@ -181,6 +183,24 @@ impl<'c> Git<'c> {
         let output = self.run(args, cwd, call)?;
         Ok(decode(&output.stdout)?.trim_end_matches('\n').to_owned())
     }
+}
+
+/// Python's message when it refuses to start a child with these, as
+/// `subprocess` checks them: names with `=` first, then NULs anywhere.
+fn refused<S: AsRef<OsStr>>(
+    args: &[S],
+    cwd: &str,
+    env: &[(OsString, OsString)],
+) -> Option<&'static str> {
+    if env.iter().any(|(key, _)| key.as_bytes().contains(&b'=')) {
+        return Some("illegal environment variable name");
+    }
+    let nul = |bytes: &[u8]| bytes.contains(&0);
+    let in_env = env
+        .iter()
+        .any(|(key, value)| nul(key.as_bytes()) || nul(value.as_bytes()));
+    let in_args = args.iter().any(|arg| nul(arg.as_ref().as_bytes()));
+    (in_env || in_args || nul(cwd.as_bytes())).then_some("embedded null byte")
 }
 
 /// The arguments as Python's `' '.join(args)` shows them.
@@ -233,13 +253,19 @@ mod tests {
     use crate::base::testdir::TestDir;
 
     /// This process's environment without Git's own variables, reading no
-    /// config file but the repository's.
+    /// config file but the repository's, and finding no repository around
+    /// the test's directory.
     fn env() -> Vec<(OsString, OsString)> {
         let mut env: Vec<_> = std::env::vars_os()
             .filter(|(key, _)| !key.as_bytes().starts_with(b"GIT_"))
             .collect();
         env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
         env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+        // A TestDir is directly in it.
+        env.push((
+            "GIT_CEILING_DIRECTORIES".into(),
+            std::env::temp_dir().into(),
+        ));
         env
     }
 
@@ -283,16 +309,19 @@ mod tests {
         let deadline = Deadline::unarmed();
         let mut env = env();
         env.push(("OSS_SIDECAR_TEST".into(), "runner".into()));
+        env.push(("OSS_SIDECAR_RUNNER".into(), "only".into()));
         let git = Git::new(&deadline, &env);
-        let args = with_alias("printenv OSS_SIDECAR_TEST");
-        assert_eq!(git.out(&args, dir.path(), Call::CHECKED).unwrap(), "runner");
+        let args =
+            with_alias("printf '%s %s' \"$OSS_SIDECAR_TEST\" \"${OSS_SIDECAR_RUNNER-unset}\"");
+        let text = git.out(&args, dir.path(), Call::CHECKED);
+        assert_eq!(text.unwrap(), "runner only");
         let mut own = self::env();
         own.push(("OSS_SIDECAR_TEST".into(), "call".into()));
         let call = Call {
             env: Some(&own),
             ..Call::CHECKED
         };
-        assert_eq!(git.out(&args, dir.path(), call).unwrap(), "call");
+        assert_eq!(git.out(&args, dir.path(), call).unwrap(), "call unset");
     }
 
     #[test]
@@ -337,22 +366,78 @@ mod tests {
         assert_eq!(output.stderr, b"[Errno 7] Argument list too long");
     }
 
+    /// What Python refuses with ValueError, in the call `run` makes and in
+    /// the message that tells it.
+    fn refused(git: &Git, args: &[&str], cwd: &str, call: Call, why: &str) {
+        let failed = git.run(
+            args,
+            cwd,
+            Call {
+                check: true,
+                ..call
+            },
+        );
+        let expected = format!("git {} in {cwd}: {why}", args.join(" "));
+        assert_eq!(failed.unwrap_err(), Error::Failed(expected));
+        let output = git
+            .run(
+                args,
+                cwd,
+                Call {
+                    check: false,
+                    ..call
+                },
+            )
+            .unwrap();
+        assert_eq!((output.code, output.stdout), (128, Vec::new()));
+        assert_eq!(output.stderr, why.as_bytes());
+    }
+
     #[test]
     fn a_nul_starts_nothing() {
         let dir = TestDir::new();
         let (deadline, env) = (Deadline::unarmed(), env());
         let git = Git::new(&deadline, &env);
-        let failed = git
-            .run(&["status", "a\0b"], dir.path(), Call::CHECKED)
-            .unwrap_err();
-        let expected = format!("git status a\0b in {}: embedded null byte", dir.path());
-        assert_eq!(failed, Error::Failed(expected));
-        let output = git.run(&["status"], &format!("{}\0", dir.path()), Call::UNCHECKED);
-        let output = output.unwrap();
-        assert_eq!(
-            (output.code, output.stderr),
-            (128, b"embedded null byte".to_vec())
-        );
+        let call = Call::CHECKED;
+        let why = "embedded null byte";
+        refused(&git, &["status", "a\0b"], dir.path(), call, why);
+        refused(&git, &["status"], &format!("{}\0", dir.path()), call, why);
+        for (key, value) in [("OSS_SIDECAR_TEST", "a\0b"), ("OSS_SIDECAR\0TEST", "x")] {
+            let mut own = self::env();
+            own.push((key.into(), value.into()));
+            let call = Call {
+                env: Some(&own),
+                ..call
+            };
+            refused(&git, &["status"], dir.path(), call, why);
+        }
+    }
+
+    #[test]
+    fn a_name_with_an_equals_sign_starts_nothing() {
+        let dir = TestDir::new();
+        let deadline = Deadline::unarmed();
+        let mut env = env();
+        env.push(("OSS_SIDECAR=TEST".into(), "x".into()));
+        let git = Git::new(&deadline, &env);
+        let why = "illegal environment variable name";
+        // Python checks the names before any NUL.
+        refused(&git, &["status", "a\0b"], dir.path(), Call::CHECKED, why);
+        let mut own = self::env();
+        own.push(("=OSS_SIDECAR_TEST".into(), "x".into()));
+        let git = Git::new(&deadline, &own);
+        refused(&git, &["status"], dir.path(), Call::CHECKED, why);
+    }
+
+    #[test]
+    fn a_passed_deadline_wins_over_a_refusal() {
+        let dir = TestDir::new();
+        let (deadline, env) = (Deadline::passed(), env());
+        let git = Git::new(&deadline, &env);
+        for call in [Call::CHECKED, Call::UNCHECKED] {
+            let expired = git.run(&["status", "a\0b"], dir.path(), call);
+            assert_eq!(expired.unwrap_err(), Error::Expired);
+        }
     }
 
     #[test]

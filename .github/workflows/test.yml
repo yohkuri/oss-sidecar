@@ -117,7 +117,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/git
-          key: git-${{ matrix.git }}-${{ runner.os }}-${{ runner.arch }}
+          # Bump the generation when the build steps change.
+          key: git-build-1-${{ matrix.git }}-${{ matrix.sha256 }}-${{ runner.os }}-${{ runner.arch }}
       - name: build Git ${{ matrix.git }}
         if: steps.cache.outputs.cache-hit != 'true'
         run: |

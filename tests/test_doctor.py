@@ -11,6 +11,7 @@ from helpers import (
     RepoTestCase,
     found,
     git,
+    git_version,
     read,
     run_cli,
     stage_codex_rule,
@@ -23,6 +24,7 @@ from oss_sidecar import agents as ag
 from oss_sidecar import cli, codex_access, codex_live, doctor, link, ownership, prelude
 from oss_sidecar import connection as conn
 from oss_sidecar.agents import codex
+from oss_sidecar.modules import guard
 from oss_sidecar.report import Report
 
 CODEX_EVENT_NAMES = {
@@ -88,8 +90,9 @@ class DoctorTest(LinkedTestCase):
         )
         link.run(None, store, interactive=False)
         notes = found(self.doctor(checkout), "note")
-        # Below Git 2.54, doctor also notes that it cannot check the guard.
-        notes = [n for n in notes if "runs no hooks from the config" not in n]
+        if git_version() < guard.CONFIG_HOOKS:
+            # doctor notes that it cannot check the guard
+            notes = [n for n in notes if "runs no hooks from the config" not in n]
         self.assertEqual(notes, [])
 
     def test_missing_and_changed_items(self):
