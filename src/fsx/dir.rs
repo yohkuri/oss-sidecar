@@ -31,7 +31,9 @@ impl<'a> Component<'a> {
         Some(Component(name))
     }
 
-    /// A name the code itself spells, checked when it is compiled.
+    /// A name the code itself spells, checked when it is compiled if used in
+    /// a const, and otherwise a panic when it is not one plain name: names
+    /// from outside go through [`Component::new`].
     pub const fn of(name: &'a str) -> Self {
         match Self::new(name) {
             Some(component) => component,
@@ -151,6 +153,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use rustix::fs::{FlockOperation, fcntl_getfl, flock};
     use rustix::io::{FdFlags, fcntl_getfd};
 
     use super::*;
@@ -182,8 +185,8 @@ mod tests {
         file(&join(dir.path(), "file"), 0o644);
         let base = Dir::open(dir.path()).unwrap();
         let child = base.child(c("sub"), Some(PRIVATE)).unwrap();
+        assert!(fcntl_getfd(&base).unwrap().contains(FdFlags::CLOEXEC));
         let fds: Vec<OwnedFd> = vec![
-            base.0.try_clone().unwrap(),
             child.0,
             base.read_nofollow(c("file")).unwrap().into(),
             base.open_lockable(c("lock"), Mode::from_raw_mode(0o600))
@@ -225,7 +228,7 @@ mod tests {
     fn a_part_that_cannot_be_made_reports_why() {
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } == 0 {
-            return; // root writes anywhere
+            return; // root usually passes permission checks
         }
         let dir = TestDir::new();
         let locked = join(dir.path(), "locked");
@@ -295,6 +298,49 @@ mod tests {
     }
 
     #[test]
+    fn files_open_with_their_access_and_keep_what_is_there() {
+        let dir = TestDir::new();
+        fs::write(join(dir.path(), "state"), "content").unwrap();
+        let base = Dir::open(dir.path()).unwrap();
+        let private = Mode::from_raw_mode(0o600);
+        let access = |file: &File| {
+            let flags = fcntl_getfl(file).unwrap();
+            (flags & OFlags::RWMODE, flags.contains(OFlags::NONBLOCK))
+        };
+
+        let mut lockable = base.open_lockable(c("state"), private).unwrap();
+        assert_eq!(access(&lockable), (OFlags::RDWR, true));
+        assert_eq!(fstat(&lockable).unwrap().size(), 7);
+        let mut text = String::new();
+        lockable.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "content");
+        let read = base.read_nofollow(c("state")).unwrap();
+        assert_eq!(access(&read), (OFlags::RDONLY, true));
+        let created = base.create_excl(c("new"), private).unwrap();
+        assert_eq!(access(&created), (OFlags::WRONLY, false));
+        base.open_lockable(c("lock"), private).unwrap();
+        for name in ["new", "lock"] {
+            let mode = fs::metadata(join(dir.path(), name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_replaced_under_its_name_is_another_file() {
+        let dir = TestDir::new();
+        let base = Dir::open(dir.path()).unwrap();
+        let private = Mode::from_raw_mode(0o600);
+        let held = fstat(&base.open_lockable(c("state"), private).unwrap()).unwrap();
+        assert!(held.same_file(&base.stat_nofollow(c("state")).unwrap()));
+        base.create_excl(c("tmp"), private).unwrap();
+        base.rename(c("tmp"), c("state")).unwrap();
+        assert!(!held.same_file(&base.stat_nofollow(c("state")).unwrap()));
+    }
+
+    #[test]
     fn the_same_inode_on_another_device_is_another_file() {
         use std::os::unix::fs::MetadataExt;
         // The roots of file systems often share an inode number.
@@ -307,6 +353,7 @@ mod tests {
             "/System/Volumes/Preboot",
         ]
         .into_iter()
+        .filter(|path| Dir::open(path).and_then(|dir| fstat(&dir)).is_ok())
         .filter_map(|path| Some((path, fs::metadata(path).ok()?)))
         .collect();
         let pair = roots.iter().enumerate().find_map(|(i, (a, ma))| {
@@ -353,6 +400,8 @@ mod tests {
         let second = base.open_lockable(c("state"), mode).unwrap();
         assert!(fstat(&first).unwrap().same_file(&fstat(&second).unwrap()));
         lock_exclusive(&first).unwrap();
+        let held = flock(&second, FlockOperation::NonBlockingLockExclusive);
+        assert_eq!(held, Err(Errno::WOULDBLOCK));
 
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {

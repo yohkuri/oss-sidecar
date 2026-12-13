@@ -2,10 +2,12 @@
 //! from Python's `state_paths` and the open calls of its callers.
 //!
 //! A [`Dir`] holds an open directory and works on names in it, each a
-//! [`Component`] checked to be one plain name, so that swapping a directory
-//! or a file for a symlink after the tool checked it makes the tool fail
-//! instead of reaching elsewhere. What Python does through a path stays a
-//! path operation in its caller (§7.2 of the port plan).
+//! [`Component`] checked to be one plain name. It stays the directory that
+//! was opened when the path to it changes, and its calls follow no symlink
+//! they meet in it: a name swapped for a symlink fails to open as a file or
+//! a directory, while `rename` and `unlink` act on the symlink itself. What
+//! Python does through a path stays a path operation in its caller (§7.2 of
+//! the port plan).
 //!
 //! These are the system calls only. Whether an absent name, a symlink or a
 //! file that is not regular is an error, and which, stays with each caller,
@@ -41,9 +43,10 @@ impl Stat {
     }
 }
 
-/// What an open file is, from `fstat`.
+/// What an open file is, from `fstat`, which starts again when a signal
+/// interrupts it, as Python's `os.fstat` does.
 pub fn fstat(file: &impl std::os::fd::AsFd) -> io::Result<Stat> {
-    Ok(Stat(rustix::fs::fstat(file)?))
+    Ok(Stat(rustix::io::retry_on_intr(|| rustix::fs::fstat(file))?))
 }
 
 /// The type of the entry at `path`, without following a symlink there;

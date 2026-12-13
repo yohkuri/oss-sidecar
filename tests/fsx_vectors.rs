@@ -9,7 +9,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -18,11 +18,11 @@ use oss_sidecar::base::posix_path::{self, join};
 use oss_sidecar::fsx::{self, Component, Dir, FileType, Mode};
 use support::{TestDir, check, rows, str_arg};
 
-/// The fixture the generator made for each case, in a new directory.
-fn fixture() -> (TestDir, String) {
+/// The fixture the generator made for each case, from its entries, in a
+/// new directory.
+fn fixture(entries: &Value) -> (TestDir, String) {
     let dir = TestDir::new();
     let base = posix_path::realpath(dir.path()).expect("a readable directory");
-    let entries = rows("fsx.json")["fixture"]["expected"].clone();
     for (name, entry) in entries.as_object().expect("entries") {
         let path = join(&base, name);
         match entry {
@@ -76,7 +76,7 @@ fn outcome(result: io::Result<Value>) -> Value {
 
 /// Every entry below `base` by its relative path, and its type, as Python's
 /// `os.walk` finds them: a symlink to a directory is not entered.
-fn entries(base: &str) -> Value {
+fn snapshot(base: &str) -> Value {
     fn walk(base: &str, relative: &str, found: &mut Vec<(String, &'static str)>) {
         let dir = if relative.is_empty() {
             base.to_owned()
@@ -116,8 +116,8 @@ fn kind_of(file: io::Result<fs::File>) -> io::Result<Value> {
     Ok(kind_name(fsx::fstat(&file?)?.kind()).into())
 }
 
-fn run(operation: &str, args: &[Value]) -> Value {
-    let (_dir, base) = fixture();
+fn run(entries: &Value, operation: &str, args: &[Value]) -> Value {
+    let (_dir, base) = fixture(entries);
     let dir = Dir::open(&base).unwrap();
     let name = || component(&args[0]);
     let private = Mode::from_raw_mode(0o600);
@@ -159,23 +159,29 @@ fn run(operation: &str, args: &[Value]) -> Value {
     let Value::Object(mut map) = outcome(result) else {
         unreachable!()
     };
-    map.insert("after".into(), entries(&base));
+    map.insert("after".into(), snapshot(&base));
     Value::Object(map)
 }
 
 #[test]
 fn fsx_cases_match_python() {
-    // An open that waits on the FIFO would hang the test instead of failing.
+    // An open that waits on the FIFO would hang the test instead of failing,
+    // so the cases run in a thread that has a minute, which names the case
+    // it is in.
     let (done, finished) = mpsc::channel();
+    let current = Arc::new(Mutex::new(String::new()));
+    let running = Arc::clone(&current);
     let cases = thread::spawn(move || {
+        let entries = rows("fsx.json")["fixture"]["expected"].clone();
         check("fsx.json", |operation, row| {
             if operation == "fixture" {
                 return None;
             }
+            *running.lock().unwrap() = row["args"].to_string();
             let args = row["args"].as_array().expect("arguments");
             // The generator passes the operation again as its first argument.
             assert_eq!(str_arg(row, 0), operation);
-            Some(Ok(run(operation, &args[1..])))
+            Some(Ok(run(&entries, operation, &args[1..])))
         });
         done.send(()).unwrap();
     });
@@ -184,6 +190,8 @@ fn fsx_cases_match_python() {
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             std::panic::resume_unwind(cases.join().unwrap_err())
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("a case did not finish"),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the case {} did not finish", current.lock().unwrap())
+        }
     }
 }

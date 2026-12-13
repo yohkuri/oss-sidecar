@@ -489,7 +489,11 @@ def fsx_fixture():
 def fsx_entries(base):
     """Every entry below base by its relative path, and its type."""
     found = {}
-    for top, dirs, files in os.walk(base):
+
+    def fail(error):
+        raise error
+
+    for top, dirs, files in os.walk(base, onerror=fail):
         for name in dirs + files:
             path = os.path.join(top, name)
             found[os.path.relpath(path, base)] = KINDS[
