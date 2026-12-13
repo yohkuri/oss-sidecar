@@ -12,7 +12,8 @@
 //! its group, so that the group's id cannot have passed to another process.
 //! That needs the children to be this process's to reap: with SIGCHLD
 //! ignored the system reaps them, and a child found gone that way gets no
-//! signal and counts as exited with 0, as in Python.
+//! signal and its run is [`Error::Lost`], since how it ended is unknown.
+//! Python counts it as exited with 0.
 //!
 //! The program is looked up as Python's `subprocess` does, not as the C
 //! library's `execvp`. A name with a slash is the only candidate; any other
@@ -73,8 +74,14 @@ pub enum Error {
     Expired,
     /// The child took longer than its timeout: Python's `TimeoutExpired`.
     Timeout,
-    /// It could not start, or its pipes failed: Python's `OSError`.
+    /// It could not start.
+    NotStarted(io::Error),
+    /// Reading its pipes or waiting for it failed once it had started.
     Os(io::Error),
+    /// It was reaped elsewhere, as happens with SIGCHLD ignored, so how it
+    /// ended is unknown. It gets no signal: its id may name another
+    /// process by now.
+    Lost,
 }
 
 impl From<Expired> for Error {
@@ -88,7 +95,9 @@ impl fmt::Display for Error {
         match self {
             Error::Expired => Expired.fmt(f),
             Error::Timeout => f.write_str("the child timed out"),
+            Error::NotStarted(e) => write!(f, "could not start: {e}"),
             Error::Os(e) => e.fmt(f),
+            Error::Lost => f.write_str("the child was reaped elsewhere; how it ended is unknown"),
         }
     }
 }
@@ -96,7 +105,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Os(e) => Some(e),
+            Error::NotStarted(e) | Error::Os(e) => Some(e),
             _ => None,
         }
     }
@@ -116,7 +125,7 @@ pub fn run<S: AsRef<OsStr>>(
         Ok(child) => child,
         Err(e) => {
             deadline.check()?;
-            return Err(Error::Os(e));
+            return Err(Error::NotStarted(e));
         }
     };
     #[cfg(test)]
@@ -125,7 +134,7 @@ pub fn run<S: AsRef<OsStr>>(
     let until = options.timeout.map(|timeout| Instant::now() + timeout);
     let limit = earliest(deadline.limit(), until);
     let finished = communicate(&mut child, limit);
-    if finished.is_err() {
+    if finished.as_ref().is_err_and(|e| !matches!(e, Error::Lost)) {
         stop(&mut child, own_session);
         // The pipes still open close with it, before the last check.
         drop(child);
@@ -428,18 +437,17 @@ fn wait(child: &mut Child, limit: Option<Instant>) -> Result<i32, Error> {
         return reap(child);
     };
     match settled(child.id() as libc::pid_t, limit).map_err(Error::Os)? {
-        Some(Leader::Gone) => Ok(0),
+        Some(Leader::Gone) => Err(Error::Lost),
         Some(Leader::Exited) if Instant::now() < limit => reap(child),
         _ => Err(Error::Timeout),
     }
 }
 
-/// Waits for the child and reaps it; 0 when the system reaped it already,
-/// as Python's `Popen.wait` gives then.
+/// Waits for the child and reaps it; `Lost` when it was reaped already.
 fn reap(child: &mut Child) -> Result<i32, Error> {
     match child.wait() {
         Ok(status) => Ok(code(status)),
-        Err(e) if e.raw_os_error() == Some(libc::ECHILD) => Ok(0),
+        Err(e) if e.raw_os_error() == Some(libc::ECHILD) => Err(Error::Lost),
         Err(e) => Err(Error::Os(e)),
     }
 }
@@ -479,9 +487,18 @@ fn settled(pid: libc::pid_t, limit: Instant) -> io::Result<Option<Leader>> {
 fn stop(child: &mut Child, own_session: bool) -> Option<ExitStatus> {
     #[cfg(test)]
     tests::event(tests::Event::Stopping);
-    let status = if own_session {
+    let unreaped = matches!(
+        leader(child.id() as libc::pid_t),
+        Ok(Leader::Running | Leader::Exited)
+    );
+    // Reaped elsewhere, its id may name another process by now.
+    let status = if !unreaped {
+        None
+    } else if own_session {
         stop_group(child)
     } else {
+        #[cfg(test)]
+        tests::event(tests::Event::Signal(libc::SIGKILL));
         let _ = child.kill();
         child.wait().ok()
     };
@@ -490,14 +507,12 @@ fn stop(child: &mut Child, own_session: bool) -> Option<ExitStatus> {
     status
 }
 
-/// SIGTERM to the child's group, SIGKILL after the grace, and the leader's
-/// status if it exits in time. Nothing is sent once the leader is gone
-/// without being reaped here, as its id may name another process by then.
+/// SIGTERM to the group of a child not yet reaped, SIGKILL after the
+/// grace, and the leader's status if it exits in time. Nothing more is sent
+/// once the leader is gone without being reaped here, as its id may name
+/// another process by then.
 fn stop_group(child: &mut Child) -> Option<ExitStatus> {
     let group = child.id() as libc::pid_t;
-    if !matches!(leader(group), Ok(Leader::Running | Leader::Exited)) {
-        return None;
-    }
     signal_group(group, libc::SIGTERM);
     if let Ok(Some(Leader::Gone)) = settled(group, Instant::now() + GRACE) {
         return None;
@@ -555,7 +570,7 @@ fn leader(pid: libc::pid_t) -> io::Result<Leader> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
@@ -604,6 +619,19 @@ mod tests {
                 hook(*pid);
             }
         });
+    }
+
+    /// Reaps the child `pid` behind the back of std's handle, as the system
+    /// does with SIGCHLD ignored.
+    fn reap(pid: u32) {
+        let pid = pid as libc::pid_t;
+        // SAFETY: a plain system call on a child of this process.
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+    }
+
+    /// Makes every child that a run on this thread starts reaped elsewhere.
+    pub(crate) fn reap_on_spawn() {
+        on_spawn(reap);
     }
 
     fn sh<'a>(script: &'a str, args: &[&'a str]) -> Vec<&'a str> {
@@ -856,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_program_is_an_os_error() {
+    fn a_missing_program_does_not_start() {
         for deadline in [Deadline::unarmed(), armed(Duration::from_secs(60))] {
             let result = run(
                 &deadline,
@@ -864,13 +892,13 @@ mod tests {
                 Options::default(),
             );
             assert!(
-                matches!(&result, Err(Error::Os(e)) if e.kind() == io::ErrorKind::NotFound),
+                matches!(&result, Err(Error::NotStarted(e)) if e.kind() == io::ErrorKind::NotFound),
                 "{result:?}"
             );
         }
         let empty: [&str; 0] = [];
         let result = run(&Deadline::unarmed(), &empty, Options::default());
-        assert!(matches!(result, Err(Error::Os(_))), "{result:?}");
+        assert!(matches!(result, Err(Error::NotStarted(_))), "{result:?}");
     }
 
     #[test]
@@ -897,7 +925,10 @@ mod tests {
         let want = format!("{}\n1:unset\n", real.display());
         assert_eq!(String::from_utf8(output.stdout).unwrap(), want);
         let inherited = run(&Deadline::unarmed(), &argv, Options::default());
-        assert!(matches!(inherited, Err(Error::Os(_))), "{inherited:?}");
+        assert!(
+            matches!(inherited, Err(Error::NotStarted(_))),
+            "{inherited:?}"
+        );
     }
 
     /// `dir/prog`, of `body` with `mode`.
@@ -916,7 +947,7 @@ mod tests {
         };
         match run(&Deadline::unarmed(), argv, options) {
             Ok(output) => Ok(String::from_utf8(output.stdout).unwrap()),
-            Err(Error::Os(e)) => Err(e.raw_os_error().expect("an OS error")),
+            Err(Error::NotStarted(e)) => Err(e.raw_os_error().expect("an OS error")),
             Err(e) => panic!("{e:?}"),
         }
     }
@@ -1069,7 +1100,7 @@ mod tests {
             };
             let result = run(&Deadline::unarmed(), &argv, options);
             assert!(
-                matches!(&result, Err(Error::Os(e)) if e.kind() == io::ErrorKind::InvalidInput),
+                matches!(&result, Err(Error::NotStarted(e)) if e.kind() == io::ErrorKind::InvalidInput),
                 "{argv:?}: {result:?}"
             );
         }
@@ -1093,11 +1124,35 @@ mod tests {
             }
         });
         let mut child = Command::new("true").process_group(0).spawn().unwrap();
-        let pid = child.id() as libc::pid_t;
-        // SAFETY: reaps the child behind the back of std's handle.
-        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        reap(child.id());
         assert_eq!(stop(&mut child, true), None);
+        let mut alone = Command::new("true").spawn().unwrap();
+        reap(alone.id());
+        assert_eq!(stop(&mut alone, false), None);
         assert!(signals.borrow().is_empty(), "{:?}", signals.borrow());
+    }
+
+    #[test]
+    fn a_run_whose_child_is_reaped_elsewhere_is_lost_and_stops_nothing() {
+        // With no deadline and no timeout, stopping would kill the leader's
+        // id, which may name another process by now.
+        let cases = [
+            (Deadline::unarmed(), Options::default()),
+            (Deadline::unarmed(), timeout(Duration::from_secs(60))),
+            (armed(Duration::from_secs(60)), Options::default()),
+        ];
+        on_event(|event| match event {
+            Event::Spawned(pid) => reap(*pid),
+            Event::Stopping | Event::Signal(_) => panic!("a lost child is stopped"),
+            _ => {}
+        });
+        for (deadline, options) in cases {
+            let result = run(&deadline, &["true"], options);
+            assert!(
+                matches!(result, Err(Error::Lost)),
+                "{options:?}: {result:?}"
+            );
+        }
     }
 
     #[test]

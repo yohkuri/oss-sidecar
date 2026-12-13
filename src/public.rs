@@ -258,8 +258,8 @@ pub struct Check {
 }
 
 /// Whether the checkout's remotes, or its provisional binding when it has
-/// no remote, match `public`. Git's failure to list the remotes is an
-/// error, never a checkout without remotes.
+/// no remote, match `public`. Git's failure to list the remotes or read
+/// the binding is an error, never a checkout without remotes or a binding.
 pub fn check_checkout(
     git: &Git,
     public: &RepoId,
@@ -290,7 +290,7 @@ pub fn check_checkout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::fixture::Fixture;
+    use crate::git::fixture::{Fixture, UNREADABLE_CONFIG};
 
     fn foo() -> RepoId {
         parse_public("github.com/example/foo").unwrap()
@@ -519,6 +519,13 @@ mod tests {
     #[test]
     fn a_checkout_whose_remotes_git_cannot_list_is_an_error() {
         let fx = Fixture::new();
+        let check = check_checkout(&fx.git(), &foo(), fx.path(), aliases);
+        assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
+    }
+
+    #[test]
+    fn a_checkout_whose_binding_git_cannot_read_is_an_error() {
+        let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
         let check = check_checkout(&fx.git(), &foo(), fx.path(), aliases);
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }

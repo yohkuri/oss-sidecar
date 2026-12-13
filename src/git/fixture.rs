@@ -4,10 +4,21 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
 use super::{Call, Git};
-use crate::base::testdir::TestDir;
+use crate::base::posix_path::join;
+use crate::base::testdir::{TestDir, executable};
 use crate::rt::Deadline;
 
 pub type Env = Vec<(OsString, OsString)>;
+
+/// `git` that lists no remote and fails to read the config with an exit
+/// status that is neither 1 nor 128.
+pub const UNREADABLE_CONFIG: &str = r#"#!/bin/sh
+case " $* " in
+*" remote "*) exit 0 ;;
+*" config "*) echo 'cannot read the config' >&2; exit 2 ;;
+esac
+exit 9
+"#;
 
 /// This process's environment without Git's own variables, reading no
 /// config file but the repository's, and finding no repository around
@@ -41,6 +52,18 @@ impl Fixture {
             deadline: Deadline::unarmed(),
             env: env(),
         }
+    }
+
+    /// A fixture whose PATH is its directory alone, which holds the program
+    /// `name` as `body`, or nothing when `body` is None.
+    pub fn with_program(name: &str, body: Option<&str>) -> Fixture {
+        let mut fx = Fixture::new();
+        if let Some(body) = body {
+            executable(&join(fx.path(), name), body, 0o755);
+        }
+        let path = fx.path().to_owned();
+        fx.set_env("PATH", path);
+        fx
     }
 
     /// A fixture whose directory is a new repository.

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::run::{Call, Error, Git};
+use super::run::{Call, Error, Git, failed, stdout_text};
 use crate::base::text;
 use crate::rt::Expired;
 use crate::rt::proc::{self, Options};
@@ -28,17 +28,6 @@ impl Git<'_> {
             .collect())
     }
 
-    /// Git's stdout when it succeeds; None when it fails or does not start.
-    fn stdout_if_ok(&self, args: &[&str], cwd: &str) -> Result<Option<String>, Error> {
-        let output = self.run(args, cwd, Call::UNCHECKED)?;
-        if output.code != 0 {
-            return Ok(None);
-        }
-        String::from_utf8(output.stdout)
-            .map(Some)
-            .map_err(|_| Error::NotUtf8)
-    }
-
     /// The remote's first fetch URL, with `url.<base>.insteadOf` applied;
     /// None when Git names none, or a URL of more than one line, which
     /// Python would cut at its first. An empty URL is empty, while Python
@@ -46,9 +35,11 @@ impl Git<'_> {
     pub fn remote_fetch_url(&self, cwd: &str, name: &str) -> Result<Option<String>, Error> {
         // A name may start with `-`.
         let args = ["remote", "get-url", "--", name];
-        let Some(mut url) = self.stdout_if_ok(&args, cwd)? else {
+        let output = self.run(&args, cwd, Call::UNCHECKED)?;
+        if output.code != 0 {
             return Ok(None);
-        };
+        }
+        let mut url = String::from_utf8(output.stdout).map_err(|_| Error::NotUtf8)?;
         if url.ends_with('\n') {
             url.pop();
         }
@@ -56,13 +47,19 @@ impl Git<'_> {
     }
 
     /// A value from the repository's own config only (`--local`); None
-    /// when it is not set there, or Git fails.
+    /// when it is not set there. Git's other failures, such as a config it
+    /// cannot read, are errors, where Python takes them for an unset value:
+    /// a config that cannot be read is not one without a link.
     pub fn config_get(&self, cwd: &str, key: &str) -> Result<Option<String>, Error> {
         let args = ["config", "--local", "--get", key];
-        Ok(self.stdout_if_ok(&args, cwd)?.map(|mut value| {
-            value.truncate(value.trim_end_matches('\n').len());
-            value
-        }))
+        let output = self.run(&args, cwd, Call::UNCHECKED)?;
+        // The keys are the tool's own, so 1 never means an invalid one.
+        match output.code {
+            0 => {}
+            1 => return Ok(None),
+            _ => return Err(failed(&args, &output)),
+        }
+        stdout_text(output.stdout).map(Some)
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves
@@ -82,7 +79,7 @@ impl Git<'_> {
         let output = match proc::run(self.deadline, &["ssh", "-G", "--", alias], options) {
             Ok(output) if output.code == 0 => output,
             Err(proc::Error::Expired) => return Err(Expired),
-            Ok(_) | Err(proc::Error::Timeout | proc::Error::Os(_)) => return Ok(None),
+            Ok(_) | Err(_) => return Ok(None),
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
         let (mut hostname, mut port) = (None, None);
@@ -106,10 +103,12 @@ impl Git<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::io::Write;
+
     use super::*;
     use crate::base::posix_path::join;
-    use crate::base::testdir::executable;
-    use crate::git::fixture::Fixture;
+    use crate::git::fixture::{Fixture, UNREADABLE_CONFIG};
     use crate::rt::Deadline;
 
     #[test]
@@ -168,9 +167,50 @@ mod tests {
         let get = |key| git.config_get(fx.path(), key).unwrap();
         assert_eq!(get("oss-sidecar.public").as_deref(), Some("h.example/o/n"));
         assert_eq!(get("oss-sidecar.other"), None);
+    }
+
+    #[test]
+    fn a_config_git_cannot_read_is_an_error_not_an_unset_value() {
+        let fx = Fixture::repo();
+        fx.setup(&["config", "oss-sidecar.public", "h.example/o/n"]);
+        let config = join(fx.path(), ".git/config");
+        let mut file = fs::OpenOptions::new().append(true).open(&config).unwrap();
+        file.write_all(b"[broken\n").unwrap();
+        let got = fx.git().config_get(fx.path(), "oss-sidecar.public");
+        assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
+
         let outside = Fixture::new();
-        let got = outside.git().config_get(outside.path(), "user.name");
-        assert_eq!(got.unwrap(), None);
+        let got = outside
+            .git()
+            .config_get(outside.path(), "oss-sidecar.public");
+        assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
+    }
+
+    #[test]
+    fn any_failure_but_an_unset_key_is_an_error() {
+        let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
+        let got = fx.git().config_get(fx.path(), "oss-sidecar.public");
+        assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
+    }
+
+    #[test]
+    fn git_that_does_not_start_is_an_error_not_a_missing_value() {
+        let fx = Fixture::new();
+        let missing = join(fx.path(), "missing");
+        let git = fx.git();
+        let not_started = |result: &Result<Option<String>, Error>| {
+            matches!(
+                result,
+                Err(Error::Child {
+                    source: proc::Error::NotStarted(_),
+                    ..
+                })
+            )
+        };
+        let url = git.remote_fetch_url(&missing, "origin");
+        assert!(not_started(&url), "{url:?}");
+        let value = git.config_get(&missing, "oss-sidecar.public");
+        assert!(not_started(&value), "{value:?}");
     }
 
     /// `ssh` that checks how it was called, then answers for the alias.
@@ -192,12 +232,7 @@ esac
 
     /// A fixture whose PATH finds `ssh` only in its directory, as `body`.
     fn with_ssh(body: Option<&str>) -> Fixture {
-        let mut fx = Fixture::new();
-        if let Some(body) = body {
-            executable(&join(fx.path(), "ssh"), body, 0o755);
-        }
-        let path = fx.path().to_owned();
-        fx.set_env("PATH", path);
+        let mut fx = Fixture::with_program("ssh", body);
         fx.set_env("OSS_SIDECAR_TEST", "env.example");
         fx
     }
