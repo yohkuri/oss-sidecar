@@ -58,7 +58,7 @@ pub enum Handoff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffSettings {
     /// The three section names, in order.
-    pub sections: Vec<String>,
+    pub sections: [String; 3],
     /// The most lines a section may hold, if limited.
     pub max_section_lines: Option<i64>,
 }
@@ -163,13 +163,24 @@ pub fn parse(text: &str, path: &str) -> Result<Manifest, Error> {
 /// later readers of other files should not repeat.
 fn toml_error(text: &str, error: &toml::de::Error) -> String {
     let lines: Vec<&str> = error.message().lines().map(str::trim).collect();
-    let message = lines.join("; ");
-    let Some(span) = error.span() else {
+    let span = error.span();
+    let message = match (lines.is_empty(), &span) {
+        (false, _) => lines.join("; "),
+        // The parser gives no message when the text ends where it wants a value.
+        (true, Some(span)) if span.start >= text.len() => "unexpected end of the file".to_owned(),
+        (true, _) => "invalid TOML".to_owned(),
+    };
+    let Some(span) = span else {
         return message;
     };
     let before = text.get(..span.start).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
-    let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    let mut last = before.rsplit('\n').next().unwrap_or("");
+    if line == 1 {
+        // The parser skips a leading byte order mark; an editor shows none.
+        last = last.strip_prefix('\u{feff}').unwrap_or(last);
+    }
+    let column = last.chars().count() + 1;
     format!("{message} (at line {line}, column {column})")
 }
 
@@ -223,8 +234,9 @@ pub fn validate(data: &Table, path: &str) -> Result<Manifest, Error> {
     Ok(m)
 }
 
-/// The keys of the top level and of each module's table that no version of
-/// this tool knows, in the file's order.
+/// The keys that no version of this tool knows: those of the top level,
+/// then of `[handoff]`, `[translations]` and `[guard]`, each table's in the
+/// file's order.
 fn unknown_keys(data: &Table) -> Vec<String> {
     let known: [(&str, &[&str]); 4] = [
         (
@@ -285,19 +297,22 @@ pub fn heading_title(text: &str) -> &str {
 
 fn check_handoff(table: &Value) -> Result<HandoffSettings, &'static str> {
     let table = table.as_table().ok_or("must be a table")?;
-    let sections: Option<Vec<&str>> = table
+    let section = |s| one_line(s).filter(|s| !text::strip(s).is_empty());
+    let sections = match table
         .get("sections")
         .and_then(Value::as_array)
-        .filter(|a| a.len() == 3)
-        .and_then(|a| {
-            a.iter()
-                .map(|s| one_line(s).filter(|s| !text::strip(s).is_empty()))
-                .collect()
-        });
-    let sections = sections.ok_or("sections must be three non-empty, one-line strings")?;
-    if sections[0] == sections[1] || sections[1] == sections[2] || sections[0] == sections[2] {
+        .map(Vec::as_slice)
+    {
+        Some([a, b, c]) => [section(a), section(b), section(c)],
+        _ => [None; 3],
+    };
+    let [Some(a), Some(b), Some(c)] = sections else {
+        return Err("sections must be three non-empty, one-line strings");
+    };
+    if a == b || b == c || a == c {
         return Err("sections must be distinct");
     }
+    let sections = [a, b, c];
     if sections.iter().any(|&s| heading_title(s) != s) {
         return Err(
             "sections must read the same as `## ` headings: no surrounding space or tab, and no closing #s",
@@ -310,7 +325,7 @@ fn check_handoff(table: &Value) -> Result<HandoffSettings, &'static str> {
         ),
     };
     Ok(HandoffSettings {
-        sections: sections.into_iter().map(str::to_owned).collect(),
+        sections: sections.map(str::to_owned),
         max_section_lines,
     })
 }
@@ -405,10 +420,6 @@ forbid = ["notes/"]
         parse(text, MANIFEST_PATH).unwrap_or_else(|e| panic!("{text:?}: {e}"))
     }
 
-    fn strings(words: &[&str]) -> Vec<String> {
-        words.iter().map(|&w| w.to_owned()).collect()
-    }
-
     #[test]
     fn full() {
         let m = read(FULL);
@@ -416,7 +427,7 @@ forbid = ["notes/"]
         assert_eq!(
             m.handoff,
             Handoff::On(HandoffSettings {
-                sections: strings(&["Next", "Considered and dropped", "Done"]),
+                sections: ["Next", "Considered and dropped", "Done"].map(String::from),
                 max_section_lines: None,
             })
         );
@@ -452,11 +463,21 @@ forbid = ["notes/"]
             "version = 1\npublic = \"foo\"",
             "version = 1\npublic = 3",
             "version = [",
+            "",
         ] {
             let error = parse(text, MANIFEST_PATH).unwrap_err();
             assert!(matches!(error, Error::Invalid(_)), "{text:?}: {error:?}");
             assert!(error.to_string().starts_with(".sidecar/manifest.toml: "));
         }
+    }
+
+    #[test]
+    fn the_version_is_checked_before_public() {
+        let error = parse("version = 0\npublic = \"foo\"", "m.toml").unwrap_err();
+        assert_eq!(
+            error,
+            Error::Invalid("m.toml: version must be a positive integer".into())
+        );
     }
 
     #[test]
@@ -605,6 +626,11 @@ forbid = ["notes/"]
             ["z-extra", "a-extra", "other", "guard.other"]
         );
         assert!(m.problems().is_empty());
+        // Table by table in a fixed order, whatever the file's.
+        let m = read(&format!(
+            "{MANIFEST}[guard]\nz = 1\n[handoff]\nsections = [\"a\", \"b\", \"c\"]\ny = 2\n"
+        ));
+        assert_eq!(m.unknown_keys, ["handoff.y", "guard.z"]);
     }
 
     #[test]
@@ -625,7 +651,14 @@ forbid = ["notes/"]
             "es-419",
             "en-GB-oed",
         ] {
-            assert!(valid_language_tag(tag), "{tag:?}");
+            let m = read(&format!(
+                "{MANIFEST}[translations]\nsuffix = \"-x\"\nlang = \"{tag}\"\n"
+            ));
+            let want = Translations {
+                lang: tag.into(),
+                suffix: "-x".into(),
+            };
+            assert_eq!(m.translations, Some(want), "{tag:?}: {:?}", m.invalid);
         }
         for tag in [
             "j",
@@ -674,10 +707,12 @@ forbid = ["notes/"]
             read("version = 2\npublic = \"github.com/a/b\"\nhandoff = 1\n[guard]\nforbid = 1\n");
         assert_eq!(m.handoff, Handoff::Off);
         assert_eq!(
-            m.invalid_reason("guard"),
-            m.invalid.first().map(|(_, r)| *r)
+            m.problems(),
+            [
+                "manifest version 2 is newer than this tool supports; upgrade oss-sidecar",
+                "[guard] forbid must be a list of non-empty, one-line strings",
+            ]
         );
-        assert_eq!(m.problems().len(), 2);
     }
 
     #[test]
@@ -697,6 +732,12 @@ forbid = ["notes/"]
             ),
             ("version = 1\n[guard\n", "(at line 2, column 7)"),
             ("version = 1\nversion = 2\n", "(at line 2, column 1)"),
+            ("\u{feff}version = [", "(at line 1, column 12)"),
+            ("x = \"日本\" y", "(at line 1, column 10)"),
+            (
+                "version =",
+                "unexpected end of the file (at line 1, column 10)",
+            ),
         ] {
             let Err(Error::Invalid(message)) = parse(text, "m.toml") else {
                 panic!("{text:?} was read");
@@ -704,6 +745,10 @@ forbid = ["notes/"]
             assert!(message.starts_with("m.toml: "), "{message}");
             assert!(message.ends_with(place), "{text:?}: {message}");
             assert!(!message.contains('\n'), "{message}");
+            assert!(
+                !message.starts_with("m.toml:  "),
+                "no explanation: {message}"
+            );
         }
     }
 
