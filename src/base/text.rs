@@ -34,7 +34,7 @@ pub fn strip_bytes(data: &[u8]) -> &[u8] {
 /// Whether `str.splitlines()` ends a line at `c`. Besides `\n` and `\r`, it
 /// takes the vertical tab, the form feed, U+001C to U+001E, NEL and the
 /// Unicode line and paragraph separators.
-fn is_line_break(c: char) -> bool {
+pub fn is_line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r'

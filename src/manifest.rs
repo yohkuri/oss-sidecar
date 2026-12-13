@@ -175,11 +175,9 @@ fn toml_error(text: &str, error: &toml::de::Error) -> String {
     };
     let before = text.get(..span.start).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
-    let mut last = before.rsplit('\n').next().unwrap_or("");
-    if line == 1 {
-        // The parser skips a leading byte order mark; an editor shows none.
-        last = last.strip_prefix('\u{feff}').unwrap_or(last);
-    }
+    // The parser skips a leading byte order mark; an editor shows none.
+    let before = before.strip_prefix('\u{feff}').unwrap_or(before);
+    let last = before.rsplit('\n').next().unwrap_or("");
     let column = last.chars().count() + 1;
     format!("{message} (at line {line}, column {column})")
 }
@@ -187,7 +185,9 @@ fn toml_error(text: &str, error: &toml::de::Error) -> String {
 /// Validates already decoded TOML data; `path` names it in messages.
 pub fn validate(data: &Table, path: &str) -> Result<Manifest, Error> {
     let invalid = |reason: &str| Error::Invalid(format!("{path}: {reason}"));
-    let version = positive_integer(data.get("version"))
+    let version = data
+        .get("version")
+        .and_then(positive_integer)
         .ok_or_else(|| invalid("version must be a positive integer"))?;
     let public = data
         .get("public")
@@ -195,87 +195,89 @@ pub fn validate(data: &Table, path: &str) -> Result<Manifest, Error> {
         .and_then(parse_public)
         .ok_or_else(|| invalid("public must look like host/owner/name"))?;
 
-    let mut m = Manifest {
+    let mut invalid = Vec::new();
+    // `[guard] forbid` stays fixed across versions, so it is read even from a
+    // newer manifest.
+    let guard_forbid = module(data, "guard", check_guard, &mut invalid).unwrap_or_default();
+    let (handoff, translations) = if version > SUPPORTED_VERSION {
+        let shown = data.get("handoff").is_some_and(Value::is_table);
+        (
+            if shown {
+                Handoff::PathOnly
+            } else {
+                Handoff::Off
+            },
+            None,
+        )
+    } else {
+        let handoff = module(data, "handoff", check_handoff, &mut invalid);
+        let translations = module(data, "translations", check_translations, &mut invalid);
+        (handoff.map_or(Handoff::Off, Handoff::On), translations)
+    };
+    Ok(Manifest {
         path: path.to_owned(),
         version,
         public,
-        handoff: Handoff::Off,
-        translations: None,
-        guard_forbid: Vec::new(),
-        invalid: Vec::new(),
+        handoff,
+        translations,
+        guard_forbid,
+        invalid,
         unknown_keys: unknown_keys(data),
-    };
-    // `[guard] forbid` stays fixed across versions, so it is read even from a
-    // newer manifest.
-    if let Some(table) = data.get("guard") {
-        match check_guard(table) {
-            Ok(forbid) => m.guard_forbid = forbid,
-            Err(reason) => m.invalid.push(("guard", reason)),
-        }
-    }
-    if m.newer() {
-        if data.get("handoff").is_some_and(Value::is_table) {
-            m.handoff = Handoff::PathOnly;
-        }
-        return Ok(m);
-    }
-    if let Some(table) = data.get("handoff") {
-        match check_handoff(table) {
-            Ok(settings) => m.handoff = Handoff::On(settings),
-            Err(reason) => m.invalid.push(("handoff", reason)),
-        }
-    }
-    if let Some(table) = data.get("translations") {
-        match check_translations(table) {
-            Ok(translations) => m.translations = Some(translations),
-            Err(reason) => m.invalid.push(("translations", reason)),
-        }
-    }
-    Ok(m)
+    })
+}
+
+/// The settings of the module's table, if the manifest has a valid one. An
+/// invalid one is recorded in `invalid` with the reason.
+fn module<T>(
+    data: &Table,
+    name: &'static str,
+    check: fn(&Value) -> Result<T, &'static str>,
+    invalid: &mut Vec<(&'static str, &'static str)>,
+) -> Option<T> {
+    check(data.get(name)?)
+        .inspect_err(|reason| invalid.push((name, reason)))
+        .ok()
 }
 
 /// The keys that no version of this tool knows: those of the top level,
 /// then of `[handoff]`, `[translations]` and `[guard]`, each table's in the
 /// file's order.
 fn unknown_keys(data: &Table) -> Vec<String> {
-    let known: [(&str, &[&str]); 4] = [
-        (
-            "",
-            &["version", "public", "handoff", "translations", "guard"],
-        ),
-        ("handoff", &["sections", "max_section_lines"]),
-        ("translations", &["lang", "suffix"]),
-        ("guard", &["forbid"]),
-    ];
-    let mut found = Vec::new();
-    for (name, keys) in known {
-        let section = if name.is_empty() {
-            Some(data)
-        } else {
-            data.get(name).and_then(Value::as_table)
-        };
-        let prefix = if name.is_empty() {
-            String::new()
-        } else {
-            format!("{name}.")
-        };
-        for key in section.into_iter().flat_map(Table::keys) {
-            if !keys.contains(&key.as_str()) {
-                found.push(format!("{prefix}{key}"));
-            }
-        }
-    }
-    found
+    let top = data
+        .keys()
+        .filter(|key| !["version", "public"].contains(&key.as_str()))
+        .filter(|key| !MODULES.contains(&key.as_str()))
+        .cloned();
+    let modules = MODULES.into_iter().flat_map(|name| {
+        let known = module_keys(name);
+        data.get(name)
+            .and_then(Value::as_table)
+            .into_iter()
+            .flat_map(Table::keys)
+            .filter(move |key| !known.contains(&key.as_str()))
+            .map(move |key| format!("{name}.{key}"))
+    });
+    top.chain(modules).collect()
 }
 
-fn positive_integer(value: Option<&Value>) -> Option<i64> {
-    value.and_then(Value::as_integer).filter(|&n| n > 0)
+/// The keys a module's table can hold.
+fn module_keys(module: &str) -> &'static [&'static str] {
+    match module {
+        "handoff" => &["sections", "max_section_lines"],
+        "translations" => &["lang", "suffix"],
+        "guard" => &["forbid"],
+        _ => &[],
+    }
+}
+
+fn positive_integer(value: &Value) -> Option<i64> {
+    value.as_integer().filter(|&n| n > 0)
 }
 
 /// A string that is one whole line: not empty, without a line break.
 fn one_line(value: &Value) -> Option<&str> {
     let s = value.as_str()?;
-    (text::splitlines(s) == [s]).then_some(s)
+    (!s.is_empty() && !s.contains(text::is_line_break)).then_some(s)
 }
 
 /// The title a `## ` heading with this text gives: without surrounding
@@ -297,33 +299,33 @@ pub fn heading_title(text: &str) -> &str {
 
 fn check_handoff(table: &Value) -> Result<HandoffSettings, &'static str> {
     let table = table.as_table().ok_or("must be a table")?;
-    let section = |s| one_line(s).filter(|s| !text::strip(s).is_empty());
-    let sections = match table
+    const SECTIONS: &str = "sections must be three non-empty, one-line strings";
+    let Some([a, b, c]) = table
         .get("sections")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
-    {
-        Some([a, b, c]) => [section(a), section(b), section(c)],
-        _ => [None; 3],
+    else {
+        return Err(SECTIONS);
     };
-    let [Some(a), Some(b), Some(c)] = sections else {
-        return Err("sections must be three non-empty, one-line strings");
+    let section = |s| {
+        one_line(s)
+            .filter(|s| !text::strip(s).is_empty())
+            .ok_or(SECTIONS)
     };
+    let sections = [section(a)?, section(b)?, section(c)?];
+    let [a, b, c] = sections;
     if a == b || b == c || a == c {
         return Err("sections must be distinct");
     }
-    let sections = [a, b, c];
     if sections.iter().any(|&s| heading_title(s) != s) {
         return Err(
             "sections must read the same as `## ` headings: no surrounding space or tab, and no closing #s",
         );
     }
-    let max_section_lines = match table.get("max_section_lines") {
-        None => None,
-        Some(limit) => Some(
-            positive_integer(Some(limit)).ok_or("max_section_lines must be a positive integer")?,
-        ),
-    };
+    let max_section_lines = table
+        .get("max_section_lines")
+        .map(|limit| positive_integer(limit).ok_or("max_section_lines must be a positive integer"))
+        .transpose()?;
     Ok(HandoffSettings {
         sections: sections.map(str::to_owned),
         max_section_lines,
@@ -339,8 +341,8 @@ pub fn valid_suffix(value: &str) -> bool {
             .any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
-/// Well-formed tags under RFC 5646, section 2.1, in lowercase: the caller
-/// lowers ASCII letters only, so that no other letter folds into one.
+/// Well-formed tags under RFC 5646, section 2.1, in any ASCII case: no other
+/// letter folds into an ASCII one.
 static BCP47: LazyLock<Regex> = LazyLock::new(|| {
     let langtag = concat!(
         // language, with up to three extlang
@@ -356,12 +358,13 @@ static BCP47: LazyLock<Regex> = LazyLock::new(|| {
         "en-gb-oed|i-ami|i-bnn|i-default|i-enochian|i-hak|i-klingon|i-lux|i-mingo",
         "|i-navajo|i-pwn|i-tao|i-tay|i-tsu|sgn-be-fr|sgn-be-nl|sgn-ch-de",
     );
-    Regex::new(&format!(r"\A(?:{langtag}|{private_use}|{irregular})\z")).expect("a valid pattern")
+    Regex::new(&format!(r"\A(?i-u:{langtag}|{private_use}|{irregular})\z"))
+        .expect("a valid pattern")
 });
 
 /// Whether `tag` is a well-formed BCP 47 language tag, in any ASCII case.
 pub fn valid_language_tag(tag: &str) -> bool {
-    BCP47.is_match(&tag.to_ascii_lowercase())
+    BCP47.is_match(tag)
 }
 
 fn check_translations(table: &Value) -> Result<Translations, &'static str> {
@@ -384,16 +387,18 @@ fn check_translations(table: &Value) -> Result<Translations, &'static str> {
 
 fn check_guard(table: &Value) -> Result<Vec<String>, &'static str> {
     let table = table.as_table().ok_or("must be a table")?;
-    let forbid: Option<Vec<String>> = match table.get("forbid") {
-        None => Some(Vec::new()),
-        Some(forbid) => forbid.as_array().and_then(|words| {
+    let Some(forbid) = table.get("forbid") else {
+        return Ok(Vec::new());
+    };
+    forbid
+        .as_array()
+        .and_then(|words| {
             words
                 .iter()
                 .map(|w| one_line(w).map(str::to_owned))
                 .collect()
-        }),
-    };
-    forbid.ok_or("forbid must be a list of non-empty, one-line strings")
+        })
+        .ok_or("forbid must be a list of non-empty, one-line strings")
 }
 
 #[cfg(test)]
@@ -483,13 +488,18 @@ forbid = ["notes/"]
     #[test]
     fn section_names_read_as_headings() {
         let base = format!("{MANIFEST}[handoff]\nsections = ");
-        for bad in ["Next ", " Next", "Issue #", "Issue\\t##", "###"] {
-            let m = read(&format!("{base}[\"{bad}\", \"b\", \"c\"]\n"));
-            assert!(m.invalid_reason("handoff").is_some(), "{bad:?}");
-        }
-        for good in ["C#", "Issue#1", "次にやること"] {
-            let m = read(&format!("{base}[\"{good}\", \"b\", \"c\"]\n"));
-            assert_eq!(m.invalid_reason("handoff"), None, "{good:?}");
+        for (name, valid) in [
+            ("Next ", false),
+            (" Next", false),
+            ("Issue #", false),
+            ("Issue\\t##", false),
+            ("###", false),
+            ("C#", true),
+            ("Issue#1", true),
+            ("次にやること", true),
+        ] {
+            let m = read(&format!("{base}[\"{name}\", \"b\", \"c\"]\n"));
+            assert_eq!(m.invalid_reason("handoff").is_none(), valid, "{name:?}");
         }
     }
 
@@ -680,10 +690,18 @@ forbid = ["notes/"]
 
     #[test]
     fn newer_version() {
-        let m = read(&format!(
-            "version = 2\npublic = \"github.com/example/foo\"\n{}",
-            "[handoff]\nsections = 3\nmax_section_lines = 0\n[translations]\nlang = 1\n[guard]\nforbid = [\"notes/\"]\n"
-        ));
+        let m = read(
+            r#"version = 2
+public = "github.com/example/foo"
+[handoff]
+sections = 3
+max_section_lines = 0
+[translations]
+lang = 1
+[guard]
+forbid = ["notes/"]
+"#,
+        );
         assert!(m.newer());
         // The other modules are not read.
         assert_eq!(m.invalid, []);
@@ -771,8 +789,8 @@ forbid = ["notes/"]
     fn a_manifest_that_is_not_utf8_is_invalid() {
         let dir = TestDir::new();
         let store = dir.path();
-        std::fs::create_dir(format!("{store}/.sidecar")).unwrap();
         let path = format!("{store}/{MANIFEST_PATH}");
+        std::fs::create_dir(posix_path::dirname(&path)).unwrap();
         std::fs::write(
             &path,
             b"version = 1\npublic = \"github.com/a/\xed\xa0\x80b\"\n",

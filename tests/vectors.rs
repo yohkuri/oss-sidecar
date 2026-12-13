@@ -187,9 +187,9 @@ fn toml_value(value: &Value) -> toml::Value {
     }
 }
 
-/// The fields of Python's `Manifest` dataclass, but `has_handoff`, which
-/// [`Handoff`] folds in.
-fn manifest_value(m: &Manifest) -> Value {
+/// The fields of Python's `Manifest` dataclass. [`Handoff`] folds in
+/// `has_handoff`, which Python takes from whether `[handoff]` is a table.
+fn manifest_value(m: &Manifest, has_handoff: bool) -> Value {
     let handoff = match &m.handoff {
         Handoff::On(settings) => serde_json::json!({
             "max_section_lines": settings.max_section_lines,
@@ -197,25 +197,27 @@ fn manifest_value(m: &Manifest) -> Value {
         }),
         Handoff::Off | Handoff::PathOnly => Value::Null,
     };
-    let translations = m.translations.as_ref().map_or(
-        Value::Null,
-        |t| serde_json::json!({"lang": t.lang, "suffix": t.suffix}),
-    );
-    let invalid: json::Map<String, Value> = m
+    let translations = m
+        .translations
+        .as_ref()
+        .map(|t| serde_json::json!({"lang": t.lang, "suffix": t.suffix}));
+    let invalid = m
         .invalid
         .iter()
         .map(|(name, reason)| ((*name).to_owned(), Value::from(*reason)))
         .collect();
-    serde_json::json!({
-        "guard_forbid": m.guard_forbid,
-        "handoff": handoff,
-        "invalid": invalid,
-        "path": m.path,
-        "public": repo_value(&m.public),
-        "translations": translations,
-        "unknown_keys": m.unknown_keys,
-        "version": m.version,
-    })
+    let fields = [
+        ("guard_forbid", Value::from(m.guard_forbid.clone())),
+        ("handoff", handoff),
+        ("has_handoff", Value::from(has_handoff)),
+        ("invalid", Value::Object(invalid)),
+        ("path", Value::from(m.path.clone())),
+        ("public", repo_value(&m.public)),
+        ("translations", Value::from(translations)),
+        ("unknown_keys", Value::from(m.unknown_keys.clone())),
+        ("version", Value::from(m.version)),
+    ];
+    Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 #[test]
@@ -225,16 +227,16 @@ fn manifest_cases_match_python() {
         let data = toml_table(&row["args"][0]);
         Some(match manifest::validate(&data, str_arg(row, 1)) {
             Ok(m) => {
-                // Python's `has_handoff`, which only a newer manifest shows.
                 let has_handoff = data.get("handoff").is_some_and(toml::Value::is_table);
-                assert_eq!(m.handoff == Handoff::PathOnly, m.newer() && has_handoff);
-                let mut got = manifest_value(&m);
-                got["has_handoff"] = Value::from(has_handoff);
-                Ok(got)
+                // Only a newer manifest shows the note of a `[handoff]` it
+                // does not read.
+                let path_only = m.newer() && has_handoff;
+                assert_eq!(m.handoff == Handoff::PathOnly, path_only, "{row}");
+                Ok(manifest_value(&m, has_handoff))
             }
             Err(e) => {
                 let want = row["error"]["message"].as_str();
-                assert_eq!(Some(e.to_string().as_str()), want);
+                assert_eq!(Some(e.to_string().as_str()), want, "{row}");
                 Err(())
             }
         })
