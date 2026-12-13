@@ -138,8 +138,10 @@ mod tests {
     /// Run in a child of the test below, whose environment it reads: it
     /// checks `which` of the command in `OSS_SIDECAR_WHICH`, with no
     /// explicit path, against `OSS_SIDECAR_WHICH_WANT`, unset for None.
-    /// Without the first variable, as in every ordinary run, it does nothing.
+    /// Ignored in ordinary runs, so that a variable left in the environment
+    /// cannot fail them; without the first variable it does nothing.
     #[test]
+    #[ignore = "run by the test below in a child"]
     fn child_checks_which_from_the_environment() {
         let Some(command) = env::var_os("OSS_SIDECAR_WHICH") else {
             return;
@@ -158,7 +160,7 @@ mod tests {
                 "--exact",
                 "base::which::tests::child_checks_which_from_the_environment",
             ])
-            .args(["--nocapture", "--test-threads=1"])
+            .args(["--ignored", "--nocapture", "--test-threads=1"])
             .env("OSS_SIDECAR_WHICH", command)
             .env_remove("OSS_SIDECAR_WHICH_WANT");
         if let Some(want) = want {
