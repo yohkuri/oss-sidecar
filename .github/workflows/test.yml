@@ -118,7 +118,7 @@ jobs:
         with:
           path: ~/git
           # Bump the generation when the build steps change.
-          key: git-build-1-${{ matrix.git }}-${{ matrix.sha256 }}-${{ runner.os }}-${{ runner.arch }}
+          key: git-build-2-${{ matrix.git }}-${{ matrix.sha256 }}-${{ runner.os }}-${{ runner.arch }}
       - name: build Git ${{ matrix.git }}
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -129,8 +129,10 @@ jobs:
             "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${{ matrix.git }}.tar.xz"
           echo "${{ matrix.sha256 }}  $RUNNER_TEMP/git.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/git.tar.xz" -C "$RUNNER_TEMP"
+          # C23, GCC 15's default, makes `unreachable` a macro, which Git
+          # 2.45 uses as a name.
           make -C "$RUNNER_TEMP/git-${{ matrix.git }}" -j"$(nproc)" prefix="$HOME/git" \
-            NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 install
+            CC="cc -std=gnu17" NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 install
       - run: echo "$HOME/git/bin" >> "$GITHUB_PATH"
       - name: the tests run the pinned Git
         run: test "$(git --version)" = "git version ${{ matrix.git }}"
