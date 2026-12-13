@@ -168,7 +168,7 @@ fn fsx_cases_match_python() {
             if operation == "fixture" {
                 return None;
             }
-            *running.lock().unwrap() = row["args"].to_string();
+            *running.lock().unwrap() = format!("{operation} {}", row["args"]);
             let args = row["args"].as_array().expect("arguments");
             Some(Ok(run(&entries, operation, args)))
         });
