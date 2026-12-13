@@ -188,8 +188,8 @@ impl Exec {
     fn new<S: AsRef<OsStr>>(argv: &[S], env: Option<&[(OsString, OsString)]>) -> io::Result<Exec> {
         let argv: Vec<&[u8]> = argv.iter().map(|arg| arg.as_ref().as_bytes()).collect();
         // A name given twice keeps its first place and its last value, as
-        // `Command::envs` and a Python dict do, so that the PATH searched
-        // is the one the child gets.
+        // in a Python dict, so that the PATH searched is the one the child
+        // gets.
         let env = env.map(|env| {
             let mut merged: Vec<(&OsStr, &OsStr)> = Vec::with_capacity(env.len());
             for (name, value) in env {
@@ -556,7 +556,6 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
-    use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
     use super::*;
@@ -878,8 +877,8 @@ mod tests {
         let bin = join(dir.path(), "bin");
         fs::create_dir(&bin).unwrap();
         let probe = join(&bin, "oss-sidecar-test-probe");
-        fs::write(&probe, "#!/bin/sh\npwd -P\necho \"$ONLY:${HOME-unset}\"\n").unwrap();
-        fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+        let script = "#!/bin/sh\npwd -P\necho \"$ONLY:${HOME-unset}\"\n";
+        executable(&probe, script, 0o755);
         let env = [
             (OsString::from("ONLY"), OsString::from("1")),
             (OsString::from("PATH"), OsString::from(&bin)),
@@ -898,12 +897,24 @@ mod tests {
         assert!(matches!(inherited, Err(Error::Os(_))), "{inherited:?}");
     }
 
-    /// A file of `body`, made executable when `mode` says so.
+    /// A file of `body` with `mode`, written by another process. A file
+    /// this one held open for writing could reach a child that another test
+    /// forks meanwhile, and Linux refuses to exec it while it is open there
+    /// (ETXTBSY).
+    fn executable(path: &str, body: &str, mode: u32) {
+        let script = r#"printf '%s' "$2" > "$1" && chmod "$3" "$1""#;
+        let mode = format!("{mode:o}");
+        let status = Command::new("/bin/sh")
+            .args(["-c", script, "sh", path, body, &mode])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{path}: {status}");
+    }
+
+    /// `dir/prog`, of `body` with `mode`.
     fn program(dir: &str, body: &str, mode: u32) {
         fs::create_dir_all(dir).unwrap();
-        let path = join(dir, "prog");
-        fs::write(&path, body).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        executable(&join(dir, "prog"), body, mode);
     }
 
     /// What `argv` printed, or the error number of its failure to start.
@@ -979,13 +990,18 @@ mod tests {
         );
         assert_eq!(list("./git", Some("/bin")), ["./git"]);
         assert_eq!(list("/usr/bin/git", None), ["/usr/bin/git"]);
+        // Bytes that are no UTF-8 are kept as they are.
+        assert_eq!(
+            candidates(b"prog", Some(b"\xff:/good")),
+            [b"\xff/prog".to_vec(), b"/good/prog".to_vec()]
+        );
     }
 
     #[test]
     fn with_no_environment_given_this_processs_path_is_searched() {
-        let path = std::env::var_os("PATH").expect("a PATH to run the tests");
+        let path = std::env::var_os("PATH");
         let exec = Exec::new(&["git"], None).unwrap();
-        let want = candidates(b"git", Some(path.as_bytes()));
+        let want = candidates(b"git", path.as_deref().map(OsStrExt::as_bytes));
         let got: Vec<_> = exec
             .candidates
             .iter()
@@ -997,6 +1013,9 @@ mod tests {
 
     #[test]
     fn with_no_path_the_default_one_is_searched() {
+        let exec = Exec::new(&["true"], Some(&[])).unwrap();
+        let got: Vec<_> = exec.candidates.iter().map(|c| c.to_bytes()).collect();
+        assert_eq!(got, [&b"/bin/true"[..], b"/usr/bin/true"]);
         let output = run(
             &Deadline::unarmed(),
             &["true"],
@@ -1027,8 +1046,8 @@ mod tests {
         let env = [
             (OsString::from("PATH"), OsString::from("/nonexistent")),
             (OsString::from("ONE"), OsString::from("first")),
-            (OsString::from("PATH"), OsString::from(&good)),
             (OsString::from("ONE"), OsString::from("last")),
+            (OsString::from("PATH"), OsString::from(&good)),
         ];
         let options = Options {
             env: Some(&env),
@@ -1037,12 +1056,13 @@ mod tests {
         let output = run(&Deadline::unarmed(), &["prog"], options).unwrap();
         let want = format!("last:{good}\n");
         assert_eq!(String::from_utf8(output.stdout).unwrap(), want);
-        // Each name reaches the child once. The PATH given has no env, so
-        // it is named in full.
+        // Each name reaches the child once, in its first place. The PATH
+        // given has no env, so it is named in full.
         let output = run(&Deadline::unarmed(), &["/usr/bin/env"], options).unwrap();
-        let mut names: Vec<_> = output.stdout.split(|&byte| byte == b'\n').collect();
-        names.retain(|line| line.starts_with(b"ONE=") || line.starts_with(b"PATH="));
-        assert_eq!(names.len(), 2, "{names:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut lines: Vec<_> = text.lines().collect();
+        lines.retain(|line| line.starts_with("ONE=") || line.starts_with("PATH="));
+        assert_eq!(lines, [format!("PATH={good}"), "ONE=last".to_owned()]);
     }
 
     #[test]
