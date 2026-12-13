@@ -1,6 +1,6 @@
 //! What the tests that run Git share.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
 use super::{Call, Git};
@@ -56,6 +56,12 @@ impl Fixture {
 
     pub fn path(&self) -> &str {
         self.dir.path()
+    }
+
+    /// Sets `key` to `value` in the environment, in place of its value.
+    pub fn set_env(&mut self, key: &str, value: impl AsRef<OsStr>) {
+        self.env.retain(|(k, _)| k != key);
+        self.env.push((key.into(), value.as_ref().to_owned()));
     }
 
     /// Runs Git in the directory, which must succeed.

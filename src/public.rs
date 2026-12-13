@@ -63,15 +63,15 @@ impl fmt::Display for RepoId {
     }
 }
 
-/// Whether each part can be a host or path component: not empty, not `.`
-/// or `..`, and without whitespace or a control character below U+0020.
+/// Whether each part can be a host or path component.
 pub fn valid_components<S: AsRef<str>>(parts: &[S]) -> bool {
-    parts.iter().map(AsRef::as_ref).all(|p| {
-        !p.is_empty()
-            && p != "."
-            && p != ".."
-            && !p.chars().any(|c| text::is_space(c) || c < '\u{20}')
-    })
+    parts.iter().all(|p| valid_component(p.as_ref()))
+}
+
+/// Whether a part can be a host or path component: not empty, not `.` or
+/// `..`, and without whitespace or a control character below U+0020.
+fn valid_component(p: &str) -> bool {
+    !p.is_empty() && p != "." && p != ".." && !p.chars().any(|c| text::is_space(c) || c < '\u{20}')
 }
 
 /// `host/owner/name`, with more path components allowed for nested groups.
@@ -88,15 +88,17 @@ pub fn parse_public(value: &str) -> Option<RepoId> {
     })
 }
 
-/// The port that a scheme of a remote URL uses unless one is given; None
-/// for a scheme that never matches.
-fn default_port(scheme: &str) -> Option<u16> {
-    match scheme.to_ascii_lowercase().as_str() {
-        "https" => Some(443),
-        "ssh" => Some(SSH_PORT),
-        "git" => Some(9418),
-        _ => None,
-    }
+/// The port that a scheme of a remote URL uses unless one is given, and
+/// whether it is SSH; None for a scheme that never matches.
+fn known_scheme(scheme: &str) -> Option<(u16, bool)> {
+    [
+        ("https", 443, false),
+        ("ssh", SSH_PORT, true),
+        ("git", 9418, false),
+    ]
+    .into_iter()
+    .find(|(name, ..)| scheme.eq_ignore_ascii_case(name))
+    .map(|(_, port, ssh)| (port, ssh))
 }
 
 /// The path of a remote URL as components, without leading slashes, then
@@ -105,8 +107,9 @@ fn path_components(path: &str) -> Option<Vec<String>> {
     let path = path.trim_start_matches('/');
     let path = path.strip_suffix('/').unwrap_or(path);
     let path = path.strip_suffix(".git").unwrap_or(path);
-    let parts: Vec<&str> = path.split('/').collect();
-    valid_components(&parts).then(|| parts.into_iter().map(str::to_owned).collect())
+    path.split('/')
+        .map(|part| valid_component(part).then(|| part.to_owned()))
+        .collect()
 }
 
 /// A remote URL as host and path, or None for a URL that never matches.
@@ -118,27 +121,25 @@ fn path_components(path: &str) -> Option<Vec<String>> {
 pub fn parse_url(url: &str) -> Option<RepoId> {
     // A URL would end its path at `#` or `?`, while Git may pass them on
     // as part of it.
-    if url.contains(['#', '?']) || url.chars().any(|c| text::is_space(c) || c.is_control()) {
+    let refused = |c| matches!(c, '#' | '?') || text::is_space(c) || char::is_control(c);
+    if url.chars().any(refused) {
         return None;
     }
     let (host, path, ssh) = match url.split_once("://") {
         Some((scheme, rest)) => {
-            let default = default_port(scheme)?;
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let (default, ssh) = known_scheme(scheme)?;
+            let (authority, path) = rest.split_once('/')?;
             let host_port = without_user(authority)?;
-            let (host, port) = host_port
-                .split_once(':')
-                .map_or((host_port, None), |(host, port)| (host, Some(port)));
-            if let Some(port) = port
-                && !(port.bytes().all(|b| b.is_ascii_digit()) && port.parse() == Ok(default))
-            {
-                return None;
-            }
-            (
-                host.to_lowercase(),
-                path,
-                scheme.eq_ignore_ascii_case("ssh"),
-            )
+            let host = match host_port.split_once(':') {
+                None => host_port,
+                Some((host, port))
+                    if port.bytes().all(|b| b.is_ascii_digit()) && port.parse() == Ok(default) =>
+                {
+                    host
+                }
+                Some(_) => return None,
+            };
+            (host.to_lowercase(), path, ssh)
         }
         None => {
             if url.contains("::") {
@@ -174,20 +175,15 @@ fn without_user(authority: &str) -> Option<&str> {
     }
 }
 
-/// The repository that `ssh -G` names for the host alias of `remote`, if
-/// it resolves to the default port.
+/// The host that `ssh -G` names for the host alias `host`, if it resolves
+/// to the default port.
 fn resolved_alias(
-    remote: &RepoId,
+    host: &str,
     resolve_ssh: &mut impl FnMut(&str) -> Resolved,
-) -> Result<Option<RepoId>, Expired> {
-    let real = resolve_ssh(&remote.host)?;
-    Ok(real
+) -> Result<Option<String>, Expired> {
+    Ok(resolve_ssh(host)?
         .filter(|&(_, port)| port == SSH_PORT)
-        .map(|(host, _)| RepoId {
-            host,
-            path: remote.path.clone(),
-            ssh: false,
-        }))
+        .map(|(host, _)| host))
 }
 
 /// The public ID that a fetch URL names, preferring the host an SSH alias
@@ -200,9 +196,9 @@ pub fn portable_id(
         return Ok(None);
     };
     if remote.ssh
-        && let Some(real) = resolved_alias(&remote, &mut resolve_ssh)?
+        && let Some(host) = resolved_alias(&remote.host, &mut resolve_ssh)?
     {
-        remote = real;
+        remote.host = host;
     }
     Ok(parse_public(&remote.to_string()))
 }
@@ -227,23 +223,23 @@ pub fn matches(
     if !remote.ssh || path_key(&key.0, &remote.path) != key.1 {
         return Ok(false);
     }
-    let real = resolved_alias(&remote, &mut resolve_ssh)?;
-    Ok(real.is_some_and(|real| real.key() == key))
+    let real = resolved_alias(&remote.host, &mut resolve_ssh)?;
+    Ok(real.is_some_and(|host| host.to_lowercase() == key.0))
 }
 
 /// The first of the remotes `names` whose fetch URL names `public`.
-pub fn matching_remote(
+pub fn matching_remote<'n>(
     git: &Git,
     public: &RepoId,
     checkout: &str,
-    names: &[String],
+    names: &'n [String],
     mut resolve_ssh: impl FnMut(&str) -> Resolved,
-) -> Result<Option<String>, git::Error> {
+) -> Result<Option<&'n str>, git::Error> {
     for name in names {
         if let Some(url) = git.remote_fetch_url(checkout, name)?
             && matches(public, &url, &mut resolve_ssh)?
         {
-            return Ok(Some(name.clone()));
+            return Ok(Some(name));
         }
     }
     Ok(None)
@@ -305,11 +301,12 @@ mod tests {
         Ok(None)
     }
 
-    /// `gh` is an alias of github.com, `gh-alt` of its port 2222, and `gl`
-    /// of gitlab.com.
+    /// `gh` and `gh-upper` are aliases of github.com, `gh-alt` of its port
+    /// 2222, and `gl` of gitlab.com.
     fn aliases(host: &str) -> Resolved {
         Ok(match host {
             "gh" => Some(("github.com".to_owned(), 22)),
+            "gh-upper" => Some(("GitHub.com".to_owned(), 22)),
             "gl" => Some(("gitlab.com".to_owned(), 22)),
             "gh-alt" => Some(("github.com".to_owned(), 2222)),
             _ => None,
@@ -318,6 +315,7 @@ mod tests {
 
     #[test]
     fn forms_that_match() {
+        let public = foo();
         for url in [
             "https://github.com/example/foo",
             "https://github.com/example/foo.git",
@@ -326,7 +324,7 @@ mod tests {
             "https://user@github.com/example/foo.git",
             "https://user:secret@github.com/example/foo.git",
             "https://github.com:443/example/foo",
-            "https://github.com//example/foo",
+            "https://github.com///example/foo",
             "HTTPS://github.com/example/foo",
             "ssh://git@github.com/example/foo.git",
             "ssh://git@github.com:22/example/foo.git",
@@ -337,12 +335,13 @@ mod tests {
             "git://github.com:9418/example/foo",
             "https://GitHub.com/Example/Foo.git",
         ] {
-            assert_eq!(matches(&foo(), url, no_alias), Ok(true), "{url}");
+            assert_eq!(matches(&public, url, no_alias), Ok(true), "{url}");
         }
     }
 
     #[test]
     fn forms_that_never_match() {
+        let public = foo();
         for url in [
             "https://github.com:8443/example/foo",
             "ssh://git@github.com:2222/example/foo.git",
@@ -358,7 +357,7 @@ mod tests {
             "ssh://git@github.com/example/foo#archived.git",
             "https://github.com/example/foo?x=1",
         ] {
-            assert_eq!(matches(&foo(), url, no_alias), Ok(false), "{url}");
+            assert_eq!(matches(&public, url, no_alias), Ok(false), "{url}");
         }
     }
 
@@ -418,10 +417,12 @@ mod tests {
 
     #[test]
     fn ssh_alias() {
-        let matched = |url| matches(&foo(), url, aliases).unwrap();
+        let public = foo();
+        let matched = |url| matches(&public, url, aliases).unwrap();
         assert!(matched("gh:example/foo.git"));
         assert!(matched("ssh://gh/example/foo"));
         assert!(matched("gh:Example/Foo.git"));
+        assert!(matched("gh-upper:example/foo"));
         assert!(!matched("https://gh/example/foo"));
         assert!(!matched("other:example/foo.git"));
         assert!(!matched("gh-alt:example/foo.git"));
@@ -430,11 +431,15 @@ mod tests {
 
     #[test]
     fn ssh_alias_is_resolved_only_when_the_path_matches() {
+        let public = foo();
         let resolve = |host: &str| panic!("{host} resolved");
-        assert_eq!(matches(&foo(), "gh:example/other.git", resolve), Ok(false));
-        assert_eq!(matches(&foo(), "GitHub.com:example/foo", resolve), Ok(true));
+        assert_eq!(matches(&public, "gh:example/other.git", resolve), Ok(false));
         assert_eq!(
-            matches(&foo(), "GitHub.com:example/bar", resolve),
+            matches(&public, "GitHub.com:example/foo", resolve),
+            Ok(true)
+        );
+        assert_eq!(
+            matches(&public, "GitHub.com:example/bar", resolve),
             Ok(false)
         );
     }

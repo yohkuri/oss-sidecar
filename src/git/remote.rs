@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::run::{Call, Error, Git, decode};
+use super::run::{Call, Error, Git};
 use crate::base::text;
 use crate::rt::Expired;
 use crate::rt::proc::{self, Options};
@@ -28,6 +28,17 @@ impl Git<'_> {
             .collect())
     }
 
+    /// Git's stdout when it succeeds; None when it fails or does not start.
+    fn stdout_if_ok(&self, args: &[&str], cwd: &str) -> Result<Option<String>, Error> {
+        let output = self.run(args, cwd, Call::UNCHECKED)?;
+        if output.code != 0 {
+            return Ok(None);
+        }
+        String::from_utf8(output.stdout)
+            .map(Some)
+            .map_err(|_| Error::NotUtf8)
+    }
+
     /// The remote's first fetch URL, with `url.<base>.insteadOf` applied;
     /// None when Git names none, or a URL of more than one line, which
     /// Python would cut at its first. An empty URL is empty, while Python
@@ -35,26 +46,23 @@ impl Git<'_> {
     pub fn remote_fetch_url(&self, cwd: &str, name: &str) -> Result<Option<String>, Error> {
         // A name may start with `-`.
         let args = ["remote", "get-url", "--", name];
-        let output = self.run(&args, cwd, Call::UNCHECKED)?;
-        if output.code != 0 {
+        let Some(mut url) = self.stdout_if_ok(&args, cwd)? else {
             return Ok(None);
+        };
+        if url.ends_with('\n') {
+            url.pop();
         }
-        let url = decode(&output.stdout)?;
-        let url = url.strip_suffix('\n').unwrap_or(url);
-        Ok((!url.contains('\n')).then(|| url.to_owned()))
+        Ok((!url.contains('\n')).then_some(url))
     }
 
     /// A value from the repository's own config only (`--local`); None
     /// when it is not set there, or Git fails.
     pub fn config_get(&self, cwd: &str, key: &str) -> Result<Option<String>, Error> {
         let args = ["config", "--local", "--get", key];
-        let output = self.run(&args, cwd, Call::UNCHECKED)?;
-        if output.code != 0 {
-            return Ok(None);
-        }
-        Ok(Some(
-            decode(&output.stdout)?.trim_end_matches('\n').to_owned(),
-        ))
+        Ok(self.stdout_if_ok(&args, cwd)?.map(|mut value| {
+            value.truncate(value.trim_end_matches('\n').len());
+            value
+        }))
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves
@@ -98,9 +106,8 @@ impl Git<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
+    use crate::base::posix_path::join;
     use crate::base::testdir::executable;
     use crate::git::fixture::Fixture;
     use crate::rt::Deadline;
@@ -153,10 +160,9 @@ mod tests {
     #[test]
     fn config_get_reads_the_repository_config_only() {
         let mut fx = Fixture::repo();
-        let global = format!("{}/global", fx.path());
+        let global = join(fx.path(), "global");
         fx.setup(&["config", "--file", &global, "oss-sidecar.other", "global"]);
-        fx.env.retain(|(key, _)| key != "GIT_CONFIG_GLOBAL");
-        fx.env.push(("GIT_CONFIG_GLOBAL".into(), global.into()));
+        fx.set_env("GIT_CONFIG_GLOBAL", global);
         fx.setup(&["config", "oss-sidecar.public", "h.example/o/n"]);
         let git = fx.git();
         let get = |key| git.config_get(fx.path(), key).unwrap();
@@ -188,12 +194,11 @@ esac
     fn with_ssh(body: Option<&str>) -> Fixture {
         let mut fx = Fixture::new();
         if let Some(body) = body {
-            executable(&format!("{}/ssh", fx.path()), body, 0o755);
+            executable(&join(fx.path(), "ssh"), body, 0o755);
         }
-        fx.env.retain(|(key, _)| key != "PATH");
-        fx.env.push(("PATH".into(), OsString::from(fx.path())));
-        fx.env
-            .push(("OSS_SIDECAR_TEST".into(), "env.example".into()));
+        let path = fx.path().to_owned();
+        fx.set_env("PATH", path);
+        fx.set_env("OSS_SIDECAR_TEST", "env.example");
         fx
     }
 
