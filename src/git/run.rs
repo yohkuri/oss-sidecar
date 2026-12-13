@@ -21,8 +21,8 @@ use std::str;
 use std::time::Duration;
 
 use crate::base::text;
-use crate::rt::Deadline;
 use crate::rt::proc::{self, Output};
+use crate::rt::{Deadline, Expired};
 
 /// What every call passes before its own arguments.
 const PREFIX: [&str; 4] = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"];
@@ -34,8 +34,8 @@ const NOT_STARTED: i32 = 128;
 /// Starts Git under one deadline, in one environment.
 #[derive(Debug, Clone, Copy)]
 pub struct Git<'c> {
-    deadline: &'c Deadline,
-    env: &'c [(OsString, OsString)],
+    pub(super) deadline: &'c Deadline,
+    pub(super) env: &'c [(OsString, OsString)],
 }
 
 /// How to run one Git command, beyond its arguments and directory.
@@ -88,6 +88,12 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<Expired> for Error {
+    fn from(_: Expired) -> Error {
+        Error::Expired
+    }
+}
 
 /// Git's output as text.
 pub fn decode(data: &[u8]) -> Result<&str, Error> {
@@ -251,52 +257,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::base::testdir::TestDir;
-
-    type Env = Vec<(OsString, OsString)>;
-
-    /// This process's environment without Git's own variables, reading no
-    /// config file but the repository's, and finding no repository around
-    /// the test's directory.
-    fn env() -> Env {
-        let mut env: Env = std::env::vars_os()
-            .filter(|(key, _)| !key.as_bytes().starts_with(b"GIT_"))
-            .collect();
-        env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
-        env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
-        // A TestDir is directly in it.
-        env.push((
-            "GIT_CEILING_DIRECTORIES".into(),
-            std::env::temp_dir().into(),
-        ));
-        env
-    }
-
-    /// A test's directory and what its runner borrows: no deadline and the
-    /// environment of `env`, unless the test changes them first.
-    struct Fixture {
-        dir: TestDir,
-        deadline: Deadline,
-        env: Env,
-    }
-
-    impl Fixture {
-        fn new() -> Fixture {
-            Fixture {
-                dir: TestDir::new(),
-                deadline: Deadline::unarmed(),
-                env: env(),
-            }
-        }
-
-        fn git(&self) -> Git<'_> {
-            Git::new(&self.deadline, &self.env)
-        }
-
-        fn path(&self) -> &str {
-            self.dir.path()
-        }
-    }
+    use crate::git::fixture::{Fixture, env};
 
     fn with_alias(command: &str) -> Vec<String> {
         vec![
