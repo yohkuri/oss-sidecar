@@ -106,36 +106,39 @@ pub fn run<S: AsRef<OsStr>>(
     options: Options<'_>,
 ) -> Result<Output, Error> {
     deadline.check()?;
-    let Some((program, args)) = argv.split_first() else {
-        let e = io::Error::new(io::ErrorKind::InvalidInput, "no program to run");
-        return Err(Error::Os(e));
-    };
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(cwd) = options.cwd {
-        command.current_dir(cwd);
-    }
-    if let Some(env) = options.env {
-        command.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
-    }
     let own_session = deadline.is_armed() || options.timeout.is_some();
-    if own_session {
-        // SAFETY: setsid is async-signal-safe, and the closure touches
-        // nothing else between fork and exec.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
+    let spawned = {
+        let Some((program, args)) = argv.split_first() else {
+            let e = io::Error::new(io::ErrorKind::InvalidInput, "no program to run");
+            return Err(Error::Os(e));
+        };
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = options.cwd {
+            command.current_dir(cwd);
         }
-    }
-    let mut child = match command.spawn() {
+        if let Some(env) = options.env {
+            command.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+        }
+        if own_session {
+            // SAFETY: setsid is async-signal-safe, and the closure touches
+            // nothing else between fork and exec.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        command.spawn()
+    };
+    let mut child = match spawned {
         Ok(child) => child,
         Err(e) => {
             deadline.check()?;
@@ -147,14 +150,10 @@ pub fn run<S: AsRef<OsStr>>(
     // A deadline that passed while the child started ends the first wait.
     let until = options.timeout.map(|timeout| Instant::now() + timeout);
     let limit = earliest(deadline.limit(), until);
-    let mut pipes = Pipes {
-        stdout: child.stdout.take(),
-        stderr: child.stderr.take(),
-    };
-    let finished = communicate(&mut child, &mut pipes, limit);
+    let finished = communicate(&mut child, limit);
     if finished.is_err() {
+        // The pipes still open close with the child, after it is stopped.
         stop(&mut child, own_session);
-        drop(pipes);
     }
     deadline.check()?;
     finished
@@ -162,12 +161,8 @@ pub fn run<S: AsRef<OsStr>>(
 
 /// The child's output and status, once both pipes end and it exits;
 /// `Timeout` when `limit` comes first.
-fn communicate(
-    child: &mut Child,
-    pipes: &mut Pipes,
-    limit: Option<Instant>,
-) -> Result<Output, Error> {
-    let (stdout, stderr) = pipes.read_all(limit)?;
+fn communicate(child: &mut Child, limit: Option<Instant>) -> Result<Output, Error> {
+    let (stdout, stderr) = read_all(child, limit)?;
     let code = wait(child, limit)?;
     Ok(Output {
         code,
@@ -192,35 +187,26 @@ fn code(status: ExitStatus) -> i32 {
         .unwrap_or_default()
 }
 
-/// A child's output pipes, each dropped at its end.
-struct Pipes {
-    stdout: Option<std::process::ChildStdout>,
-    stderr: Option<std::process::ChildStderr>,
-}
-
-impl Pipes {
-    /// Both pipes to their end; `Timeout` when `limit` comes first.
-    fn read_all(&mut self, limit: Option<Instant>) -> Result<(Vec<u8>, Vec<u8>), Error> {
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        let mut buf = vec![0; READ_SIZE];
-        while self.stdout.is_some() || self.stderr.is_some() {
-            // poll ignores the entry of a closed pipe, whose fd is negative.
-            let mut fds = [
-                pollfd(self.stdout.as_ref().map(AsRawFd::as_raw_fd)),
-                pollfd(self.stderr.as_ref().map(AsRawFd::as_raw_fd)),
-            ];
-            if !poll(&mut fds, limit)? {
-                return Err(Error::Timeout);
-            }
-            if fds[0].revents != 0 {
-                drain(&mut self.stdout, &mut buf, &mut stdout)?;
-            }
-            if fds[1].revents != 0 {
-                drain(&mut self.stderr, &mut buf, &mut stderr)?;
-            }
+/// Both of the child's pipes to their end, each closed there; `Timeout`
+/// when `limit` comes first.
+fn read_all(child: &mut Child, limit: Option<Instant>) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut buf = vec![0; READ_SIZE];
+    while child.stdout.is_some() || child.stderr.is_some() {
+        // poll ignores the entry of a closed pipe, whose fd is negative.
+        let mut fds = [
+            pollfd(child.stdout.as_ref().map(AsRawFd::as_raw_fd)),
+            pollfd(child.stderr.as_ref().map(AsRawFd::as_raw_fd)),
+        ];
+        poll(&mut fds, limit)?;
+        if fds[0].revents != 0 {
+            drain(&mut child.stdout, &mut buf, &mut stdout)?;
         }
-        Ok((stdout, stderr))
+        if fds[1].revents != 0 {
+            drain(&mut child.stderr, &mut buf, &mut stderr)?;
+        }
     }
+    Ok((stdout, stderr))
 }
 
 fn pollfd(fd: Option<i32>) -> libc::pollfd {
@@ -231,24 +217,21 @@ fn pollfd(fd: Option<i32>) -> libc::pollfd {
     }
 }
 
-/// Waits for a pipe to be ready; `false` once `limit` has passed. A wait
+/// Waits until a pipe is ready; `Timeout` once `limit` has passed. A wait
 /// that returns late, with the pipes at their end, is caught by [`wait`].
-fn poll(fds: &mut [libc::pollfd; 2], limit: Option<Instant>) -> Result<bool, Error> {
+fn poll(fds: &mut [libc::pollfd; 2], limit: Option<Instant>) -> Result<(), Error> {
     loop {
         let millis = match limit {
             None => -1,
             Some(limit) => {
                 let left = limit.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    return Ok(false);
+                    return Err(Error::Timeout);
                 }
                 // Rounded up, so that the wait does not end short of the limit.
                 i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
             }
         };
-        for fd in fds.iter_mut() {
-            fd.revents = 0;
-        }
         // SAFETY: the array outlives the call, and its length is the one given.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
         if ready < 0 {
@@ -260,7 +243,9 @@ fn poll(fds: &mut [libc::pollfd; 2], limit: Option<Instant>) -> Result<bool, Err
         }
         #[cfg(test)]
         tests::event(tests::Event::Polled);
-        return Ok(true);
+        if ready > 0 {
+            return Ok(());
+        }
     }
 }
 
@@ -286,16 +271,9 @@ fn wait(child: &mut Child, limit: Option<Instant>) -> Result<i32, Error> {
     let Some(limit) = limit else {
         return reap(child);
     };
-    let pid = child.id() as libc::pid_t;
-    let mut state = Leader::Running;
-    pause_until(limit, || {
-        state = leader(pid)?;
-        Ok(state != Leader::Running)
-    })
-    .map_err(Error::Os)?;
-    match state {
-        Leader::Gone => Ok(0),
-        Leader::Exited if Instant::now() < limit => reap(child),
+    match settled(child.id() as libc::pid_t, limit).map_err(Error::Os)? {
+        Some(Leader::Gone) => Ok(0),
+        Some(Leader::Exited) if Instant::now() < limit => reap(child),
         _ => Err(Error::Timeout),
     }
 }
@@ -310,21 +288,32 @@ fn reap(child: &mut Child) -> Result<i32, Error> {
     }
 }
 
-/// Asks `done` with growing pauses between, until it says yes or `limit`
-/// passes; whether it said yes.
-fn pause_until(limit: Instant, mut done: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {
+/// Asks `probe` with growing pauses between, until it gives a value or
+/// `limit` passes.
+fn pause_until<T>(
+    limit: Instant,
+    mut probe: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
     let mut pause = FIRST_PAUSE;
     loop {
-        if done()? {
-            return Ok(true);
+        if let Some(value) = probe()? {
+            return Ok(Some(value));
         }
         let left = limit.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(pause.min(left));
         pause = (pause * 2).min(LONGEST_PAUSE);
     }
+}
+
+/// Where the child stands once it no longer runs; `None` when `limit`
+/// comes first.
+fn settled(pid: libc::pid_t, limit: Instant) -> io::Result<Option<Leader>> {
+    pause_until(limit, || {
+        Ok(Some(leader(pid)?).filter(|state| *state != Leader::Running))
+    })
 }
 
 /// Stops a child that has not been reaped, and reaps it if it exits in
@@ -352,29 +341,24 @@ fn stop_group(child: &mut Child) -> Option<ExitStatus> {
     if !matches!(leader(group), Ok(Leader::Running | Leader::Exited)) {
         return None;
     }
-    #[cfg(test)]
-    tests::event(tests::Event::Signal(libc::SIGTERM));
-    // SAFETY: plain system calls. The leader is not reaped until the last
-    // of them, so the group's id is still the child's.
-    unsafe { libc::killpg(group, libc::SIGTERM) };
-    let mut state = Leader::Running;
-    let _ = pause_until(Instant::now() + GRACE, || {
-        state = leader(group)?;
-        Ok(state != Leader::Running)
-    });
-    if state == Leader::Gone {
+    signal_group(group, libc::SIGTERM);
+    if let Ok(Some(Leader::Gone)) = settled(group, Instant::now() + GRACE) {
         return None;
     }
     // The group may outlive its leader, so SIGKILL goes to the group either way.
+    signal_group(group, libc::SIGKILL);
+    pause_until(Instant::now() + GRACE, || child.try_wait())
+        .ok()
+        .flatten()
+}
+
+/// Sends `signal` to the group of a leader not yet reaped, so that the
+/// group's id is still the child's.
+fn signal_group(group: libc::pid_t, signal: libc::c_int) {
     #[cfg(test)]
-    tests::event(tests::Event::Signal(libc::SIGKILL));
-    unsafe { libc::killpg(group, libc::SIGKILL) };
-    let mut status = None;
-    let _ = pause_until(Instant::now() + GRACE, || {
-        status = child.try_wait()?;
-        Ok(status.is_some())
-    });
-    status
+    tests::event(tests::Event::Signal(signal));
+    // SAFETY: a plain system call.
+    unsafe { libc::killpg(group, signal) };
 }
 
 /// Where a child stands, seen without reaping it.
@@ -419,9 +403,9 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+    use crate::base::posix_path::join;
     use crate::base::testdir::TestDir;
 
     /// The steps of `run` at which a test can act.
@@ -465,16 +449,15 @@ mod tests {
         });
     }
 
-    fn sh(script: &str, args: &[&str]) -> Vec<String> {
+    fn sh<'a>(script: &'a str, args: &[&'a str]) -> Vec<&'a str> {
         ["sh", "-c", script, "sh"]
-            .iter()
-            .chain(args)
-            .map(|s| s.to_string())
+            .into_iter()
+            .chain(args.iter().copied())
             .collect()
     }
 
     fn armed(budget: Duration) -> Deadline {
-        Deadline::armed(Instant::now(), budget).unwrap()
+        Deadline::armed_now(budget)
     }
 
     fn timeout(timeout: Duration) -> Options<'static> {
@@ -519,7 +502,7 @@ mod tests {
     #[test]
     fn children_are_killed_at_the_deadline() {
         let dir = TestDir::new();
-        let pidfile = format!("{}/pid", dir.path());
+        let pidfile = join(dir.path(), "pid");
         let deadline = armed(Duration::from_millis(500));
         let began = Instant::now();
         let result = run(
@@ -535,10 +518,11 @@ mod tests {
     #[test]
     fn deadline_inside_popen_still_kills_the_child() {
         // As if the deadline passed before the spawn returned.
-        static SPAWNED: AtomicU32 = AtomicU32::new(0);
+        let spawned = Rc::new(Cell::new(None));
+        let seen = spawned.clone();
         let deadline = armed(Duration::from_millis(100));
-        on_spawn(|pid| {
-            SPAWNED.store(pid, Ordering::SeqCst);
+        on_spawn(move |pid| {
+            seen.set(Some(pid));
             std::thread::sleep(Duration::from_millis(200));
         });
         let began = Instant::now();
@@ -546,7 +530,7 @@ mod tests {
         assert!(matches!(result, Err(Error::Expired)), "{result:?}");
         assert!(began.elapsed() < Duration::from_secs(5));
         // Reaped as well as killed: nothing of the pid is left.
-        assert!(gone(SPAWNED.load(Ordering::SeqCst) as libc::pid_t));
+        assert!(gone(spawned.get().expect("spawned") as libc::pid_t));
     }
 
     #[test]
@@ -554,7 +538,7 @@ mod tests {
         // The child ignores SIGTERM; the deadline passes while the group
         // that timed out waits out the grace.
         let dir = TestDir::new();
-        let pidfile = format!("{}/pid", dir.path());
+        let pidfile = join(dir.path(), "pid");
         let ready = pidfile.clone();
         let stopping = Rc::new(Cell::new(None));
         let stopped = Rc::new(Cell::new(None));
@@ -567,9 +551,8 @@ mod tests {
             Event::Stopped(status) => stopped_seen.set(Some((Instant::now(), *status))),
             Event::Polled | Event::Signal(_) => {}
         });
-        let started = Instant::now();
-        let until = started + Duration::from_millis(250);
-        let deadline = Deadline::armed(started, Duration::from_millis(250)).unwrap();
+        let deadline = armed(Duration::from_millis(250));
+        let until = deadline.limit().unwrap();
         let script = r#"trap '' TERM; echo $$ > "$1"; sleep 30"#;
         let result = run(
             &deadline,
@@ -613,8 +596,8 @@ mod tests {
     #[test]
     fn the_group_gets_sigterm_before_sigkill() {
         let dir = TestDir::new();
-        let pidfile = format!("{}/pid", dir.path());
-        let termfile = format!("{}/term", dir.path());
+        let pidfile = join(dir.path(), "pid");
+        let termfile = join(dir.path(), "term");
         let ready = pidfile.clone();
         on_spawn(move |_| {
             written_pid(&ready);
@@ -632,20 +615,16 @@ mod tests {
 
     #[test]
     fn unarmed_run_just_runs() {
-        let output = run(
-            &Deadline::unarmed(),
-            &sh("echo hi", &[]),
-            Options::default(),
-        )
-        .unwrap();
+        let deadline = Deadline::unarmed();
+        let output = run(&deadline, &sh("echo hi", &[]), Options::default()).unwrap();
         assert_eq!(output.stdout, b"hi\n");
-        assert_eq!(Deadline::unarmed().remaining(), None);
+        assert_eq!(deadline.remaining(), None);
     }
 
     #[test]
     fn an_unarmed_timeout_kills_the_whole_group() {
         let dir = TestDir::new();
-        let pidfile = format!("{}/pid", dir.path());
+        let pidfile = join(dir.path(), "pid");
         let result = run(
             &Deadline::unarmed(),
             &sh(BACKGROUND_CHILD, &[&pidfile]),
@@ -674,36 +653,24 @@ mod tests {
 
     #[test]
     fn a_passed_deadline_starts_nothing() {
-        static STARTED: AtomicU32 = AtomicU32::new(0);
-        on_spawn(|_| {
-            STARTED.fetch_add(1, Ordering::SeqCst);
-        });
-        let deadline = armed(Duration::from_millis(20));
-        std::thread::sleep(Duration::from_millis(40));
-        let result = run(&deadline, &["true"], Options::default());
+        let started = Rc::new(Cell::new(false));
+        let seen = started.clone();
+        on_spawn(move |_| seen.set(true));
+        let result = run(&Deadline::passed(), &["true"], Options::default());
         assert!(matches!(result, Err(Error::Expired)), "{result:?}");
-        assert_eq!(STARTED.load(Ordering::SeqCst), 0);
+        assert!(!started.get());
     }
 
     #[test]
     fn a_child_inside_a_held_block_outlives_the_deadline() {
         let deadline = armed(Duration::from_millis(100));
-        let inner = RefCell::new(None);
         let held = deadline.held(|| {
-            let result = run(
-                &deadline,
-                &sh("sleep 0.3; echo done", &[]),
-                Options::default(),
-            );
-            *inner.borrow_mut() = Some(
-                result
-                    .map(|output| output.stdout)
-                    .map_err(|e| e.to_string()),
-            );
+            let script = sh("sleep 0.3; echo done", &[]);
+            let output = run(&deadline, &script, Options::default()).unwrap();
+            assert_eq!(output.stdout, b"done\n");
             Ok::<_, Expired>(())
         });
         assert_eq!(held, Err(Expired));
-        assert_eq!(inner.into_inner(), Some(Ok(b"done\n".to_vec())));
     }
 
     #[test]
@@ -750,9 +717,9 @@ mod tests {
     fn the_directory_and_environment_are_the_ones_given() {
         // The program is only on the PATH given, not on this process's.
         let dir = TestDir::new();
-        let bin = format!("{}/bin", dir.path());
+        let bin = join(dir.path(), "bin");
         fs::create_dir(&bin).unwrap();
-        let probe = format!("{bin}/oss-sidecar-test-probe");
+        let probe = join(&bin, "oss-sidecar-test-probe");
         fs::write(&probe, "#!/bin/sh\npwd -P\necho \"$ONLY:${HOME-unset}\"\n").unwrap();
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
         let env = [
@@ -799,27 +766,25 @@ mod tests {
 
     #[test]
     fn a_session_of_its_own_only_with_a_deadline_or_a_timeout() {
-        static LEADS: AtomicU32 = AtomicU32::new(2);
-        on_spawn(|pid| {
+        let leads = Rc::new(Cell::new(None));
+        let seen = leads.clone();
+        on_spawn(move |pid| {
             let pid = pid as libc::pid_t;
             // SAFETY: plain queries about a child that has not been reaped.
-            let leads = unsafe { libc::getsid(pid) == pid && libc::getpgid(pid) == pid };
-            LEADS.store(u32::from(leads), Ordering::SeqCst);
+            seen.set(Some(unsafe {
+                libc::getsid(pid) == pid && libc::getpgid(pid) == pid
+            }));
         });
         let argv = ["sleep", "0.1"];
         let cases = [
-            (Deadline::unarmed(), Options::default(), 0),
-            (Deadline::unarmed(), timeout(Duration::from_secs(5)), 1),
-            (armed(Duration::from_secs(60)), Options::default(), 1),
+            (Deadline::unarmed(), Options::default(), false),
+            (Deadline::unarmed(), timeout(Duration::from_secs(5)), true),
+            (armed(Duration::from_secs(60)), Options::default(), true),
         ];
-        for (deadline, options, leads) in cases {
-            LEADS.store(2, Ordering::SeqCst);
+        for (deadline, options, want) in cases {
+            leads.set(None);
             run(&deadline, &argv, options).unwrap();
-            assert_eq!(
-                LEADS.load(Ordering::SeqCst),
-                leads,
-                "{deadline:?} {options:?}"
-            );
+            assert_eq!(leads.get(), Some(want), "{deadline:?} {options:?}");
         }
     }
 

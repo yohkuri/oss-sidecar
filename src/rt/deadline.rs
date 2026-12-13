@@ -78,11 +78,10 @@ impl Deadline {
     /// leaves Python's `held` before its pending alarm raises; the next
     /// check sees the deadline then. Blocks may nest.
     pub fn held<T, E: From<Expired>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
-        let result = {
+        let value = {
             let _held = Held::new(&self.held);
             f()
-        };
-        let value = result?;
+        }?;
         self.check()?;
         Ok(value)
     }
@@ -94,6 +93,22 @@ impl Deadline {
             return None;
         }
         self.until
+    }
+}
+
+#[cfg(test)]
+impl Deadline {
+    /// A deadline `budget` from now.
+    pub(crate) fn armed_now(budget: Duration) -> Deadline {
+        Deadline::armed(Instant::now(), budget).unwrap()
+    }
+
+    /// A deadline that has just passed.
+    pub(crate) fn passed() -> Deadline {
+        Deadline {
+            until: Some(Instant::now()),
+            held: Cell::new(0),
+        }
     }
 }
 
@@ -119,12 +134,6 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
 
-    fn passed() -> Deadline {
-        let deadline = Deadline::armed(Instant::now(), Duration::from_millis(20)).unwrap();
-        std::thread::sleep(Duration::from_millis(40));
-        deadline
-    }
-
     #[test]
     fn started_late_expires_at_once() {
         assert_eq!(
@@ -147,55 +156,51 @@ mod tests {
 
     #[test]
     fn remaining_counts_down_to_zero() {
-        let deadline = Deadline::armed(Instant::now(), LONG).unwrap();
+        let deadline = Deadline::armed_now(LONG);
         let left = deadline.remaining().unwrap();
         assert!(
             left <= LONG && left > LONG - Duration::from_secs(5),
             "{left:?}"
         );
-        assert_eq!(passed().remaining(), Some(Duration::ZERO));
+        assert_eq!(Deadline::passed().remaining(), Some(Duration::ZERO));
     }
 
     #[test]
     fn check_expires_once_the_deadline_passes() {
-        assert_eq!(
-            Deadline::armed(Instant::now(), LONG).unwrap().check(),
-            Ok(())
-        );
-        assert_eq!(passed().check(), Err(Expired));
+        assert_eq!(Deadline::armed_now(LONG).check(), Ok(()));
+        assert_eq!(Deadline::passed().check(), Err(Expired));
     }
 
     #[test]
     fn a_held_block_defers_the_deadline_to_its_end() {
-        let deadline = Deadline::armed(Instant::now(), Duration::from_millis(20)).unwrap();
+        let deadline = Deadline::armed_now(Duration::from_millis(20));
         let inner = deadline.held(|| {
             std::thread::sleep(Duration::from_millis(40));
-            Ok::<_, Expired>((deadline.check(), deadline.limit()))
+            assert_eq!(deadline.check(), Ok(()));
+            assert_eq!(deadline.limit(), None);
+            Ok::<_, Expired>(())
         });
         assert_eq!(inner, Err(Expired));
         assert_eq!(deadline.check(), Err(Expired));
-        let deadline = Deadline::armed(Instant::now(), LONG).unwrap();
+        let deadline = Deadline::armed_now(LONG);
         assert_eq!(deadline.held(|| deadline.check().map(|()| 7)), Ok(7));
     }
 
     #[test]
     fn nothing_expires_inside_nested_held_blocks() {
-        let deadline = passed();
-        let seen = std::cell::RefCell::new(Vec::new());
+        let deadline = Deadline::passed();
         let outer = deadline.held(|| {
-            seen.borrow_mut().push(deadline.check());
-            let inner = deadline.held(|| Ok::<_, Expired>(deadline.check()));
-            seen.borrow_mut().push(inner.unwrap_or(Err(Expired)));
-            seen.borrow_mut().push(deadline.check());
+            assert_eq!(deadline.check(), Ok(()));
+            assert_eq!(deadline.held(|| deadline.check()), Ok(()));
+            assert_eq!(deadline.check(), Ok(()));
             Ok::<_, Expired>(())
         });
         assert_eq!(outer, Err(Expired));
-        assert_eq!(*seen.borrow(), [Ok(()), Ok(()), Ok(())]);
     }
 
     #[test]
     fn a_panic_in_a_held_block_gives_the_hold_back() {
-        let deadline = passed();
+        let deadline = Deadline::passed();
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             deadline.held(|| -> Result<(), Expired> { panic!("inside") })
         }));
@@ -217,7 +222,7 @@ mod tests {
 
     #[test]
     fn an_error_in_a_held_block_wins_over_the_deadline() {
-        let deadline = passed();
+        let deadline = Deadline::passed();
         assert_eq!(
             deadline.held(|| Err::<(), _>(Failure::Save)),
             Err(Failure::Save)
