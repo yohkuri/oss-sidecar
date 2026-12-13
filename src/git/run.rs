@@ -426,7 +426,11 @@ mod tests {
         let cwd = format!("{}\0", fx.path());
         not_started(&git, &["status"], &cwd, None, why, why);
         for (key, value) in [("OSS_SIDECAR_TEST", "a\0b"), ("OSS_SIDECAR\0TEST", "x")] {
-            let own = [(key.into(), value.into())];
+            // after a good entry, as in a real environment
+            let own = [
+                ("OSS_SIDECAR_OK".into(), "x".into()),
+                (key.into(), value.into()),
+            ];
             not_started(&git, &["status"], fx.path(), Some(&own), why, why);
         }
     }
@@ -441,7 +445,10 @@ mod tests {
             ("=OSS_SIDECAR_TEST", &["status"][..]),
         ];
         for (key, args) in cases {
-            let env = [(key.into(), "x".into())];
+            let env = [
+                ("OSS_SIDECAR_OK".into(), "x".into()),
+                (key.into(), "x".into()),
+            ];
             let git = Git::new(&fx.deadline, &env);
             not_started(&git, args, fx.path(), None, why, why);
         }
