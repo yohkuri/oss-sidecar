@@ -10,6 +10,15 @@
 //!
 //! Unlike Python, the leader is not reaped before the last signal goes to
 //! its group, so that the group's id cannot have passed to another process.
+//! That needs the children to be this process's to reap: with SIGCHLD
+//! ignored the system reaps them, and a child found gone that way gets no
+//! signal and counts as exited with 0, as in Python.
+//!
+//! The program is looked up as the C library's `execvp` does, in the PATH
+//! of the environment given. Python's lookup differs in two cases, left to
+//! the port of the Git runner: with no PATH it searches `/bin:/usr/bin`,
+//! and it skips an executable file that is no program (ENOEXEC) where
+//! `execvp` runs it with `/bin/sh`.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -28,7 +37,7 @@ pub const GRACE: Duration = Duration::from_millis(200);
 const READ_SIZE: usize = 64 * 1024;
 
 /// The pauses of a wait for a child to exit, as Python's `Popen.wait`.
-const FIRST_PAUSE: Duration = Duration::from_micros(500);
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
 const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 
 /// How to run a child, beyond its arguments.
@@ -51,8 +60,8 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
-/// Why a child left no [`Output`]. After `Expired` and `Timeout` its group
-/// has been stopped.
+/// Why a child left no [`Output`]. Whenever a child had started, it has
+/// been stopped, as far as signals reach it.
 #[derive(Debug)]
 pub enum Error {
     /// The call's deadline passed.
@@ -134,7 +143,7 @@ pub fn run<S: AsRef<OsStr>>(
         }
     };
     #[cfg(test)]
-    tests::after_spawn(child.id());
+    tests::event(tests::Event::Spawned(child.id()));
     // A deadline that passed while the child started ends the first wait.
     let until = options.timeout.map(|timeout| Instant::now() + timeout);
     let limit = earliest(deadline.limit(), until);
@@ -159,9 +168,9 @@ fn communicate(
     limit: Option<Instant>,
 ) -> Result<Output, Error> {
     let (stdout, stderr) = pipes.read_all(limit)?;
-    let status = wait(child, limit)?.ok_or(Error::Timeout)?;
+    let code = wait(child, limit)?;
     Ok(Output {
-        code: code(status),
+        code,
         stdout,
         stderr,
     })
@@ -222,29 +231,37 @@ fn pollfd(fd: Option<i32>) -> libc::pollfd {
     }
 }
 
-/// Waits for a pipe to be ready, or to be interrupted; `false` once `limit`
-/// has passed.
+/// Waits for a pipe to be ready; `false` once `limit` has passed. A wait
+/// that returns late, with the pipes at their end, is caught by [`wait`].
 fn poll(fds: &mut [libc::pollfd; 2], limit: Option<Instant>) -> Result<bool, Error> {
-    let millis = match limit {
-        None => -1,
-        Some(limit) => {
-            let left = limit.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(false);
+    loop {
+        let millis = match limit {
+            None => -1,
+            Some(limit) => {
+                let left = limit.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Ok(false);
+                }
+                // Rounded up, so that the wait does not end short of the limit.
+                i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
             }
-            // Rounded up, so that the wait does not end short of the limit.
-            i32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(i32::MAX)
+        };
+        for fd in fds.iter_mut() {
+            fd.revents = 0;
         }
-    };
-    // SAFETY: the array outlives the call, and its length is the one given.
-    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
-    if ready < 0 {
-        let e = io::Error::last_os_error();
-        if e.kind() != io::ErrorKind::Interrupted {
+        // SAFETY: the array outlives the call, and its length is the one given.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
+        if ready < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
             return Err(Error::Os(e));
         }
+        #[cfg(test)]
+        tests::event(tests::Event::Polled);
+        return Ok(true);
     }
-    Ok(true)
 }
 
 /// One read from a ready pipe, which is dropped at its end.
@@ -261,18 +278,36 @@ fn drain(pipe: &mut Option<impl Read>, buf: &mut [u8], out: &mut Vec<u8>) -> Res
     Ok(())
 }
 
-/// Reaps the child once it exits; `None` when `limit` comes first.
-fn wait(child: &mut Child, limit: Option<Instant>) -> Result<Option<ExitStatus>, Error> {
+/// The child's exit code once it exits, reaped; `Timeout` when `limit`
+/// comes first, as Python's `communicate` checks its timeout after each
+/// wait. A leader found exited only after the limit is left to [`stop`],
+/// which can still reach the descendants it may have left.
+fn wait(child: &mut Child, limit: Option<Instant>) -> Result<i32, Error> {
     let Some(limit) = limit else {
-        return child.wait().map(Some).map_err(Error::Os);
+        return reap(child);
     };
-    let mut status = None;
+    let pid = child.id() as libc::pid_t;
+    let mut state = Leader::Running;
     pause_until(limit, || {
-        status = child.try_wait()?;
-        Ok(status.is_some())
+        state = leader(pid)?;
+        Ok(state != Leader::Running)
     })
     .map_err(Error::Os)?;
-    Ok(status)
+    match state {
+        Leader::Gone => Ok(0),
+        Leader::Exited if Instant::now() < limit => reap(child),
+        _ => Err(Error::Timeout),
+    }
+}
+
+/// Waits for the child and reaps it; 0 when the system reaped it already,
+/// as Python's `Popen.wait` gives then.
+fn reap(child: &mut Child) -> Result<i32, Error> {
+    match child.wait() {
+        Ok(status) => Ok(code(status)),
+        Err(e) if e.raw_os_error() == Some(libc::ECHILD) => Ok(0),
+        Err(e) => Err(Error::Os(e)),
+    }
 }
 
 /// Asks `done` with growing pauses between, until it says yes or `limit`
@@ -295,24 +330,65 @@ fn pause_until(limit: Instant, mut done: impl FnMut() -> io::Result<bool>) -> io
 /// Stops a child that has not been reaped, and reaps it if it exits in
 /// time. One in a session of its own is stopped with its group, as Python's
 /// `kill_group`; one that is not, alone, as `subprocess.run` does.
-fn stop(child: &mut Child, own_session: bool) {
-    if !own_session {
+fn stop(child: &mut Child, own_session: bool) -> Option<ExitStatus> {
+    #[cfg(test)]
+    tests::event(tests::Event::Stopping);
+    let status = if own_session {
+        stop_group(child)
+    } else {
         let _ = child.kill();
-        let _ = child.wait();
-        return;
-    }
+        child.wait().ok()
+    };
+    #[cfg(test)]
+    tests::event(tests::Event::Stopped(status));
+    status
+}
+
+/// SIGTERM to the child's group, SIGKILL after the grace, and the leader's
+/// status if it exits in time. Nothing is sent once the leader is gone
+/// without being reaped here, as its id may name another process by then.
+fn stop_group(child: &mut Child) -> Option<ExitStatus> {
     let group = child.id() as libc::pid_t;
+    if !matches!(leader(group), Ok(Leader::Running | Leader::Exited)) {
+        return None;
+    }
+    #[cfg(test)]
+    tests::event(tests::Event::Signal(libc::SIGTERM));
     // SAFETY: plain system calls. The leader is not reaped until the last
     // of them, so the group's id is still the child's.
     unsafe { libc::killpg(group, libc::SIGTERM) };
-    let _ = pause_until(Instant::now() + GRACE, || Ok(exited(group)));
+    let mut state = Leader::Running;
+    let _ = pause_until(Instant::now() + GRACE, || {
+        state = leader(group)?;
+        Ok(state != Leader::Running)
+    });
+    if state == Leader::Gone {
+        return None;
+    }
     // The group may outlive its leader, so SIGKILL goes to the group either way.
+    #[cfg(test)]
+    tests::event(tests::Event::Signal(libc::SIGKILL));
     unsafe { libc::killpg(group, libc::SIGKILL) };
-    let _ = pause_until(Instant::now() + GRACE, || Ok(child.try_wait()?.is_some()));
+    let mut status = None;
+    let _ = pause_until(Instant::now() + GRACE, || {
+        status = child.try_wait()?;
+        Ok(status.is_some())
+    });
+    status
 }
 
-/// Whether the child has exited, leaving it to be reaped.
-fn exited(pid: libc::pid_t) -> bool {
+/// Where a child stands, seen without reaping it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leader {
+    Running,
+    /// Exited, and left for this process to reap.
+    Exited,
+    /// No child of this process any more: the system reaped it, as it does
+    /// with SIGCHLD ignored.
+    Gone,
+}
+
+fn leader(pid: libc::pid_t) -> io::Result<Leader> {
     loop {
         // SAFETY: an all-zero siginfo_t is valid, and waitid only writes it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -321,40 +397,72 @@ fn exited(pid: libc::pid_t) -> bool {
         if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) } == 0 {
             // Under WNOHANG, a child still running leaves si_pid zero.
             // SAFETY: waitid filled in the fields of a child's state.
-            return unsafe { info.si_pid() } != 0;
+            let exited = unsafe { info.si_pid() } != 0;
+            return Ok(if exited {
+                Leader::Exited
+            } else {
+                Leader::Running
+            });
         }
-        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return true;
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINTR) => {}
+            Some(libc::ECHILD) => return Ok(Leader::Gone),
+            _ => return Err(e),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
     use crate::base::testdir::TestDir;
 
-    type Hook = Box<dyn Fn(u32)>;
-
-    thread_local! {
-        static AFTER_SPAWN: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// The steps of `run` at which a test can act.
+    pub(super) enum Event {
+        /// The child started; its pid.
+        Spawned(u32),
+        /// A wait for the pipes ended.
+        Polled,
+        /// Stopping the child begins.
+        Stopping,
+        /// A signal goes to the child's group.
+        Signal(libc::c_int),
+        /// It was stopped; its status if it was reaped.
+        Stopped(Option<ExitStatus>),
     }
 
-    /// Lets a test act between the child's start and the wait for it.
-    pub(super) fn after_spawn(pid: u32) {
-        AFTER_SPAWN.with_borrow(|hook| {
+    type Hook = Box<dyn Fn(&Event)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn event(event: Event) {
+        HOOK.with_borrow(|hook| {
             if let Some(hook) = hook {
-                hook(pid);
+                hook(&event);
             }
         });
     }
 
+    /// Lets the test act at each step of the runs on its thread.
+    fn on_event(hook: impl Fn(&Event) + 'static) {
+        HOOK.set(Some(Box::new(hook)));
+    }
+
     fn on_spawn(hook: impl Fn(u32) + 'static) {
-        AFTER_SPAWN.set(Some(Box::new(hook)));
+        on_event(move |event| {
+            if let Event::Spawned(pid) = event {
+                hook(*pid);
+            }
+        });
     }
 
     fn sh(script: &str, args: &[&str]) -> Vec<String> {
@@ -433,8 +541,10 @@ mod tests {
             SPAWNED.store(pid, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(200));
         });
+        let began = Instant::now();
         let result = run(&deadline, &["sleep", "30"], Options::default());
         assert!(matches!(result, Err(Error::Expired)), "{result:?}");
+        assert!(began.elapsed() < Duration::from_secs(5));
         // Reaped as well as killed: nothing of the pid is left.
         assert!(gone(SPAWNED.load(Ordering::SeqCst) as libc::pid_t));
     }
@@ -446,20 +556,58 @@ mod tests {
         let dir = TestDir::new();
         let pidfile = format!("{}/pid", dir.path());
         let ready = pidfile.clone();
-        on_spawn(move |_| {
-            written_pid(&ready);
+        let stopping = Rc::new(Cell::new(None));
+        let stopped = Rc::new(Cell::new(None));
+        let (stopping_seen, stopped_seen) = (stopping.clone(), stopped.clone());
+        on_event(move |event| match event {
+            Event::Spawned(_) => {
+                written_pid(&ready);
+            }
+            Event::Stopping => stopping_seen.set(Some(Instant::now())),
+            Event::Stopped(status) => stopped_seen.set(Some((Instant::now(), *status))),
+            Event::Polled | Event::Signal(_) => {}
         });
-        let deadline = armed(Duration::from_millis(250));
+        let started = Instant::now();
+        let until = started + Duration::from_millis(250);
+        let deadline = Deadline::armed(started, Duration::from_millis(250)).unwrap();
         let script = r#"trap '' TERM; echo $$ > "$1"; sleep 30"#;
-        let began = Instant::now();
         let result = run(
             &deadline,
             &sh(script, &[&pidfile]),
             timeout(Duration::from_millis(100)),
         );
         assert!(matches!(result, Err(Error::Expired)), "{result:?}");
-        assert!(began.elapsed() >= GRACE);
-        assert!(gone(written_pid(&pidfile)));
+        let stopping = stopping.get().expect("stopped");
+        assert!(
+            stopping < until,
+            "the timeout, not the deadline, began the stop"
+        );
+        let (stopped, status) = stopped.get().expect("stopped");
+        assert!(stopped >= until, "the deadline passed during the grace");
+        assert_eq!(
+            status.and_then(|status| status.signal()),
+            Some(libc::SIGKILL)
+        );
+    }
+
+    #[test]
+    fn a_wait_that_ends_past_the_timeout_is_a_timeout() {
+        // The pipes end and the child exits in time, but the wait returns
+        // late, as when this process was not scheduled.
+        let slept = Rc::new(Cell::new(false));
+        let late = slept.clone();
+        on_event(move |event| {
+            if matches!(event, Event::Polled) && !late.replace(true) {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let result = run(
+            &Deadline::unarmed(),
+            &["true"],
+            timeout(Duration::from_millis(100)),
+        );
+        assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
+        assert!(slept.get());
     }
 
     #[test]
@@ -552,6 +700,7 @@ mod tests {
                     .map(|output| output.stdout)
                     .map_err(|e| e.to_string()),
             );
+            Ok::<_, Expired>(())
         });
         assert_eq!(held, Err(Expired));
         assert_eq!(inner.into_inner(), Some(Ok(b"done\n".to_vec())));
@@ -599,21 +748,53 @@ mod tests {
 
     #[test]
     fn the_directory_and_environment_are_the_ones_given() {
+        // The program is only on the PATH given, not on this process's.
         let dir = TestDir::new();
+        let bin = format!("{}/bin", dir.path());
+        fs::create_dir(&bin).unwrap();
+        let probe = format!("{bin}/oss-sidecar-test-probe");
+        fs::write(&probe, "#!/bin/sh\npwd -P\necho \"$ONLY:${HOME-unset}\"\n").unwrap();
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
         let env = [
             (OsString::from("ONLY"), OsString::from("1")),
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (OsString::from("PATH"), OsString::from(&bin)),
         ];
         let options = Options {
             cwd: Some(Path::new(dir.path())),
             env: Some(&env),
             timeout: None,
         };
-        let script = r#"pwd -P; echo "$ONLY:${HOME-unset}""#;
-        let output = run(&Deadline::unarmed(), &sh(script, &[]), options).unwrap();
+        let argv = ["oss-sidecar-test-probe"];
+        let output = run(&Deadline::unarmed(), &argv, options).unwrap();
         let real = fs::canonicalize(dir.path()).unwrap();
         let want = format!("{}\n1:unset\n", real.display());
         assert_eq!(String::from_utf8(output.stdout).unwrap(), want);
+        let inherited = run(&Deadline::unarmed(), &argv, Options::default());
+        assert!(matches!(inherited, Err(Error::Os(_))), "{inherited:?}");
+    }
+
+    #[test]
+    fn a_pid_that_is_no_child_is_gone() {
+        assert_eq!(leader(1).unwrap(), Leader::Gone);
+    }
+
+    #[test]
+    fn a_child_reaped_elsewhere_gets_no_signal() {
+        // As when SIGCHLD is ignored: the leader's id may name another
+        // process by now.
+        let signals = Rc::new(RefCell::new(Vec::new()));
+        let seen = signals.clone();
+        on_event(move |event| {
+            if let Event::Signal(signal) = event {
+                seen.borrow_mut().push(*signal);
+            }
+        });
+        let mut child = Command::new("true").process_group(0).spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: reaps the child behind the back of std's handle.
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        assert_eq!(stop(&mut child, true), None);
+        assert!(signals.borrow().is_empty(), "{:?}", signals.borrow());
     }
 
     #[test]
