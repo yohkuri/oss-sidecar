@@ -5,13 +5,17 @@ an expected value or an exception. Bytes are tagged hex, never lossy text.
 """
 
 import argparse
+import contextlib
 import dataclasses
+import errno
+import functools
 import json
 import math
 import os
 import posixpath
 import shlex
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -34,6 +38,7 @@ from oss_sidecar import (
     prelude,
     public,
     report,
+    state_paths,
 )
 from oss_sidecar.modules import guard, handoff, translations
 
@@ -273,6 +278,7 @@ def add_text_and_paths(add):
     )
     add("paths", "loop", "realpath", realpath, "a/file", {"a": "b", "b": "a"})
     add_paths(add)
+    add_fsx(add)
 
 
 def add_shell(add):
@@ -436,6 +442,214 @@ def add_paths(add):
         "empty_command": ("", "exec"),
     }.items():
         add("paths", "which_" + name, "which", which, command, path, WHICH_FILES)
+
+
+# The entries of the fsx fixture, made in a new directory for each case.
+FSX_ENTRIES = {
+    "file": "file",
+    "dir": "dir",
+    "dir/inner": "file",
+    "hard": {"hard": "file"},
+    "link-file": {"link": "file"},
+    "link-dir": {"link": "dir"},
+    "dangling": {"link": "missing"},
+    "loop": {"link": "loop"},
+    "fifo": "fifo",
+}
+FSX_NAMES = [*(name for name in FSX_ENTRIES if "/" not in name), "missing"]
+KINDS = {
+    stat.S_IFREG: "regular",
+    stat.S_IFDIR: "directory",
+    stat.S_IFLNK: "symlink",
+    stat.S_IFIFO: "fifo",
+}
+
+
+@contextlib.contextmanager
+def fsx_fixture():
+    with tempfile.TemporaryDirectory() as tmp:
+        base = os.path.realpath(tmp)
+        for name, entry in FSX_ENTRIES.items():
+            path = os.path.join(base, name)
+            if entry == "file":
+                Path(path).write_bytes(b"x")
+            elif entry == "dir":
+                os.mkdir(path)
+            elif entry == "fifo":
+                os.mkfifo(path, 0o600)
+            elif isinstance(entry, dict) and "hard" in entry:
+                os.link(os.path.join(base, entry["hard"]), path)
+            elif isinstance(entry, dict):
+                os.symlink(entry["link"], path)
+            else:
+                raise ValueError(entry)
+        yield base
+
+
+def fsx_entries(base):
+    """Every entry below base by its relative path, and its type."""
+    found = {}
+
+    def fail(error):
+        raise error
+
+    for top, dirs, files in os.walk(base, onerror=fail):
+        for name in dirs + files:
+            path = os.path.join(top, name)
+            found[os.path.relpath(path, base)] = KINDS[
+                stat.S_IFMT(os.lstat(path).st_mode)
+            ]
+    return dict(sorted(found.items()))
+
+
+def fsx_outcome(call):
+    """What a system call gave: {"ok": value} or {"error": errno name}."""
+    try:
+        return {"ok": call()}
+    except OSError as e:
+        assert e.errno is not None
+        return {"error": errno.errorcode[e.errno]}
+
+
+def fsx_kind_of(fd):
+    try:
+        return KINDS[stat.S_IFMT(os.fstat(fd).st_mode)]
+    finally:
+        os.close(fd)
+
+
+def fsx_case(operation, *args):
+    with fsx_fixture() as base:
+        at = functools.partial(os.path.join, base)
+        dir_fd = os.open(base, state_paths.DIR_FLAGS)
+        try:
+            if operation == "path_kind":
+                return fsx_outcome(
+                    lambda: (
+                        (mode := state_paths.path_mode(at(args[0])))
+                        and KINDS[stat.S_IFMT(mode)]
+                        or None
+                    )
+                )
+            if operation == "dir_open":
+                return fsx_outcome(lambda: os.close(state_paths.open_dir(at(args[0]))))
+            if operation == "open_dir":
+                parts, mode = args
+                outcome = fsx_outcome(
+                    lambda: os.close(state_paths.open_dir(base, *parts, mode=mode))
+                )
+            elif operation == "read_nofollow":
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                return fsx_outcome(
+                    lambda: fsx_kind_of(os.open(args[0], flags, dir_fd=dir_fd))
+                )
+            elif operation == "open_lockable":
+                flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+                outcome = fsx_outcome(
+                    lambda: fsx_kind_of(os.open(args[0], flags, 0o600, dir_fd=dir_fd))
+                )
+            elif operation == "create_excl":
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                outcome = fsx_outcome(
+                    lambda: fsx_kind_of(os.open(args[0], flags, 0o600, dir_fd=dir_fd))
+                )
+            elif operation == "stat_nofollow":
+                return fsx_outcome(
+                    lambda: KINDS[
+                        stat.S_IFMT(
+                            os.stat(
+                                args[0], dir_fd=dir_fd, follow_symlinks=False
+                            ).st_mode
+                        )
+                    ]
+                )
+            elif operation == "same_file":
+                return fsx_outcome(
+                    lambda: os.path.samestat(
+                        *(
+                            os.stat(n, dir_fd=dir_fd, follow_symlinks=False)
+                            for n in args
+                        )
+                    )
+                )
+            elif operation == "rename":
+                outcome = fsx_outcome(
+                    lambda: os.replace(*args, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                )
+            elif operation == "unlink":
+                outcome = fsx_outcome(lambda: os.unlink(args[0], dir_fd=dir_fd))
+            else:
+                raise ValueError(operation)
+        finally:
+            os.close(dir_fd)
+        return {**outcome, "after": fsx_entries(base)}
+
+
+def add_fsx(add):
+    def case(name, operation, *args):
+        add("fsx", name, operation, functools.partial(fsx_case, operation), *args)
+
+    add("fsx", "fixture", "fixture", lambda: FSX_ENTRIES)
+    paths = [
+        *FSX_NAMES,
+        "file/",
+        "link-dir/",
+        "loop/",
+        "file/x",
+        "link-dir/inner",
+        "missing/x",
+        "loop/x",
+    ]
+    for path in paths:
+        for operation in ("path_kind", "dir_open"):
+            case(f"{operation}_{path}", operation, path)
+    for parts in [
+        ["dir"],
+        ["missing"],
+        ["missing", "deeper"],
+        ["dir", "new"],
+        ["dir", "inner"],
+        ["link-dir"],
+        ["link-dir", "new"],
+        ["file"],
+        ["fifo"],
+        ["loop"],
+        ["dangling"],
+    ]:
+        for mode in (None, 0o700):
+            name = "/".join(parts) + ("_create" if mode else "")
+            case("open_dir_" + name, "open_dir", parts, mode)
+    for name in FSX_NAMES:
+        for operation in (
+            "read_nofollow",
+            "create_excl",
+            "stat_nofollow",
+            "open_lockable",
+        ):
+            # Opening a FIFO for reading and writing is not portable.
+            if operation == "open_lockable" and name == "fifo":
+                continue
+            case(f"{operation}_{name}", operation, name)
+    for a, b in [
+        ("file", "file"),
+        ("file", "hard"),
+        ("file", "link-file"),
+        ("dir", "link-dir"),
+        ("file", "missing"),
+    ]:
+        case(f"same_file_{a}_{b}", "same_file", a, b)
+    for a, b in [
+        ("file", "new"),
+        ("file", "hard"),
+        ("file", "link-file"),
+        ("link-dir", "moved"),
+        ("dangling", "moved"),
+        ("file", "dir"),
+        ("missing", "new"),
+    ]:
+        case(f"rename_{a}_{b}", "rename", a, b)
+    for name in ["file", "hard", "link-dir", "dangling", "fifo", "missing"]:
+        case(f"unlink_{name}", "unlink", name)
 
 
 def json_value(loads):

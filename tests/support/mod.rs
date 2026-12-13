@@ -12,7 +12,7 @@ use oss_sidecar::base::json::{self, Value};
 mod testdir;
 
 #[allow(unused_imports)]
-pub use testdir::{TestDir, file};
+pub use testdir::{TestDir, fifo, file};
 
 /// The cases of a file in tests/vectors, by name.
 pub fn rows(file: &str) -> json::Map<String, Value> {

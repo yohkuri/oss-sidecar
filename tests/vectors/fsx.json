@@ -1,0 +1,1648 @@
+{
+  "create_excl_dangling": {
+    "args": [
+      "dangling"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_dir": {
+    "args": [
+      "dir"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_fifo": {
+    "args": [
+      "fifo"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_file": {
+    "args": [
+      "file"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_hard": {
+    "args": [
+      "hard"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_link-dir": {
+    "args": [
+      "link-dir"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_link-file": {
+    "args": [
+      "link-file"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_loop": {
+    "args": [
+      "loop"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EEXIST"
+    },
+    "operation": "create_excl"
+  },
+  "create_excl_missing": {
+    "args": [
+      "missing"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink",
+        "missing": "regular"
+      },
+      "ok": "regular"
+    },
+    "operation": "create_excl"
+  },
+  "dir_open_dangling": {
+    "args": [
+      "dangling"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_dir": {
+    "args": [
+      "dir"
+    ],
+    "expected": {
+      "ok": null
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_fifo": {
+    "args": [
+      "fifo"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_file": {
+    "args": [
+      "file"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_file/": {
+    "args": [
+      "file/"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_file/x": {
+    "args": [
+      "file/x"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_hard": {
+    "args": [
+      "hard"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_link-dir": {
+    "args": [
+      "link-dir"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_link-dir/": {
+    "args": [
+      "link-dir/"
+    ],
+    "expected": {
+      "ok": null
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_link-dir/inner": {
+    "args": [
+      "link-dir/inner"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_link-file": {
+    "args": [
+      "link-file"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_loop": {
+    "args": [
+      "loop"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_loop/": {
+    "args": [
+      "loop/"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_loop/x": {
+    "args": [
+      "loop/x"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_missing": {
+    "args": [
+      "missing"
+    ],
+    "expected": {
+      "error": "ENOENT"
+    },
+    "operation": "dir_open"
+  },
+  "dir_open_missing/x": {
+    "args": [
+      "missing/x"
+    ],
+    "expected": {
+      "error": "ENOENT"
+    },
+    "operation": "dir_open"
+  },
+  "fixture": {
+    "args": [],
+    "expected": {
+      "dangling": {
+        "link": "missing"
+      },
+      "dir": "dir",
+      "dir/inner": "file",
+      "fifo": "fifo",
+      "file": "file",
+      "hard": {
+        "hard": "file"
+      },
+      "link-dir": {
+        "link": "dir"
+      },
+      "link-file": {
+        "link": "file"
+      },
+      "loop": {
+        "link": "loop"
+      }
+    },
+    "operation": "fixture"
+  },
+  "open_dir_dangling": {
+    "args": [
+      [
+        "dangling"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_dangling_create": {
+    "args": [
+      [
+        "dangling"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_dir": {
+    "args": [
+      [
+        "dir"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_dir/inner": {
+    "args": [
+      [
+        "dir",
+        "inner"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_dir/inner_create": {
+    "args": [
+      [
+        "dir",
+        "inner"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_dir/new": {
+    "args": [
+      [
+        "dir",
+        "new"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOENT"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_dir/new_create": {
+    "args": [
+      [
+        "dir",
+        "new"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "dir/new": "directory",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_dir_create": {
+    "args": [
+      [
+        "dir"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_fifo": {
+    "args": [
+      [
+        "fifo"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_fifo_create": {
+    "args": [
+      [
+        "fifo"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_file": {
+    "args": [
+      [
+        "file"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_file_create": {
+    "args": [
+      [
+        "file"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_link-dir": {
+    "args": [
+      [
+        "link-dir"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_link-dir/new": {
+    "args": [
+      [
+        "link-dir",
+        "new"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_link-dir/new_create": {
+    "args": [
+      [
+        "link-dir",
+        "new"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_link-dir_create": {
+    "args": [
+      [
+        "link-dir"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_loop": {
+    "args": [
+      [
+        "loop"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_loop_create": {
+    "args": [
+      [
+        "loop"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOTDIR"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_missing": {
+    "args": [
+      [
+        "missing"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOENT"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_missing/deeper": {
+    "args": [
+      [
+        "missing",
+        "deeper"
+      ],
+      null
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOENT"
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_missing/deeper_create": {
+    "args": [
+      [
+        "missing",
+        "deeper"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink",
+        "missing": "directory",
+        "missing/deeper": "directory"
+      },
+      "ok": null
+    },
+    "operation": "open_dir"
+  },
+  "open_dir_missing_create": {
+    "args": [
+      [
+        "missing"
+      ],
+      448
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink",
+        "missing": "directory"
+      },
+      "ok": null
+    },
+    "operation": "open_dir"
+  },
+  "open_lockable_dangling": {
+    "args": [
+      "dangling"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ELOOP"
+    },
+    "operation": "open_lockable"
+  },
+  "open_lockable_dir": {
+    "args": [
+      "dir"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EISDIR"
+    },
+    "operation": "open_lockable"
+  },
+  "open_lockable_file": {
+    "args": [
+      "file"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": "regular"
+    },
+    "operation": "open_lockable"
+  },
+  "open_lockable_hard": {
+    "args": [
+      "hard"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": "regular"
+    },
+    "operation": "open_lockable"
+  },
+  "open_lockable_link-dir": {
+    "args": [
+      "link-dir"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ELOOP"
+    },
+    "operation": "open_lockable"
+  },
+  "open_lockable_link-file": {
+    "args": [
+      "link-file"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ELOOP"
+    },
+    "operation": "open_lockable"
+  },
+  "open_lockable_loop": {
+    "args": [
+      "loop"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ELOOP"
+    },
+    "operation": "open_lockable"
+  },
+  "open_lockable_missing": {
+    "args": [
+      "missing"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink",
+        "missing": "regular"
+      },
+      "ok": "regular"
+    },
+    "operation": "open_lockable"
+  },
+  "path_kind_dangling": {
+    "args": [
+      "dangling"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_dir": {
+    "args": [
+      "dir"
+    ],
+    "expected": {
+      "ok": "directory"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_fifo": {
+    "args": [
+      "fifo"
+    ],
+    "expected": {
+      "ok": "fifo"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_file": {
+    "args": [
+      "file"
+    ],
+    "expected": {
+      "ok": "regular"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_file/": {
+    "args": [
+      "file/"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_file/x": {
+    "args": [
+      "file/x"
+    ],
+    "expected": {
+      "error": "ENOTDIR"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_hard": {
+    "args": [
+      "hard"
+    ],
+    "expected": {
+      "ok": "regular"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_link-dir": {
+    "args": [
+      "link-dir"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_link-dir/": {
+    "args": [
+      "link-dir/"
+    ],
+    "expected": {
+      "ok": "directory"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_link-dir/inner": {
+    "args": [
+      "link-dir/inner"
+    ],
+    "expected": {
+      "ok": "regular"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_link-file": {
+    "args": [
+      "link-file"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_loop": {
+    "args": [
+      "loop"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_loop/": {
+    "args": [
+      "loop/"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_loop/x": {
+    "args": [
+      "loop/x"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_missing": {
+    "args": [
+      "missing"
+    ],
+    "expected": {
+      "ok": null
+    },
+    "operation": "path_kind"
+  },
+  "path_kind_missing/x": {
+    "args": [
+      "missing/x"
+    ],
+    "expected": {
+      "ok": null
+    },
+    "operation": "path_kind"
+  },
+  "read_nofollow_dangling": {
+    "args": [
+      "dangling"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_dir": {
+    "args": [
+      "dir"
+    ],
+    "expected": {
+      "ok": "directory"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_fifo": {
+    "args": [
+      "fifo"
+    ],
+    "expected": {
+      "ok": "fifo"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_file": {
+    "args": [
+      "file"
+    ],
+    "expected": {
+      "ok": "regular"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_hard": {
+    "args": [
+      "hard"
+    ],
+    "expected": {
+      "ok": "regular"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_link-dir": {
+    "args": [
+      "link-dir"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_link-file": {
+    "args": [
+      "link-file"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_loop": {
+    "args": [
+      "loop"
+    ],
+    "expected": {
+      "error": "ELOOP"
+    },
+    "operation": "read_nofollow"
+  },
+  "read_nofollow_missing": {
+    "args": [
+      "missing"
+    ],
+    "expected": {
+      "error": "ENOENT"
+    },
+    "operation": "read_nofollow"
+  },
+  "rename_dangling_moved": {
+    "args": [
+      "dangling",
+      "moved"
+    ],
+    "expected": {
+      "after": {
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink",
+        "moved": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "rename"
+  },
+  "rename_file_dir": {
+    "args": [
+      "file",
+      "dir"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "EISDIR"
+    },
+    "operation": "rename"
+  },
+  "rename_file_hard": {
+    "args": [
+      "file",
+      "hard"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "rename"
+  },
+  "rename_file_link-file": {
+    "args": [
+      "file",
+      "link-file"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "regular",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "rename"
+  },
+  "rename_file_new": {
+    "args": [
+      "file",
+      "new"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink",
+        "new": "regular"
+      },
+      "ok": null
+    },
+    "operation": "rename"
+  },
+  "rename_link-dir_moved": {
+    "args": [
+      "link-dir",
+      "moved"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-file": "symlink",
+        "loop": "symlink",
+        "moved": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "rename"
+  },
+  "rename_missing_new": {
+    "args": [
+      "missing",
+      "new"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOENT"
+    },
+    "operation": "rename"
+  },
+  "same_file_dir_link-dir": {
+    "args": [
+      "dir",
+      "link-dir"
+    ],
+    "expected": {
+      "ok": false
+    },
+    "operation": "same_file"
+  },
+  "same_file_file_file": {
+    "args": [
+      "file",
+      "file"
+    ],
+    "expected": {
+      "ok": true
+    },
+    "operation": "same_file"
+  },
+  "same_file_file_hard": {
+    "args": [
+      "file",
+      "hard"
+    ],
+    "expected": {
+      "ok": true
+    },
+    "operation": "same_file"
+  },
+  "same_file_file_link-file": {
+    "args": [
+      "file",
+      "link-file"
+    ],
+    "expected": {
+      "ok": false
+    },
+    "operation": "same_file"
+  },
+  "same_file_file_missing": {
+    "args": [
+      "file",
+      "missing"
+    ],
+    "expected": {
+      "error": "ENOENT"
+    },
+    "operation": "same_file"
+  },
+  "stat_nofollow_dangling": {
+    "args": [
+      "dangling"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_dir": {
+    "args": [
+      "dir"
+    ],
+    "expected": {
+      "ok": "directory"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_fifo": {
+    "args": [
+      "fifo"
+    ],
+    "expected": {
+      "ok": "fifo"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_file": {
+    "args": [
+      "file"
+    ],
+    "expected": {
+      "ok": "regular"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_hard": {
+    "args": [
+      "hard"
+    ],
+    "expected": {
+      "ok": "regular"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_link-dir": {
+    "args": [
+      "link-dir"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_link-file": {
+    "args": [
+      "link-file"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_loop": {
+    "args": [
+      "loop"
+    ],
+    "expected": {
+      "ok": "symlink"
+    },
+    "operation": "stat_nofollow"
+  },
+  "stat_nofollow_missing": {
+    "args": [
+      "missing"
+    ],
+    "expected": {
+      "error": "ENOENT"
+    },
+    "operation": "stat_nofollow"
+  },
+  "unlink_dangling": {
+    "args": [
+      "dangling"
+    ],
+    "expected": {
+      "after": {
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "unlink"
+  },
+  "unlink_fifo": {
+    "args": [
+      "fifo"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "unlink"
+  },
+  "unlink_file": {
+    "args": [
+      "file"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "unlink"
+  },
+  "unlink_hard": {
+    "args": [
+      "hard"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "unlink"
+  },
+  "unlink_link-dir": {
+    "args": [
+      "link-dir"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "ok": null
+    },
+    "operation": "unlink"
+  },
+  "unlink_missing": {
+    "args": [
+      "missing"
+    ],
+    "expected": {
+      "after": {
+        "dangling": "symlink",
+        "dir": "directory",
+        "dir/inner": "regular",
+        "fifo": "fifo",
+        "file": "regular",
+        "hard": "regular",
+        "link-dir": "symlink",
+        "link-file": "symlink",
+        "loop": "symlink"
+      },
+      "error": "ENOENT"
+    },
+    "operation": "unlink"
+  }
+}
