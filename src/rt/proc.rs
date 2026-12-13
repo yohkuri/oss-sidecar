@@ -14,16 +14,21 @@
 //! ignored the system reaps them, and a child found gone that way gets no
 //! signal and counts as exited with 0, as in Python.
 //!
-//! The program is looked up as the C library's `execvp` does, in the PATH
-//! of the environment given. Python's lookup differs in two cases, left to
-//! the port of the Git runner: with no PATH it searches `/bin:/usr/bin`,
-//! and it skips an executable file that is no program (ENOEXEC) where
-//! `execvp` runs it with `/bin/sh`.
+//! The program is looked up as Python's `subprocess` does, not as the C
+//! library's `execvp`. A name with a slash is the only candidate; any other
+//! is tried in each directory of the PATH of the environment given, or of
+//! this process's, and of `/bin:/usr/bin` when there is no PATH. The child
+//! execs the candidates in turn, passing over one that is no program
+//! (ENOEXEC), which `execvp` would run with `/bin/sh`. When none starts,
+//! the error is the first that is neither ENOENT nor ENOTDIR, else the
+//! last. The child does that itself, after the fork, so every child is
+//! forked rather than spawned with `posix_spawn`.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -107,38 +112,7 @@ pub fn run<S: AsRef<OsStr>>(
 ) -> Result<Output, Error> {
     deadline.check()?;
     let own_session = deadline.is_armed() || options.timeout.is_some();
-    let spawned = {
-        let Some((program, args)) = argv.split_first() else {
-            let e = io::Error::new(io::ErrorKind::InvalidInput, "no program to run");
-            return Err(Error::Os(e));
-        };
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(cwd) = options.cwd {
-            command.current_dir(cwd);
-        }
-        if let Some(env) = options.env {
-            command.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
-        }
-        if own_session {
-            // SAFETY: setsid is async-signal-safe, and the closure touches
-            // nothing else between fork and exec.
-            unsafe {
-                command.pre_exec(|| {
-                    if libc::setsid() < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
-        command.spawn()
-    };
-    let mut child = match spawned {
+    let mut child = match spawn(argv, options, own_session) {
         Ok(child) => child,
         Err(e) => {
             deadline.check()?;
@@ -158,6 +132,187 @@ pub fn run<S: AsRef<OsStr>>(
     }
     deadline.check()?;
     finished
+}
+
+/// The PATH of a child whose environment has none: Python's `os.defpath`.
+const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
+
+/// Starts the child, its own session's leader when `own_session`.
+fn spawn<S: AsRef<OsStr>>(
+    argv: &[S],
+    options: Options<'_>,
+    own_session: bool,
+) -> io::Result<Child> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no program to run",
+        ));
+    };
+    let exec = Exec::new(program, args, options.env)?;
+    // Only std's checks and set-up read the command: the closure below
+    // execs the program with the arguments `exec` holds.
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = options.cwd {
+        command.current_dir(cwd);
+    }
+    // SAFETY: std calls the closure after the fork, once it has set up the
+    // pipes and the directory, and before its own execvp, which is never
+    // reached. setsid and the exec calls are async-signal-safe, and the
+    // closure allocates nothing: everything it reads was built above.
+    unsafe {
+        command.pre_exec(move || {
+            if own_session && libc::setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Err(exec.run())
+        });
+    }
+    command.spawn()
+}
+
+/// What the child execs, built before the fork so that the child only
+/// reads it.
+struct Exec {
+    /// Python's `executable_list`.
+    candidates: Vec<CString>,
+    argv: CStrings,
+    /// None to keep this process's environment, as Python's `execv`.
+    envp: Option<CStrings>,
+}
+
+impl Exec {
+    fn new<S: AsRef<OsStr>>(
+        program: &S,
+        args: &[S],
+        env: Option<&[(OsString, OsString)]>,
+    ) -> io::Result<Exec> {
+        let program = program.as_ref().as_bytes();
+        // A name given twice keeps its first place and its last value, as
+        // in a Python dict, so that the PATH searched is the one the child
+        // gets.
+        let env = env.map(|env| {
+            let mut merged: Vec<(&OsStr, &OsStr)> = Vec::with_capacity(env.len());
+            for (name, value) in env {
+                match merged.iter_mut().find(|(seen, _)| *seen == name) {
+                    Some(entry) => entry.1 = value,
+                    None => merged.push((name, value)),
+                }
+            }
+            merged
+        });
+        let path = match &env {
+            Some(env) => env
+                .iter()
+                .find(|(name, _)| *name == "PATH")
+                .map(|(_, value)| value.as_bytes().to_vec()),
+            None => std::env::var_os("PATH").map(|path| path.as_bytes().to_vec()),
+        };
+        let envp = env.map(|env| {
+            CStrings::new(
+                env.into_iter()
+                    .map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes()].concat()),
+            )
+        });
+        let args = args.iter().map(|arg| arg.as_ref().as_bytes().to_vec());
+        Ok(Exec {
+            candidates: candidates(program, path.as_deref())?,
+            argv: CStrings::new(std::iter::once(program.to_vec()).chain(args))?,
+            envp: envp.transpose()?,
+        })
+    }
+
+    /// Execs each candidate in turn, as Python's `_posixsubprocess` does,
+    /// and returns only when none started, with the error it reports.
+    fn run(&self) -> io::Error {
+        let mut first = None;
+        let mut last = libc::ENOENT;
+        for candidate in &self.candidates {
+            // SAFETY: each array is null-terminated and outlives the call.
+            unsafe {
+                match &self.envp {
+                    Some(envp) => {
+                        libc::execve(candidate.as_ptr(), self.argv.as_ptr(), envp.as_ptr())
+                    }
+                    None => libc::execv(candidate.as_ptr(), self.argv.as_ptr()),
+                };
+            }
+            last = io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EINVAL);
+            if first.is_none() && last != libc::ENOENT && last != libc::ENOTDIR {
+                first = Some(last);
+            }
+        }
+        io::Error::from_raw_os_error(first.unwrap_or(last))
+    }
+}
+
+/// Python's `executable_list`: the name alone when it has a slash, else the
+/// name joined, as `posixpath.join` does, to each directory of `path`, or
+/// of [`DEFAULT_PATH`] when there is none.
+fn candidates(name: &[u8], path: Option<&[u8]>) -> io::Result<Vec<CString>> {
+    if name.contains(&b'/') {
+        return Ok(vec![c_string(name.to_vec())?]);
+    }
+    path.unwrap_or(DEFAULT_PATH)
+        .split(|&byte| byte == b':')
+        .map(|dir| {
+            let mut candidate = dir.to_vec();
+            if !dir.is_empty() && !dir.ends_with(b"/") {
+                candidate.push(b'/');
+            }
+            candidate.extend_from_slice(name);
+            c_string(candidate)
+        })
+        .collect()
+}
+
+fn c_string(bytes: Vec<u8>) -> io::Result<CString> {
+    CString::new(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "nul byte found in provided data",
+        )
+    })
+}
+
+/// C strings and the null-terminated array of pointers to them, as execve
+/// takes them.
+struct CStrings {
+    /// Kept for the pointers, which point into their buffers.
+    _strings: Vec<CString>,
+    pointers: Vec<*const libc::c_char>,
+}
+
+// SAFETY: the pointers point into the heap buffers of the strings, which
+// this owns and never changes; moving it moves the vectors' handles, not
+// the buffers, so they stay valid, and nothing writes through them.
+unsafe impl Send for CStrings {}
+// SAFETY: as above; the type has no method that changes it.
+unsafe impl Sync for CStrings {}
+
+impl CStrings {
+    fn new(items: impl IntoIterator<Item = Vec<u8>>) -> io::Result<CStrings> {
+        let strings: Vec<CString> = items.into_iter().map(c_string).collect::<io::Result<_>>()?;
+        let pointers = strings
+            .iter()
+            .map(|string| string.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
+        Ok(CStrings {
+            _strings: strings,
+            pointers,
+        })
+    }
+
+    fn as_ptr(&self) -> *const *const libc::c_char {
+        self.pointers.as_ptr()
+    }
 }
 
 /// The child's output and status, once both pipes end and it exits;
@@ -403,6 +558,7 @@ fn leader(pid: libc::pid_t) -> io::Result<Leader> {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs;
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::PermissionsExt;
     use std::rc::Rc;
 
@@ -725,8 +881,8 @@ mod tests {
         let bin = join(dir.path(), "bin");
         fs::create_dir(&bin).unwrap();
         let probe = join(&bin, "oss-sidecar-test-probe");
-        fs::write(&probe, "#!/bin/sh\npwd -P\necho \"$ONLY:${HOME-unset}\"\n").unwrap();
-        fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+        let script = "#!/bin/sh\npwd -P\necho \"$ONLY:${HOME-unset}\"\n";
+        executable(&probe, script, 0o755);
         let env = [
             (OsString::from("ONLY"), OsString::from("1")),
             (OsString::from("PATH"), OsString::from(&bin)),
@@ -743,6 +899,196 @@ mod tests {
         assert_eq!(String::from_utf8(output.stdout).unwrap(), want);
         let inherited = run(&Deadline::unarmed(), &argv, Options::default());
         assert!(matches!(inherited, Err(Error::Os(_))), "{inherited:?}");
+    }
+
+    /// A file of `body` with `mode`, written by another process. A file
+    /// this one held open for writing could reach a child that another test
+    /// forks meanwhile, and Linux refuses to exec it while it is open there
+    /// (ETXTBSY).
+    fn executable(path: &str, body: &str, mode: u32) {
+        let script = r#"printf '%s' "$2" > "$1""#;
+        let status = Command::new("/bin/sh")
+            .args(["-c", script, "sh", path, body])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{path}: {status}");
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// `dir/prog`, of `body` with `mode`.
+    fn program(dir: &str, body: &str, mode: u32) {
+        fs::create_dir_all(dir).unwrap();
+        executable(&join(dir, "prog"), body, mode);
+    }
+
+    /// What `argv` printed, or the error number of its failure to start.
+    fn started(argv: &[&str], path: &OsStr, cwd: Option<&str>) -> Result<String, i32> {
+        let env = [(OsString::from("PATH"), path.to_owned())];
+        let options = Options {
+            cwd: cwd.map(Path::new),
+            env: Some(&env),
+            timeout: None,
+        };
+        match run(&Deadline::unarmed(), argv, options) {
+            Ok(output) => Ok(String::from_utf8(output.stdout).unwrap()),
+            Err(Error::Os(e)) => Err(e.raw_os_error().expect("an OS error")),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn the_program_is_looked_up_as_python_does() {
+        // Python 3.14's subprocess.run gives these, measured.
+        let dir = TestDir::new();
+        let at = |name: &str| join(dir.path(), name);
+        let (noexec, good, noperm, file, missing) = (
+            at("noexec"),
+            at("good"),
+            at("noperm"),
+            at("file"),
+            at("missing"),
+        );
+        program(&noexec, "echo wrong\n", 0o755);
+        program(&good, "#!/bin/sh\necho right\n", 0o755);
+        program(&noperm, "#!/bin/sh\necho noperm\n", 0o644);
+        fs::write(&file, "").unwrap();
+        let right = Ok("right\n".to_owned());
+        let cases = [
+            (format!("{noexec}:{good}"), right.clone()),
+            (noexec.clone(), Err(libc::ENOEXEC)),
+            (format!("{noperm}:{noexec}"), Err(libc::EACCES)),
+            (format!("{noexec}:{noperm}"), Err(libc::ENOEXEC)),
+            (format!("{missing}:{noexec}"), Err(libc::ENOEXEC)),
+            (missing.clone(), Err(libc::ENOENT)),
+            (file.clone(), Err(libc::ENOTDIR)),
+            (format!("{missing}:{file}"), Err(libc::ENOTDIR)),
+            (format!("{file}:{missing}"), Err(libc::ENOENT)),
+        ];
+        for (path, want) in cases {
+            assert_eq!(started(&["prog"], path.as_ref(), None), want, "{path}");
+        }
+        // An empty directory is the child's working directory.
+        assert_eq!(started(&["prog"], "".as_ref(), Some(&good)), right);
+        // A name with a slash is not looked up.
+        let named = join(&noexec, "prog");
+        assert_eq!(started(&[&named], good.as_ref(), None), Err(libc::ENOEXEC));
+        // A directory that is not UTF-8 is passed over like any other.
+        let mut path = OsString::from_vec(b"\xff:".to_vec());
+        path.push(&good);
+        assert_eq!(started(&["prog"], &path, None), right);
+    }
+
+    #[test]
+    fn the_candidates_are_pythons_executable_list() {
+        let list = |name: &str, path: Option<&str>| {
+            candidates(name.as_bytes(), path.map(str::as_bytes))
+                .unwrap()
+                .into_iter()
+                .map(|candidate| candidate.into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list("git", None), ["/bin/git", "/usr/bin/git"]);
+        assert_eq!(list("git", Some("")), ["git"]);
+        assert_eq!(
+            list("git", Some("a/:b::/")),
+            ["a/git", "b/git", "git", "/git"]
+        );
+        assert_eq!(list("./git", Some("/bin")), ["./git"]);
+        assert_eq!(list("/usr/bin/git", None), ["/usr/bin/git"]);
+        // Bytes that are no UTF-8 are kept as they are.
+        let bytes = candidates(b"prog", Some(b"\xff:/good")).unwrap();
+        let bytes: Vec<_> = bytes.iter().map(|c| c.as_bytes()).collect();
+        assert_eq!(bytes, [&b"\xff/prog"[..], b"/good/prog"]);
+    }
+
+    #[test]
+    fn with_no_environment_given_this_processs_path_is_searched() {
+        let path = std::env::var_os("PATH");
+        let exec = Exec::new(&"git", &[], None).unwrap();
+        let want = candidates(b"git", path.as_deref().map(OsStrExt::as_bytes));
+        assert_eq!(exec.candidates, want.unwrap());
+        assert!(exec.envp.is_none());
+    }
+
+    #[test]
+    fn with_no_path_the_default_one_is_searched() {
+        let exec = Exec::new(&"true", &[], Some(&[])).unwrap();
+        let got: Vec<_> = exec.candidates.iter().map(|c| c.to_bytes()).collect();
+        assert_eq!(got, [&b"/bin/true"[..], b"/usr/bin/true"]);
+        let output = run(
+            &Deadline::unarmed(),
+            &["true"],
+            Options {
+                env: Some(&[]),
+                ..Options::default()
+            },
+        );
+        assert_eq!(output.unwrap().code, 0);
+    }
+
+    #[test]
+    fn the_first_argument_is_the_name_given() {
+        // With no operand after its script, sh sets $0 to its argv[0].
+        let out = started(
+            &["sh", "-c", r#"echo "$0""#],
+            "/bin:/usr/bin".as_ref(),
+            None,
+        );
+        assert_eq!(out, Ok("sh\n".to_owned()));
+    }
+
+    #[test]
+    fn a_name_given_twice_keeps_its_last_value() {
+        let dir = TestDir::new();
+        let good = join(dir.path(), "good");
+        program(&good, "#!/bin/sh\necho \"$ONE:$PATH\"\n", 0o755);
+        let env = [
+            (OsString::from("PATH"), OsString::from("/nonexistent")),
+            (OsString::from("ONE"), OsString::from("first")),
+            (OsString::from("ONE"), OsString::from("last")),
+            (OsString::from("PATH"), OsString::from(&good)),
+        ];
+        let options = Options {
+            env: Some(&env),
+            ..Options::default()
+        };
+        let output = run(&Deadline::unarmed(), &["prog"], options).unwrap();
+        let want = format!("last:{good}\n");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), want);
+        // Each name reaches the child once, in its first place. The PATH
+        // given has no env, so it is named in full.
+        let output = run(&Deadline::unarmed(), &["/usr/bin/env"], options).unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("ONE=") || line.starts_with("PATH="))
+            .collect();
+        assert_eq!(lines, [format!("PATH={good}"), "ONE=last".to_owned()]);
+    }
+
+    #[test]
+    fn a_nul_byte_starts_nothing() {
+        let spawned = Rc::new(Cell::new(false));
+        let seen = spawned.clone();
+        on_spawn(move |_| seen.set(true));
+        let bad_env = [(OsString::from("A"), OsString::from("b\0c"))];
+        let cases = [
+            (vec!["a\0b"], None),
+            (sh("true", &["a\0b"]), None),
+            (sh("true", &[]), Some(&bad_env[..])),
+        ];
+        for (argv, env) in cases {
+            let options = Options {
+                env,
+                ..Options::default()
+            };
+            let result = run(&Deadline::unarmed(), &argv, options);
+            assert!(
+                matches!(&result, Err(Error::Os(e)) if e.kind() == io::ErrorKind::InvalidInput),
+                "{argv:?}: {result:?}"
+            );
+        }
+        assert!(!spawned.get());
     }
 
     #[test]
