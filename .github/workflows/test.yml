@@ -81,7 +81,7 @@ jobs:
       # trace.py lists the Rust tests with cargo
       - run: rustup toolchain install
       # Lower this ceiling as tests move. Remove the flag for final acceptance.
-      - run: python difftest/trace.py --check --max-pending 915
+      - run: python difftest/trace.py --check --max-pending 914
       - uses: actions/checkout@v7
         with:
           ref: f76fb6b617fd01e2f48ea76b766ca43e1635ed99
@@ -89,3 +89,50 @@ jobs:
           sparse-checkout: src
           persist-credentials: false
       - run: python difftest/run.py --reference-src .difftest-reference/src --candidate-src src
+
+  # The Git versions the tool's behaviour turns on: the oldest it supports
+  # (MIN_VERSION in src/oss_sidecar/git.py), which reaches the guard through
+  # hook scripts, and the first that runs config-based hooks. The runners'
+  # own Git is whatever the image ships.
+  git-versions:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - git: 2.45.4
+            sha256: 93f82ed1cab772acf3167db3be2bd2e54876e0ab53c6a9af744940752b961d88
+          - git: 2.54.1
+            sha256: ca988eb9af7d8770339df7cdc38106fec8244664ff886840767cb9be3ef0e16c
+            # tests that need config-based hooks fail here instead of skipping
+            require-config-hooks: "1"
+    runs-on: ubuntu-latest
+    env:
+      REQUIRE_CONFIG_HOOKS: ${{ matrix.require-config-hooks }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: ~/git
+          key: git-${{ matrix.git }}-${{ runner.os }}-${{ runner.arch }}
+      - name: build Git ${{ matrix.git }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            zlib1g-dev libcurl4-openssl-dev libexpat1-dev
+          curl -sSfL -o "$RUNNER_TEMP/git.tar.xz" \
+            "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${{ matrix.git }}.tar.xz"
+          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/git.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/git.tar.xz" -C "$RUNNER_TEMP"
+          make -C "$RUNNER_TEMP/git-${{ matrix.git }}" -j"$(nproc)" prefix="$HOME/git" \
+            NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 install
+      - run: echo "$HOME/git/bin" >> "$GITHUB_PATH"
+      - name: the tests run the pinned Git
+        run: test "$(git --version)" = "git version ${{ matrix.git }}"
+      - run: python tests/run.py -v
+      - run: rustup toolchain install
+      - run: cargo test --locked

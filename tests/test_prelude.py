@@ -1,7 +1,15 @@
 import os
 import unittest
 
-from helpers import RepoTestCase, git, git_version, read, sh, write, write_executable
+from helpers import (
+    RepoTestCase,
+    git,
+    need_config_hooks,
+    read,
+    sh,
+    write,
+    write_executable,
+)
 
 from oss_sidecar import ownership, prelude
 
@@ -83,8 +91,7 @@ class PreludeTest(RepoTestCase):
         self.assertEqual(self.calls(), ['hook|antigravity|PreInvocation|{"x":1}'])
 
     def commit_with_guard(self, repo, message="change"):
-        if git_version() < (2, 54):
-            self.skipTest("config-based hooks need Git 2.54")
+        need_config_hooks(self)
         args = []
         for event in ("pre-commit", "commit-msg"):
             args += [

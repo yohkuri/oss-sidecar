@@ -87,7 +87,10 @@ class DoctorTest(LinkedTestCase):
             "bar-local", manifest='version = 1\npublic = "github.com/example/bar"\n'
         )
         link.run(None, store, interactive=False)
-        self.assertEqual(found(self.doctor(checkout), "note"), [])
+        notes = found(self.doctor(checkout), "note")
+        # Below Git 2.54, doctor also notes that it cannot check the guard.
+        notes = [n for n in notes if "runs no hooks from the config" not in n]
+        self.assertEqual(notes, [])
 
     def test_missing_and_changed_items(self):
         os.unlink(os.path.join(self.checkout, "GEMINI.md"))
