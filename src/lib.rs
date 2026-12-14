@@ -10,7 +10,10 @@ pub mod base;
 pub mod fsx;
 pub mod git;
 pub mod manifest;
+pub mod markdown;
+pub mod modules;
 pub mod public;
+pub mod report;
 pub mod rt;
 
 /// The program name, the first word of `--version`.

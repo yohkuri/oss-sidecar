@@ -87,6 +87,36 @@ impl Fixture {
         self.env.push((key.into(), value.as_ref().to_owned()));
     }
 
+    /// A repository on `main` with one commit.
+    pub fn repo_with_commit() -> Fixture {
+        let fx = Fixture::new();
+        fx.setup(&["init", "-q", "-b", "main"]);
+        fx.commit();
+        fx
+    }
+
+    /// The commit id of HEAD.
+    pub fn head(&self) -> String {
+        self.git()
+            .out(&["rev-parse", "HEAD"], self.path(), Call::CHECKED)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Commits nothing on the current branch.
+    pub fn commit(&self) {
+        self.setup(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ]);
+    }
+
     /// Runs Git in the directory, which must succeed.
     pub fn setup(&self, args: &[&str]) {
         let output = self.git().run(args, self.path(), Call::CHECKED);

@@ -12,6 +12,7 @@ use std::os::unix::fs::symlink;
 use oss_sidecar::base::json::{self, Dumps, Value};
 use oss_sidecar::base::{posix_path, shlex, text};
 use oss_sidecar::manifest::{self, Handoff, Manifest};
+use oss_sidecar::modules::handoff;
 use oss_sidecar::public::{RepoId, matches, parse_public, parse_url};
 use support::{TestDir, check, hex, str_arg};
 
@@ -107,6 +108,14 @@ fn realpath_among(path: &str, links: &Value) -> Result<Value, ()> {
     posix_path::relpath(&real, &base)
         .map(Value::from)
         .map_err(drop)
+}
+
+#[test]
+fn name_cases_match_python() {
+    check("names.json", |operation, row| {
+        assert_eq!(operation, "note_name");
+        Some(Ok(Value::from(handoff::note_name(str_arg(row, 0)))))
+    });
 }
 
 #[test]

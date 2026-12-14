@@ -77,16 +77,48 @@ pub fn splitlines(text: &str) -> Vec<&str> {
 pub fn one_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
+        push_escaped(&mut out, c);
+    }
+    out
+}
+
+/// Appends `c` as [`one_line`] writes it.
+fn push_escaped(out: &mut String, c: char) {
+    match c {
+        '\t' => out.push_str("\\t"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        // Category Cc is exactly what is_control matches, all below U+0100.
+        c if c.is_control() => write!(out, "\\x{:02x}", c as u32).unwrap(),
+        '\u{2028}' | '\u{2029}' => write!(out, "\\u{:04x}", c as u32).unwrap(),
+        c => out.push(c),
+    }
+}
+
+/// `repr()` of a `str`, as messages quote a value: in single quotes, or in
+/// double ones when it holds a single quote and no double one, with the
+/// backslash, that quote and what [`one_line`] escapes written as escapes.
+/// Python also escapes the other characters `str.isprintable` rejects, such
+/// as U+00A0 and U+200B; this keeps them, as they break no line.
+pub fn repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
         match c {
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            // Category Cc is exactly what is_control matches, all below U+0100.
-            c if c.is_control() => write!(out, "\\x{:02x}", c as u32).unwrap(),
-            '\u{2028}' | '\u{2029}' => write!(out, "\\u{:04x}", c as u32).unwrap(),
-            c => out.push(c),
+            '\\' => out.push_str("\\\\"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => push_escaped(&mut out, c),
         }
     }
+    out.push(quote);
     out
 }
 
@@ -149,6 +181,27 @@ mod tests {
             one_line("a\\b \u{a0}\u{200b}\u{e9}"),
             "a\\b \u{a0}\u{200b}\u{e9}"
         );
+    }
+
+    #[test]
+    fn repr_quotes_as_python_does() {
+        // Each from Python 3.14's repr.
+        let cases = [
+            ("a", "'a'"),
+            ("it's", "\"it's\""),
+            ("say \"hi\"", "'say \"hi\"'"),
+            ("both ' \"", "'both \\' \"'"),
+            ("a\\b", "'a\\\\b'"),
+            (
+                "tab\tnl\nesc\u{1b}del\u{7f}\u{85}\u{2028}",
+                "'tab\\tnl\\nesc\\x1bdel\\x7f\\x85\\u2028'",
+            ),
+        ];
+        for (text, quoted) in cases {
+            assert_eq!(repr(text), quoted, "{text:?}");
+        }
+        // Python writes '\xa0​ é'.
+        assert_eq!(repr("\u{a0}\u{200b} \u{e9}"), "'\u{a0}\u{200b} \u{e9}'");
     }
 
     #[test]

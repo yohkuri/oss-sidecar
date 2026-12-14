@@ -13,6 +13,7 @@ use regex::Regex;
 use toml::{Table, Value};
 
 use crate::base::{posix_path, text};
+use crate::markdown::heading_title;
 use crate::public::{RepoId, parse_public};
 
 /// Where the manifest is, below the sidecar's root.
@@ -280,23 +281,6 @@ fn one_line(value: &Value) -> Option<&str> {
     (!s.is_empty() && !s.contains(text::is_line_break)).then_some(s)
 }
 
-/// The title a `## ` heading with this text gives: without surrounding
-/// spaces and tabs, and without a closing run of `#`.
-pub fn heading_title(text: &str) -> &str {
-    let space_or_tab = [' ', '\t'];
-    let title = text.trim_matches(space_or_tab);
-    let before = title.trim_end_matches('#');
-    // The title starts with neither, so only a title of `#`s leaves nothing.
-    if before.is_empty() {
-        return "";
-    }
-    if before.ends_with(space_or_tab) {
-        before.trim_end_matches(space_or_tab)
-    } else {
-        title
-    }
-}
-
 fn check_handoff(table: &Value) -> Result<HandoffSettings, &'static str> {
     let table = table.as_table().ok_or("must be a table")?;
     const SECTIONS: &str = "sections must be three non-empty, one-line strings";
@@ -500,23 +484,6 @@ forbid = ["notes/"]
         ] {
             let m = read(&format!("{base}[\"{name}\", \"b\", \"c\"]\n"));
             assert_eq!(m.invalid_reason("handoff").is_none(), valid, "{name:?}");
-        }
-    }
-
-    #[test]
-    fn a_heading_title_drops_spaces_tabs_and_a_closing_run_of_hashes() {
-        for (text, title) in [
-            ("Next", "Next"),
-            (" \tNext\t ", "Next"),
-            ("Issue #", "Issue"),
-            ("Issue\t##", "Issue"),
-            ("C#", "C#"),
-            ("Issue#1", "Issue#1"),
-            ("###", ""),
-            (" # ", ""),
-            ("", ""),
-        ] {
-            assert_eq!(heading_title(text), title, "{text:?}");
         }
     }
 
