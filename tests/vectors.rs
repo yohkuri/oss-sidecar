@@ -9,10 +9,13 @@ use std::ffi::OsStr;
 use std::fmt::Write;
 use std::os::unix::fs::symlink;
 
+use oss_sidecar::agents::Agent;
 use oss_sidecar::base::json::{self, Dumps, Value};
 use oss_sidecar::base::{posix_path, shlex, text};
+use oss_sidecar::cli::setup;
 use oss_sidecar::manifest::{self, Handoff, Manifest};
 use oss_sidecar::modules::handoff;
+use oss_sidecar::prelude;
 use oss_sidecar::public::{RepoId, matches, parse_public, parse_url};
 use support::{TestDir, check, hex, str_arg};
 
@@ -24,9 +27,17 @@ fn dumps_options(options: &Value) -> Dumps {
     };
     Dumps {
         ensure_ascii: flag("ensure_ascii", Dumps::DEFAULT.ensure_ascii),
-        indent: options
-            .get("indent")
-            .map(|v| v.as_u64().expect("an indent") as usize),
+        pretty: match options.get("indent") {
+            None => false,
+            Some(indent) => {
+                assert_eq!(
+                    indent.as_u64(),
+                    Some(2),
+                    "the tool indents by 2 or not at all"
+                );
+                true
+            }
+        },
         sort_keys: flag("sort_keys", Dumps::DEFAULT.sort_keys),
     }
 }
@@ -147,6 +158,41 @@ fn path_cases_match_python() {
             "which" => return None,
             other => panic!("unknown operation {other}"),
         })
+    });
+}
+
+fn agent_named(name: &str) -> Agent {
+    Agent::ALL
+        .into_iter()
+        .find(|agent| agent.name() == name)
+        .unwrap_or_else(|| panic!("no agent {name}"))
+}
+
+#[test]
+fn registration_cases_match_python() {
+    check("registration.json", |operation, row| {
+        let arg = |i| str_arg(row, i);
+        // The executable as the snippet writes it, from the home of the case.
+        let exe = |i| prelude::word(arg(i), row["home"].as_str().expect("a home"));
+        let text = match operation {
+            "prelude.agent" => prelude::agent(agent_named(arg(0)), arg(1), &exe(2)),
+            "setup" => setup::snippet(agent_named(arg(0)), &exe(1)) + "\n",
+            "git_guard" => prelude::git_guard(arg(0), &exe(1)),
+            "setup_git" => {
+                let scripts = row["args"][1].as_bool().expect("a bool");
+                setup::git_config(&exe(0), scripts) + "\n"
+            }
+            "chained_pre_push" => prelude::chained_pre_push(&exe(0)),
+            "print_setup_git" => {
+                // The prefix names the new command: an allowed difference (X3).
+                let stderr = setup::old_git(&exe(0));
+                let stderr = stderr.strip_prefix("oss-").expect("the new name");
+                let stdout = setup::git_config(&exe(0), true) + "\n";
+                return Some(Ok(serde_json::json!({"stdout": stdout, "stderr": stderr})));
+            }
+            other => panic!("unknown operation {other}"),
+        };
+        Some(Ok(Value::from(text)))
     });
 }
 

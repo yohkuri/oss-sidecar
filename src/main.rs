@@ -1,32 +1,14 @@
-use std::ffi::OsStr;
-use std::io::Write;
 use std::process::ExitCode;
 
-/// Whether `arg` is `--version` or a prefix of it that argparse accepts in
-/// the Python version, whose top level has no other long option to clash.
-fn is_version(arg: &OsStr) -> bool {
-    let arg = arg.as_encoded_bytes();
-    arg.len() >= 3 && b"--version".starts_with(arg)
-}
-
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match args.as_slice() {
-        [arg] if is_version(arg) => {
-            // Whoever reads stdout may have gone: say nothing more and exit
-            // 2, as the Python version does.
-            match writeln!(std::io::stdout(), "{}", oss_sidecar::version_line()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::from(2),
-            }
-        }
-        _ => {
-            let _ = writeln!(
-                std::io::stderr(),
-                "{}: no commands yet; only --version works",
-                oss_sidecar::NAME
-            );
-            ExitCode::from(2)
-        }
+    // An ignored SIGCHLD, which a parent can pass on, would let the system
+    // reap the children, so that how they ended is unknown (§4.3).
+    // SAFETY: setting a signal's disposition to its default runs no code of
+    // this process, and no other thread has started.
+    unsafe {
+        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
     }
+    ExitCode::from(oss_sidecar::cli::main(
+        std::env::args_os().skip(1).collect(),
+    ))
 }

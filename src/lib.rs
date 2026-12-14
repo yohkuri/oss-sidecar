@@ -6,12 +6,15 @@
 #[cfg(panic = "abort")]
 compile_error!("oss-sidecar must be built with panic = \"unwind\"");
 
+pub mod agents;
 pub mod base;
+pub mod cli;
 pub mod fsx;
 pub mod git;
 pub mod manifest;
 pub mod markdown;
 pub mod modules;
+pub mod prelude;
 pub mod public;
 pub mod report;
 pub mod rt;

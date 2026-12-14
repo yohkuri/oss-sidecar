@@ -1,7 +1,10 @@
-//! What Git says about the repository around a directory: Python's
-//! `git.git_dir`, `has_head` and `OBJECT_ID`.
+//! What Git says about itself and the repository around a directory:
+//! Python's `git.version`, `git_dir`, `has_head` and `OBJECT_ID`.
+
+use regex::Regex;
 
 use super::run::{Call, Error, Git};
+use crate::base::text;
 
 /// Whether `text` is a full object id: 40 or 64 lowercase hex digits.
 pub fn is_object_id(text: &str) -> bool {
@@ -11,7 +14,28 @@ pub fn is_object_id(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The version in `git --version`, as its first `major.minor[.patch]`,
+/// with a missing patch level read as 0.
+fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    let pattern = Regex::new(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?").expect("a valid pattern");
+    let found = pattern.captures(text)?;
+    let number = |i| found.get(i).map_or(Ok(0), |m| m.as_str().parse());
+    Some((number(1).ok()?, number(2).ok()?, number(3).ok()?))
+}
+
 impl Git<'_> {
+    /// The version of Git, asked from `/` so that no repository's config
+    /// is read.
+    pub fn version(&self) -> Result<(u32, u32, u32), Error> {
+        let text = self.out(&["--version"], "/", Call::CHECKED)?;
+        parse_version(&text).ok_or_else(|| {
+            Error::Failed(format!(
+                "cannot read the Git version from {}",
+                text::repr(&text)
+            ))
+        })
+    }
+
     /// The absolute path of the worktree's Git directory.
     pub fn git_dir(&self, cwd: &str) -> Result<String, Error> {
         let args = ["rev-parse", "--path-format=absolute", "--git-dir"];
@@ -39,6 +63,34 @@ mod tests {
         assert!(!is_object_id(&"a".repeat(39)));
         assert!(!is_object_id(&"a".repeat(41)));
         assert!(!is_object_id(&"g".repeat(40)));
+    }
+
+    #[test]
+    fn the_version_is_the_first_dotted_number() {
+        assert_eq!(parse_version("git version 2.54.0"), Some((2, 54, 0)));
+        assert_eq!(
+            parse_version("git version 2.50.1 (Apple Git-155)"),
+            Some((2, 50, 1))
+        );
+        assert_eq!(parse_version("git version 2.54"), Some((2, 54, 0)));
+        assert_eq!(parse_version("git version 2.54.0.rc1.3"), Some((2, 54, 0)));
+        assert_eq!(parse_version("git version two"), None);
+        assert_eq!(parse_version("git version 4294967296.0"), None);
+    }
+
+    #[test]
+    fn the_version_comes_from_git() {
+        let (major, minor, _) = Fixture::new().git().version().unwrap();
+        assert!((major, minor) >= (2, 45), "{major}.{minor}");
+        let failing = "#!/bin/sh\necho 'git version 2.54.0'\nexit 3\n";
+        let fx = Fixture::with_program("git", Some(failing));
+        assert!(matches!(fx.git().version(), Err(Error::Failed(_))));
+        let fx = Fixture::with_program("git", Some("#!/bin/sh\necho 'git version x'\n"));
+        let unread = fx.git().version().unwrap_err();
+        assert_eq!(
+            unread.to_string(),
+            "cannot read the Git version from 'git version x'"
+        );
     }
 
     #[test]
