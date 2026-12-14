@@ -71,6 +71,13 @@ mod tests {
     }
 
     #[test]
+    fn what_could_not_be_checked_needs_the_user_too() {
+        let mut report = Report::new();
+        report.unchecked("unreadable", "c");
+        assert!(report.attention && report.incomplete);
+    }
+
+    #[test]
     fn problems_need_the_user_and_unchecked_ones_leave_it_incomplete() {
         let mut report = Report::new();
         report.add("ok", "a");

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::run::{Call, Error, Git, failed, stdout_text};
+use super::run::{Call, Error, Git, stdout_text};
 use crate::base::text;
 use crate::rt::Expired;
 use crate::rt::proc::{self, Options};
@@ -51,15 +51,10 @@ impl Git<'_> {
     /// cannot read, are errors, where Python takes them for an unset value:
     /// a config that cannot be read is not one without a link.
     pub fn config_get(&self, cwd: &str, key: &str) -> Result<Option<String>, Error> {
-        let args = ["config", "--local", "--get", key];
-        let output = self.run(&args, cwd, Call::UNCHECKED)?;
         // The keys are the tool's own, so 1 never means an invalid one.
-        match output.code {
-            0 => {}
-            1 => return Ok(None),
-            _ => return Err(failed(&args, &output)),
-        }
-        stdout_text(output.stdout).map(Some)
+        let args = ["config", "--local", "--get", key];
+        let output = self.ask(&args, cwd)?;
+        output.map(|output| stdout_text(output.stdout)).transpose()
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves

@@ -19,9 +19,10 @@ impl Git<'_> {
     }
 
     /// Whether HEAD names an object, which it does not on an unborn branch.
+    /// Unlike Python, Git's failure is an error, not an unborn branch.
     pub fn has_head(&self, cwd: &str) -> Result<bool, Error> {
         let args = ["rev-parse", "--verify", "--quiet", "HEAD"];
-        Ok(self.run(&args, cwd, Call::UNCHECKED)?.code == 0)
+        Ok(self.ask(&args, cwd)?.is_some())
     }
 }
 
@@ -58,6 +59,7 @@ mod tests {
         fx.commit();
         assert!(fx.git().has_head(fx.path()).unwrap());
         // Git fails with 128 outside a repository.
-        assert!(!fx.git().has_head(Fixture::new().path()).unwrap());
+        let outside = fx.git().has_head(Fixture::new().path());
+        assert!(matches!(outside, Err(Error::Failed(_))), "{outside:?}");
     }
 }

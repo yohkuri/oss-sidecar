@@ -161,6 +161,18 @@ impl<'c> Git<'c> {
         Ok(output)
     }
 
+    /// Runs a command that answers no by exiting with 1: its output when
+    /// it says yes, None when it says no. Any other exit is Git's failure,
+    /// an error.
+    pub fn ask<S: AsRef<OsStr>>(&self, args: &[S], cwd: &str) -> Result<Option<Output>, Error> {
+        let output = self.run(args, cwd, Call::UNCHECKED)?;
+        match output.code {
+            0 => Ok(Some(output)),
+            1 => Ok(None),
+            _ => Err(failed(args, &output)),
+        }
+    }
+
     /// Git's stdout as text, without the line feeds that end it.
     pub fn out<S: AsRef<OsStr>>(
         &self,
