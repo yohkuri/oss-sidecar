@@ -77,17 +77,22 @@ pub fn splitlines(text: &str) -> Vec<&str> {
 pub fn one_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        match c {
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            // Category Cc is exactly what is_control matches, all below U+0100.
-            c if c.is_control() => write!(out, "\\x{:02x}", c as u32).unwrap(),
-            '\u{2028}' | '\u{2029}' => write!(out, "\\u{:04x}", c as u32).unwrap(),
-            c => out.push(c),
-        }
+        push_escaped(&mut out, c);
     }
     out
+}
+
+/// Appends `c` as [`one_line`] writes it.
+fn push_escaped(out: &mut String, c: char) {
+    match c {
+        '\t' => out.push_str("\\t"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        // Category Cc is exactly what is_control matches, all below U+0100.
+        c if c.is_control() => write!(out, "\\x{:02x}", c as u32).unwrap(),
+        '\u{2028}' | '\u{2029}' => write!(out, "\\u{:04x}", c as u32).unwrap(),
+        c => out.push(c),
+    }
 }
 
 /// `repr()` of a `str`, as messages quote a value: in single quotes, or in
@@ -110,7 +115,7 @@ pub fn repr(text: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c => out.push_str(&one_line(c.encode_utf8(&mut [0; 4]))),
+            c => push_escaped(&mut out, c),
         }
     }
     out.push(quote);

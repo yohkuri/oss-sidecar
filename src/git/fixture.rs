@@ -87,16 +87,19 @@ impl Fixture {
         self.env.push((key.into(), value.as_ref().to_owned()));
     }
 
-    /// A repository on `main` with one commit, whose id it returns.
-    pub fn repo_with_commit() -> (Fixture, String) {
-        let fx = Fixture::repo();
-        fx.setup(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    /// A repository on `main` with one commit.
+    pub fn repo_with_commit() -> Fixture {
+        let fx = Fixture::new();
+        fx.setup(&["init", "-q", "-b", "main"]);
         fx.commit();
-        let head = fx
-            .git()
-            .out(&["rev-parse", "HEAD"], fx.path(), Call::CHECKED);
-        let head = head.unwrap_or_else(|e| panic!("{e}"));
-        (fx, head)
+        fx
+    }
+
+    /// The commit id of HEAD.
+    pub fn head(&self) -> String {
+        self.git()
+            .out(&["rev-parse", "HEAD"], self.path(), Call::CHECKED)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// Commits nothing on the current branch.

@@ -538,7 +538,7 @@
 "test_handoff.LintTest.test_an_unborn_head_and_crlf" = "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::an_unborn_head_and_crlf"
 "test_handoff.LintTest.test_an_unclosed_fence" = "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::an_unclosed_fence"
 "test_handoff.LintTest.test_closing_hashes_alone_make_an_empty_heading" = "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::closing_hashes_alone_make_an_empty_heading"
-"test_handoff.LintTest.test_heading_titles_as_commonmark_reads_them" = "rust:oss-sidecar/lib/oss_sidecar::manifest::tests::a_heading_title_drops_spaces_tabs_and_a_closing_run_of_hashes"
+"test_handoff.LintTest.test_heading_titles_as_commonmark_reads_them" = "rust:oss-sidecar/lib/oss_sidecar::markdown::tests::a_heading_title_drops_spaces_tabs_and_a_closing_run_of_hashes"
 "test_handoff.LintTest.test_no_section_length_without_a_limit" = "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::no_section_length_without_a_limit"
 "test_handoff.LintTest.test_not_utf8" = "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::not_utf8"
 "test_handoff.LintTest.test_only_spaces_and_tabs_are_blank" = "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::only_spaces_and_tabs_are_blank"

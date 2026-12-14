@@ -173,6 +173,17 @@ impl<'c> Git<'c> {
         }
     }
 
+    /// [`Git::ask`] with the stdout of a yes as text, without the line
+    /// feeds that end it.
+    pub fn ask_text<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        cwd: &str,
+    ) -> Result<Option<String>, Error> {
+        let output = self.ask(args, cwd)?;
+        output.map(|output| stdout_text(output.stdout)).transpose()
+    }
+
     /// Git's stdout as text, without the line feeds that end it.
     pub fn out<S: AsRef<OsStr>>(
         &self,

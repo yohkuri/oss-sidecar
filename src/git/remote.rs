@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::run::{Call, Error, Git, stdout_text};
+use super::run::{Call, Error, Git};
 use crate::base::text;
 use crate::rt::Expired;
 use crate::rt::proc::{self, Options};
@@ -53,8 +53,7 @@ impl Git<'_> {
     pub fn config_get(&self, cwd: &str, key: &str) -> Result<Option<String>, Error> {
         // The keys are the tool's own, so 1 never means an invalid one.
         let args = ["config", "--local", "--get", key];
-        let output = self.ask(&args, cwd)?;
-        output.map(|output| stdout_text(output.stdout)).transpose()
+        self.ask_text(&args, cwd)
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves

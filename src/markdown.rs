@@ -43,8 +43,8 @@ pub struct Fence {
     len: usize,
 }
 
-/// At most three spaces, then `mark` at least once: what follows the
-/// indent, and the run's length.
+/// What follows an indent of at most three spaces, or nothing when the
+/// line is indented further.
 fn after_indent(line: &[u8]) -> &[u8] {
     let indent = line.iter().take(4).take_while(|&&b| b == b' ').count();
     if indent > 3 { b"" } else { &line[indent..] }
@@ -93,6 +93,23 @@ pub fn heading(line: &[u8]) -> Option<(usize, &[u8])> {
         return None;
     }
     Some((level, &rest[title_at..]))
+}
+
+/// The title a `## ` heading with this text gives: without surrounding
+/// spaces and tabs, and without a closing run of `#`.
+pub fn heading_title(text: &str) -> &str {
+    let space_or_tab = [' ', '\t'];
+    let title = text.trim_matches(space_or_tab);
+    let before = title.trim_end_matches('#');
+    // The title starts with neither, so only a title of `#`s leaves nothing.
+    if before.is_empty() {
+        return "";
+    }
+    if before.ends_with(space_or_tab) {
+        before.trim_end_matches(space_or_tab)
+    } else {
+        title
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +184,24 @@ mod tests {
             let got = heading(line.as_bytes())
                 .map(|(level, title)| (level, std::str::from_utf8(title).unwrap()));
             assert_eq!(got, want, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_title_drops_spaces_tabs_and_a_closing_run_of_hashes() {
+        for (text, title) in [
+            ("Next", "Next"),
+            (" \tNext\t ", "Next"),
+            ("Issue #", "Issue"),
+            ("Issue\t##", "Issue"),
+            ("C#", "C#"),
+            ("Issue#1", "Issue#1"),
+            ("###", ""),
+            ("### ###", "###"),
+            (" # ", ""),
+            ("", ""),
+        ] {
+            assert_eq!(heading_title(text), title, "{text:?}");
         }
     }
 }
