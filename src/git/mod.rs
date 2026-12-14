@@ -5,10 +5,12 @@
 //! callers that ask them.
 
 mod remote;
+mod repo;
 mod run;
 
 #[cfg(test)]
 pub(crate) mod fixture;
 
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
+pub use repo::is_object_id;
 pub use run::{Call, Error, Git, decode};

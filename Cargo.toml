@@ -25,6 +25,7 @@ regex = { version = "1.13.2", default-features = false, features = ["std"] }
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde = "1"
 serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
+sha2 = { version = "0.11.3", default-features = false }
 toml = { version = "=0.8.23", default-features = false, features = ["parse", "preserve_order"] }
 unicode-normalization = "=0.1.24"
 

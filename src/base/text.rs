@@ -90,6 +90,33 @@ pub fn one_line(text: &str) -> String {
     out
 }
 
+/// `repr()` of a `str`, as messages quote a value: in single quotes, or in
+/// double ones when it holds a single quote and no double one, with the
+/// backslash, that quote and what [`one_line`] escapes written as escapes.
+/// Python also escapes the other characters `str.isprintable` rejects, such
+/// as U+00A0 and U+200B; this keeps them, as they break no line.
+pub fn repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push_str(&one_line(c.encode_utf8(&mut [0; 4]))),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 /// `str.casefold()`.
 pub fn casefold(text: &str) -> String {
     caseless::default_case_fold_str(text)
@@ -149,6 +176,27 @@ mod tests {
             one_line("a\\b \u{a0}\u{200b}\u{e9}"),
             "a\\b \u{a0}\u{200b}\u{e9}"
         );
+    }
+
+    #[test]
+    fn repr_quotes_as_python_does() {
+        // Each from Python 3.14's repr.
+        let cases = [
+            ("a", "'a'"),
+            ("it's", "\"it's\""),
+            ("say \"hi\"", "'say \"hi\"'"),
+            ("both ' \"", "'both \\' \"'"),
+            ("a\\b", "'a\\\\b'"),
+            (
+                "tab\tnl\nesc\u{1b}del\u{7f}\u{85}\u{2028}",
+                "'tab\\tnl\\nesc\\x1bdel\\x7f\\x85\\u2028'",
+            ),
+        ];
+        for (text, quoted) in cases {
+            assert_eq!(repr(text), quoted, "{text:?}");
+        }
+        // Python writes '\xa0​ é'.
+        assert_eq!(repr("\u{a0}\u{200b} \u{e9}"), "'\u{a0}\u{200b} \u{e9}'");
     }
 
     #[test]
