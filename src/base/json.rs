@@ -83,8 +83,9 @@ fn replace_lone_surrogates(data: &[u8]) -> Cow<'_, [u8]> {
 pub struct Dumps {
     /// Escape everything outside printable ASCII as `\uXXXX`.
     pub ensure_ascii: bool,
-    /// Put each item on its own line, indented by this many spaces a level.
-    pub indent: Option<usize>,
+    /// Put each item on its own line, indented by two spaces a level: the
+    /// tool writes `indent=2` or no indent at all.
+    pub pretty: bool,
     /// Write the keys of every object in code point order.
     pub sort_keys: bool,
 }
@@ -93,7 +94,7 @@ impl Dumps {
     /// `json.dumps(value)`.
     pub const DEFAULT: Dumps = Dumps {
         ensure_ascii: true,
-        indent: None,
+        pretty: false,
         sort_keys: false,
     };
 }
@@ -144,14 +145,10 @@ struct PyFormatter {
 
 impl PyFormatter {
     fn newline<W: ?Sized + Write>(&self, w: &mut W) -> io::Result<()> {
-        if let Some(width) = self.options.indent {
+        if self.options.pretty {
             w.write_all(b"\n")?;
-            const SPACES: &[u8] = &[b' '; 64];
-            let mut remaining = width * self.level;
-            while remaining > 0 {
-                let count = remaining.min(SPACES.len());
-                w.write_all(&SPACES[..count])?;
-                remaining -= count;
+            for _ in 0..self.level {
+                w.write_all(b"  ")?;
             }
         }
         Ok(())
@@ -160,11 +157,7 @@ impl PyFormatter {
     fn separator<W: ?Sized + Write>(&self, w: &mut W, first: bool) -> io::Result<()> {
         if !first {
             // Python drops the space after the comma only when it indents.
-            let comma: &[u8] = if self.options.indent.is_some() {
-                b","
-            } else {
-                b", "
-            };
+            let comma: &[u8] = if self.options.pretty { b"," } else { b", " };
             w.write_all(comma)?;
         }
         self.newline(w)
@@ -379,25 +372,25 @@ mod tests {
         let value =
             loads_bytes("{\"b\": [1, 2.5, {}], \"a\": \"\u{e9}\\u007f\", \"c\": []}".as_bytes())
                 .unwrap();
-        let options = |ensure_ascii, indent, sort_keys| Dumps {
+        let options = |ensure_ascii, pretty, sort_keys| Dumps {
             ensure_ascii,
-            indent,
+            pretty,
             sort_keys,
         };
         assert_eq!(
-            dumps(&value, options(true, None, false)),
+            dumps(&value, options(true, false, false)),
             r#"{"b": [1, 2.5, {}], "a": "\u00e9\u007f", "c": []}"#
         );
         assert_eq!(
-            dumps(&value, options(true, None, true)),
+            dumps(&value, options(true, false, true)),
             r#"{"a": "\u00e9\u007f", "b": [1, 2.5, {}], "c": []}"#
         );
         assert_eq!(
-            dumps(&value, options(false, Some(2), false)),
+            dumps(&value, options(false, true, false)),
             "{\n  \"b\": [\n    1,\n    2.5,\n    {}\n  ],\n  \"a\": \"\u{e9}\u{7f}\",\n  \"c\": []\n}"
         );
         assert_eq!(
-            dumps(&value, options(true, Some(2), true)),
+            dumps(&value, options(true, true, true)),
             "{\n  \"a\": \"\\u00e9\\u007f\",\n  \"b\": [\n    1,\n    2.5,\n    {}\n  ],\n  \"c\": []\n}"
         );
     }
