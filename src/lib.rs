@@ -24,8 +24,3 @@ pub const NAME: &str = "oss-sidecar";
 
 /// The package version, the second word of `--version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// What `--version` prints, without the newline.
-pub fn version_line() -> String {
-    format!("{NAME} {VERSION}")
-}

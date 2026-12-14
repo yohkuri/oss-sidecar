@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 /// The agents whose hooks the tool answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,23 +56,33 @@ impl Agent {
     /// changing it means reviewing the hook again. Antigravity's entry is
     /// named, and only its PostToolUse takes a matcher.
     pub fn snippet(self, handler: impl Fn(&str) -> Value) -> Value {
+        // An entry of a matcher, when there is one, and the hooks, in this
+        // order.
+        let entry = |matcher: Option<&str>, hooks: Value| {
+            let mut entry = Map::new();
+            if let Some(matcher) = matcher {
+                entry.insert("matcher".into(), matcher.into());
+            }
+            entry.insert("hooks".into(), hooks);
+            Value::Array(vec![Value::Object(entry)])
+        };
         let hooks = self.events().into_iter().map(|event| {
-            let hooks = json!([handler(event)]);
+            let hooks = Value::Array(vec![handler(event)]);
             let entries = match (self, event) {
-                (Agent::Claude, "PostToolUse") => {
-                    json!([{"matcher": "Write|Edit|Bash", "hooks": hooks}])
-                }
-                (Agent::Claude | Agent::Codex, _) => json!([{"hooks": hooks}]),
-                (Agent::Antigravity, "PostToolUse") => json!([{"matcher": "*", "hooks": hooks}]),
+                (Agent::Claude, "PostToolUse") => entry(Some("Write|Edit|Bash"), hooks),
+                (Agent::Claude | Agent::Codex, _) => entry(None, hooks),
+                (Agent::Antigravity, "PostToolUse") => entry(Some("*"), hooks),
                 (Agent::Antigravity, _) => hooks,
             };
             (event.to_owned(), entries)
         });
-        let hooks = Value::Object(hooks.collect());
-        match self {
-            Agent::Claude | Agent::Codex => json!({ "hooks": hooks }),
-            Agent::Antigravity => json!({ ANTIGRAVITY_ENTRY: hooks }),
-        }
+        let name = match self {
+            Agent::Claude | Agent::Codex => "hooks",
+            Agent::Antigravity => ANTIGRAVITY_ENTRY,
+        };
+        let mut snippet = Map::new();
+        snippet.insert(name.into(), Value::Object(hooks.collect()));
+        Value::Object(snippet)
     }
 }
 
@@ -96,6 +106,8 @@ fn timeout_after(budget: Duration) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

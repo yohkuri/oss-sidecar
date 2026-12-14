@@ -20,9 +20,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
     let home = env::var_os("HOME");
-    let path = env::var_os("PATH");
-    let found = |exe| -> Result<String> {
-        let exe = executable(exe, home.as_deref(), path.as_deref())?;
+    let found = || -> Result<String> {
+        let exe = executable(exe, home.as_deref(), None)?;
         // The home the snippet writes as $HOME: the shell's, not the one a
         // `~` in --exe named.
         let home = posix_path::expanduser("~", home.as_deref())?;
@@ -36,16 +35,16 @@ pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
             // Before the executable, as in Python: a Git that cannot answer
             // is reported first.
             let env: Vec<_> = env::vars_os().collect();
-            let (major, minor, _) = Git::new(&Deadline::unarmed(), &env).version()?;
-            let old = (major, minor) < guard::CONFIG_HOOKS;
-            let exe = found(exe)?;
+            let version = Git::new(&Deadline::unarmed(), &env).version()?;
+            let old = !guard::supports_config_hooks(version);
+            let exe = found()?;
             return Ok(Printed {
                 stdout: git_config(&exe, old) + "\n",
                 stderr: if old { old_git(&exe) } else { String::new() },
             });
         }
     };
-    let exe = found(exe)?;
+    let exe = found()?;
     Ok(Printed {
         stdout: snippet(agent, &exe) + "\n",
         stderr: String::new(),
@@ -58,10 +57,11 @@ pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
 /// None). Made absolute without reading symlinks.
 fn executable(exe: Option<&str>, home: Option<&OsStr>, path: Option<&OsStr>) -> Result<String> {
     let name = exe.unwrap_or(crate::NAME);
-    let found = match exe {
-        Some(exe) if exe.contains('/') => posix_path::expanduser(exe, home)?,
-        _ => which(name, path)
-            .ok_or_else(|| format!("{name} is not on PATH; pass --exe with its path"))?,
+    let found = if name.contains('/') {
+        posix_path::expanduser(name, home)?
+    } else {
+        which(name, path)
+            .ok_or_else(|| format!("{name} is not on PATH; pass --exe with its path"))?
     };
     let exe = posix_path::abspath(&found)?;
     // The registered command exits 0 when the executable is missing, so a

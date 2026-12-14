@@ -9,3 +9,8 @@ pub const HOOK_PREFIX: &str = "oss-sidecar-";
 
 /// The first Git that runs hooks named in its config.
 pub const CONFIG_HOOKS: (u32, u32) = (2, 54);
+
+/// Whether a Git of `version` runs hooks named in its config.
+pub fn supports_config_hooks((major, minor, _): (u32, u32, u32)) -> bool {
+    (major, minor) >= CONFIG_HOOKS
+}

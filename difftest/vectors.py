@@ -826,6 +826,14 @@ def old_git_setup(exe):
     return {"stdout": out.getvalue(), "stderr": err.getvalue()}
 
 
+def setup(agent, exe):
+    return json.dumps(cli.setup(agent, exe), indent=2) + "\n"
+
+
+def setup_git(exe, scripts):
+    return cli.setup_git(exe, scripts=scripts) + "\n"
+
+
 def add_registration(add, files):
     home = "/home/example"
     exe = home + "/.local/bin/sidecar"
@@ -852,14 +860,7 @@ def add_registration(add, files):
                     event,
                     exe,
                 )
-            add(
-                "registration",
-                agent,
-                "setup",
-                lambda a, p: json.dumps(cli.setup(a, p), indent=2) + "\n",
-                agent,
-                exe,
-            )
+            add("registration", agent, "setup", setup, agent, exe)
         for event in guard.EVENTS:
             add("registration", event, "git_guard", prelude.git_guard, event, exe)
         for scripts in (True, False):
@@ -867,7 +868,7 @@ def add_registration(add, files):
                 "registration",
                 "scripts" if scripts else "config",
                 "setup_git",
-                lambda path, old: cli.setup_git(path, scripts=old) + "\n",
+                setup_git,
                 exe,
                 scripts,
             )
@@ -880,22 +881,8 @@ def add_registration(add, files):
             "double_slash": "//opt/bin/sidecar",
             "home_prefix": home + "x/sidecar",
         }.items():
-            add(
-                "registration",
-                "claude@" + name,
-                "setup",
-                lambda a, p: json.dumps(cli.setup(a, p), indent=2) + "\n",
-                "claude",
-                path,
-            )
-            add(
-                "registration",
-                "config@" + name,
-                "setup_git",
-                lambda path, old: cli.setup_git(path, scripts=old) + "\n",
-                path,
-                False,
-            )
+            add("registration", "claude@" + name, "setup", setup, "claude", path)
+            add("registration", "config@" + name, "setup_git", setup_git, path, False)
         add("registration", "old_git", "print_setup_git", old_git_setup, exe)
     files["registration.json"] = {
         name: {"home": home, **row} for name, row in files["registration.json"].items()

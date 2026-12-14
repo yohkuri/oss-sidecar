@@ -155,12 +155,14 @@ mod tests {
     use std::process::{Command, Output, Stdio};
 
     use super::*;
+    use crate::base::posix_path::dirname;
     use crate::base::testdir::{TestDir, executable, file};
+    use crate::git::Call;
     use crate::git::fixture::Fixture;
-    use crate::modules::guard::CONFIG_HOOKS;
+    use crate::modules::guard;
 
-    /// A repository with one commit, and beside it a fake tool that logs
-    /// each call's arguments and standard input as one line.
+    /// A new repository, and beside it a fake tool that logs each call's
+    /// arguments and standard input as one line.
     struct Hooks {
         repo: Fixture,
         tmp: TestDir,
@@ -169,7 +171,7 @@ mod tests {
 
     impl Hooks {
         fn new() -> Hooks {
-            let repo = Fixture::repo_with_commit();
+            let repo = Fixture::repo();
             let tmp = TestDir::new();
             std::fs::create_dir(format!("{}/bin", tmp.path())).unwrap();
             let exe = format!("{}/bin/fake sidecar", tmp.path());
@@ -198,15 +200,21 @@ mod tests {
                 .setup(&["config", "--local", STORE_KEY, "/somewhere"]);
         }
 
+        /// `program` to run in `cwd` with the fixture's environment alone.
+        fn command(&self, program: &str, cwd: &str) -> Command {
+            let mut command = Command::new(program);
+            command
+                .current_dir(cwd)
+                .env_clear()
+                .envs(self.repo.env.iter().map(|(k, v)| (k, v)));
+            command
+        }
+
         /// `command` run by `sh` with `flag` in `cwd`, as an agent runs it,
         /// with the fixture's environment and `env` besides.
         fn run(&self, flag: &str, command: &str, cwd: &str, env: &[(&str, &str)]) -> Output {
-            let mut sh = Command::new("/bin/sh");
-            sh.args([flag, command])
-                .current_dir(cwd)
-                .env_clear()
-                .envs(self.repo.env.iter().map(|(k, v)| (k, v)))
-                .envs(env.iter().copied());
+            let mut sh = self.command("/bin/sh", cwd);
+            sh.args([flag, command]).envs(env.iter().copied());
             run_with_input(sh, b"{\"x\":1}")
         }
 
@@ -350,11 +358,8 @@ mod tests {
         let h = Hooks::new();
         h.link();
         executable(&h.exe, "#!/bin/sh\necho $$\n", 0o755);
-        let mut sh = Command::new("/bin/sh");
+        let mut sh = h.command("/bin/sh", h.repo.path());
         sh.args(["-c", &agent(Agent::Codex, "Stop", &h.word())])
-            .current_dir(h.repo.path())
-            .env_clear()
-            .envs(h.repo.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
         let child = sh.spawn().unwrap();
@@ -367,42 +372,40 @@ mod tests {
     }
 
     /// Whether this Git runs hooks named in its config. The CI job pinned
-    /// to the first Git that does sets REQUIRE_CONFIG_HOOKS, to empty in the
-    /// other jobs, so that there
-    /// a Git without them fails the tests that need them.
+    /// to the first Git that does sets REQUIRE_CONFIG_HOOKS, and the other
+    /// jobs set it empty, so that there a Git without them fails the tests
+    /// that need them.
     fn config_hooks(h: &Hooks) -> bool {
-        let (major, minor, _) = h.repo.git().version().unwrap();
-        let runs = (major, minor) >= CONFIG_HOOKS;
+        let version = h.repo.git().version().unwrap();
+        let runs = guard::supports_config_hooks(version);
         assert!(
             runs || std::env::var_os("REQUIRE_CONFIG_HOOKS").is_none_or(|v| v.is_empty()),
-            "config-based hooks need Git 2.54, not {major}.{minor}"
+            "config-based hooks need Git 2.54, not {version:?}"
         );
         runs
     }
 
-    /// Commits a change in `repo` with the guard registered for pre-commit
-    /// and commit-msg.
-    fn commit_with_guard(h: &Hooks, repo: &str) -> Output {
-        std::fs::write(format!("{repo}/file.txt"), "change").unwrap();
-        let mut args = vec!["-c".to_owned(), "user.name=t".to_owned()];
-        args.extend(["-c".to_owned(), "user.email=t@example.com".to_owned()]);
-        for event in ["pre-commit", "commit-msg"] {
-            args.push("-c".into());
-            args.push(format!("hook.g-{event}.event={event}"));
-            args.push("-c".into());
-            args.push(format!(
-                "hook.g-{event}.command={}",
-                git_guard(event, &h.word())
-            ));
+    /// Commits a change with the guard registered for pre-commit and
+    /// commit-msg, which must succeed.
+    fn commit_with_guard(h: &Hooks) {
+        std::fs::write(format!("{}/file.txt", h.repo.path()), "change").unwrap();
+        h.repo.setup(&["add", "file.txt"]);
+        let mut args = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let settings: Vec<String> = ["pre-commit", "commit-msg"]
+            .iter()
+            .flat_map(|event| {
+                [
+                    format!("hook.g-{event}.event={event}"),
+                    format!("hook.g-{event}.command={}", git_guard(event, &h.word())),
+                ]
+            })
+            .collect();
+        for setting in &settings {
+            args.extend(["-c", setting]);
         }
-        let mut git = Command::new("git");
-        git.args(&args)
-            .args(["commit", "-q", "-m", "change", "--", "file.txt"])
-            .current_dir(repo)
-            .env_clear()
-            .envs(h.repo.env.iter().map(|(k, v)| (k, v)));
-        h.repo.setup(&["-C", repo, "add", "file.txt"]);
-        git.output().unwrap()
+        args.extend(["commit", "-q", "-m", "change"]);
+        let committed = h.repo.git().run(&args, h.repo.path(), Call::CHECKED);
+        committed.unwrap_or_else(|e| panic!("{e}"));
     }
 
     #[test]
@@ -411,8 +414,7 @@ mod tests {
         if !config_hooks(&h) {
             return;
         }
-        let out = commit_with_guard(&h, h.repo.path());
-        assert!(out.status.success(), "{out:?}");
+        commit_with_guard(&h);
         assert!(h.calls().is_empty());
     }
 
@@ -423,8 +425,7 @@ mod tests {
             return;
         }
         h.link();
-        let out = commit_with_guard(&h, h.repo.path());
-        assert!(out.status.success(), "{out:?}");
+        commit_with_guard(&h);
         let calls = h.calls();
         assert_eq!(calls[0], "guard|pre-commit|");
         assert!(
@@ -439,30 +440,21 @@ mod tests {
         if !config_hooks(&h) {
             return;
         }
+        h.repo.commit();
         let wt = format!("{}/wt", h.tmp.path());
         h.repo.setup(&["worktree", "add", "-q", "-b", "topic", &wt]);
-        let out = h.repo.git().out(
-            &["rev-parse", "--absolute-git-dir"],
-            &wt,
-            crate::git::Call::CHECKED,
-        );
-        let record = format!("{}/{RECORD_PATH}", out.unwrap());
-        std::fs::create_dir_all(posix_path_dirname(&record)).unwrap();
+        let record = format!("{}/{RECORD_PATH}", h.repo.git().git_dir(&wt).unwrap());
+        std::fs::create_dir_all(dirname(&record)).unwrap();
         std::fs::write(
             &record,
             r#"{"version": 1, "items": [{"path": "GEMINI.md"}]}"#,
         )
         .unwrap();
-        let out = commit_with_guard(&h, h.repo.path());
-        assert!(out.status.success(), "{out:?}");
+        commit_with_guard(&h);
         let calls = h.calls();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(calls[0], "guard|pre-commit|");
         assert!(calls[1].starts_with("guard|commit-msg|"), "{calls:?}");
-    }
-
-    fn posix_path_dirname(path: &str) -> &str {
-        crate::base::posix_path::dirname(path)
     }
 
     #[test]
@@ -484,15 +476,12 @@ mod tests {
         };
         executable(&orig, &body(0), 0o755);
         let refs = b"refs/heads/a 1 refs/heads/a 0\n";
-        let push = |args: &[&str]| {
-            let mut sh = Command::new(&script);
-            sh.args(args)
-                .current_dir(h.repo.path())
-                .env_clear()
-                .envs(h.repo.env.iter().map(|(k, v)| (k, v)));
-            run_with_input(sh, refs)
+        let push = || {
+            let mut hook = h.command(&script, h.repo.path());
+            hook.args(["origin", "url"]);
+            run_with_input(hook, refs)
         };
-        assert!(push(&["origin", "url"]).status.success());
+        assert!(push().status.success());
         let seen_log = format!("{}/orig.log", h.tmp.path());
         let both = "origin|url|refs/heads/a 1 refs/heads/a 0\n";
         assert_eq!(std::fs::read_to_string(&seen_log).unwrap(), both);
@@ -505,7 +494,7 @@ mod tests {
         );
         // A failing hook stops the push with its status, before the guard.
         executable(&orig, &body(3), 0o755);
-        assert_eq!(push(&["origin", "url"]).status.code(), Some(3));
+        assert_eq!(push().status.code(), Some(3));
         assert_eq!(h.calls().len(), 2);
     }
 

@@ -24,14 +24,14 @@ fn version_line() -> String {
 fn version_prints_the_name_and_the_package_version() {
     // argparse in the Python version takes unique prefixes of --version too,
     // and prints the version as soon as it reads the option.
-    let accepted: [&[&str]; 5] = [
+    let accepted: &[&[&str]] = &[
         &["--version"],
         &["--vers"],
         &["--v"],
         &["--version", "other"],
         &["--version", "--x"],
     ];
-    for args in accepted {
+    for &args in accepted {
         let out = run(args);
         assert!(out.status.success(), "{args:?}: {:?}", out.status);
         assert_eq!(String::from_utf8(out.stdout).unwrap(), version_line());
@@ -41,8 +41,8 @@ fn version_prints_the_name_and_the_package_version() {
 
 #[test]
 fn help_goes_to_stdout() {
-    let helped: [&[&str]; 4] = [&["--help"], &["-h"], &["setup", "--help"], &["--he"]];
-    for args in helped {
+    let helped: &[&[&str]] = &[&["--help"], &["-h"], &["setup", "--help"], &["--he"]];
+    for &args in helped {
         let out = run(args);
         assert!(out.status.success(), "{args:?}: {:?}", out.status);
         assert!(
@@ -65,7 +65,7 @@ fn no_tip_names_a_way_that_does_not_work() {
 
 #[test]
 fn a_usage_error_exits_2_on_stderr() {
-    let rejected: [&[&str]; 11] = [
+    let rejected: &[&[&str]] = &[
         &[],
         &["-V"],
         &["--"],
@@ -78,7 +78,7 @@ fn a_usage_error_exits_2_on_stderr() {
         &["setup", "cl"],
         &["setup", "claude", "--x"],
     ];
-    for args in rejected {
+    for &args in rejected {
         let out = run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
@@ -101,25 +101,20 @@ fn without_reader(mut command: Command) -> (Option<i32>, String) {
 
 #[test]
 fn output_with_nobody_to_read_it_exits_2_quietly() {
-    let dir = TestDir::new();
-    let exe = format!("{}/oss-sidecar", dir.path());
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_oss-sidecar"), &exe).unwrap();
-    for args in [
-        vec!["--version"],
-        vec!["--help"],
-        vec!["setup", "codex", "--exe", &exe],
-    ] {
-        let mut command = oss_sidecar();
-        command.args(&args);
+    let fx = Setup::new("2.54.0");
+    let quiet: &[&[&str]] = &[
+        &["--version"],
+        &["--help"],
+        &["setup", "codex"],
+        &["setup", "git"],
+    ];
+    for &args in quiet {
         assert_eq!(
-            without_reader(command),
+            without_reader(fx.command(args)),
             (Some(2), String::new()),
             "{args:?}"
         );
     }
-    let new = Setup::new("2.54.0");
-    let quiet = without_reader(new.command(&["setup", "git"]));
-    assert_eq!(quiet, (Some(2), String::new()));
     // What an old Git needs to know still goes to stderr, as in Python.
     let (code, stderr) = without_reader(Setup::new("2.50.1").command(&["setup", "git"]));
     assert_eq!(code, Some(2));
@@ -209,19 +204,12 @@ impl Setup {
     }
 }
 
-/// What the registration vectors from Python expect for `name`.
-fn expected(name: &str) -> String {
-    let rows = support::rows("registration.json");
-    rows[name]["expected"]
-        .as_str()
-        .expect("a string")
-        .to_owned()
-}
-
 #[test]
 fn setup_prints_what_python_prints() {
     // The vectors register $HOME/.local/bin/sidecar, which the snippet
     // writes from $HOME whatever the home is.
+    let rows = support::rows("registration.json");
+    let expected = |name: &str| rows[name]["expected"].as_str().expect("a string");
     let fx = Setup::new("2.54.0");
     let exe = fx.in_home();
     for (target, name) in [
@@ -248,7 +236,6 @@ fn setup_prints_what_python_prints() {
     let out = old.run(&["setup", "git", "--exe", &exe]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected("scripts"));
-    let rows = support::rows("registration.json");
     let note = rows["old_git"]["expected"]["stderr"].as_str().unwrap();
     // The prefix names the new command (X3).
     assert_eq!(
@@ -278,14 +265,17 @@ fn setup_registers_the_oss_sidecar_on_path() {
     let named = String::from_utf8(out.stdout).unwrap();
     let sidecar = format!("exec {}/bin/sidecar hook codex Stop", fx.dir.path());
     assert!(named.contains(&sidecar), "{named}");
-    // An unambiguous prefix of --exe.
-    let out = fx.run(&["setup", "codex", "--e", &exe]);
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), json);
-    // An empty --exe is none; a repeated one takes the last.
-    let out = fx.run(&["setup", "codex", "--exe", ""]);
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), json);
-    let out = fx.run(&["setup", "codex", "--exe", "/nonexistent", "--exe", &exe]);
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), json);
+    // An unambiguous prefix of --exe, an empty --exe, which is none, and a
+    // repeated one, which takes the last.
+    let same: &[&[&str]] = &[
+        &["--e", &exe],
+        &["--exe", ""],
+        &["--exe", "/nonexistent", "--exe", &exe],
+    ];
+    for &options in same {
+        let out = fx.run(&[&["setup", "codex"], options].concat());
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), json, "{options:?}");
+    }
     // A relative path with a slash, from the working directory.
     let out = fx.run(&["setup", "codex", "--exe", "bin/oss-sidecar"]);
     let json = String::from_utf8(out.stdout).unwrap();
@@ -297,20 +287,15 @@ fn setup_registers_the_oss_sidecar_on_path() {
 
 #[test]
 fn setup_writes_a_path_under_home_from_home() {
+    let rows = support::rows("registration.json");
     let fx = Setup::new("2.54.0");
-    let home = format!("{}/home", fx.dir.path());
-    std::fs::create_dir(format!("{home}/bin")).unwrap();
-    let exe = format!("{home}/bin/oss-sidecar");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_oss-sidecar"), &exe).unwrap();
-    for args in [
-        ["setup", "codex", "--exe", &exe],
-        ["setup", "codex", "--exe", "~/bin/oss-sidecar"],
-    ] {
-        let out = fx.run(&args);
-        let json = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            json.contains("exec \\\"$HOME\\\"/bin/oss-sidecar hook codex Stop"),
-            "{json}"
+    let exe = fx.in_home();
+    for named in [exe.as_str(), "~/.local/bin/sidecar"] {
+        let out = fx.run(&["setup", "codex", "--exe", named]);
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            rows["codex"]["expected"],
+            "{named}"
         );
     }
 }
