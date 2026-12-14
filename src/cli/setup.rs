@@ -28,9 +28,7 @@ pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
         Ok(prelude::word(&exe, &home))
     };
     let agent = match target {
-        Target::Claude => Agent::Claude,
-        Target::Codex => Agent::Codex,
-        Target::Antigravity => Agent::Antigravity,
+        Target::Agent(agent) => agent,
         Target::Git => {
             // Before the executable, as in Python: a Git that cannot answer
             // is reported first.

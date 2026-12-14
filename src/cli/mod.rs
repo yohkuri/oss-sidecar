@@ -13,48 +13,54 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::panic;
 
+use clap::builder::PossibleValuesParser;
 use clap::error::ContextKind;
-use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use clap::{Arg, ArgAction, Command};
 
+use crate::agents::Agent;
 use crate::base::text;
 
-/// Link a public checkout to a private sidecar repository.
-#[derive(Parser, Debug)]
-#[command(
-    name = crate::NAME,
-    version = crate::VERSION,
-    disable_version_flag = true,
-    disable_help_subcommand = true,
-    infer_long_args = true,
-    args_override_self = true
-)]
-struct Cli {
-    // Only the long form, as Python's argparse takes no -V.
-    #[arg(long, action = ArgAction::Version, help = "Print version")]
-    version: (),
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand, Debug)]
-enum Command {
-    /// Print the global hook snippet for an agent, or the Git config for
-    /// the guard
-    Setup {
-        /// The agent, or git for the guard
-        target: Target,
-        /// The oss-sidecar executable the hooks run (default: the one on PATH)
-        #[arg(long, value_name = "path")]
-        exe: Option<String>,
-    },
-}
-
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+/// What `setup` registers: an agent's hooks, or the guard in Git.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
-    Claude,
-    Codex,
-    Antigravity,
+    Agent(Agent),
     Git,
+}
+
+/// The parser. The builder rather than clap's derive, which would bring
+/// in proc-macro crates.
+fn command() -> Command {
+    let targets: Vec<&str> = Agent::ALL.iter().map(|agent| agent.name()).collect();
+    let setup = Command::new("setup")
+        .about("Print the global hook snippet for an agent, or the Git config for the guard")
+        .arg(
+            Arg::new("target")
+                .required(true)
+                .value_parser(PossibleValuesParser::new([targets, vec!["git"]].concat()))
+                .help("The agent, or git for the guard"),
+        )
+        .arg(
+            Arg::new("exe")
+                .long("exe")
+                .value_name("path")
+                .help("The oss-sidecar executable the hooks run (default: the one on PATH)"),
+        );
+    Command::new(crate::NAME)
+        .about("Link a public checkout to a private sidecar repository")
+        .version(crate::VERSION)
+        .disable_version_flag(true)
+        .disable_help_subcommand(true)
+        .infer_long_args(true)
+        .args_override_self(true)
+        .subcommand_required(true)
+        // Only the long form, as Python's argparse takes no -V.
+        .arg(
+            Arg::new("version")
+                .long("version")
+                .action(ArgAction::Version)
+                .help("Print version"),
+        )
+        .subcommand(setup)
 }
 
 /// Runs the command line `args`, without the program's name, and returns
@@ -70,8 +76,8 @@ fn exit_status(result: std::thread::Result<u8>) -> u8 {
 
 fn run(args: Vec<OsString>) -> u8 {
     let args = std::iter::once(OsString::from(crate::NAME)).chain(args);
-    let cli = match Cli::try_parse_from(args) {
-        Ok(cli) => cli,
+    let matches = match command().try_get_matches_from(args) {
+        Ok(matches) => matches,
         // Help and the version go to stdout and exit 0, a usage error to
         // stderr with 2; what cannot be written exits 2. clap's tips go:
         // some name a way that does not work, such as `-- -x` for a value
@@ -84,11 +90,20 @@ fn run(args: Vec<OsString>) -> u8 {
             };
         }
     };
-    match cli.command {
-        Command::Setup { target, exe } => {
-            let exe = exe.as_deref().filter(|exe| !exe.is_empty());
-            finish("setup", setup::run(target, exe))
+    match matches.subcommand() {
+        Some(("setup", setup)) => {
+            let target = setup.get_one::<String>("target").expect("required");
+            let target = Agent::ALL
+                .into_iter()
+                .find(|agent| agent.name() == target)
+                .map_or(Target::Git, Target::Agent);
+            let exe = setup.get_one::<String>("exe").map(String::as_str);
+            finish(
+                "setup",
+                setup::run(target, exe.filter(|exe| !exe.is_empty())),
+            )
         }
+        _ => unreachable!("clap requires a known subcommand"),
     }
 }
 
@@ -134,7 +149,6 @@ mod tests {
 
     #[test]
     fn the_parser_is_consistent() {
-        use clap::CommandFactory;
-        Cli::command().debug_assert();
+        command().debug_assert();
     }
 }
