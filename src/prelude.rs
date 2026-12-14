@@ -424,6 +424,8 @@ mod tests {
         if !config_hooks(&h) {
             return;
         }
+        // A clone with history, as well as a new one.
+        h.repo.commit();
         h.link();
         commit_with_guard(&h);
         let calls = h.calls();

@@ -298,6 +298,16 @@ fn setup_writes_a_path_under_home_from_home() {
             "{named}"
         );
     }
+    // Any path under HOME, not only the one the vectors register.
+    let bin = format!("{}/home/bin", fx.dir.path());
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_oss-sidecar"), format!("{bin}/x")).unwrap();
+    let out = fx.run(&["setup", "codex", "--exe", "~/bin/x"]);
+    let json = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        json.contains(r#"exec \"$HOME\"/bin/x hook codex Stop"#),
+        "{json}"
+    );
 }
 
 #[test]
