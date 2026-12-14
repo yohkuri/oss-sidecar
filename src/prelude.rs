@@ -222,7 +222,10 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(input).unwrap();
+        // A prelude that starts nothing may exit before it reads.
+        if let Err(e) = child.stdin.take().unwrap().write_all(input) {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
         child.wait_with_output().unwrap()
     }
 
@@ -364,13 +367,14 @@ mod tests {
     }
 
     /// Whether this Git runs hooks named in its config. The CI job pinned
-    /// to the first Git that does sets REQUIRE_CONFIG_HOOKS, so that there
+    /// to the first Git that does sets REQUIRE_CONFIG_HOOKS, to empty in the
+    /// other jobs, so that there
     /// a Git without them fails the tests that need them.
     fn config_hooks(h: &Hooks) -> bool {
         let (major, minor, _) = h.repo.git().version().unwrap();
         let runs = (major, minor) >= CONFIG_HOOKS;
         assert!(
-            runs || std::env::var_os("REQUIRE_CONFIG_HOOKS").is_none(),
+            runs || std::env::var_os("REQUIRE_CONFIG_HOOKS").is_none_or(|v| v.is_empty()),
             "config-based hooks need Git 2.54, not {major}.{minor}"
         );
         runs

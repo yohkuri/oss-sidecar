@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::panic;
 
+use clap::error::ContextKind;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
 use crate::base::text;
@@ -72,8 +73,11 @@ fn run(args: Vec<OsString>) -> u8 {
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         // Help and the version go to stdout and exit 0, a usage error to
-        // stderr with 2; what cannot be written exits 2.
-        Err(e) => {
+        // stderr with 2; what cannot be written exits 2. clap's tips go:
+        // some name a way that does not work, such as `-- -x` for a value
+        // of --exe, where `--exe=-x` does (D2).
+        Err(mut e) => {
+            e.remove(ContextKind::Suggested);
             return match e.print() {
                 Ok(()) => u8::try_from(e.exit_code()).unwrap_or(2),
                 Err(_) => 2,
@@ -109,10 +113,12 @@ fn finish(command: &str, result: Result<Printed, Box<dyn std::error::Error>>) ->
     if written.is_ok() { 0 } else { 2 }
 }
 
+/// Writes both streams, the second even when the first fails, as Python
+/// does: what `setup git` says on stderr is no less needed.
 fn write_all(printed: &Printed) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(printed.stdout.as_bytes())?;
-    io::stderr().write_all(printed.stderr.as_bytes())
+    let stdout = io::stdout().write_all(printed.stdout.as_bytes());
+    let stderr = io::stderr().write_all(printed.stderr.as_bytes());
+    stdout.and(stderr)
 }
 
 #[cfg(test)]
