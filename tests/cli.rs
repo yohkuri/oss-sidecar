@@ -8,13 +8,9 @@ use std::process::{Command, Output, Stdio};
 
 use oss_sidecar::base::digest::sha256;
 use oss_sidecar::base::shlex::quote;
-use oss_sidecar::base::which::which;
 use oss_sidecar::modules::handoff::{DIR, note_path};
 use support::TestDir;
-
-fn oss_sidecar() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_oss-sidecar"))
-}
+use support::linked::{IDENTITY, Linked, oss_sidecar, put, told};
 
 fn run(args: &[&str]) -> Output {
     oss_sidecar().args(args).output().unwrap()
@@ -391,135 +387,7 @@ fn an_ignored_sigchld_does_not_hide_how_git_ended() {
     assert!(out.stdout.starts_with(b"[hook "));
 }
 
-/// A checkout of github.com/example/foo in `foo`, linked to the sidecar
-/// `foo-local` beside it, for commands with the real Git. Only `bin` is on
-/// their PATH, which holds Git and what a test puts there, so no ghq of the
-/// machine's.
-struct Linked {
-    _dir: TestDir,
-    root: String,
-}
-
 impl Linked {
-    fn new() -> Linked {
-        let dir = TestDir::new();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        let root = root.to_str().unwrap().to_owned();
-        let fx = Linked { _dir: dir, root };
-        std::fs::create_dir(fx.at("home")).unwrap();
-        std::fs::create_dir(fx.at("bin")).unwrap();
-        let git = std::fs::canonicalize(which("git", None).unwrap()).unwrap();
-        std::os::unix::fs::symlink(git, fx.at("bin/git")).unwrap();
-        fx.git(&["init", "-q", "-b", "main", "foo"]);
-        let origin = "https://github.com/example/foo.git";
-        fx.git(&["-C", "foo", "remote", "add", "origin", origin]);
-        fx.git(&["init", "-q", "foo-local"]);
-        std::fs::create_dir(fx.at("foo-local/.sidecar")).unwrap();
-        fx.manifest(1, "");
-        fx.link(&fx.at("foo-local"));
-        fx
-    }
-
-    fn at(&self, name: &str) -> String {
-        format!("{}/{name}", self.root)
-    }
-
-    fn link(&self, store: &str) {
-        self.git(&["-C", "foo", "config", "oss-sidecar.store", store]);
-    }
-
-    /// Writes the sidecar's manifest, with `rest` after what it must hold.
-    fn manifest(&self, version: u32, rest: &str) {
-        let text = format!("version = {version}\npublic = \"github.com/example/foo\"\n{rest}");
-        std::fs::write(self.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
-    }
-
-    fn isolated(&self, mut command: Command) -> Command {
-        for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(|key| key.starts_with("GIT_")) {
-                command.env_remove(key);
-            }
-        }
-        command
-            .current_dir(&self.root)
-            .env("PATH", self.at("bin"))
-            .env("HOME", self.at("home"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &self.root);
-        command
-    }
-
-    /// What Git prints, without the line feed at its end.
-    fn git(&self, args: &[&str]) -> String {
-        let mut git = self.isolated(Command::new("git"));
-        let (code, out, err) = told(git.args(args));
-        assert_eq!(code, Some(0), "{args:?}: {err}");
-        out.trim_end().to_owned()
-    }
-
-    /// A clone of `url`, or a repository without a remote, at `path`.
-    fn clone(&self, path: &str, url: Option<&str>) -> String {
-        self.git(&["init", "-q", path]);
-        if let Some(url) = url {
-            self.git(&["-C", path, "remote", "add", "origin", url]);
-        }
-        self.at(path)
-    }
-
-    /// A ghq that has `root` as its one root, beside one that holds
-    /// nothing, and lists `paths`.
-    fn ghq(&self, root: &str, paths: &[&str]) {
-        let script = format!(
-            "#!/bin/sh\ncase \"$*\" in\n'root --all') printf '%s\\n' /nonexistent '{root}';;\n\
-             'list -p') printf '%s\\n' '{}';;\n*) exit 64;;\nesac\n",
-            paths.join("' '")
-        );
-        support::executable(&self.at("bin/ghq"), &script, 0o755);
-    }
-
-    /// Puts a Git first on the PATH of `command` that fails with `no` when
-    /// its arguments hold `failing`.
-    fn break_git(&self, command: &mut Command, failing: &str) {
-        let first = format!("case \"$*\" in *'{failing}'*) echo no >&2; exit 128;; esac");
-        let broken = self.git_after("broken", &first);
-        command.env("PATH", format!("{broken}:{}", self.at("bin")));
-    }
-
-    /// A new directory `name` with a Git that runs the shell line `first`
-    /// before the real one.
-    fn git_after(&self, name: &str, first: &str) -> String {
-        let dir = self.at(name);
-        std::fs::create_dir(&dir).unwrap();
-        let script = format!("#!/bin/sh\n{first}\nexec '{}' \"$@\"\n", self.at("bin/git"));
-        support::executable(&format!("{dir}/git"), &script, 0o755);
-        dir
-    }
-
-    /// Runs `command` with a Git that writes the shell word `shown` a line a
-    /// call, and returns those lines.
-    fn git_calls(&self, command: &mut Command, shown: &str) -> String {
-        let log = self.at("spy/log");
-        let spy = self.git_after("spy", &format!("echo \"{shown}\" >> '{log}'"));
-        let (code, _, err) = told(command.env("PATH", &spy));
-        assert_eq!(code, Some(0), "{err}");
-        let calls = std::fs::read_to_string(&log).unwrap();
-        std::fs::remove_dir_all(&spy).unwrap();
-        calls
-    }
-
-    /// The command line `args` to run in `cwd`.
-    fn command(&self, cwd: &str, args: &[&str]) -> Command {
-        let mut command = self.isolated(oss_sidecar());
-        command.args(args).current_dir(self.at(cwd));
-        command
-    }
-
-    /// The exit status, stdout and stderr of `args` run in `cwd`.
-    fn run(&self, cwd: &str, args: &[&str]) -> (Option<i32>, String, String) {
-        told(&mut self.command(cwd, args))
-    }
-
     /// The exit status, stdout and stderr of `where store` run in `cwd`.
     fn where_store(&self, cwd: &str) -> (Option<i32>, String, String) {
         self.run(cwd, &["where", "store"])
@@ -531,9 +399,6 @@ impl Linked {
     }
 }
 
-/// The options that let Git commit.
-const IDENTITY: [&str; 4] = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
-
 /// What `where` leaves when it fails, as `why` says.
 fn where_error(why: &str) -> (Option<i32>, String, String) {
     (
@@ -541,12 +406,6 @@ fn where_error(why: &str) -> (Option<i32>, String, String) {
         String::new(),
         format!("oss-sidecar where: {why}\n"),
     )
-}
-
-fn told(command: &mut Command) -> (Option<i32>, String, String) {
-    let out = command.output().unwrap();
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    (out.status.code(), text(out.stdout), text(out.stderr))
 }
 
 #[test]
@@ -1049,12 +908,6 @@ fn lines(out: &str) -> Vec<String> {
         format!("{state} {}", rest.trim_start())
     };
     out.lines().map(one).collect()
-}
-
-/// Writes the file, with the directories it needs.
-fn put(path: &str, text: &str) {
-    std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
 }
 
 /// The entry, as JSON, that records `text` as a translation of `source`, what

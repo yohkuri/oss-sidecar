@@ -116,6 +116,17 @@ impl Manifest {
         }
     }
 
+    /// Requires the module's table to be valid, if there is one.
+    pub fn require_valid(&self, module: &str) -> Result<(), Error> {
+        match self.invalid_reason(module) {
+            Some(reason) => {
+                let path = &self.path;
+                Err(Error::Invalid(format!("{path}: [{module}] {reason}")))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Why the module is invalid, if it is.
     pub fn invalid_reason(&self, module: &str) -> Option<&'static str> {
         self.invalid

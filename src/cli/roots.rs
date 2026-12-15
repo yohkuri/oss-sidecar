@@ -1,7 +1,6 @@
 //! `where`: the sidecar's or the checkout's root, for scripts in the sidecar.
 
 use std::env;
-use std::error::Error;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -105,7 +104,7 @@ fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
     let target = checked_link(git, linked, top)?;
     let problems = target.manifest.problems();
     if !problems.is_empty() {
-        return Err(broken_link(&problems.join("; ")));
+        return Err(link::broken(&problems.join("; ")).into());
     }
     Ok(target.store)
 }
@@ -128,13 +127,8 @@ pub(super) fn checked_link(git: &Git, linked: &str, top: &str) -> Result<link::T
     let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
     link::resolve(git, &home, linked, top).map_err(|e| match e {
         link::Error::Git(e) => e.into(),
-        e => broken_link(&e.to_string()),
+        e => link::broken(&e.to_string()).into(),
     })
-}
-
-fn broken_link(why: &str) -> Box<dyn Error> {
-    let name = crate::NAME;
-    format!("the link does not check out: {why}; run {name} doctor").into()
 }
 
 fn line(path: String) -> Printed {
