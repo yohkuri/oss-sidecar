@@ -15,6 +15,7 @@
 
 mod dir;
 mod lock;
+mod same;
 
 use std::io;
 
@@ -22,6 +23,7 @@ pub use dir::{Component, Dir};
 pub use lock::lock_exclusive;
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
+pub use same::{contains, same_path};
 
 /// What `fstat` or `fstatat` returned about an entry.
 pub struct Stat(rustix::fs::Stat);

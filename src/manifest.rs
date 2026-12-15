@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::io;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -135,6 +136,11 @@ impl Manifest {
             )
             .collect()
     }
+}
+
+/// Whether the directory `root` is a sidecar's, that is, holds a manifest.
+pub fn present(root: &str) -> bool {
+    Path::new(&posix_path::join(root, MANIFEST_PATH)).is_file()
 }
 
 /// Reads the manifest of the sidecar at `store`.

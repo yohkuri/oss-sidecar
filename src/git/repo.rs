@@ -6,6 +6,9 @@ use regex::Regex;
 use super::run::{Call, Error, Git};
 use crate::base::text;
 
+/// The oldest Git the tool works with, as major and minor.
+const MIN_VERSION: (u32, u32) = (2, 45);
+
 /// Whether `text` is a full object id: 40 or 64 lowercase hex digits.
 pub fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
@@ -34,6 +37,20 @@ impl Git<'_> {
                 text::repr(&text)
             ))
         })
+    }
+
+    /// Refuses a Git older than [`MIN_VERSION`].
+    pub fn require(&self) -> Result<(), Error> {
+        let (major, minor, patch) = self.version()?;
+        if (major, minor) >= MIN_VERSION {
+            return Ok(());
+        }
+        Err(Error::Failed(format!(
+            "Git {major}.{minor}.{patch} is too old; {} needs Git {}.{} or later",
+            crate::NAME,
+            MIN_VERSION.0,
+            MIN_VERSION.1
+        )))
     }
 
     /// The absolute path of the worktree's Git directory.
@@ -91,6 +108,17 @@ mod tests {
             unread.to_string(),
             "cannot read the Git version from 'git version x'"
         );
+    }
+
+    #[test]
+    fn an_old_git_is_refused() {
+        for (version, old) in [("2.44.1", true), ("2.45.0", false), ("3.0.0", false)] {
+            let body = format!("#!/bin/sh\necho 'git version {version}'\n");
+            let required = Fixture::with_program("git", Some(&body)).git().require();
+            let want = format!("Git {version} is too old; oss-sidecar needs Git 2.45 or later");
+            let why = required.err().map(|e| e.to_string());
+            assert_eq!(why, old.then_some(want));
+        }
     }
 
     #[test]
