@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 
 use super::translation_name;
@@ -13,7 +13,7 @@ use crate::fsx::{self, Component, FileType, Found};
 use crate::manifest::valid_suffix;
 
 /// The sidecar's directory of sets.
-pub const DIR: &str = "translations";
+const DIR: &str = "translations";
 /// A set's record, at its root.
 pub const RECORD: &str = ".record.json";
 const VERSION: u64 = 1;
@@ -146,12 +146,8 @@ pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
 fn read(store: &str, set: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     let shown = set_path(store, set, path);
     let failed = |e: io::Error| format!("{shown}: {e}");
-    match fsx::open_regular(store, &format!("{DIR}/{set}/{path}")).map_err(failed)? {
-        Found::File(mut file) => {
-            let mut data = Vec::new();
-            file.read_to_end(&mut data).map_err(failed)?;
-            Ok(Some(data))
-        }
+    match fsx::read_regular(store, &format!("{DIR}/{set}/{path}")).map_err(failed)? {
+        Found::File(data) => Ok(Some(data)),
         Found::Missing => Ok(None),
         Found::Other => Err(format!(
             "{shown} is no regular file, or a symlink or a file is on the way to it"
@@ -174,4 +170,68 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
     let shown = set_path(store, set, RECORD);
     let value = json::loads_bytes(&data).map_err(|e| format!("{shown}: not JSON: {e}"))?;
     Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote"))
+}
+
+/// The record of the set that the branch `full_ref` writes, as [`load`]
+/// gives it. One that names another branch is an error: it is not for this
+/// one to add to.
+pub fn load_own(store: &str, set: &str, full_ref: &str) -> Result<Record, String> {
+    let record = load(store, set)?;
+    match &record.full_ref {
+        Some(named) if named != full_ref => {
+            let path = set_path(store, set, RECORD);
+            Err(format!("{path} names {named}, not {full_ref}"))
+        }
+        _ => Ok(record),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(source: &str, suffix: &str, source_sha: &str, sha: &str) -> String {
+        format!(
+            r#""{source}":{{"source_sha256":"{source_sha}","translation_sha256":"{sha}","lang":"ja","suffix":"{suffix}"}}"#
+        )
+    }
+
+    fn record(version: &str, full_ref: &str, entries: &str) -> String {
+        format!(r#"{{"version":{version},"ref":"{full_ref}","translations":{{{entries}}},"x":1}}"#)
+    }
+
+    #[test]
+    fn only_records_the_tool_wrote_are_read() {
+        let sha = "0".repeat(64);
+        let good = entry("a.md", "-ja", &sha, &sha);
+        let main = "refs/heads/main";
+        let read = |text: &str| Record::read(&json::loads_bytes(text.as_bytes()).unwrap());
+        assert!(read(&record("1", main, &good)).is_some());
+        let mut bad = vec![
+            "[]".to_owned(),
+            record("2", main, &good),
+            record("true", main, &good),
+            record("1.0", main, &good),
+            record("1", "refs/tags/v1", &good),
+            record("1", main, &good.replace("\"lang\":\"ja\",", "")),
+            record("1", main, &good.replace("\"lang\"", "\"x\":1,\"lang\"")),
+            record("1", main, &good.replace("\"ja\"", "1")),
+            record("1", main, &entry("a.md", "-ja", &sha[1..], &sha)),
+            record("1", main, &entry("a.md", "-ja", &sha, &"A".repeat(64))),
+        ];
+        for source in ["../x.md", "/abs.md", "a//b.md", "./a.md", "a.txt", "a/", ""] {
+            bad.push(record("1", main, &entry(source, "-ja", &sha, &sha)));
+        }
+        for suffix in ["/../x", ""] {
+            bad.push(record("1", main, &entry("a.md", suffix, &sha, &sha)));
+        }
+        for text in bad {
+            assert_eq!(read(&text), None, "{text}");
+        }
+        // What Python wrote for names that are not UTF-8 is not JSON here.
+        for (source, suffix) in [("\\ud800.md", "-ja"), ("a.md", "-\\udc80")] {
+            let text = record("1", main, &entry(source, suffix, &sha, &sha));
+            assert!(json::loads_bytes(text.as_bytes()).is_err(), "{text}");
+        }
+    }
 }

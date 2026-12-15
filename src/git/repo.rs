@@ -60,9 +60,9 @@ impl Git<'_> {
     }
 
     /// The files of the worktree at `top`, tracked or neither tracked nor
-    /// ignored, as paths from there that each end in a NUL. A path with
-    /// conflicts is there once for each stage. No pathspec selects them, so
-    /// the variables that change how Git reads one do not matter.
+    /// ignored, as paths from there that each end in a NUL. No pathspec
+    /// selects them, so the variables that change how Git reads one do not
+    /// matter.
     pub fn files(&self, top: &str) -> Result<Vec<u8>, Error> {
         let args = [
             "ls-files",
@@ -70,6 +70,8 @@ impl Git<'_> {
             "--cached",
             "--others",
             "--exclude-standard",
+            // Else a path with conflicts is there for each stage.
+            "--deduplicate",
         ];
         Ok(self.run(&args, top, Call::CHECKED)?.stdout)
     }

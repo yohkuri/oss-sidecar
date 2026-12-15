@@ -2,13 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 
 use super::record::{self, RECORD, Record, set_path};
 use super::{UNTRANSLATED, translation_name};
 use crate::base::digest::sha256;
-use crate::base::posix_path::{join, normpath};
-use crate::base::text::{folded_name, nfc};
+use crate::base::posix_path::{basename, join, normpath};
+use crate::base::text::{casefold, nfc};
 use crate::fsx::{self, Found};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
@@ -34,9 +34,6 @@ pub struct Doc {
     /// Its path from the worktree's root.
     pub source: String,
     pub state: State,
-    /// The translation in the own set, when it changed after its record,
-    /// whichever version of the source it is of.
-    pub edited: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -44,17 +41,24 @@ pub enum State {
     /// The document cannot be read, for this reason.
     Unreadable(String),
     /// It was read, with this SHA-256.
-    Read { digest: String, status: Status },
+    Read {
+        digest: String,
+        status: Status,
+        /// The translation in the own set, when it changed after its record
+        /// and `status` does not say so.
+        edited: Option<String>,
+    },
 }
 
 /// Which translation applies to a document, or what it lacks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
-    /// The one in `set`. `unplaceable` is why none can be written to the own
-    /// set even so.
+    /// The one in `set`, with this SHA-256. Unless `placeable`, none can be
+    /// written to the own set even so.
     Matching {
         set: String,
-        unplaceable: Option<String>,
+        sha256: String,
+        placeable: bool,
     },
     /// Only the one in `set`, which changed after its record.
     Modified {
@@ -90,13 +94,8 @@ impl Catalog {
     /// is detached, or the record cannot be used.
     pub fn own_record(&self) -> Option<(&str, &Record)> {
         let own = self.own.as_deref()?;
-        Some((own, self.record(own)?))
-    }
-
-    /// The set's record, when it can be used.
-    pub fn record(&self, set: &str) -> Option<&Record> {
-        let (_, record) = self.sets.iter().find(|(name, _)| name == set)?;
-        record.as_ref().ok()
+        let (_, record) = self.sets.first()?;
+        Some((own, record.as_ref().ok()?))
     }
 
     /// Whether all was read, so that it is known which translation applies.
@@ -134,21 +133,12 @@ pub fn catalog(
     let sets: Vec<_> = names
         .into_iter()
         .map(|name| {
-            let mut record = record::load(store, &name);
-            // A record of another branch's is not for this one to add to.
-            if own.as_ref() == Some(&name)
-                && let (
-                    Ok(Record {
-                        full_ref: Some(named),
-                        ..
-                    }),
-                    Some(own),
-                ) = (&record, &full_ref)
-                && named != own
-            {
-                let path = set_path(store, &name, RECORD);
-                record = Err(format!("{path} names {named}, not {own}"));
-            }
+            let record = match &full_ref {
+                Some(full_ref) if own.as_ref() == Some(&name) => {
+                    record::load_own(store, &name, full_ref)
+                }
+                _ => record::load(store, &name),
+            };
             (name, record)
         })
         .collect();
@@ -162,34 +152,32 @@ pub fn catalog(
         if !wanted.is_empty() && !wanted.contains(&source) {
             continue;
         }
-        let mut edited = None;
         let state = match digest {
             Err(why) => State::Unreadable(why),
             Ok(digest) => {
-                let status = if excluded.contains(&source) {
-                    Status::Excluded
+                let (status, edited) = if excluded.contains(&source) {
+                    (Status::Excluded, None)
                 } else {
                     let why = unplaceable.remove(&source);
-                    let status;
-                    (status, edited) = catalog.status(store, settings, &source, &digest, why);
-                    status
+                    catalog.status(store, settings, &source, &digest, why)
                 };
-                State::Read { digest, status }
+                State::Read {
+                    digest,
+                    status,
+                    edited,
+                }
             }
         };
-        catalog.docs.push(Doc {
-            source,
-            state,
-            edited,
-        });
+        catalog.docs.push(Doc { source, state });
     }
     Ok(catalog)
 }
 
 impl Catalog {
     /// How the translation of a document that can have one stands, and the
-    /// own set's one when it changed after its record. Every set is looked
-    /// at, also once one matches: what cannot be read is told.
+    /// own set's one when it changed after its record and the status does not
+    /// say so. Every set is looked at, also once one matches: what cannot be
+    /// read is told.
     fn status(
         &mut self,
         store: &str,
@@ -227,16 +215,23 @@ impl Catalog {
             } else if changed {
                 modified.get_or_insert_with(|| set.clone());
             } else {
-                matching.get_or_insert_with(|| set.clone());
+                matching.get_or_insert_with(|| (set.clone(), there));
             }
         }
         let status = match (matching, unplaceable, modified, stale) {
-            (Some(set), unplaceable, _, _) => Status::Matching { set, unplaceable },
+            (Some((set, sha256)), why, _, _) => Status::Matching {
+                set,
+                sha256,
+                placeable: why.is_none(),
+            },
             (_, Some(why), _, _) => Status::Unplaceable(why),
             (_, _, Some(set), _) => Status::Modified { set },
             (_, _, _, Some(other)) => Status::Stale { other },
             _ => Status::Missing,
         };
+        if matches!(&status, Status::Modified { set } if own == Some(set)) {
+            edited = None;
+        }
         (status, edited)
     }
 }
@@ -250,11 +245,9 @@ type Digest = Result<String, String>;
 /// and neither is another repository's directory.
 fn documents(git: &Git, top: &str) -> Result<Vec<(String, Digest)>, Error> {
     let files = git.files(top)?;
-    let mut seen = HashSet::new();
     let mut found = Vec::new();
     for name in files.split(|b| *b == 0) {
-        // A path with conflicts is listed for each stage.
-        if !name.ends_with(b".md") || !seen.insert(name) {
+        if !name.ends_with(b".md") {
             continue;
         }
         let Ok(name) = str::from_utf8(name) else {
@@ -272,17 +265,11 @@ fn documents(git: &Git, top: &str) -> Result<Vec<(String, Digest)>, Error> {
 /// The SHA-256 of the document, or why it cannot be read; None when it is
 /// none.
 fn digest(top: &str, name: &str) -> Option<Digest> {
-    let read = || {
-        let Found::File(mut file) = fsx::open_regular(top, name)? else {
-            return Ok(None);
-        };
-        let mut data = Vec::new();
-        file.read_to_end(&mut data)?;
-        Ok(Some(sha256(&data)))
-    };
-    read()
-        .map_err(|e: io::Error| format!("{top}/{name}: {e}"))
-        .transpose()
+    match fsx::read_regular(top, name) {
+        Ok(Found::File(data)) => Some(Ok(sha256(&data))),
+        Ok(Found::Missing | Found::Other) => None,
+        Err(e) => Some(Err(format!("{top}/{name}: {e}"))),
+    }
 }
 
 /// The paths `.untranslated` lists, from the checkout's root.
@@ -313,7 +300,7 @@ pub fn placement_problems(
 ) -> HashMap<String, String> {
     let key = |path: &str| {
         if ignore_case {
-            folded_name(path)
+            casefold(&nfc(path))
         } else if cfg!(target_os = "macos") {
             nfc(path)
         } else {
@@ -358,7 +345,7 @@ pub fn placement_problems(
                 "its translation needs a directory {directory}/ where {held} is"
             ));
         }
-        let name = target.rsplit('/').next().unwrap_or_default();
+        let name = basename(target);
         if name.len() > name_max {
             add(format!(
                 "its translation's name, {name}, is longer than {name_max} bytes"

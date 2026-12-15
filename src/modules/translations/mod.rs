@@ -22,7 +22,7 @@ pub use catalog::placement_problems;
 use catalog::{Catalog, Doc, Error, State, Status};
 use record::set_path;
 
-use crate::base::posix_path::join;
+use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
 use crate::git::{self, Git};
 use crate::manifest::Translations;
@@ -91,7 +91,7 @@ pub fn status(
     // Else `tr promote` copies nothing.
     if catalog.complete() {
         for doc in &catalog.docs {
-            match promotable(&catalog, store, doc) {
+            match shown.promotable(doc) {
                 Ok(Some((from, own))) => {
                     let source = &doc.source;
                     let command =
@@ -125,12 +125,16 @@ impl Shown<'_> {
     /// does not say that it changed.
     fn add(&self, doc: &Doc, report: &mut Report) {
         let source = &doc.source;
-        let (digest, status) = match &doc.state {
+        let (digest, status, edited) = match &doc.state {
             State::Unreadable(why) => {
                 report.unchecked("unreadable", format!("{source}: {why}"));
                 return;
             }
-            State::Read { digest, status } => (digest, status),
+            State::Read {
+                digest,
+                status,
+                edited,
+            } => (digest, status, edited),
         };
         // The set that takes a translation, which is none when its record
         // cannot be used: what is written there could not be recorded.
@@ -170,13 +174,7 @@ impl Shown<'_> {
                 ("missing", line)
             }
         };
-        let holds_digest = match status {
-            Status::Missing => true,
-            Status::Stale { .. } => own.is_some(),
-            Status::Modified { set } => own == Some(set),
-            _ => false,
-        };
-        if self.named && !holds_digest {
+        if self.named && !line.contains(digest.as_str()) {
             line += &format!(" (source {digest})");
         }
         let line = format!("{source}: {line}");
@@ -185,11 +183,10 @@ impl Shown<'_> {
             _ => report.problem(state, line),
         }
         let applies = match status {
-            Status::Modified { set } if own == Some(set) => return,
             Status::Matching { set, .. } => format!("so the translation in {set} applies"),
             _ => "and no recorded translation applies".to_owned(),
         };
-        if let Some(edited) = &doc.edited {
+        if let Some(edited) = edited {
             let line = format!("{source}: {edited} changed after its record, {applies}");
             report.problem("modified", line);
         }
@@ -198,40 +195,32 @@ impl Shown<'_> {
     /// The source as a shell command run in the working directory takes it.
     fn argument(&self, source: &str) -> String {
         let path = join(self.top, source);
-        let below = path
-            .strip_prefix(self.cwd)
-            .and_then(|p| p.strip_prefix('/'));
-        quote(below.unwrap_or(&path)).into_owned()
+        quote(below(&path, self.cwd).unwrap_or(&path)).into_owned()
     }
-}
 
-/// The set whose translation of the document `tr promote` would copy, and
-/// the own one it would go into. None when no other set's applies or the own
-/// set's would be lost: one that differs and matches no record of it. An
-/// error says why the own set's cannot be read.
-fn promotable<'c>(
-    catalog: &'c Catalog,
-    store: &str,
-    doc: &'c Doc,
-) -> Result<Option<(&'c str, &'c str)>, String> {
-    let State::Read { status, .. } = &doc.state else {
-        return Ok(None);
-    };
-    let Status::Matching {
-        set,
-        unplaceable: None,
-    } = status
-    else {
-        return Ok(None);
-    };
-    let Some((own, record)) = catalog.own_record().filter(|(own, _)| own != set) else {
-        return Ok(None);
-    };
-    let Some(entry) = catalog.record(set).and_then(|r| r.entries.get(&doc.source)) else {
-        return Ok(None);
-    };
-    let target = translation_name(&doc.source, &entry.suffix);
-    let lost = record::digest(store, own, &target)?
-        .is_some_and(|there| there != entry.translation_sha256 && !record.holds(&target, &there));
-    Ok((!lost).then_some((set, own)))
+    /// The set whose translation of the document `tr promote` would copy,
+    /// and the own one it would go into. None when no other set's applies or
+    /// the own set's would be lost: one that differs and matches no record of
+    /// it. An error says why the own set's cannot be read.
+    fn promotable<'d>(&'d self, doc: &'d Doc) -> Result<Option<(&'d str, &'d str)>, String> {
+        let State::Read {
+            status:
+                Status::Matching {
+                    set,
+                    sha256,
+                    placeable: true,
+                },
+            ..
+        } = &doc.state
+        else {
+            return Ok(None);
+        };
+        let Some((own, record)) = self.catalog.own_record().filter(|(own, _)| own != set) else {
+            return Ok(None);
+        };
+        let target = translation_name(&doc.source, self.suffix);
+        let lost = record::digest(self.store, own, &target)?
+            .is_some_and(|there| there != *sha256 && !record.holds(&target, &there));
+        Ok((!lost).then_some((set, own)))
+    }
 }

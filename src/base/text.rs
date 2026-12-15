@@ -132,12 +132,6 @@ pub fn nfc(text: &str) -> String {
     text.nfc().collect()
 }
 
-/// `name` as a file system that ignores case compares it: names that differ
-/// only in case or Unicode normalization become one.
-pub fn folded_name(name: &str) -> String {
-    casefold(&nfc(name))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

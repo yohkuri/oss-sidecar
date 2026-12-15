@@ -2,7 +2,7 @@
 
 use super::roots::{Place, checked_link, place};
 use super::{Result, module, with_git};
-use crate::base::posix_path::{join, realpath, split};
+use crate::base::posix_path::{below, join, realpath, split};
 use crate::modules::translations;
 use crate::report::Report;
 
@@ -46,8 +46,8 @@ fn source(top: &str, cwd: &str, path: &str) -> Result<String> {
         return Err(format!("{path} names no file").into());
     }
     let full = join(&realpath(parent)?, name);
-    match full.strip_prefix(top).and_then(|p| p.strip_prefix('/')) {
-        Some(below) => Ok(below.to_owned()),
+    match below(&full, top) {
+        Some(source) => Ok(source.to_owned()),
         None => Err(format!("{path} is not inside the worktree {top}").into()),
     }
 }

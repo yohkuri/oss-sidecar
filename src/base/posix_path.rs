@@ -92,6 +92,12 @@ pub fn abspath(path: &str) -> io::Result<String> {
     }
 }
 
+/// The way from the directory `dir` to `path` when it is below it, as both
+/// are written.
+pub fn below<'p>(path: &'p str, dir: &str) -> Option<&'p str> {
+    path.strip_prefix(dir)?.strip_prefix('/')
+}
+
 /// `posixpath.relpath`: the way from `start` to `path` after making both
 /// absolute, without reading symlinks. An empty `path` is an error, as in
 /// Python; an empty `start` is the working directory.
