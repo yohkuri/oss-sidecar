@@ -2,7 +2,7 @@
 
 use super::{Problem, Repo, Result, Stop};
 use crate::base::json::Value;
-use crate::base::posix_path::{basename, realpath};
+use crate::base::posix_path::{basename, below, realpath};
 use crate::base::text;
 use crate::git::Git;
 use crate::link;
@@ -16,13 +16,12 @@ use crate::public::RepoId;
 const ALLOW_KEY: &str = "oss-sidecar.allowName";
 
 /// What must not reach the public repository.
-#[derive(Debug, PartialEq, Eq)]
 pub struct Word {
     kind: Kind,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq)]
 enum Kind {
     Path,
     Name,
@@ -73,23 +72,18 @@ impl Policy {
         let linked = git.config_get(&repo.top, STORE_KEY)?;
         let common = &repo.common_dir;
         let store = ownership::store(common).map_err(|e| Stop::new(e.to_string()))?;
-        let store = match (store, &linked) {
-            (Some(store), _) => store,
-            (None, Some(linked)) => {
+        let Some(store) = store else {
+            if let Some(linked) = linked {
                 return Err(Stop::new(format!(
                     "{name} link has not verified the link to {linked}; run {name} link"
                 )));
             }
-            (None, None) => {
-                let left = ownership::any(common);
-                return if left.map_err(|e| Stop::new(format!("{common}: {e}")))? {
-                    Err(Stop::new(format!(
-                        "ownership records remain, but none names the sidecar; run {name} unlink"
-                    )))
-                } else {
-                    Ok(None)
-                };
+            if ownership::any(common).map_err(|e| Stop::new(format!("{common}: {e}")))? {
+                return Err(Stop::new(format!(
+                    "ownership records remain, but none names the sidecar; run {name} unlink"
+                )));
             }
+            return Ok(None);
         };
         let manifest = match &linked {
             Some(linked) => verified(git, home, &repo.top, linked, &store)?,
@@ -104,20 +98,18 @@ impl Policy {
             }
         };
         // The link may reach the sidecar through a symlink.
-        let paths = || [Some(store.as_str()), linked.as_deref()];
-        let paths = || {
-            paths()
-                .into_iter()
-                .flatten()
-                .map(|p| p.trim_end_matches('/'))
-        };
-        for path in paths() {
+        let paths: Vec<&str> = [Some(store.as_str()), linked.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|path| path.trim_end_matches('/'))
+            .collect();
+        for path in &paths {
             for form in path_forms(path, home) {
                 add(Kind::Path, form);
             }
         }
         let allowed = git.config_get(&repo.top, ALLOW_KEY)?;
-        for path in paths() {
+        for path in &paths {
             let directory = basename(path);
             if allowed.as_deref() != Some(directory) {
                 add(Kind::Name, directory.to_owned());
@@ -145,10 +137,7 @@ fn verified(
     store: &str,
 ) -> Result<Option<Manifest>> {
     let name = crate::NAME;
-    let broken = |why: &str| {
-        let why = format!("the link does not check out: {why}; run {name} doctor");
-        Stop::new(why)
-    };
+    let broken = |why: &str| Stop::new(link::broken(why));
     if realpath(linked).map_err(|e| broken(&format!("{linked}: {e}")))? != store {
         return Err(Stop::new(format!(
             "the link names {linked}, but {name} link verified {store}; run {name} link"
@@ -160,10 +149,9 @@ fn verified(
         Err(link::Error::Git(e)) => return Err(e.into()),
         Err(e) => return Err(broken(&e.to_string())),
     };
-    match manifest.invalid_reason("guard") {
-        Some(reason) => Err(Stop::new(format!("{}: [guard] {reason}", manifest.path))),
-        None => Ok(Some(manifest)),
-    }
+    let valid = manifest.require_valid("guard");
+    valid.map_err(|e| Stop::new(e.to_string()))?;
+    Ok(Some(manifest))
 }
 
 /// `path` as the tool or a person may write it: as it is, from `~`, also
@@ -174,9 +162,10 @@ fn path_forms(path: &str, home: &str) -> Vec<String> {
     let real = realpath(home).ok();
     for home in [Some(home), real.as_deref()].into_iter().flatten() {
         let home = home.trim_end_matches('/');
-        let rest = path.strip_prefix(home).filter(|_| !home.is_empty());
-        if let Some(rest) = rest.filter(|rest| rest.starts_with('/')) {
-            forms.push(format!("~{rest}"));
+        if !home.is_empty()
+            && let Some(rest) = below(path, home)
+        {
+            forms.push(format!("~/{rest}"));
         }
     }
     let escaped = |form: &String| {

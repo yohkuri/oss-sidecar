@@ -59,6 +59,12 @@ impl From<git::Error> for Error {
     }
 }
 
+/// What to tell the user of a link that does not hold, as `why` says.
+pub fn broken(why: &str) -> String {
+    let name = crate::NAME;
+    format!("the link does not check out: {why}; run {name} doctor")
+}
+
 /// Checks the link `linked` of the worktree whose root is `top`: that it
 /// names a sidecar whose `public` is this checkout, in a place and of an
 /// owner that keep it private. `home` is the user's home directory.

@@ -1,8 +1,11 @@
 //! What the public repository holds already.
 
+use std::slice;
+
 use super::Result;
-use crate::git::{Call, Error, Git, SSH_TIMEOUT};
-use crate::public::{self, RepoId};
+use crate::base::posix_path::below;
+use crate::git::{Call, Git, SSH_TIMEOUT};
+use crate::public::{RepoId, matching_remote};
 
 /// The remote-tracking refs of the remotes that name the public repository,
 /// which show what it holds.
@@ -20,17 +23,12 @@ impl Published {
         let names = git.remotes(top)?;
         let mut refs = Vec::new();
         for name in &names {
-            let Some(url) = git.remote_fetch_url(top, name)? else {
-                continue;
-            };
             let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-            if public::matches(public, &url, resolve_ssh).map_err(Error::from)? {
+            let one = slice::from_ref(name);
+            if matching_remote(git, public, top, one, resolve_ssh)?.is_some() {
                 // Another remote's refs are there too when its name goes on
                 // from this one's.
-                let inside = names.iter().filter(|other| {
-                    let rest = other.strip_prefix(name.as_str());
-                    rest.is_some_and(|rest| rest.starts_with('/'))
-                });
+                let inside = names.iter().filter(|other| below(other, name).is_some());
                 refs.extend(inside.map(|other| format!("--exclude={other}/*")));
                 refs.push(format!("--remotes={name}"));
             }
@@ -41,14 +39,8 @@ impl Published {
     /// Whether the public repository holds the commit `rev`, or the commit
     /// a tag `rev` names.
     pub fn holds(&self, git: &Git, top: &str, rev: &str) -> Result<bool> {
-        if self.refs.is_empty() {
-            return Ok(false);
-        }
-        let refs = self.refs.iter().map(String::as_str);
-        let args: Vec<&str> = ["rev-list", "-n1", rev, "--not"]
-            .into_iter()
-            .chain(refs)
-            .collect();
+        let mut args = vec!["rev-list", "-n1", rev, "--not"];
+        args.extend(self.refs.iter().map(String::as_str));
         Ok(git.run(&args, top, Call::CHECKED)?.stdout.is_empty())
     }
 }

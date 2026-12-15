@@ -58,6 +58,8 @@ impl fmt::Display for Stop {
     }
 }
 
+impl std::error::Error for Stop {}
+
 impl From<git::Error> for Stop {
     fn from(e: git::Error) -> Stop {
         Stop(e.to_string())

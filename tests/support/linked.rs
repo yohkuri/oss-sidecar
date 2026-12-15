@@ -1,8 +1,6 @@
 //! A checkout linked to its sidecar, for the tests that run the command
 //! with the real Git.
 
-#![allow(dead_code)]
-
 use std::process::Command;
 
 use oss_sidecar::base::which::which;
@@ -137,16 +135,6 @@ impl Linked {
     pub fn run(&self, cwd: &str, args: &[&str]) -> (Option<i32>, String, String) {
         told(&mut self.command(cwd, args))
     }
-
-    /// The exit status, stdout and stderr of `where store` run in `cwd`.
-    pub fn where_store(&self, cwd: &str) -> (Option<i32>, String, String) {
-        self.run(cwd, &["where", "store"])
-    }
-
-    /// Asserts that `where store` in the checkout fails, as `why` says.
-    pub fn refused(&self, why: &str) {
-        assert_eq!(self.where_store("foo"), where_error(why));
-    }
 }
 
 /// The options that let Git commit.
@@ -162,11 +150,8 @@ pub fn oss_sidecar() -> Command {
     Command::new(env!("CARGO_BIN_EXE_oss-sidecar"))
 }
 
-/// What `where` leaves when it fails, as `why` says.
-pub fn where_error(why: &str) -> (Option<i32>, String, String) {
-    (
-        Some(2),
-        String::new(),
-        format!("oss-sidecar where: {why}\n"),
-    )
+/// Writes the file, with the directories it needs.
+pub fn put(path: &str, text: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
 }

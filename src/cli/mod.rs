@@ -216,10 +216,8 @@ fn module<'m, T>(
     table: Option<&'m T>,
 ) -> Result<&'m T> {
     manifest.require_supported()?;
+    manifest.require_valid(name)?;
     let path = &manifest.path;
-    if let Some(reason) = manifest.invalid_reason(name) {
-        return Err(format!("{path}: [{name}] {reason}").into());
-    }
     table.ok_or_else(|| format!("{path}: no [{name}] table, so the sidecar keeps no {kept}").into())
 }
 

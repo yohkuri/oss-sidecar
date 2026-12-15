@@ -54,5 +54,5 @@ fn check(hook: &str, args: &[OsString]) -> Result<Vec<Problem>> {
     let git = Git::new(&deadline, &env);
     let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
     let cwd = posix_path::abspath(".")?;
-    guard::run(&git, &home, hook, args, &cwd).map_err(|stop| stop.to_string().into())
+    Ok(guard::run(&git, &home, hook, args, &cwd)?)
 }

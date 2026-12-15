@@ -8,18 +8,16 @@ use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use support::executable;
-use support::linked::{IDENTITY, Linked, told};
+use support::linked::{IDENTITY, Linked, put, told};
 
 const NAME: &str = "holds the sidecar's directory name 'foo-local'";
 
-/// A linked checkout whose link `link` has verified, with one commit, and
-/// the guard registered in Git as `setup git` says.
+/// A linked checkout whose link `link` has verified, with one commit.
 struct Guarded(Linked);
 
 impl Guarded {
     fn new() -> Guarded {
         let fx = Guarded(Linked::new());
-        fs::create_dir(fx.0.at("foo/.git/oss-sidecar")).unwrap();
         fx.record(&format!(
             r#"{{"version": 1, "items": [], "store": "{}"}}"#,
             fx.store()
@@ -35,13 +33,11 @@ impl Guarded {
     }
 
     fn record(&self, text: &str) {
-        fs::write(self.0.at("foo/.git/oss-sidecar/owned.json"), text).unwrap();
+        put(&self.0.at("foo/.git/oss-sidecar/owned.json"), text);
     }
 
     fn write(&self, path: &str, text: impl AsRef<[u8]>) {
-        let path = self.0.at(&format!("foo/{path}"));
-        fs::create_dir_all(path.rsplit_once('/').unwrap().0).unwrap();
-        fs::write(path, text).unwrap();
+        put(&self.0.at(&format!("foo/{path}")), text);
     }
 
     fn stage(&self, path: &str, text: impl AsRef<[u8]>) {
@@ -448,7 +444,7 @@ fn a_message_in_another_encoding_stops_only_for_words_that_need_utf8() {
 
     fx.0.manifest(1, "[guard]\nforbid = [\"privé\"]\n");
     let cannot = "commit-msg stopped, since the guard cannot check it: the commit message is \
-                  not in UTF-8 but in ISO-8859-1, so \"privé\" cannot be looked for in it";
+                  not in UTF-8 but in ISO-8859-1, so 'privé' cannot be looked for in it";
     let said = fx.message(b"priv\xe9\n");
     assert!(said[0].starts_with(cannot), "{said:?}");
     // What it declares is enough.
@@ -471,14 +467,8 @@ fn a_merge_answers_for_what_is_not_published() {
     // On a remote that is not the public one, also one whose refs are
     // below the public one's.
     for name in ["private", "origin/private"] {
-        let config = fx.0.at("foo/.git/config");
         let url = "https://github.com/example/private.git";
-        let text = fs::read_to_string(&config).unwrap();
-        fs::write(
-            &config,
-            format!("{text}[remote \"{name}\"]\n\turl = {url}\n"),
-        )
-        .unwrap();
+        fx.git(&["config", &format!("remote.{name}.url"), url]);
         fx.git(&["update-ref", &format!("refs/remotes/{name}/main"), "up"]);
         assert_eq!(fx.found(), [why.as_str()], "{name}");
     }
@@ -499,13 +489,13 @@ fn a_merge_without_a_trace_asks_nothing_about_its_parents() {
     fx.branch("up", "up.txt");
     fx.git(&["update-ref", "refs/remotes/origin/main", "up"]);
     fx.git(&["merge", "-q", "--no-commit", "up"]);
-    let compared = |fx: &Guarded| {
+    let compared = || {
         let calls = fx.0.git_calls(&mut fx.guard(&["pre-commit"]), "$*");
         calls.lines().filter(|call| call.contains(" diff ")).count()
     };
-    assert_eq!(compared(&fx), 2);
+    assert_eq!(compared(), 2);
     fx.stage("up.txt", "fine\n");
-    assert_eq!(compared(&fx), 1);
+    assert_eq!(compared(), 1);
 }
 
 #[test]
@@ -539,28 +529,16 @@ fn a_merge_that_only_the_environment_names_exempts_nothing() {
 fn a_link_that_cannot_be_verified_stops() {
     let fx = Guarded::new();
     let store = fx.store();
-    let manifest = |text: &str| {
-        fs::write(fx.0.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
-    };
-    manifest("version = 1\npublic = \"broken\"\n");
+    fx.0.manifest(1, "[");
     fx.stops("the link does not check out: ");
     fx.0.manifest(1, "[guard]\nforbid = \"x\"\n");
     fx.stops("[guard] forbid must be a list");
     fx.0.manifest(1, "");
 
-    fx.git(&[
-        "remote",
-        "set-url",
-        "origin",
-        "https://github.com/example/moved.git",
-    ]);
+    let key = "remote.origin.url";
+    fx.git(&["config", key, "https://github.com/example/moved.git"]);
     fx.stops("no remote matches github.com/example/foo; run oss-sidecar doctor");
-    fx.git(&[
-        "remote",
-        "set-url",
-        "origin",
-        "https://github.com/example/foo.git",
-    ]);
+    fx.git(&["config", key, "https://github.com/example/foo.git"]);
 
     fx.0.link("foo-local");
     fx.stops(&format!(

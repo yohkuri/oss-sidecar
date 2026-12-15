@@ -10,7 +10,7 @@ use oss_sidecar::base::digest::sha256;
 use oss_sidecar::base::shlex::quote;
 use oss_sidecar::modules::handoff::{DIR, note_path};
 use support::TestDir;
-use support::linked::{IDENTITY, Linked, oss_sidecar, told, where_error};
+use support::linked::{IDENTITY, Linked, oss_sidecar, put, told};
 
 fn run(args: &[&str]) -> Output {
     oss_sidecar().args(args).output().unwrap()
@@ -385,6 +385,27 @@ fn an_ignored_sigchld_does_not_hide_how_git_ended() {
     let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(out.stdout.starts_with(b"[hook "));
+}
+
+impl Linked {
+    /// The exit status, stdout and stderr of `where store` run in `cwd`.
+    fn where_store(&self, cwd: &str) -> (Option<i32>, String, String) {
+        self.run(cwd, &["where", "store"])
+    }
+
+    /// Asserts that `where store` in the checkout fails, as `why` says.
+    fn refused(&self, why: &str) {
+        assert_eq!(self.where_store("foo"), where_error(why));
+    }
+}
+
+/// What `where` leaves when it fails, as `why` says.
+fn where_error(why: &str) -> (Option<i32>, String, String) {
+    (
+        Some(2),
+        String::new(),
+        format!("oss-sidecar where: {why}\n"),
+    )
 }
 
 #[test]
@@ -887,12 +908,6 @@ fn lines(out: &str) -> Vec<String> {
         format!("{state} {}", rest.trim_start())
     };
     out.lines().map(one).collect()
-}
-
-/// Writes the file, with the directories it needs.
-fn put(path: &str, text: &str) {
-    std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
 }
 
 /// The entry, as JSON, that records `text` as a translation of `source`, what

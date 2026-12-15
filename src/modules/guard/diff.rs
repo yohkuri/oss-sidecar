@@ -54,25 +54,26 @@ enum Place<'d> {
     Line(&'d [u8], usize),
 }
 
-/// Calls `visit` with each place that the comparison `output` adds and what
-/// is there, or fails when the output is not what Git writes.
-fn read<'d>(output: &'d [u8], mut visit: impl FnMut(Place<'d>, &'d [u8])) -> Option<()> {
+/// Each place that the comparison `output` adds and what is there, or None
+/// when the output is not what Git writes.
+fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
+    let mut added = Vec::new();
     let mut rest = output;
     // `:<mode> <mode> <id> <id> <status>`, then a path or, for a rename, two
     while let Some(entry) = rest.strip_prefix(b":") {
-        let (about, after) = cut(entry, 0)?;
+        let (about, after) = cut(entry)?;
         let status = about.rsplit(|&b| b == b' ').next()?.first()?;
-        let (mut path, mut after) = cut(after, 0)?;
+        let (mut path, mut after) = cut(after)?;
         if matches!(status, b'R' | b'C') {
-            (path, after) = cut(after, 0)?;
+            (path, after) = cut(after)?;
         }
         if matches!(status, b'A' | b'R' | b'C') {
-            visit(Place::Path(path), path);
+            added.push((Place::Path(path), path));
         }
         rest = after;
     }
     if rest.is_empty() {
-        return Some(());
+        return Some(added);
     }
 
     // An empty entry, then the patch. Its hunks are read by their counts, so
@@ -106,7 +107,7 @@ fn read<'d>(output: &'d [u8], mut visit: impl FnMut(Place<'d>, &'d [u8])) -> Opt
                 Some(b'+') => {
                     // Git makes up the line for a submodule's commit.
                     if !submodule {
-                        visit(Place::Line(file, at), &line[1..]);
+                        added.push((Place::Line(file, at), &line[1..]));
                     }
                     at += 1;
                     new = new.checked_sub(1)?;
@@ -123,12 +124,12 @@ fn read<'d>(output: &'d [u8], mut visit: impl FnMut(Place<'d>, &'d [u8])) -> Opt
             }
         }
     }
-    Some(())
+    Some(added)
 }
 
-/// What is before and after the first `byte`.
-fn cut(data: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
-    let at = data.iter().position(|&b| b == byte)?;
+/// What is before and after the first NUL.
+fn cut(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    let at = data.iter().position(|&b| b == 0)?;
     Some((&data[..at], &data[at + 1..]))
 }
 
@@ -141,23 +142,16 @@ pub struct Matches<'d, 'w>(Vec<(Place<'d>, &'w Word)>);
 
 impl<'d, 'w> Matches<'d, 'w> {
     pub fn find(output: &'d [u8], words: &'w [Word]) -> Result<Matches<'d, 'w>> {
-        let mut found = Vec::new();
-        read(output, |place, text| {
-            found.extend(first_in(words, text).map(|word| (place, word)));
-        })
-        .ok_or_else(unreadable)?;
-        Ok(Matches(found))
+        let added = read(output).ok_or_else(unreadable)?.into_iter();
+        let found = added.filter_map(|(place, text)| Some((place, first_in(words, text)?)));
+        Ok(Matches(found.collect()))
     }
 
     /// Leaves only what another comparison, to the same new version, adds as
     /// well.
     pub fn keep_added(&mut self, output: &[u8]) -> Result<()> {
-        let wanted: HashSet<Place> = self.0.iter().map(|(place, _)| *place).collect();
-        let mut added = HashSet::new();
-        read(output, |place, _| {
-            added.extend(wanted.get(&place).copied());
-        })
-        .ok_or_else(unreadable)?;
+        let added = read(output).ok_or_else(unreadable)?.into_iter();
+        let added: HashSet<Place> = added.map(|(place, _)| place).collect();
         self.0.retain(|(place, _)| added.contains(place));
         Ok(())
     }
@@ -182,17 +176,14 @@ mod tests {
     use super::*;
 
     fn added(output: &str) -> Option<Vec<String>> {
-        let mut found = Vec::new();
-        read(output.as_bytes(), |place, text| {
+        let show = |(place, text)| {
             let text = String::from_utf8_lossy(text);
-            found.push(match place {
+            match place {
                 Place::Path(_) => format!("path {text}"),
-                Place::Line(file, at) => {
-                    format!("{}:{at} {text}", String::from_utf8_lossy(file))
-                }
-            });
-        })?;
-        Some(found)
+                Place::Line(file, at) => format!("{}:{at} {text}", String::from_utf8_lossy(file)),
+            }
+        };
+        Some(read(output.as_bytes())?.into_iter().map(show).collect())
     }
 
     #[test]

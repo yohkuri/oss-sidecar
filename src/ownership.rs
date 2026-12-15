@@ -54,11 +54,11 @@ pub fn store(common_dir: &str) -> Result<Option<String>, Error> {
             )));
         }
     }
-    let store = record.get("store").map(|store| {
-        let store = store.as_str().ok_or_else(|| error(&"store is not a path"));
-        store.map(str::to_owned)
-    });
-    store.transpose()
+    match record.get("store") {
+        None => Ok(None),
+        Some(Value::String(store)) => Ok(Some(store.clone())),
+        Some(_) => Err(error(&"store is not a path")),
+    }
 }
 
 /// Whether any worktree of the clone has a record, also one that cannot be
