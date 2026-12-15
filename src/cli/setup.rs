@@ -36,13 +36,14 @@ pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
             return Ok(Printed {
                 stdout: git_config(&exe, old) + "\n",
                 stderr: if old { old_git(&exe) } else { String::new() },
+                ..Printed::default()
             });
         }
     };
     let exe = found()?;
     Ok(Printed {
         stdout: snippet(agent, &exe) + "\n",
-        stderr: String::new(),
+        ..Printed::default()
     })
 }
 

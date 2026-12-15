@@ -2,8 +2,8 @@
 //! lint of their form. From Python's `modules/handoff`; see "handoff" under
 //! Modules in docs/design.md.
 //!
-//! What sessions record of the notes comes with the hooks, `handoff check`
-//! with the command line, and the notes no branch derives with doctor.
+//! What sessions record of the notes comes with the hooks, and the notes no
+//! branch derives with doctor.
 //!
 //! Unlike Python, a note's lines end at CR, LF or CRLF throughout, its
 //! header is line 1 `branch:` and line 2 `head:`, and a header line is
@@ -286,6 +286,72 @@ pub fn verdict(
             compare(Some(&header), full_ref, head)
         }
     })
+}
+
+// --- `handoff check` ---------------------------------------------------------
+
+/// The verdict for the note of the worktree's branch in the sidecar
+/// `store`, as the hooks give it, with what it rests on. Unlike Python, a
+/// note of another branch is stale without HEAD being read or shown. It
+/// serves the command line, which has no deadline: a passed one would read
+/// as a HEAD that cannot be read.
+pub fn check(
+    git: &Git,
+    worktree: &str,
+    store: &str,
+    report: &mut Report,
+) -> Result<(), git::Error> {
+    let Some(full_ref) = current_branch(git, worktree)? else {
+        report.add(
+            "detached",
+            format!("{worktree}: HEAD is detached, so no branch's note applies"),
+        );
+        return Ok(());
+    };
+    let path = note_path(store, &full_ref);
+    let header = match read_header(&path) {
+        Ok(header) => header,
+        Err(e) => {
+            report.unchecked("unreadable", format!("{path}: {e}"));
+            return Ok(());
+        }
+    };
+    let branch = header.as_ref().and_then(|h| h.branch.as_deref());
+    let same_branch = branch == Some(&full_ref);
+    let head = if same_branch {
+        match head_commit(git, worktree) {
+            Ok(head) => head,
+            Err(e) => {
+                report.unchecked("no-head", e.to_string());
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
+    let verdict = compare(header.as_ref(), &full_ref, head.as_deref());
+    let state = verdict.as_str();
+    match verdict {
+        Verdict::Fresh => report.add(state, path),
+        Verdict::Unknown => report.add(
+            state,
+            format!("{path}: the note and {full_ref} are both unborn"),
+        ),
+        Verdict::Missing => report.problem(state, format!("{path}: no note for {full_ref}")),
+        Verdict::Stale => {
+            let written = header.unwrap_or_default();
+            let branch = written.branch.as_deref().unwrap_or("(no branch)");
+            let written = written.head.as_deref().unwrap_or("(no head)");
+            let mut message =
+                format!("{path}: written for {branch} at {written}; the worktree is on {full_ref}");
+            if same_branch {
+                message += " at ";
+                message += head.as_deref().unwrap_or(UNBORN);
+            }
+            report.problem(state, message);
+        }
+    }
+    Ok(())
 }
 
 // --- `handoff lint` ----------------------------------------------------------
