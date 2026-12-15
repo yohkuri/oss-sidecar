@@ -43,22 +43,28 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
     if !Path::new(checkout).is_dir() {
         return Err(format!("{checkout} is not a directory").into());
     }
-    let checkout = posix_path::abspath(checkout)?;
-    let Some(top) = git.toplevel(&checkout)? else {
-        return Err(format!("{checkout} is not inside a Git working tree").into());
-    };
-    let store = match git.toplevel(cwd)?.filter(|top| manifest::present(top)) {
-        Some(store) => store,
-        None => store_of(git, &checkout)?,
-    };
-    let public = manifest::load(&store)?.public;
-    let check = check_checkout(git, &public, &top, |host| {
-        git.ssh_hostname(host, SSH_TIMEOUT)
-    })?;
-    if !check.ok {
-        return Err(format!("{top}: {}", check.reason).into());
+    // Git gets the path as it was given: `..` after a symlink is for the
+    // system to follow.
+    if let Some(store) = git.toplevel(cwd)?.filter(|top| manifest::present(top)) {
+        let Some(top) = git.toplevel(checkout)? else {
+            return Err(format!("{checkout} is not inside a Git working tree").into());
+        };
+        let public = manifest::load(&store)?.public;
+        let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
+        let check = check_checkout(git, &public, &top, resolve_ssh)?;
+        if !check.ok {
+            return Err(format!("{top}: {}", check.reason).into());
+        }
+        return Ok(top);
     }
-    Ok(top)
+    match place(git, checkout)? {
+        Place::Sidecar(top) => Err(format!("{top} is a sidecar, not a checkout").into()),
+        Place::Checkout { top, linked } => {
+            // A link that holds is one whose `public` is this checkout.
+            linked_store(git, &linked, &top)?;
+            Ok(top)
+        }
+    }
 }
 
 /// The root of the worktree that holds `cwd`, linked or not; when that is
@@ -89,16 +95,19 @@ fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
 fn store_of(git: &Git, cwd: &str) -> Result<String> {
     match place(git, cwd)? {
         Place::Sidecar(top) => Ok(top),
-        Place::Checkout { top, linked } => {
-            let target = checked_link(git, &linked, &top)?;
-            // A script goes on to use the sidecar, so it has to be in order.
-            let problems = target.manifest.problems();
-            if !problems.is_empty() {
-                return Err(broken_link(&problems.join("; ")));
-            }
-            Ok(target.store)
-        }
+        Place::Checkout { top, linked } => linked_store(git, &linked, &top),
     }
+}
+
+/// The root of the sidecar that the link of the worktree at `top` leads to,
+/// which has to be in order: a script goes on to use it.
+fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
+    let target = checked_link(git, linked, top)?;
+    let problems = target.manifest.problems();
+    if !problems.is_empty() {
+        return Err(broken_link(&problems.join("; ")));
+    }
+    Ok(target.store)
 }
 
 /// Where `cwd` is, which must be a sidecar or a linked checkout.

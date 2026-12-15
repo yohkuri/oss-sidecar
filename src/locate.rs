@@ -46,7 +46,7 @@ pub fn matching(
         let names = git.remotes(&top)?;
         if names.is_empty() {
             notes.push(format!(
-                "{top}: no remote, so it cannot be checked against public; pass its path"
+                "{top}: no remote, so it was left out of the search"
             ));
             continue;
         }
@@ -93,7 +93,7 @@ fn ghq(args: &[&str]) -> Result<Vec<String>, &'static str> {
     };
     match proc::run(&Deadline::unarmed(), &[&["ghq"], args].concat(), options) {
         Ok(output) if output.code == 0 => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stdout = str::from_utf8(&output.stdout).map_err(|_| "ghq failed")?;
             Ok(stdout.lines().map(str::to_owned).collect())
         }
         Err(proc::Error::NotStarted(e)) if e.kind() == io::ErrorKind::NotFound => {

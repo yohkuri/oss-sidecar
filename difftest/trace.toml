@@ -514,7 +514,7 @@
 "test_guard.VerifyTest.test_guard_restores_the_git_environment_when_it_stops" = "pending"
 "test_handoff.CheckTest.test_a_detached_head" = "rust:oss-sidecar/test/cli::handoff_check_gives_the_verdict_for_the_branchs_note"
 "test_handoff.CheckTest.test_a_fresh_note" = "rust:oss-sidecar/test/cli::handoff_check_gives_the_verdict_for_the_branchs_note"
-"test_handoff.CheckTest.test_a_head_with_no_readable_commit" = "rust:oss-sidecar/test/cli::handoff_check_reads_head_only_for_the_branchs_own_note"
+"test_handoff.CheckTest.test_a_head_with_no_readable_commit" = ["rust:oss-sidecar/test/cli::handoff_check_reads_head_only_for_the_branchs_own_note", "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::a_head_with_no_readable_commit_is_unknown"]
 # An intended difference: Rust counts the limit in bytes, Python in
 # characters.
 "test_handoff.CheckTest.test_a_header_line_too_long" = "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::a_header_line_too_long_ends_the_header"
@@ -525,7 +525,7 @@
 "test_handoff.CheckTest.test_an_invalid_handoff_table" = "rust:oss-sidecar/test/cli::handoff_needs_a_link_that_holds_and_the_handoff_table"
 "test_handoff.CheckTest.test_an_unborn_branch" = "rust:oss-sidecar/test/cli::handoff_check_gives_the_verdict_for_the_branchs_note"
 "test_handoff.CheckTest.test_an_unreadable_note" = "rust:oss-sidecar/test/cli::handoff_check_gives_the_verdict_for_the_branchs_note"
-"test_handoff.CheckTest.test_another_branchs_header_is_stale_without_head" = "rust:oss-sidecar/test/cli::handoff_check_reads_head_only_for_the_branchs_own_note"
+"test_handoff.CheckTest.test_another_branchs_header_is_stale_without_head" = ["rust:oss-sidecar/test/cli::handoff_check_reads_head_only_for_the_branchs_own_note", "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::the_verdict_reads_head_only_for_the_note_s_branch"]
 "test_handoff.CheckTest.test_no_handoff_table" = "rust:oss-sidecar/test/cli::handoff_needs_a_link_that_holds_and_the_handoff_table"
 "test_handoff.CheckTest.test_the_sidecar_has_no_worktree_to_compare" = "rust:oss-sidecar/test/cli::handoff_needs_a_link_that_holds_and_the_handoff_table"
 "test_handoff.LintCliTest.test_an_invalid_limit_turns_handoff_off" = "rust:oss-sidecar/test/cli::handoff_needs_a_link_that_holds_and_the_handoff_table"
@@ -719,8 +719,8 @@
 "test_locate.LocateTest.test_finds_a_clone_under_a_ghq_root" = "rust:oss-sidecar/test/cli::where_public_finds_the_checkout_under_a_ghq_root"
 "test_locate.LocateTest.test_search_notes_are_shown_once_when_asking" = "pending"
 "test_locate.LocateTest.test_several_candidates_need_a_path" = "pending"
-"test_locate.LocateTest.test_where" = "rust:oss-sidecar/test/cli::where_public_prints_the_root_of_the_checkout"
-"test_locate.LocateTest.test_where_on_the_command_line" = "rust:oss-sidecar/test/cli::where_public_checks_the_checkout_given"
+"test_locate.LocateTest.test_where" = ["rust:oss-sidecar/test/cli::where_store_prints_the_sidecars_root", "rust:oss-sidecar/test/cli::where_store_outside_a_linked_checkout_fails", "rust:oss-sidecar/test/cli::where_public_prints_the_root_of_the_checkout", "rust:oss-sidecar/test/cli::where_public_checks_the_checkout_given"]
+"test_locate.LocateTest.test_where_on_the_command_line" = ["rust:oss-sidecar/test/cli::where_store_prints_the_sidecars_root", "rust:oss-sidecar/test/cli::where_public_checks_the_checkout_given", "rust:oss-sidecar/test/cli::a_usage_error_exits_2_on_stderr"]
 "test_locate.LocateTest.test_where_public_in_any_checkout_prints_its_root" = "rust:oss-sidecar/test/cli::where_public_prints_the_root_of_the_checkout"
 "test_locate.LocateTest.test_where_refuses_old_git" = "rust:oss-sidecar/test/cli::where_refuses_an_old_git"
 "test_locate.LocateTest.test_where_store_checks_the_link" = "rust:oss-sidecar/test/cli::where_store_checks_the_link"
