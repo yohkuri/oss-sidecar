@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use crate::base::posix_path;
 use crate::fsx::contains;
@@ -77,6 +78,11 @@ pub fn resolve(git: &Git, home: &str, linked: &str, top: &str) -> Result<Target,
     let unreadable = |e: io::Error| Error::Refused(format!("the sidecar {linked}: {e}"));
     let store = posix_path::realpath(linked).map_err(unreadable)?;
     let manifest = manifest::load(&store)?;
+    // realpath passes over what is not there, so `gone/../sidecar` gets here.
+    if !Path::new(linked).is_dir() {
+        let why = format!("the link {linked} does not lead to a directory");
+        return Err(Error::Refused(why));
+    }
 
     let worktrees = git.worktrees(top)?;
     if worktrees.first().is_none_or(|main| main.bare) {
@@ -221,6 +227,18 @@ mod tests {
             };
             let want = format!("the link {relative} is not an absolute path");
             assert_eq!(why, want);
+        }
+    }
+
+    #[test]
+    fn a_link_the_system_cannot_follow_is_refused() {
+        let l = Linked::new();
+        fs::write(l.at("file"), "").unwrap();
+        // Taken as text, both lead to the sidecar.
+        for through in ["missing", "file"] {
+            let link = format!("{through}/../foo-local");
+            let want = format!("the link {} does not lead to a directory", l.at(&link));
+            assert_eq!(l.refused(&link), want);
         }
     }
 
@@ -389,5 +407,7 @@ mod tests {
         );
         let got = l.resolve("foo-local");
         assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
+        let why = "git remote get-url -- origin: exit -9";
+        assert_eq!(got.unwrap_err().to_string(), why);
     }
 }
