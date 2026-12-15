@@ -16,6 +16,7 @@ pub mod locate;
 pub mod manifest;
 pub mod markdown;
 pub mod modules;
+pub mod ownership;
 pub mod prelude;
 pub mod public;
 pub mod report;

@@ -1,0 +1,220 @@
+//! What a comparison adds: the paths of new files and the added lines.
+
+use std::collections::HashSet;
+use std::str;
+use std::sync::LazyLock;
+
+use regex::bytes::Regex;
+
+use super::policy::{Word, first_in};
+use super::{Result, Stop};
+use crate::git::{Call, Git};
+
+/// The entries and the patch of a comparison in one output, as stored and
+/// whatever the user's config and the repository's attributes say.
+///
+/// `--text` reads every file as text, so no attribute and no size passes
+/// one off as binary. A renamed file counts as a new path but adds no line;
+/// a copy's lines count as added.
+const OPTIONS: [&str; 14] = [
+    "--raw",
+    "--patch",
+    "-z",
+    "--text",
+    "--find-renames",
+    "--unified=0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    // Else Git fails when diff.orderFile names a file that is gone.
+    "-O/dev/null",
+];
+
+static HUNK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@").expect("a valid pattern")
+});
+
+/// The comparison of the index with `base`, or with HEAD, if there is one.
+pub fn of_index(git: &Git, top: &str, base: Option<&str>) -> Result<Vec<u8>> {
+    let mut args = vec!["-c", "core.quotePath=false", "diff", "--cached"];
+    args.extend(OPTIONS);
+    args.extend(base);
+    Ok(git.run(&args, top, Call::CHECKED)?.stdout)
+}
+
+/// Where a comparison adds something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Place<'d> {
+    Path(&'d [u8]),
+    /// A file, as the patch writes its name, and a line of the new version.
+    Line(&'d [u8], usize),
+}
+
+/// Calls `visit` with each place that the comparison `output` adds and what
+/// is there, or fails when the output is not what Git writes.
+fn read<'d>(output: &'d [u8], mut visit: impl FnMut(Place<'d>, &'d [u8])) -> Option<()> {
+    let mut rest = output;
+    // `:<mode> <mode> <id> <id> <status>`, then a path or, for a rename, two
+    while let Some(entry) = rest.strip_prefix(b":") {
+        let (about, after) = cut(entry, 0)?;
+        let status = about.rsplit(|&b| b == b' ').next()?.first()?;
+        let (mut path, mut after) = cut(after, 0)?;
+        if matches!(status, b'R' | b'C') {
+            (path, after) = cut(after, 0)?;
+        }
+        if matches!(status, b'A' | b'R' | b'C') {
+            visit(Place::Path(path), path);
+        }
+        rest = after;
+    }
+    if rest.is_empty() {
+        return Some(());
+    }
+
+    // An empty entry, then the patch. Its hunks are read by their counts, so
+    // that no added line passes for a header.
+    let mut lines = rest.strip_prefix(b"\0")?.split(|&b| b == b'\n');
+    let mut file: &[u8] = b"";
+    while let Some(line) = lines.next() {
+        if let Some(name) = line.strip_prefix(b"+++ ") {
+            // Git ends a name that holds a space with a tab.
+            let name = name.strip_suffix(b"\t").unwrap_or(name);
+            file = name.strip_prefix(b"b/").unwrap_or(name);
+        }
+        let Some(hunk) = HUNK.captures(line) else {
+            continue;
+        };
+        let number = |i| {
+            let digits = hunk.get(i).map_or(&b"1"[..], |m| m.as_bytes());
+            str::from_utf8(digits).ok()?.parse::<usize>().ok()
+        };
+        let (mut old, mut at, mut new) = (number(1)?, number(2)?, number(3)?);
+        while old > 0 || new > 0 {
+            let line = lines.next()?;
+            match line.first() {
+                Some(b'+') => {
+                    visit(Place::Line(file, at), &line[1..]);
+                    at += 1;
+                    new = new.checked_sub(1)?;
+                }
+                Some(b'-') => old = old.checked_sub(1)?,
+                Some(b'\\') => {} // No newline at end of file
+                // Context, which the user's settings can add.
+                Some(b' ') | None => {
+                    at += 1;
+                    old = old.checked_sub(1)?;
+                    new = new.checked_sub(1)?;
+                }
+                Some(_) => return None,
+            }
+        }
+    }
+    Some(())
+}
+
+/// What is before and after the first `byte`.
+fn cut(data: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
+    let at = data.iter().position(|&b| b == byte)?;
+    Some((&data[..at], &data[at + 1..]))
+}
+
+fn unreadable() -> Stop {
+    Stop::new("cannot read the output of git diff")
+}
+
+/// The words a comparison adds, in its order.
+pub struct Matches<'d, 'w>(Vec<(Place<'d>, &'w Word)>);
+
+impl<'d, 'w> Matches<'d, 'w> {
+    pub fn find(output: &'d [u8], words: &'w [Word]) -> Result<Matches<'d, 'w>> {
+        let mut found = Vec::new();
+        read(output, |place, text| {
+            found.extend(first_in(words, text).map(|word| (place, word)));
+        })
+        .ok_or_else(unreadable)?;
+        Ok(Matches(found))
+    }
+
+    /// Leaves only what another comparison, to the same new version, adds as
+    /// well.
+    pub fn keep_added(&mut self, output: &[u8]) -> Result<()> {
+        let wanted: HashSet<Place> = self.0.iter().map(|(place, _)| *place).collect();
+        let mut added = HashSet::new();
+        read(output, |place, _| {
+            added.extend(wanted.get(&place).copied());
+        })
+        .ok_or_else(unreadable)?;
+        self.0.retain(|(place, _)| added.contains(place));
+        Ok(())
+    }
+
+    /// A line for each.
+    pub fn problems(&self) -> Vec<String> {
+        let problem = |(place, word): &(Place, &Word)| {
+            word.found(&match place {
+                Place::Path(path) => format!("{} (path)", String::from_utf8_lossy(path)),
+                Place::Line(file, at) => format!("{}:{at}", String::from_utf8_lossy(file)),
+            })
+        };
+        self.0.iter().map(problem).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn added(output: &str) -> Option<Vec<String>> {
+        let mut found = Vec::new();
+        read(output.as_bytes(), |place, text| {
+            let text = String::from_utf8_lossy(text);
+            found.push(match place {
+                Place::Path(_) => format!("path {text}"),
+                Place::Line(file, at) => {
+                    format!("{}:{at} {text}", String::from_utf8_lossy(file))
+                }
+            });
+        })?;
+        Some(found)
+    }
+
+    #[test]
+    fn hunks_are_read_by_their_counts() {
+        let output = ":100644 100644 a b M\0a b.txt\0:100644 100644 a b R090\0old\0new\0\
+            :000000 100644 0 b A\0c\0\0diff --git a/a b.txt b/a b.txt\n\
+            --- a/a b.txt\t\n+++ b/a b.txt\t\n\
+            @@ -1,2 +1 @@ x\n--- one\n-two\n+++ b/fake\n\
+            @@ -9 +8,3 @@\n-y\n+@@ -1 +1 @@\n+\0z\n+w\n\\ No newline at end of file\n\
+            diff --git a/c b/c\n--- /dev/null\n+++ b/c\n@@ -0,0 +1 @@\n+c\n";
+        let want = [
+            "path new",
+            "path c",
+            "a b.txt:1 ++ b/fake",
+            "a b.txt:8 @@ -1 +1 @@",
+            "a b.txt:9 \0z",
+            "a b.txt:10 w",
+            "c:1 c",
+        ];
+        assert_eq!(added(output).unwrap(), want);
+        assert_eq!(added("").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn context_is_passed_over() {
+        let output = ":1 1 a b M\0f\0\0+++ b/f\n@@ -4,3 +4,4 @@\n one\n+two\n\n four\n";
+        assert_eq!(added(output).unwrap(), ["f:5 two"]);
+    }
+
+    #[test]
+    fn output_cut_off_is_no_answer() {
+        let whole = ":1 1 a b M\0f\0\0+++ b/f\n@@ -0,0 +1,2 @@\n+a\n+b";
+        assert!(added(whole).is_some());
+        for cut_off in [&whole[..whole.len() - 3], ":1 1 a b M\0f", "warning: x"] {
+            assert!(added(cut_off).is_none(), "{cut_off}");
+        }
+    }
+}

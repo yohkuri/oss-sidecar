@@ -1,4 +1,4 @@
-//! The `oss-sidecar` command line: Python's `cli`. Only `setup`,
+//! The `oss-sidecar` command line: Python's `cli`. Only `setup`, `guard`,
 //! `where`, `handoff`, `tr status` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
@@ -7,6 +7,7 @@
 //! as when whoever read it has gone. Its own diagnostics go to stderr on one
 //! line, after the command's name.
 
+mod guard;
 mod handoff;
 mod roots;
 pub mod setup;
@@ -19,12 +20,13 @@ use std::panic;
 
 use clap::builder::PossibleValuesParser;
 use clap::error::ContextKind;
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, Command, value_parser};
 
 use crate::agents::Agent;
 use crate::base::{posix_path, text};
 use crate::git::Git;
 use crate::manifest::Manifest;
+use crate::modules::guard::EVENTS;
 use crate::report::Report;
 use crate::rt::Deadline;
 
@@ -55,6 +57,22 @@ fn command() -> Command {
                 .long("exe")
                 .value_name("path")
                 .help("The oss-sidecar executable the hooks run (default: the one on PATH)"),
+        );
+    let guard = Command::new("guard")
+        .about("Check what Git is about to commit or push, run from Git's hooks")
+        .arg(
+            Arg::new("hook")
+                .required(true)
+                .value_parser(PossibleValuesParser::new(EVENTS))
+                .help("The Git hook that runs it"),
+        )
+        .arg(
+            Arg::new("args")
+                .num_args(0..)
+                .trailing_var_arg(true)
+                .allow_hyphen_values(true)
+                .value_parser(value_parser!(OsString))
+                .help("What Git passes the hook"),
         );
     let roots = Command::new("where")
         .about("Print the sidecar's or the checkout's root, for scripts in the sidecar")
@@ -94,6 +112,7 @@ fn command() -> Command {
                 .help("Print version"),
         )
         .subcommand(setup)
+        .subcommand(guard)
         .subcommand(roots)
         .subcommand(handoff)
         .subcommand(tr)
@@ -138,6 +157,12 @@ fn run(args: Vec<OsString>) -> u8 {
                 "setup",
                 setup::run(target, exe.filter(|exe| !exe.is_empty())),
             )
+        }
+        Some(("guard", hook)) => {
+            let args = hook.get_many::<OsString>("args").unwrap_or_default();
+            let args: Vec<OsString> = args.cloned().collect();
+            let hook = hook.get_one::<String>("hook").expect("required");
+            finish("guard", guard::run(hook, &args))
         }
         Some(("where", what)) => finish(
             "where",
