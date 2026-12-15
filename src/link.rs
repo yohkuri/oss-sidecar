@@ -1,0 +1,413 @@
+//! The link from a checkout to its sidecar: whether it holds, without
+//! changing anything.
+//!
+//! The link is the sidecar's absolute path in the clone's own Git config
+//! ([`crate::prelude::STORE_KEY`]). See "Linking" in docs/design.md.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use crate::base::posix_path;
+use crate::fsx::contains;
+use crate::git::{self, Git, SSH_TIMEOUT};
+use crate::manifest::{self, Manifest};
+use crate::public;
+
+/// A sidecar that a link was found to name rightly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// The sidecar's real path.
+    pub store: String,
+    pub manifest: Manifest,
+}
+
+/// Why a link does not hold, or that this could not be told.
+#[derive(Debug)]
+pub enum Error {
+    /// What the link names is no sidecar for this checkout.
+    Refused(String),
+    /// The sidecar's manifest does not read, also when the sidecar is gone.
+    Manifest(manifest::Error),
+    /// Git gave no answer, which says nothing about the link.
+    Git(git::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Refused(why) => f.write_str(why),
+            Error::Manifest(e) => e.fmt(f),
+            Error::Git(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<manifest::Error> for Error {
+    fn from(e: manifest::Error) -> Error {
+        Error::Manifest(e)
+    }
+}
+
+impl From<git::Error> for Error {
+    fn from(e: git::Error) -> Error {
+        Error::Git(e)
+    }
+}
+
+/// Checks the link `linked` of the worktree whose root is `top`: that it
+/// names a sidecar whose `public` is this checkout, in a place and of an
+/// owner that keep it private. `home` is the user's home directory.
+///
+/// The manifest may be newer than this tool or hold an invalid module's
+/// table ([`Manifest::problems`]), which each caller weighs for itself.
+///
+/// From a linked worktree of a clone with a separate Git directory, Git
+/// does not say where the main worktree is ([`Git::main_root`]), so a
+/// sidecar inside that one is refused only from there.
+pub fn resolve(git: &Git, home: &str, linked: &str, top: &str) -> Result<Target, Error> {
+    // Else it would name another place from each working directory.
+    if !posix_path::isabs(linked) {
+        let why = format!("the link {linked} is not an absolute path");
+        return Err(Error::Refused(why));
+    }
+    let unreadable = |e: io::Error| Error::Refused(format!("the sidecar {linked}: {e}"));
+    let store = posix_path::realpath(linked).map_err(unreadable)?;
+    let manifest = manifest::load(&store)?;
+    // realpath passes over what is not there, so `gone/../sidecar` gets here.
+    if !Path::new(linked).is_dir() {
+        let why = format!("the link {linked} does not lead to a directory");
+        return Err(Error::Refused(why));
+    }
+
+    let worktrees = git.worktrees(top)?;
+    if worktrees.first().is_none_or(|main| main.bare) {
+        let why = "a bare repository with worktrees is not supported".to_owned();
+        return Err(Error::Refused(why));
+    }
+    let main = git.main_root(top, &git.common_dir(top)?, &worktrees)?;
+
+    let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
+    let check = public::check_checkout(git, &manifest.public, top, resolve_ssh)?;
+    if !check.ok {
+        return Err(Error::Refused(format!("{top}: {}", check.reason)));
+    }
+
+    // The main worktree as Git lists it can be its Git directory instead.
+    let linked_worktrees = worktrees[1..].iter().map(|worktree| worktree.path.as_str());
+    let paths = linked_worktrees.chain(main.as_deref()).chain([top]);
+    match place_problem(&store, home, paths).map_err(unreadable)? {
+        Some(why) => Err(Error::Refused(why)),
+        None => Ok(Target { store, manifest }),
+    }
+}
+
+/// Why the sidecar at the real path `store` would not stay private there,
+/// given the clone's worktrees, or None.
+fn place_problem<'a>(
+    store: &str,
+    home: &str,
+    worktrees: impl IntoIterator<Item = &'a str>,
+) -> io::Result<Option<String>> {
+    if contains(store, home)? {
+        let why = format!("the sidecar {store} is the home directory or contains it");
+        return Ok(Some(why));
+    }
+    for path in worktrees {
+        if contains(path, store)? || contains(store, path)? {
+            let why = format!("the sidecar {store} and the worktree {path} contain one another");
+            return Ok(Some(why));
+        }
+    }
+    let owned = fs::metadata(store)?.uid() == rustix::process::getuid().as_raw();
+    Ok((!owned).then(|| format!("the sidecar {store} is not owned by you")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::base::testdir::{TestDir, executable};
+    use crate::git::fixture::Fixture;
+
+    /// A fixture with a checkout of github.com/example/foo in `foo`, a
+    /// sidecar for it in `foo-local` and a home directory.
+    struct Linked {
+        fx: Fixture,
+        root: String,
+    }
+
+    const MANIFEST: &str = "version = 1\npublic = \"github.com/example/foo\"\n";
+    const ORIGIN: &str = "https://github.com/example/foo.git";
+
+    impl Linked {
+        fn new() -> Linked {
+            let fx = Fixture::new();
+            let root = fs::canonicalize(fx.path()).unwrap();
+            let root = root.to_str().unwrap().to_owned();
+            fx.setup(&["init", "-q", "foo"]);
+            let linked = Linked { fx, root };
+            linked.in_checkout(&["remote", "add", "origin", ORIGIN]);
+            fs::create_dir(linked.at("home")).unwrap();
+            linked.sidecar("foo-local", MANIFEST);
+            linked
+        }
+
+        fn at(&self, name: &str) -> String {
+            format!("{}/{name}", self.root)
+        }
+
+        fn in_checkout(&self, args: &[&str]) {
+            self.fx.setup(&[&["-C", "foo"], args].concat());
+        }
+
+        fn sidecar(&self, name: &str, manifest: &str) {
+            fs::create_dir_all(self.at(&format!("{name}/.sidecar"))).unwrap();
+            fs::write(
+                self.at(&format!("{name}/{}", manifest::MANIFEST_PATH)),
+                manifest,
+            )
+            .unwrap();
+        }
+
+        fn resolve_from(&self, store: &str, checkout: &str) -> Result<Target, Error> {
+            let (home, top) = (self.at("home"), self.at(checkout));
+            resolve(&self.fx.git(), &home, store, &top)
+        }
+
+        fn resolve(&self, store: &str) -> Result<Target, Error> {
+            self.resolve_from(&self.at(store), "foo")
+        }
+
+        /// Puts the shell script `body` first on PATH as `name`. It finds the
+        /// PATH behind it in REAL_PATH.
+        fn stub(&mut self, name: &str, body: &str) {
+            let bin = self.at("bin");
+            fs::create_dir(&bin).unwrap();
+            executable(
+                &format!("{bin}/{name}"),
+                &format!("#!/bin/sh\n{body}\n"),
+                0o755,
+            );
+            let real = std::env::var("PATH").unwrap();
+            self.fx.set_env("PATH", format!("{bin}:{real}"));
+            self.fx.set_env("REAL_PATH", real);
+        }
+
+        /// Why the link to `store` is refused.
+        fn refused(&self, store: &str) -> String {
+            match self.resolve(store) {
+                Err(Error::Refused(why)) => why,
+                other => panic!("{store}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_leads_to_the_sidecars_real_path() {
+        let l = Linked::new();
+        let target = l.resolve("foo-local").unwrap();
+        assert_eq!(target.store, l.at("foo-local"));
+        assert_eq!(target.manifest.public.to_string(), "github.com/example/foo");
+        symlink(l.at("foo-local"), l.at("link")).unwrap();
+        assert_eq!(l.resolve("link").unwrap(), target);
+    }
+
+    #[test]
+    fn a_relative_link_is_refused() {
+        let l = Linked::new();
+        for relative in ["", "foo-local", "../foo-local"] {
+            let Err(Error::Refused(why)) = l.resolve_from(relative, "foo") else {
+                panic!("{relative:?} was not refused");
+            };
+            let want = format!("the link {relative} is not an absolute path");
+            assert_eq!(why, want);
+        }
+    }
+
+    #[test]
+    fn a_link_the_system_cannot_follow_is_refused() {
+        let l = Linked::new();
+        fs::write(l.at("file"), "").unwrap();
+        // Taken as text, both lead to the sidecar.
+        for through in ["missing", "file"] {
+            let link = format!("{through}/../foo-local");
+            let want = format!("the link {} does not lead to a directory", l.at(&link));
+            assert_eq!(l.refused(&link), want);
+        }
+    }
+
+    #[test]
+    fn the_manifests_error_stays_apart() {
+        let l = Linked::new();
+        fs::create_dir(l.at("plain")).unwrap();
+        fs::write(l.at("file"), "").unwrap();
+        for store in ["plain", "file", "missing"] {
+            let got = l.resolve(store);
+            assert!(
+                matches!(got, Err(Error::Manifest(manifest::Error::Unreadable(_)))),
+                "{store}: {got:?}"
+            );
+        }
+        l.sidecar("bad", "version = 1\npublic = \"foo\"\n");
+        let invalid = l.resolve("bad");
+        assert!(
+            matches!(invalid, Err(Error::Manifest(manifest::Error::Invalid(_)))),
+            "{invalid:?}"
+        );
+    }
+
+    #[test]
+    fn a_newer_manifest_or_an_invalid_module_is_left_to_the_caller() {
+        let l = Linked::new();
+        l.sidecar("newer", &MANIFEST.replace('1', "2"));
+        assert!(l.resolve("newer").unwrap().manifest.newer());
+        l.sidecar("module", &format!("{MANIFEST}[handoff]\n"));
+        assert_eq!(l.resolve("module").unwrap().manifest.problems().len(), 1);
+    }
+
+    #[test]
+    fn the_checkout_must_be_the_manifests_public() {
+        let l = Linked::new();
+        l.in_checkout(&["remote", "set-url", "origin", "https://github.com/a/b"]);
+        let want = format!("{}: no remote matches github.com/example/foo", l.at("foo"));
+        assert_eq!(l.refused("foo-local"), want);
+        l.in_checkout(&["remote", "remove", "origin"]);
+        let want = format!("{}: the checkout has no remote", l.at("foo"));
+        assert_eq!(l.refused("foo-local"), want);
+        // What an explicit link recorded until there is a remote.
+        let binding = ["config", public::PROVISIONAL_KEY, "github.com/example/foo"];
+        l.in_checkout(&binding);
+        l.resolve("foo-local").unwrap();
+    }
+
+    #[test]
+    fn an_ssh_host_alias_is_resolved() {
+        let mut l = Linked::new();
+        l.in_checkout(&["remote", "set-url", "origin", "gh:example/foo.git"]);
+        l.stub("ssh", "echo 'hostname github.com'\necho 'port 22'");
+        l.resolve("foo-local").unwrap();
+    }
+
+    #[test]
+    fn the_sidecar_and_a_worktree_may_not_contain_one_another() {
+        let l = Linked::new();
+        let overlap = |store: &str, worktree: &str| {
+            let want = format!(
+                "the sidecar {} and the worktree {} contain one another",
+                l.at(store),
+                l.at(worktree)
+            );
+            assert_eq!(l.refused(store), want);
+        };
+        l.sidecar("foo/inner", MANIFEST);
+        overlap("foo/inner", "foo");
+        // Any worktree of the clone counts, not only the one asked from.
+        let add = ["worktree", "add", "-q", "--orphan"];
+        l.in_checkout(&[&add[..], &["../foo-local/topic"]].concat());
+        overlap("foo-local", "foo-local/topic");
+        // A worktree whose directory is gone could come back.
+        fs::remove_dir_all(l.at("foo-local/topic")).unwrap();
+        overlap("foo-local", "foo-local/topic");
+        l.in_checkout(&["worktree", "prune"]);
+        l.resolve("foo-local").unwrap();
+        // From a linked worktree, the main one still counts.
+        l.in_checkout(&[&add[..], &["-b", "other", "../other"]].concat());
+        let inner = l.resolve_from(&l.at("foo/inner"), "other");
+        assert!(matches!(inner, Err(Error::Refused(_))), "{inner:?}");
+        assert!(l.resolve_from(&l.at("foo-local"), "other").is_ok());
+    }
+
+    #[test]
+    fn the_home_directory_is_no_sidecar() {
+        let l = Linked::new();
+        l.sidecar("home", MANIFEST);
+        let want = |store: &str| {
+            let store = l.at(store);
+            format!("the sidecar {store} is the home directory or contains it")
+        };
+        assert_eq!(l.refused("home"), want("home"));
+        l.sidecar("above", MANIFEST);
+        fs::rename(l.at("home"), l.at("above/home")).unwrap();
+        symlink(l.at("above/home"), l.at("home")).unwrap();
+        assert_eq!(l.refused("above"), want("above"));
+    }
+
+    #[test]
+    fn the_sidecar_must_be_your_own() {
+        // Root owns everything a test can count on finding.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        let (home, worktree) = (TestDir::new(), TestDir::new());
+        let problem = place_problem("/usr", home.path(), [worktree.path()]).unwrap();
+        let want = "the sidecar /usr is not owned by you";
+        assert_eq!(problem.as_deref(), Some(want));
+    }
+
+    #[test]
+    fn a_bare_repository_with_worktrees_is_refused() {
+        let l = Linked::new();
+        l.fx.setup(&["init", "-q", "--bare", "bare"]);
+        l.fx.setup(&[
+            "-C", "bare", "worktree", "add", "-q", "--orphan", "../topic",
+        ]);
+        l.fx.setup(&["-C", "bare", "remote", "add", "origin", ORIGIN]);
+        let got = l.resolve_from(&l.at("foo-local"), "topic").unwrap_err();
+        let want = "a bare repository with worktrees is not supported";
+        assert_eq!(got.to_string(), want);
+    }
+
+    #[test]
+    fn a_separate_git_dir_is_no_worktree() {
+        let l = Linked::new();
+        // The Git directory is in the sidecar; no worktree is.
+        l.fx.setup(&[
+            "init",
+            "-q",
+            "--separate-git-dir",
+            "foo-local/meta",
+            "apart",
+        ]);
+        l.fx.setup(&["-C", "apart", "remote", "add", "origin", ORIGIN]);
+        l.fx.setup(&[
+            "-C",
+            "apart",
+            "worktree",
+            "add",
+            "-q",
+            "--orphan",
+            "../linked",
+        ]);
+        for checkout in ["apart", "linked"] {
+            let target = l.resolve_from(&l.at("foo-local"), checkout);
+            assert!(target.is_ok(), "{checkout}: {target:?}");
+        }
+        // The main worktree is found from itself.
+        l.sidecar("apart/inner", MANIFEST);
+        let inner = l.resolve_from(&l.at("apart/inner"), "apart");
+        assert!(matches!(inner, Err(Error::Refused(_))), "{inner:?}");
+    }
+
+    #[test]
+    fn gits_failure_is_not_a_link_that_does_not_hold() {
+        let mut l = Linked::new();
+        l.fx.set_env("PATH", "/nonexistent");
+        let got = l.resolve("foo-local");
+        assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
+        // Nor is one that is stopped while it gives the remote's URL.
+        l.stub(
+            "git",
+            "case \"$*\" in *get-url*) kill -KILL $$ ;; esac\nPATH=$REAL_PATH exec git \"$@\"",
+        );
+        let got = l.resolve("foo-local");
+        assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
+        let why = "git remote get-url -- origin: exit -9";
+        assert_eq!(got.unwrap_err().to_string(), why);
+    }
+}

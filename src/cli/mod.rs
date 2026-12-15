@@ -1,5 +1,5 @@
-//! The `oss-sidecar` command line: Python's `cli`. Only `setup` and
-//! `--version` so far.
+//! The `oss-sidecar` command line: Python's `cli`. Only `setup`,
+//! `where store` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention and 2 when it could
 //! not do its work, which includes a usage error, an unexpected failure
@@ -7,6 +7,7 @@
 //! gone. Its own diagnostics go to stderr on one line, after the command's
 //! name.
 
+mod roots;
 pub mod setup;
 
 use std::ffi::OsString;
@@ -19,6 +20,9 @@ use clap::{Arg, ArgAction, Command};
 
 use crate::agents::Agent;
 use crate::base::text;
+
+/// A command's result; its error is what stopped it, to be told on stderr.
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// What `setup` registers: an agent's hooks, or the guard in Git.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +49,10 @@ fn command() -> Command {
                 .value_name("path")
                 .help("The oss-sidecar executable the hooks run (default: the one on PATH)"),
         );
+    let roots = Command::new("where")
+        .about("Print the sidecar's root, for scripts in the sidecar")
+        .subcommand_required(true)
+        .subcommand(Command::new("store").about("Print the root of the linked sidecar"));
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
         .version(crate::VERSION)
@@ -61,6 +69,7 @@ fn command() -> Command {
                 .help("Print version"),
         )
         .subcommand(setup)
+        .subcommand(roots)
 }
 
 /// Runs the command line `args`, without the program's name, and returns
@@ -103,6 +112,8 @@ fn run(args: Vec<OsString>) -> u8 {
                 setup::run(target, exe.filter(|exe| !exe.is_empty())),
             )
         }
+        // `store` is the only thing to ask for so far.
+        Some(("where", _)) => finish("where", roots::store()),
         _ => unreachable!("clap requires a known subcommand"),
     }
 }
@@ -116,7 +127,7 @@ struct Printed {
 
 /// Writes what `command` printed, or the error that stopped it, and
 /// returns the exit status.
-fn finish(command: &str, result: Result<Printed, Box<dyn std::error::Error>>) -> u8 {
+fn finish(command: &str, result: Result<Printed>) -> u8 {
     let written = match result {
         Ok(printed) => write_all(&printed),
         Err(why) => {

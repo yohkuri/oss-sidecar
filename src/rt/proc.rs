@@ -25,6 +25,7 @@
 //! last. The child does that itself, after the fork, so every child is
 //! forked rather than spawned with `posix_spawn`.
 
+use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read};
@@ -201,24 +202,19 @@ impl Exec {
         env: Option<&[(OsString, OsString)]>,
     ) -> io::Result<Exec> {
         let program = program.as_ref().as_bytes();
-        // A name given twice keeps its first place and its last value, as
-        // in a Python dict, so that the PATH searched is the one the child
-        // gets.
+        // A name given twice keeps its last value, so that the PATH searched
+        // is the one the child gets.
         let env = env.map(|env| {
-            let mut merged: Vec<(&OsStr, &OsStr)> = Vec::with_capacity(env.len());
+            let mut merged: BTreeMap<&OsStr, &OsStr> = BTreeMap::new();
             for (name, value) in env {
-                match merged.iter_mut().find(|(seen, _)| *seen == name) {
-                    Some(entry) => entry.1 = value,
-                    None => merged.push((name, value)),
-                }
+                merged.insert(name, value);
             }
             merged
         });
         let path = match &env {
             Some(env) => env
-                .iter()
-                .find(|(name, _)| *name == "PATH")
-                .map(|(_, value)| value.as_bytes().to_vec()),
+                .get(OsStr::new("PATH"))
+                .map(|path| path.as_bytes().to_vec()),
             None => std::env::var_os("PATH").map(|path| path.as_bytes().to_vec()),
         };
         let envp = env.map(|env| {
@@ -1071,15 +1067,16 @@ pub(crate) mod tests {
         let output = run(&Deadline::unarmed(), &["prog"], options).unwrap();
         let want = format!("last:{good}\n");
         assert_eq!(String::from_utf8(output.stdout).unwrap(), want);
-        // Each name reaches the child once, in its first place. The PATH
-        // given has no env, so it is named in full.
+        // Each name reaches the child once. The PATH given has no env, so it
+        // is named in full.
         let output = run(&Deadline::unarmed(), &["/usr/bin/env"], options).unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
-        let lines: Vec<_> = text
+        let mut lines: Vec<_> = text
             .lines()
             .filter(|line| line.starts_with("ONE=") || line.starts_with("PATH="))
             .collect();
-        assert_eq!(lines, [format!("PATH={good}"), "ONE=last".to_owned()]);
+        lines.sort_unstable();
+        assert_eq!(lines, ["ONE=last".to_owned(), format!("PATH={good}")]);
     }
 
     #[test]

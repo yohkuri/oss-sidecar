@@ -3,10 +3,9 @@
 //! either itself (I5).
 
 use std::env;
-use std::error::Error;
 use std::ffi::OsStr;
 
-use super::{Printed, Target};
+use super::{Printed, Result, Target};
 use crate::agents::{self, Agent};
 use crate::base::json::{self, Dumps};
 use crate::base::posix_path;
@@ -15,8 +14,6 @@ use crate::git::Git;
 use crate::modules::guard;
 use crate::prelude;
 use crate::rt::Deadline;
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
     let home = env::var_os("HOME");

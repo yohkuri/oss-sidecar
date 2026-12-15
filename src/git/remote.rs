@@ -35,10 +35,9 @@ impl Git<'_> {
     pub fn remote_fetch_url(&self, cwd: &str, name: &str) -> Result<Option<String>, Error> {
         // A name may start with `-`.
         let args = ["remote", "get-url", "--", name];
-        let output = self.run(&args, cwd, Call::UNCHECKED)?;
-        if output.code != 0 {
+        let Some(output) = self.find(&args, cwd)? else {
             return Ok(None);
-        }
+        };
         let mut url = String::from_utf8(output.stdout).map_err(|_| Error::NotUtf8)?;
         if url.ends_with('\n') {
             url.pop();

@@ -73,6 +73,9 @@ fn a_usage_error_exits_2_on_stderr() {
         &["--version=x"],
         &["help"],
         &["where"],
+        &["where", "st"],
+        &["where", "help"],
+        &["where", "store", "/somewhere"],
         &["set"],
         &["setup"],
         &["setup", "cl"],
@@ -378,4 +381,170 @@ fn an_ignored_sigchld_does_not_hide_how_git_ended() {
     let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(out.stdout.starts_with(b"[hook "));
+}
+
+/// A checkout of github.com/example/foo in `foo`, linked to the sidecar
+/// `foo-local` beside it, for `where` with the real Git.
+struct Linked {
+    _dir: TestDir,
+    root: String,
+}
+
+impl Linked {
+    fn new() -> Linked {
+        let dir = TestDir::new();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = root.to_str().unwrap().to_owned();
+        let fx = Linked { _dir: dir, root };
+        std::fs::create_dir(fx.at("home")).unwrap();
+        fx.git(&["init", "-q", "foo"]);
+        let origin = "https://github.com/example/foo.git";
+        fx.git(&["-C", "foo", "remote", "add", "origin", origin]);
+        fx.git(&["init", "-q", "foo-local"]);
+        std::fs::create_dir(fx.at("foo-local/.sidecar")).unwrap();
+        fx.manifest(1, "");
+        fx.link(&fx.at("foo-local"));
+        fx
+    }
+
+    fn at(&self, name: &str) -> String {
+        format!("{}/{name}", self.root)
+    }
+
+    fn link(&self, store: &str) {
+        self.git(&["-C", "foo", "config", "oss-sidecar.store", store]);
+    }
+
+    /// Writes the sidecar's manifest, with `rest` after what it must hold.
+    fn manifest(&self, version: u32, rest: &str) {
+        let text = format!("version = {version}\npublic = \"github.com/example/foo\"\n{rest}");
+        std::fs::write(self.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
+    }
+
+    fn isolated(&self, mut command: Command) -> Command {
+        for (key, _) in std::env::vars_os() {
+            if key.to_str().is_some_and(|key| key.starts_with("GIT_")) {
+                command.env_remove(key);
+            }
+        }
+        command
+            .current_dir(&self.root)
+            .env("HOME", self.at("home"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.root);
+        command
+    }
+
+    fn git(&self, args: &[&str]) {
+        let mut git = self.isolated(Command::new("git"));
+        assert!(git.args(args).status().unwrap().success(), "{args:?}");
+    }
+
+    /// `where store` to run in `cwd`.
+    fn where_store_command(&self, cwd: &str) -> Command {
+        let mut command = self.isolated(oss_sidecar());
+        command.args(["where", "store"]).current_dir(self.at(cwd));
+        command
+    }
+
+    /// The exit status, stdout and stderr of `where store` run in `cwd`.
+    fn where_store(&self, cwd: &str) -> (Option<i32>, String, String) {
+        told(&mut self.where_store_command(cwd))
+    }
+
+    /// Asserts that `where store` in the checkout fails, as `why` says.
+    fn refused(&self, why: &str) {
+        let line = format!("oss-sidecar where: {why}\n");
+        let want = (Some(2), String::new(), line);
+        assert_eq!(self.where_store("foo"), want);
+    }
+}
+
+fn told(command: &mut Command) -> (Option<i32>, String, String) {
+    let out = command.output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+#[test]
+fn where_store_prints_the_sidecars_root() {
+    let fx = Linked::new();
+    std::fs::create_dir(fx.at("foo/sub")).unwrap();
+    std::fs::create_dir(fx.at("foo-local/sub")).unwrap();
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "--orphan", "../topic"]);
+    let want = (Some(0), fx.at("foo-local\n"), String::new());
+    for cwd in ["foo", "foo/sub", "topic", "foo-local", "foo-local/sub"] {
+        assert_eq!(fx.where_store(cwd), want, "{cwd}");
+    }
+    // In the sidecar, the manifest only has to be there.
+    fx.manifest(1, "[handoff]\n");
+    assert_eq!(fx.where_store("foo-local"), want);
+}
+
+#[test]
+fn where_store_outside_a_linked_checkout_fails() {
+    let fx = Linked::new();
+    fx.git(&["init", "-q", "other"]);
+    // Not yet a sidecar without the manifest itself.
+    std::fs::create_dir(fx.at("other/.sidecar")).unwrap();
+    for cwd in ["home", "other", "foo/.git"] {
+        let line = format!(
+            "oss-sidecar where: {} is neither a sidecar nor a linked checkout\n",
+            fx.at(cwd)
+        );
+        assert_eq!(fx.where_store(cwd), (Some(2), String::new(), line));
+    }
+}
+
+#[test]
+fn where_store_checks_the_link() {
+    let fx = Linked::new();
+    let broken = |why: &str| {
+        fx.refused(&format!(
+            "the link does not check out: {why}; run oss-sidecar doctor"
+        ));
+    };
+    // It would lead to the sidecar from here, but not from everywhere.
+    fx.link("../foo-local");
+    broken("the link ../foo-local is not an absolute path");
+    fx.link(&fx.at("moved"));
+    broken(&format!(
+        "{}/.sidecar/manifest.toml: no manifest",
+        fx.at("moved")
+    ));
+    fx.link(&fx.at("foo-local"));
+    fx.manifest(1, "[handoff]\n");
+    broken("[handoff] sections must be three non-empty, one-line strings");
+    fx.manifest(2, "");
+    let (code, out, err) = fx.where_store("foo");
+    assert_eq!((code, out), (Some(2), String::new()));
+    assert!(
+        err.contains("check out: manifest version 2 is newer"),
+        "{err}"
+    );
+    // Git's failure says nothing about the link.
+    fx.manifest(1, "");
+    let bin = fx.at("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let real = std::env::var("PATH").unwrap();
+    let failing = "#!/bin/sh\ncase \"$*\" in *'worktree list'*) echo no >&2; exit 128;; esac\nPATH=$REAL_PATH exec git \"$@\"\n";
+    support::executable(&format!("{bin}/git"), failing, 0o755);
+    let mut command = fx.where_store_command("foo");
+    command
+        .env("PATH", format!("{bin}:{real}"))
+        .env("REAL_PATH", &real);
+    let (code, out, err) = told(&mut command);
+    let want = "oss-sidecar where: git worktree list --porcelain -z: no\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", want));
+}
+
+#[test]
+fn where_refuses_an_old_git() {
+    let out = Setup::new("2.44.1").run(&["where", "store"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "oss-sidecar where: Git 2.44.1 is too old; oss-sidecar needs Git 2.45 or later\n"
+    );
 }

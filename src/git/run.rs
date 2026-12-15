@@ -173,6 +173,18 @@ impl<'c> Git<'c> {
         }
     }
 
+    /// Runs a command that looks something up and may fail in any way when
+    /// there is nothing to find: its output, or None when it exits with a
+    /// failure. Ended by a signal, it gave no answer, which is an error.
+    pub fn find<S: AsRef<OsStr>>(&self, args: &[S], cwd: &str) -> Result<Option<Output>, Error> {
+        let output = self.run(args, cwd, Call::UNCHECKED)?;
+        match output.code {
+            0 => Ok(Some(output)),
+            ..0 => Err(failed(args, &output)),
+            _ => Ok(None),
+        }
+    }
+
     /// [`Git::ask`] with the stdout of a yes as text, without the line
     /// feeds that end it.
     pub fn ask_text<S: AsRef<OsStr>>(
@@ -203,7 +215,7 @@ pub(super) fn stdout_text(stdout: Vec<u8>) -> Result<String, Error> {
 }
 
 /// The error of a command that exited with a failure.
-pub(super) fn failed<S: AsRef<OsStr>>(args: &[S], output: &Output) -> Error {
+fn failed<S: AsRef<OsStr>>(args: &[S], output: &Output) -> Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stderr = text::strip(&stderr);
     Error::Failed(if stderr.is_empty() {

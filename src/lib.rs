@@ -11,6 +11,7 @@ pub mod base;
 pub mod cli;
 pub mod fsx;
 pub mod git;
+pub mod link;
 pub mod manifest;
 pub mod markdown;
 pub mod modules;

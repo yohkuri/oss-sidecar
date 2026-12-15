@@ -26,6 +26,11 @@ impl TestDir {
     pub fn path(&self) -> &str {
         &self.0
     }
+
+    /// The path of `name` in the directory.
+    pub fn at(&self, name: &str) -> String {
+        format!("{}/{name}", self.0)
+    }
 }
 
 impl Drop for TestDir {
