@@ -991,7 +991,7 @@
 "test_translations.OutlineTest.test_what_is_no_heading" = "pending"
 "test_translations.PlacementTest.test_a_directory_where_a_file_is" = "vectors:translations.json#directory"
 "test_translations.PlacementTest.test_a_name_too_long" = "vectors:translations.json#long"
-"test_translations.PlacementTest.test_meeting_another_translation_by_case" = "vectors:translations.json#case"
+"test_translations.PlacementTest.test_meeting_another_translation_by_case" = ["vectors:translations.json#case", "vectors:translations.json#exact"]
 "test_translations.PlacementTest.test_names" = "vectors:translations.json#name"
 "test_translations.PlacementTest.test_normalization_on_macos" = "rust:oss-sidecar/lib/oss_sidecar::modules::translations::catalog::tests::macos_takes_two_normalizations_for_one_name"
 "test_translations.PromoteTest.test_a_case_alias_of_the_own_set" = "pending"
@@ -1052,7 +1052,7 @@
 "test_translations.StatusTest.test_detached" = "rust:oss-sidecar/test/cli::tr_status_on_a_detached_head_says_where_translations_go"
 "test_translations.StatusTest.test_excluded_documents_do_not_block_placement" = "rust:oss-sidecar/test/cli::tr_status_tells_which_translations_cannot_be_placed"
 "test_translations.StatusTest.test_missing_then_matching" = "rust:oss-sidecar/test/cli::tr_status_follows_a_translation"
-"test_translations.StatusTest.test_modified_after_its_record" = "rust:oss-sidecar/test/cli::tr_status_uses_another_sets_translation"
+"test_translations.StatusTest.test_modified_after_its_record" = ["rust:oss-sidecar/test/cli::tr_status_follows_a_translation", "rust:oss-sidecar/test/cli::tr_status_uses_another_sets_translation"]
 "test_translations.StatusTest.test_paths_from_a_subdirectory" = "rust:oss-sidecar/test/cli::tr_status_takes_paths_from_where_it_runs"
 "test_translations.StatusTest.test_stale_after_the_source_changes" = "rust:oss-sidecar/test/cli::tr_status_follows_a_translation"
 "test_translations.StatusTest.test_the_hint_quotes_the_path" = "pending"

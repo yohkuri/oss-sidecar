@@ -71,20 +71,14 @@ pub enum Status {
     Excluded,
 }
 
-/// The branch that the worktree writes translations for.
-#[derive(Debug)]
-pub struct Own {
-    pub set: String,
-    pub full_ref: String,
-}
-
 /// Every public document of a worktree, against every set.
 #[derive(Debug)]
 pub struct Catalog {
-    /// None when HEAD is detached, where no set takes a translation.
-    pub own: Option<Own>,
+    /// The set of the worktree's branch, or None when HEAD is detached,
+    /// where no set takes a translation.
+    pub own: Option<String>,
     pub docs: Vec<Doc>,
-    /// Each set with its record, or why that cannot be read: the own one
+    /// Each set with its record, or why that cannot be used: the own one
     /// first, there or not, and then the others in byte order.
     pub sets: Vec<(String, Result<Record, String>)>,
     /// The translations that cannot be read.
@@ -93,13 +87,21 @@ pub struct Catalog {
 
 impl Catalog {
     /// The own set's name and record, unless there is none to write to: HEAD
-    /// is detached, or the record is unreadable or another branch's.
+    /// is detached, or the record cannot be used.
     pub fn own_record(&self) -> Option<(&str, &Record)> {
-        let own = self.own.as_ref()?;
-        let (_, record) = self.sets.first()?;
-        let record = record.as_ref().ok()?;
-        let theirs = record.full_ref.as_ref().is_some_and(|r| *r != own.full_ref);
-        (!theirs).then_some((own.set.as_str(), record))
+        let own = self.own.as_deref()?;
+        Some((own, self.record(own)?))
+    }
+
+    /// The set's record, when it can be used.
+    pub fn record(&self, set: &str) -> Option<&Record> {
+        let (_, record) = self.sets.iter().find(|(name, _)| name == set)?;
+        record.as_ref().ok()
+    }
+
+    /// Whether all was read, so that it is known which translation applies.
+    pub fn complete(&self) -> bool {
+        self.unreadable.is_empty() && self.sets.iter().all(|(_, record)| record.is_ok())
     }
 }
 
@@ -113,10 +115,8 @@ pub fn catalog(
     settings: &Translations,
     wanted: &[String],
 ) -> Result<Catalog, Error> {
-    let own = handoff::current_branch(git, top)?.map(|full_ref| Own {
-        set: handoff::note_name(&full_ref),
-        full_ref,
-    });
+    let full_ref = handoff::current_branch(git, top)?;
+    let own = full_ref.as_deref().map(handoff::note_name);
     let documents = documents(git, top)?;
     let excluded = untranslated(store)?;
     let placed: Vec<&str> = documents
@@ -130,12 +130,25 @@ pub fn catalog(
         git.ignore_case(store)?,
         fsx::name_max(store),
     );
-    let names =
-        record::sets(store, own.as_ref().map(|own| own.set.as_str())).map_err(Error::Unreadable)?;
+    let names = record::sets(store, own.as_deref()).map_err(Error::Unreadable)?;
     let sets: Vec<_> = names
         .into_iter()
         .map(|name| {
-            let record = record::load(store, &name);
+            let mut record = record::load(store, &name);
+            // A record of another branch's is not for this one to add to.
+            if own.as_ref() == Some(&name)
+                && let (
+                    Ok(Record {
+                        full_ref: Some(named),
+                        ..
+                    }),
+                    Some(own),
+                ) = (&record, &full_ref)
+                && named != own
+            {
+                let path = set_path(store, &name, RECORD);
+                record = Err(format!("{path} names {named}, not {own}"));
+            }
             (name, record)
         })
         .collect();
@@ -185,7 +198,7 @@ impl Catalog {
         digest: &str,
         unplaceable: Option<String>,
     ) -> (Status, Option<String>) {
-        let own = self.own.as_ref().map(|own| own.set.as_str());
+        let own = self.own.as_deref();
         let (mut matching, mut modified, mut stale, mut edited) = (None, None, None, None);
         for (set, record) in &self.sets {
             let Some(entry) = record.as_ref().ok().and_then(|r| r.entries.get(source)) else {

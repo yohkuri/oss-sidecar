@@ -121,7 +121,11 @@ pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(failed(e)),
         };
-        if !meta.is_dir() || Some(place(&meta)) == own_place {
+        // By name too: the own one may be new since it was looked for.
+        if !meta.is_dir()
+            || Some(place(&meta)) == own_place
+            || own.is_some_and(|own| entry.file_name() == own)
+        {
             continue;
         }
         let name = entry.file_name().into_string().map_err(|name| {

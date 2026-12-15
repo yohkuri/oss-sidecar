@@ -60,7 +60,7 @@ pub fn status(
     };
     for source in wanted {
         if !catalog.docs.iter().any(|doc| doc.source == *source) {
-            let why = "not a public document; git ls-files lists no such Markdown file";
+            let why = "not a public Markdown document of this worktree";
             report.problem("unknown", format!("{source}: {why}"));
         }
     }
@@ -88,12 +88,22 @@ pub fn status(
     for doc in &catalog.docs {
         shown.add(doc, report);
     }
-    for doc in &catalog.docs {
-        if let Some((from, own)) = promotable(&catalog, store, &settings.suffix, doc) {
-            let source = &doc.source;
-            let command = format!("{} tr promote -- {}", crate::NAME, shown.argument(source));
-            let why = format!("the translation in {from} matches; {command} copies it into {own}");
-            report.add("promotable", format!("{source}: {why}"));
+    // Else `tr promote` copies nothing.
+    if catalog.complete() {
+        for doc in &catalog.docs {
+            match promotable(&catalog, store, doc) {
+                Ok(Some((from, own))) => {
+                    let source = &doc.source;
+                    let command =
+                        format!("{} tr promote -- {}", crate::NAME, shown.argument(source));
+                    let why = format!(
+                        "the translation in {from} matches; {command} copies it into {own}"
+                    );
+                    report.add("promotable", format!("{source}: {why}"));
+                }
+                Ok(None) => {}
+                Err(why) => report.unchecked("unreadable", why),
+            }
         }
     }
     Ok(())
@@ -122,7 +132,9 @@ impl Shown<'_> {
             }
             State::Read { digest, status } => (digest, status),
         };
-        let own = self.catalog.own.as_ref().map(|own| own.set.as_str());
+        // The set that takes a translation, which is none when its record
+        // cannot be used: what is written there could not be recorded.
+        let own = self.catalog.own_record().map(|(own, _)| own);
         let path = |set: &str| set_path(self.store, set, &translation_name(source, self.suffix));
         let record = || {
             format!(
@@ -131,9 +143,12 @@ impl Shown<'_> {
                 self.argument(source)
             )
         };
-        let write = || match own {
-            Some(own) => format!("write {} and run {}", path(own), record()),
-            None => DETACHED.to_owned(),
+        let write = || match (own, &self.catalog.own) {
+            (Some(own), _) => format!("write {} and run {}", path(own), record()),
+            (None, Some(own)) => {
+                format!("the set {own} takes no translation until its record can be used")
+            }
+            (None, None) => DETACHED.to_owned(),
         };
         let (state, mut line) = match status {
             Status::Matching { set, .. } => ("matching", path(set)),
@@ -147,7 +162,7 @@ impl Shown<'_> {
                 ("modified", line)
             }
             Status::Stale { other } => {
-                let why = "translations exist only for other versions of the source";
+                let why = "translations exist only for another version, language or suffix";
                 ("stale", format!("{why}, such as {other}; {}", write()))
             }
             Status::Missing => {
@@ -192,32 +207,31 @@ impl Shown<'_> {
 
 /// The set whose translation of the document `tr promote` would copy, and
 /// the own one it would go into. None when no other set's applies or the own
-/// set's would be lost: one that differs and matches no record of it.
+/// set's would be lost: one that differs and matches no record of it. An
+/// error says why the own set's cannot be read.
 fn promotable<'c>(
     catalog: &'c Catalog,
     store: &str,
-    suffix: &str,
     doc: &'c Doc,
-) -> Option<(&'c str, &'c str)> {
+) -> Result<Option<(&'c str, &'c str)>, String> {
     let State::Read { status, .. } = &doc.state else {
-        return None;
+        return Ok(None);
     };
     let Status::Matching {
         set,
         unplaceable: None,
     } = status
     else {
-        return None;
+        return Ok(None);
     };
-    let (own, record) = catalog.own_record()?;
-    if own == set {
-        return None;
-    }
-    let (_, theirs) = catalog.sets.iter().find(|(name, _)| name == set)?;
-    let theirs = theirs.as_ref().ok()?;
-    let target = translation_name(&doc.source, suffix);
-    match record::digest(store, own, &target).ok()? {
-        Some(there) if !record.holds(&target, &there) && !theirs.holds(&target, &there) => None,
-        _ => Some((set, own)),
-    }
+    let Some((own, record)) = catalog.own_record().filter(|(own, _)| own != set) else {
+        return Ok(None);
+    };
+    let Some(entry) = catalog.record(set).and_then(|r| r.entries.get(&doc.source)) else {
+        return Ok(None);
+    };
+    let target = translation_name(&doc.source, &entry.suffix);
+    let lost = record::digest(store, own, &target)?
+        .is_some_and(|there| there != entry.translation_sha256 && !record.holds(&target, &there));
+    Ok((!lost).then_some((set, own)))
 }
