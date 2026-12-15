@@ -126,6 +126,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+    use crate::base::testdir::{TestDir, executable};
     use crate::git::fixture::Fixture;
 
     /// A fixture with a checkout of github.com/example/foo in `foo`, a
@@ -175,6 +176,21 @@ mod tests {
 
         fn resolve(&self, store: &str) -> Result<Target, Error> {
             self.resolve_from(&self.at(store), "foo")
+        }
+
+        /// Puts the shell script `body` first on PATH as `name`. It finds the
+        /// PATH behind it in REAL_PATH.
+        fn stub(&mut self, name: &str, body: &str) {
+            let bin = self.at("bin");
+            fs::create_dir(&bin).unwrap();
+            executable(
+                &format!("{bin}/{name}"),
+                &format!("#!/bin/sh\n{body}\n"),
+                0o755,
+            );
+            let real = std::env::var("PATH").unwrap();
+            self.fx.set_env("PATH", format!("{bin}:{real}"));
+            self.fx.set_env("REAL_PATH", real);
         }
 
         /// Why the link to `store` is refused.
@@ -256,12 +272,7 @@ mod tests {
     fn an_ssh_host_alias_is_resolved() {
         let mut l = Linked::new();
         l.in_checkout(&["remote", "set-url", "origin", "gh:example/foo.git"]);
-        let bin = l.at("bin");
-        fs::create_dir(&bin).unwrap();
-        let ssh = "#!/bin/sh\necho 'hostname github.com'\necho 'port 22'\n";
-        crate::base::testdir::executable(&format!("{bin}/ssh"), ssh, 0o755);
-        let path = std::env::var("PATH").unwrap();
-        l.fx.set_env("PATH", format!("{bin}:{path}"));
+        l.stub("ssh", "echo 'hostname github.com'\necho 'port 22'");
         l.resolve("foo-local").unwrap();
     }
 
@@ -311,14 +322,14 @@ mod tests {
 
     #[test]
     fn the_sidecar_must_be_your_own() {
-        let l = Linked::new();
         // Root owns everything a test can count on finding.
         if rustix::process::getuid().is_root() {
             return;
         }
-        let problem = place_problem("/usr", &l.at("home"), [l.at("foo").as_str()]);
+        let home = TestDir::new();
+        let problem = place_problem("/usr", home.path(), []).unwrap();
         let want = "the sidecar /usr is not owned by you";
-        assert_eq!(problem.unwrap().as_deref(), Some(want));
+        assert_eq!(problem.as_deref(), Some(want));
     }
 
     #[test]
@@ -346,8 +357,15 @@ mod tests {
             "apart",
         ]);
         l.fx.setup(&["-C", "apart", "remote", "add", "origin", ORIGIN]);
-        let add = ["worktree", "add", "-q", "--orphan", "../linked"];
-        l.fx.setup(&[&["-C", "apart"], &add[..]].concat());
+        l.fx.setup(&[
+            "-C",
+            "apart",
+            "worktree",
+            "add",
+            "-q",
+            "--orphan",
+            "../linked",
+        ]);
         for checkout in ["apart", "linked"] {
             let target = l.resolve_from(&l.at("foo-local"), checkout);
             assert!(target.is_ok(), "{checkout}: {target:?}");
@@ -365,13 +383,10 @@ mod tests {
         let got = l.resolve("foo-local");
         assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
         // Nor is one that is stopped while it gives the remote's URL.
-        let real = std::env::var("PATH").unwrap();
-        fs::create_dir(l.at("bin")).unwrap();
-        let body = "#!/bin/sh\ncase \"$*\" in *get-url*) kill -KILL $$ ;; esac\n\
-                    PATH=$REAL_PATH exec git \"$@\"\n";
-        crate::base::testdir::executable(&l.at("bin/git"), body, 0o755);
-        l.fx.set_env("PATH", format!("{}:{real}", l.at("bin")));
-        l.fx.set_env("REAL_PATH", real);
+        l.stub(
+            "git",
+            "case \"$*\" in *get-url*) kill -KILL $$ ;; esac\nPATH=$REAL_PATH exec git \"$@\"",
+        );
         let got = l.resolve("foo-local");
         assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
     }

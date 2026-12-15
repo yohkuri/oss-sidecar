@@ -1,6 +1,6 @@
 //! Where a repository's worktrees and shared Git directory are.
 
-use super::run::{Call, Error, Git, decode, failed, stdout_text};
+use super::run::{Call, Error, Git, decode, stdout_text};
 use crate::fsx::same_path;
 
 /// A worktree as `git worktree list` gives it.
@@ -20,13 +20,10 @@ impl Git<'_> {
     /// search; what must stop when Git fails, as the guard, asks otherwise.
     pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
         let args = ["rev-parse", "--show-toplevel"];
-        let output = self.run(&args, cwd, Call::UNCHECKED)?;
-        match output.code {
-            0 => Ok(Some(stdout_text(output.stdout)?).filter(|top| !top.is_empty())),
-            // A signal ended it, so it gave no answer.
-            ..0 => Err(failed(&args, &output)),
-            _ => Ok(None),
-        }
+        let Some(output) = self.find(&args, cwd)? else {
+            return Ok(None);
+        };
+        Ok(Some(stdout_text(output.stdout)?).filter(|top| !top.is_empty()))
     }
 
     /// The absolute path of the Git directory the worktrees share.
@@ -87,22 +84,22 @@ mod tests {
     use super::*;
     use crate::git::fixture::Fixture;
 
-    /// `name` in the fixture's directory, as Git spells it.
-    fn at(fx: &Fixture, name: &str) -> String {
-        let dir = fs::canonicalize(fx.path()).unwrap();
-        dir.join(name).to_str().unwrap().to_owned()
+    /// The fixture's directory, as Git spells it.
+    fn root(fx: &Fixture) -> String {
+        let root = fs::canonicalize(fx.path()).unwrap();
+        root.to_str().unwrap().to_owned()
     }
 
     #[test]
     fn the_root_of_the_worktree_around_a_directory() {
         let fx = Fixture::new();
         fx.setup(&["init", "-q", "a b\n"]);
-        let top = at(&fx, "a b\n");
+        let top = format!("{}/a b\n", root(&fx));
         fs::create_dir(format!("{top}/sub")).unwrap();
         // Trailing line feeds are lost, as in Python.
-        let found = fx.git().toplevel(&format!("{top}/sub")).unwrap();
-        assert_eq!(found.as_deref(), Some(top.trim_end()));
         let git = fx.git();
+        let found = git.toplevel(&format!("{top}/sub")).unwrap();
+        assert_eq!(found.as_deref(), Some(top.trim_end()));
         assert_eq!(git.toplevel(fx.path()).unwrap(), None);
         assert_eq!(git.toplevel(&format!("{top}/.git")).unwrap(), None);
         fs::write(format!("{top}/.git/config"), "[bad").unwrap();
@@ -125,29 +122,28 @@ mod tests {
         for name in ["one two", "gone"] {
             fx.setup(&["worktree", "add", "-q", "--detach", name]);
         }
-        fs::remove_dir_all(at(&fx, "gone")).unwrap();
-        let top = at(&fx, "");
-        let top = top.trim_end_matches('/');
+        let top = root(&fx);
+        let [topic, gone] = ["one two", "gone"].map(|name| format!("{top}/{name}"));
+        fs::remove_dir_all(&gone).unwrap();
         let git = fx.git();
-        let listed = git.worktrees(&at(&fx, "one two")).unwrap();
-        let paths: Vec<&str> = listed.iter().map(|w| w.path.as_str()).collect();
-        assert_eq!(paths[0], top);
-        let mut linked = paths[1..].to_vec();
-        linked.sort_unstable();
-        assert_eq!(linked, [at(&fx, "gone"), at(&fx, "one two")]);
+        let listed = git.worktrees(&topic).unwrap();
         assert!(listed.iter().all(|w| !w.bare));
-        let common = git.common_dir(&at(&fx, "one two")).unwrap();
-        assert_eq!(common, at(&fx, ".git"));
-        assert_eq!(git.common_dir(top).unwrap(), common);
-        let main = git.main_root(&at(&fx, "one two"), &common, &listed);
-        assert_eq!(main.unwrap().as_deref(), Some(top));
+        assert_eq!(listed[0].path, top);
+        let mut linked: Vec<_> = listed[1..].iter().map(|w| &w.path).collect();
+        linked.sort_unstable();
+        assert_eq!(linked, [&gone, &topic]);
+        let common = git.common_dir(&topic).unwrap();
+        assert_eq!(common, format!("{top}/.git"));
+        assert_eq!(git.common_dir(&top).unwrap(), common);
+        let main = git.main_root(&topic, &common, &listed).unwrap();
+        assert_eq!(main, Some(top));
     }
 
     #[test]
     fn a_bare_repository_has_no_main_worktree() {
         let fx = Fixture::new();
         fx.setup(&["init", "-q", "--bare", "bare"]);
-        let bare = at(&fx, "bare");
+        let bare = format!("{}/bare", root(&fx));
         let listed = fx.git().worktrees(&bare).unwrap();
         assert_eq!(
             listed,
@@ -163,7 +159,8 @@ mod tests {
     fn only_the_main_worktree_knows_its_root_with_a_separate_git_dir() {
         let fx = Fixture::new();
         fx.setup(&["init", "-q", "--separate-git-dir", "meta", "main"]);
-        let (meta, main, linked) = (at(&fx, "meta"), at(&fx, "main"), at(&fx, "linked"));
+        let root = root(&fx);
+        let [meta, main, linked] = ["meta", "main", "linked"].map(|name| format!("{root}/{name}"));
         fx.setup(&["-C", "main", "worktree", "add", "-q", "--orphan", &linked]);
         let git = fx.git();
         let root_from = |top: &str| {

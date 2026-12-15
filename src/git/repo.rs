@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn the_version_comes_from_git() {
         let (major, minor, _) = Fixture::new().git().version().unwrap();
-        assert!((major, minor) >= (2, 45), "{major}.{minor}");
+        assert!((major, minor) >= MIN_VERSION, "{major}.{minor}");
         let failing = "#!/bin/sh\necho 'git version 2.54.0'\nexit 3\n";
         let fx = Fixture::with_program("git", Some(failing));
         assert!(matches!(fx.git().version(), Err(Error::Failed(_))));

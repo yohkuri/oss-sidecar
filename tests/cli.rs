@@ -402,7 +402,7 @@ impl Linked {
         fx.git(&["-C", "foo", "remote", "add", "origin", origin]);
         fx.git(&["init", "-q", "foo-local"]);
         std::fs::create_dir(fx.at("foo-local/.sidecar")).unwrap();
-        fx.manifest("");
+        fx.manifest(1, "");
         fx.link(&fx.at("foo-local"));
         fx
     }
@@ -416,8 +416,8 @@ impl Linked {
     }
 
     /// Writes the sidecar's manifest, with `rest` after what it must hold.
-    fn manifest(&self, rest: &str) {
-        let text = format!("version = 1\npublic = \"github.com/example/foo\"\n{rest}");
+    fn manifest(&self, version: u32, rest: &str) {
+        let text = format!("version = {version}\npublic = \"github.com/example/foo\"\n{rest}");
         std::fs::write(self.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
     }
 
@@ -441,11 +441,16 @@ impl Linked {
         assert!(git.args(args).status().unwrap().success(), "{args:?}");
     }
 
+    /// `where store` to run in `cwd`.
+    fn where_store_command(&self, cwd: &str) -> Command {
+        let mut command = self.isolated(oss_sidecar());
+        command.args(["where", "store"]).current_dir(self.at(cwd));
+        command
+    }
+
     /// The exit status, stdout and stderr of `where store` run in `cwd`.
     fn where_store(&self, cwd: &str) -> (Option<i32>, String, String) {
-        let mut command = self.isolated(oss_sidecar());
-        let command = command.args(["where", "store"]).current_dir(self.at(cwd));
-        told(command)
+        told(&mut self.where_store_command(cwd))
     }
 
     /// Asserts that `where store` in the checkout fails, as `why` says.
@@ -467,14 +472,13 @@ fn where_store_prints_the_sidecars_root() {
     let fx = Linked::new();
     std::fs::create_dir(fx.at("foo/sub")).unwrap();
     std::fs::create_dir(fx.at("foo-local/sub")).unwrap();
-    let topic = ["worktree", "add", "-q", "--orphan", "../topic"];
-    fx.git(&[&["-C", "foo"], &topic[..]].concat());
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "--orphan", "../topic"]);
     let want = (Some(0), fx.at("foo-local\n"), String::new());
     for cwd in ["foo", "foo/sub", "topic", "foo-local", "foo-local/sub"] {
         assert_eq!(fx.where_store(cwd), want, "{cwd}");
     }
     // In the sidecar, the manifest only has to be there.
-    fx.manifest("[handoff]\n");
+    fx.manifest(1, "[handoff]\n");
     assert_eq!(fx.where_store("foo-local"), want);
 }
 
@@ -510,10 +514,9 @@ fn where_store_checks_the_link() {
         fx.at("moved")
     ));
     fx.link(&fx.at("foo-local"));
-    fx.manifest("[handoff]\n");
+    fx.manifest(1, "[handoff]\n");
     broken("[handoff] sections must be three non-empty, one-line strings");
-    let newer = "version = 2\npublic = \"github.com/example/foo\"\n";
-    std::fs::write(fx.at("foo-local/.sidecar/manifest.toml"), newer).unwrap();
+    fx.manifest(2, "");
     let (code, out, err) = fx.where_store("foo");
     assert_eq!((code, out), (Some(2), String::new()));
     assert!(
@@ -521,14 +524,13 @@ fn where_store_checks_the_link() {
         "{err}"
     );
     // Git's failure says nothing about the link.
-    fx.manifest("");
+    fx.manifest(1, "");
     let bin = fx.at("bin");
     std::fs::create_dir(&bin).unwrap();
     let real = std::env::var("PATH").unwrap();
     let failing = "#!/bin/sh\ncase \"$*\" in *'worktree list'*) echo no >&2; exit 128;; esac\nPATH=$REAL_PATH exec git \"$@\"\n";
     support::executable(&format!("{bin}/git"), failing, 0o755);
-    let mut command = fx.isolated(oss_sidecar());
-    command.args(["where", "store"]).current_dir(fx.at("foo"));
+    let mut command = fx.where_store_command("foo");
     command
         .env("PATH", format!("{bin}:{real}"))
         .env("REAL_PATH", &real);

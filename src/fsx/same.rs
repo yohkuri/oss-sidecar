@@ -2,24 +2,21 @@
 //! exist, so that neither symlinks nor the case of a name on a file system
 //! that ignores it matter.
 
-use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 
+use super::Stat;
 use crate::base::posix_path::{dirname, realpath};
 
-/// The device and inode that `path` leads to, or None when it cannot be
-/// told.
-fn identity(path: &str) -> Option<(u64, u64)> {
-    let meta = fs::metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
+/// What `path` leads to, or None when it cannot be told.
+fn stat(path: &str) -> Option<Stat> {
+    rustix::fs::stat(path).ok().map(Stat)
 }
 
 /// Whether both paths lead to the same file or directory; when either does
 /// not exist, whether they would, as far as their symlinks tell.
 pub fn same_path(a: &str, b: &str) -> io::Result<bool> {
-    match (identity(a), identity(b)) {
-        (Some(a), Some(b)) => Ok(a == b),
+    match (stat(a), stat(b)) {
+        (Some(a), Some(b)) => Ok(a.same_file(&b)),
         _ => Ok(realpath(a)? == realpath(b)?),
     }
 }
@@ -30,13 +27,13 @@ pub fn same_path(a: &str, b: &str) -> io::Result<bool> {
 /// A parent that cannot be looked up contains nothing: a child below it
 /// could not be reached through it either.
 pub fn contains(parent: &str, child: &str) -> io::Result<bool> {
-    let Some(target) = identity(parent) else {
+    let Some(target) = stat(parent) else {
         return Ok(false);
     };
     let child = realpath(child)?;
     let mut path = child.as_str();
     loop {
-        if identity(path) == Some(target) {
+        if stat(path).is_some_and(|entry| entry.same_file(&target)) {
             return Ok(true);
         }
         let up = dirname(path);
@@ -49,7 +46,7 @@ pub fn contains(parent: &str, child: &str) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::Permissions;
+    use std::fs::{self, Permissions};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
@@ -74,33 +71,31 @@ mod tests {
     #[test]
     fn symlinks_are_resolved_before_comparing() {
         let dir = TestDir::new();
-        let at = |name: &str| format!("{}/{name}", dir.path());
-        fs::create_dir_all(at("a/b")).unwrap();
-        fs::create_dir(at("c")).unwrap();
-        symlink(at("a/b"), at("c/link")).unwrap();
-        assert!(contains(&at("a"), &at("c/link")).unwrap());
-        assert!(contains(&at("c/link"), &at("a/b/missing")).unwrap());
+        fs::create_dir_all(dir.at("a/b")).unwrap();
+        fs::create_dir(dir.at("c")).unwrap();
+        symlink(dir.at("a/b"), dir.at("c/link")).unwrap();
+        assert!(contains(&dir.at("a"), &dir.at("c/link")).unwrap());
+        assert!(contains(&dir.at("c/link"), &dir.at("a/b/missing")).unwrap());
         // The parent of what the link leads to, not of the link.
-        assert!(contains(&at("a"), &at("c/link/..")).unwrap());
-        assert!(!contains(&at("c"), &at("c/link")).unwrap());
-        assert!(same_path(&at("c/link"), &at("a/b")).unwrap());
-        assert!(same_path(&at("c/link/x"), &at("a/b/x")).unwrap());
-        assert!(!same_path(&at("c/link/x"), &at("c/x")).unwrap());
-        assert!(!same_path(&at("a"), &at("a/b")).unwrap());
+        assert!(contains(&dir.at("a"), &dir.at("c/link/..")).unwrap());
+        assert!(!contains(&dir.at("c"), &dir.at("c/link")).unwrap());
+        assert!(same_path(&dir.at("c/link"), &dir.at("a/b")).unwrap());
+        assert!(same_path(&dir.at("c/link/x"), &dir.at("a/b/x")).unwrap());
+        assert!(!same_path(&dir.at("c/link/x"), &dir.at("c/x")).unwrap());
+        assert!(!same_path(&dir.at("a"), &dir.at("a/b")).unwrap());
     }
 
     #[test]
     fn a_path_that_cannot_be_looked_up() {
         let dir = TestDir::new();
-        let at = |name: &str| format!("{}/{name}", dir.path());
-        let inner = at("a/closed/b");
+        let inner = dir.at("a/closed/b");
         fs::create_dir_all(&inner).unwrap();
-        fs::set_permissions(at("a/closed"), Permissions::from_mode(0o0)).unwrap();
+        fs::set_permissions(dir.at("a/closed"), Permissions::from_mode(0o0)).unwrap();
         // Root looks it up all the same.
-        let seen = identity(&inner).is_some();
-        let below = contains(&at("a"), &inner);
+        let seen = stat(&inner).is_some();
+        let below = contains(&dir.at("a"), &inner);
         let itself = contains(&inner, &inner);
-        fs::set_permissions(at("a/closed"), Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(dir.at("a/closed"), Permissions::from_mode(0o755)).unwrap();
         assert!(below.unwrap());
         assert_eq!(itself.unwrap(), seen);
     }

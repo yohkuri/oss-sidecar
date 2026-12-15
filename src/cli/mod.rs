@@ -21,6 +21,9 @@ use clap::{Arg, ArgAction, Command};
 use crate::agents::Agent;
 use crate::base::text;
 
+/// A command's result; its error is what stopped it, to be told on stderr.
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 /// What `setup` registers: an agent's hooks, or the guard in Git.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
@@ -124,7 +127,7 @@ struct Printed {
 
 /// Writes what `command` printed, or the error that stopped it, and
 /// returns the exit status.
-fn finish(command: &str, result: Result<Printed, Box<dyn std::error::Error>>) -> u8 {
+fn finish(command: &str, result: Result<Printed>) -> u8 {
     let written = match result {
         Ok(printed) => write_all(&printed),
         Err(why) => {

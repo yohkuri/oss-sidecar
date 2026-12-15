@@ -3,14 +3,12 @@
 use std::env;
 use std::error::Error;
 
-use super::Printed;
+use super::{Printed, Result};
 use crate::base::posix_path;
 use crate::git::Git;
 use crate::prelude::STORE_KEY;
 use crate::rt::Deadline;
 use crate::{link, manifest};
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// What the working directory is in.
 enum Place {
