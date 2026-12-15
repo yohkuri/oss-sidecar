@@ -939,8 +939,8 @@ fn handoff_lint_reads_every_note() {
     // both are told.
     let mut command = notes.fx.command("foo", &["handoff", "lint"]);
     notes.fx.break_git(&mut command, "check-ref-format");
-    let (code, out, _) = told(&mut command);
-    assert_eq!(code, Some(2), "{out}");
+    let (code, out, err) = told(&mut command);
+    assert_eq!((code, err.as_str()), (Some(2), ""), "{out}");
     let states: Vec<_> = out.lines().filter_map(|l| l.split(' ').next()).collect();
     assert_eq!(states, ["unchecked", "unchecked", "section"], "{out}");
 }
