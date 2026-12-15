@@ -199,7 +199,7 @@ fn a_commit_that_adds_a_trace_stops() {
             "c d.txt:1: holds the forbidden word 'plans/'",
             "c d.txt:2: holds the forbidden word '秘密'",
             "pre-commit stopped: the commit would carry the sidecar's traces into the public \
-             repository. Remove them, or, for a directory name meant to be public, run \
+             repository. Remove them, or, if the directory name is meant to be public, run \
              oss-sidecar link --allow-name",
         ]
     );
@@ -237,7 +237,10 @@ fn a_name_allowed_in_the_clone_passes() {
     let store = fx.store();
     fx.stage("a.txt", &store);
     let want = format!("a.txt:1: holds the sidecar's path '{store}'");
-    assert_eq!(fx.found(), [want.as_str()]);
+    let said = fx.said(&mut fx.guard(&["pre-commit"]));
+    assert_eq!(said[..said.len() - 1], [want]);
+    // The path has no exception, so none is named.
+    assert!(said[1].ends_with("Remove them"), "{said:?}");
     // The exception is for that name only.
     fx.git(&["config", "oss-sidecar.allowName", "other"]);
     assert_eq!(fx.found().len(), 3);
@@ -253,7 +256,12 @@ fn a_move_adds_its_new_path_and_a_copy_everything() {
     assert!(fx.found().is_empty());
     fx.git(&["mv", "new.txt", "foo-local.txt"]);
     assert_eq!(fx.found(), [format!("foo-local.txt (path): {NAME}")]);
-    fx.git(&["mv", "foo-local.txt", "old.txt"]);
+    // What the move changes besides, also where Git would take it for binary.
+    fx.write(".git/info/attributes", "*.txt -diff\n");
+    fx.git(&["mv", "foo-local.txt", "new.txt"]);
+    fx.stage("new.txt", format!("{lines}foo-local\nfoo-local\n"));
+    assert_eq!(fx.found(), [format!("new.txt:22: {NAME}")]);
+    fx.git(&["reset", "-q", "--hard"]);
     fx.stage("copy.txt", format!("{lines}foo-local\n"));
     assert_eq!(fx.found(), [format!("copy.txt:21: {NAME}")]);
 }
@@ -333,6 +341,19 @@ fn a_submodule_is_checked_by_its_path() {
     fx.git(&["config", "diff.ignoreSubmodules", "all"]);
     fx.git(&["update-index", "--add", "--cacheinfo", &entry]);
     assert_eq!(fx.found(), [format!("deps/foo-local (path): {NAME}")]);
+    // Not by the line that Git makes up for its commit.
+    fx.0.manifest(1, "[guard]\nforbid = [\"project\"]\n");
+    // A file that comes after it in the comparison is read as any other.
+    fx.stage("e.txt", "Subproject commit\n");
+    let want = [
+        format!("deps/foo-local (path): {NAME}"),
+        "e.txt:1: holds the forbidden word 'project'".to_owned(),
+    ];
+    assert_eq!(fx.found(), want);
+    fx.git_commit(&["-m", "deps"]);
+    let entry = format!("160000,{},deps/foo-local", fx.git(&["rev-parse", "HEAD"]));
+    fx.git(&["update-index", "--cacheinfo", &entry]);
+    assert!(fx.found().is_empty());
 }
 
 #[test]
@@ -430,6 +451,8 @@ fn a_message_in_another_encoding_stops_only_for_words_that_need_utf8() {
                   not in UTF-8 but in ISO-8859-1, so \"privé\" cannot be looked for in it";
     let said = fx.message(b"priv\xe9\n");
     assert!(said[0].starts_with(cannot), "{said:?}");
+    // What it declares is enough.
+    assert_eq!(fx.message("fine\n"), said);
     fx.git(&["config", "--unset", "i18n.commitEncoding"]);
     assert_eq!(fx.message(b"priv\xe9\n").len(), 1);
     let want = ["commit message line 1: holds the forbidden word 'privé'"];
@@ -468,6 +491,21 @@ fn a_merge_answers_for_what_is_not_published() {
     assert_eq!(fx.found(), want);
     fx.git(&["merge", "--abort"]);
     fx.passes(&merge);
+}
+
+#[test]
+fn a_merge_without_a_trace_asks_nothing_about_its_parents() {
+    let fx = Guarded::new();
+    fx.branch("up", "up.txt");
+    fx.git(&["update-ref", "refs/remotes/origin/main", "up"]);
+    fx.git(&["merge", "-q", "--no-commit", "up"]);
+    let compared = |fx: &Guarded| {
+        let calls = fx.0.git_calls(&mut fx.guard(&["pre-commit"]), "$*");
+        calls.lines().filter(|call| call.contains(" diff ")).count()
+    };
+    assert_eq!(compared(&fx), 2);
+    fx.stage("up.txt", "fine\n");
+    assert_eq!(compared(&fx), 1);
 }
 
 #[test]
@@ -551,7 +589,10 @@ fn the_path_and_the_name_are_checked_without_a_manifest() {
     fx.0.manifest(1, "[guard]\nforbid = [\"plans/\"]\n");
     fx.stage("a.txt", "foo-local\nplans/\n");
     assert_eq!(fx.found().len(), 2);
-    let want = [format!("a.txt:1: {NAME}")];
+    let store = fx.store();
+    fx.stage("b.txt", &store);
+    let path = format!("b.txt:1: holds the sidecar's path '{store}'");
+    let want = [format!("a.txt:1: {NAME}"), path];
     // An unlink cut off after it removed the link.
     fx.git(&["config", "--unset", "oss-sidecar.store"]);
     assert_eq!(fx.found(), want);

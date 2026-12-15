@@ -6,7 +6,7 @@ use std::path::Path;
 use std::str;
 
 use super::policy::{Word, first_in};
-use super::{Result, Stop};
+use super::{Problem, Result, Stop};
 use crate::git::{Git, decode};
 
 /// Git's cut line, after the comment string and a space, under `commit
@@ -20,7 +20,7 @@ const SCISSORS: &str = "------------------------ >8 ------------------------";
 /// Its comment lines are passed over: Git's own name the branch and the
 /// files, and leave the message. Those that `commit -m` keeps are left to
 /// `pre-push`, which checks the saved message.
-pub fn check_file(git: &Git, top: &str, file: &OsStr, words: &[Word]) -> Result<Vec<String>> {
+pub fn check_file(git: &Git, top: &str, file: &OsStr, words: &[Word]) -> Result<Vec<Problem>> {
     let path = Path::new(top).join(file);
     let data = fs::read(&path).map_err(|e| {
         let path = path.display();
@@ -65,7 +65,7 @@ fn check<'l>(
     lines: impl Iterator<Item = Option<&'l [u8]>>,
     encoding: Option<&str>,
     words: &[Word],
-) -> Result<Vec<String>> {
+) -> Result<Vec<Problem>> {
     let utf8 = |name: &str| ["utf-8", "utf8"].contains(&name.to_ascii_lowercase().as_str());
     let encoding = encoding.filter(|name| !utf8(name));
     let mut problems = Vec::new();

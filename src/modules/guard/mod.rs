@@ -64,6 +64,14 @@ impl From<git::Error> for Stop {
     }
 }
 
+/// What a command would carry into the public repository.
+pub struct Problem {
+    /// Where it is and what it holds.
+    pub text: String,
+    /// Whether `link --allow-name` can let it pass.
+    pub can_be_allowed: bool,
+}
+
 type Result<T> = std::result::Result<T, Stop>;
 
 /// The worktree the hook runs in.
@@ -107,9 +115,15 @@ impl Repo {
 }
 
 /// Runs the guard for the Git hook `hook` with the arguments Git gave it:
-/// what the command would carry into the public repository, a line each, and
-/// nothing when it may go on. `home` is the user's home directory.
-pub fn run(git: &Git, home: &str, hook: &str, args: &[OsString], cwd: &str) -> Result<Vec<String>> {
+/// its problems, none when the command may go on. `home` is the user's home
+/// directory.
+pub fn run(
+    git: &Git,
+    home: &str,
+    hook: &str,
+    args: &[OsString],
+    cwd: &str,
+) -> Result<Vec<Problem>> {
     let Some(repo) = Repo::find(git, cwd)? else {
         return Ok(Vec::new());
     };
@@ -135,24 +149,27 @@ pub fn run(git: &Git, home: &str, hook: &str, args: &[OsString], cwd: &str) -> R
 /// What the index that Git is about to commit adds. A merge answers only
 /// for what is new against the published commits it merges too: what those
 /// added is out already.
-fn check_index(git: &Git, repo: &Repo, policy: &Policy, hook: &str) -> Result<Vec<String>> {
+///
+/// Git settles what it commits before `pre-merge-commit` and before
+/// `prepare-commit-msg`, so a hook that takes a trace out of the index there,
+/// ahead of the guard, hides it. `pre-push` is to find it in the commit.
+fn check_index(git: &Git, repo: &Repo, policy: &Policy, hook: &str) -> Result<Vec<Problem>> {
     let top = &repo.top;
-    let mut merged = Vec::new();
-    if let Some(public) = &policy.public {
-        let heads = merge_heads(repo, hook);
-        if !heads.is_empty() {
-            let published = Published::new(git, top, public)?;
-            for head in heads {
-                if published.holds(git, top, &head)? {
-                    merged.push(head);
-                }
-            }
-        }
-    }
     let added = diff::of_index(git, top, None)?;
     let mut matches = diff::Matches::find(&added, &policy.words)?;
-    for head in &merged {
-        matches.keep_added(&diff::of_index(git, top, Some(head))?)?;
+    let heads = merge_heads(repo, hook);
+    // Nothing to leave out, or no merge: ask nothing more, since in a partial
+    // clone another comparison can fetch.
+    if let Some(public) = &policy.public
+        && !matches.is_empty()
+        && !heads.is_empty()
+    {
+        let published = Published::new(git, top, public)?;
+        for head in heads {
+            if published.holds(git, top, &head)? {
+                matches.keep_added(&diff::of_index(git, top, Some(&head))?)?;
+            }
+        }
     }
     Ok(matches.problems())
 }

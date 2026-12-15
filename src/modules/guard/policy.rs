@@ -1,6 +1,6 @@
 //! What the guard looks for in a clone.
 
-use super::{Repo, Result, Stop};
+use super::{Problem, Repo, Result, Stop};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, realpath};
 use crate::base::text;
@@ -18,15 +18,29 @@ const ALLOW_KEY: &str = "oss-sidecar.allowName";
 /// What must not reach the public repository.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Word {
-    /// What it is, as messages say.
-    label: &'static str,
+    kind: Kind,
     pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Path,
+    Name,
+    Forbidden,
 }
 
 impl Word {
     /// The problem of finding it at `place`.
-    pub fn found(&self, place: &str) -> String {
-        format!("{place}: holds {} {}", self.label, text::repr(&self.text))
+    pub fn found(&self, place: &str) -> Problem {
+        let label = match self.kind {
+            Kind::Path => "the sidecar's path",
+            Kind::Name => "the sidecar's directory name",
+            Kind::Forbidden => "the forbidden word",
+        };
+        Problem {
+            text: format!("{place}: holds {label} {}", text::repr(&self.text)),
+            can_be_allowed: self.kind == Kind::Name,
+        }
     }
 
     fn is_in(&self, data: &[u8]) -> bool {
@@ -83,10 +97,10 @@ impl Policy {
         };
 
         let mut words: Vec<Word> = Vec::new();
-        let mut add = |label, text: String| {
-            // The first, most specific label wins.
+        let mut add = |kind, text: String| {
+            // The first, most specific kind wins.
             if !text.is_empty() && words.iter().all(|word| word.text != text) {
-                words.push(Word { label, text });
+                words.push(Word { kind, text });
             }
         };
         // The link may reach the sidecar through a symlink.
@@ -99,18 +113,18 @@ impl Policy {
         };
         for path in paths() {
             for form in path_forms(path, home) {
-                add("the sidecar's path", form);
+                add(Kind::Path, form);
             }
         }
         let allowed = git.config_get(&repo.top, ALLOW_KEY)?;
         for path in paths() {
             let directory = basename(path);
             if allowed.as_deref() != Some(directory) {
-                add("the sidecar's directory name", directory.to_owned());
+                add(Kind::Name, directory.to_owned());
             }
         }
         for word in manifest.iter().flat_map(|m| &m.guard_forbid) {
-            add("the forbidden word", word.clone());
+            add(Kind::Forbidden, word.clone());
         }
         Ok(Some(Policy {
             words,

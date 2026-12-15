@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use super::policy::{Word, first_in};
-use super::{Result, Stop};
+use super::{Problem, Result, Stop};
 use crate::git::{Call, Git};
 
 /// The entries and the patch of a comparison in one output, as stored and
@@ -79,7 +79,14 @@ fn read<'d>(output: &'d [u8], mut visit: impl FnMut(Place<'d>, &'d [u8])) -> Opt
     // that no added line passes for a header.
     let mut lines = rest.strip_prefix(b"\0")?.split(|&b| b == b'\n');
     let mut file: &[u8] = b"";
+    let mut submodule = false;
     while let Some(line) = lines.next() {
+        if line.starts_with(b"diff --git ") {
+            submodule = false;
+        } else if line.starts_with(b"index ") || line.starts_with(b"new ") {
+            // `index <id>..<id> 160000`, `new file mode 160000` or `new mode 160000`
+            submodule |= line.ends_with(b" 160000");
+        }
         if let Some(name) = line.strip_prefix(b"+++ ") {
             // Git ends a name that holds a space with a tab.
             let name = name.strip_suffix(b"\t").unwrap_or(name);
@@ -97,7 +104,10 @@ fn read<'d>(output: &'d [u8], mut visit: impl FnMut(Place<'d>, &'d [u8])) -> Opt
             let line = lines.next()?;
             match line.first() {
                 Some(b'+') => {
-                    visit(Place::Line(file, at), &line[1..]);
+                    // Git makes up the line for a submodule's commit.
+                    if !submodule {
+                        visit(Place::Line(file, at), &line[1..]);
+                    }
                     at += 1;
                     new = new.checked_sub(1)?;
                 }
@@ -152,8 +162,11 @@ impl<'d, 'w> Matches<'d, 'w> {
         Ok(())
     }
 
-    /// A line for each.
-    pub fn problems(&self) -> Vec<String> {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn problems(&self) -> Vec<Problem> {
         let problem = |(place, word): &(Place, &Word)| {
             word.found(&match place {
                 Place::Path(path) => format!("{} (path)", String::from_utf8_lossy(path)),
