@@ -1,15 +1,17 @@
 //! The `oss-sidecar` command line: Python's `cli`. Only `setup`,
-//! `where store` and `--version` so far.
+//! `where`, `handoff` and `--version` so far.
 //!
-//! Every command exits 0 when nothing needs attention and 2 when it could
-//! not do its work, which includes a usage error, an unexpected failure
-//! (a panic) and output that cannot be written, as when whoever read it has
-//! gone. Its own diagnostics go to stderr on one line, after the command's
-//! name.
+//! Every command exits 0 when nothing needs attention, 1 when something
+//! does and 2 when it could not do all of its work, which includes a usage
+//! error, an unexpected failure (a panic) and output that cannot be written,
+//! as when whoever read it has gone. Its own diagnostics go to stderr on one
+//! line, after the command's name.
 
+mod handoff;
 mod roots;
 pub mod setup;
 
+use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::panic;
@@ -19,7 +21,10 @@ use clap::error::ContextKind;
 use clap::{Arg, ArgAction, Command};
 
 use crate::agents::Agent;
-use crate::base::text;
+use crate::base::{posix_path, text};
+use crate::git::Git;
+use crate::report::Report;
+use crate::rt::Deadline;
 
 /// A command's result; its error is what stopped it, to be told on stderr.
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -50,9 +55,19 @@ fn command() -> Command {
                 .help("The oss-sidecar executable the hooks run (default: the one on PATH)"),
         );
     let roots = Command::new("where")
-        .about("Print the sidecar's root, for scripts in the sidecar")
+        .about("Print the sidecar's or the checkout's root, for scripts in the sidecar")
         .subcommand_required(true)
-        .subcommand(Command::new("store").about("Print the root of the linked sidecar"));
+        .subcommand(Command::new("store").about("Print the root of the linked sidecar"))
+        .subcommand(
+            Command::new("public")
+                .about("Print the root of the checkout")
+                .arg(Arg::new("checkout").help("Check this checkout and print its root")),
+        );
+    let handoff = Command::new("handoff")
+        .about("Check the current branch's handoff note, or lint every note")
+        .subcommand_required(true)
+        .subcommand(Command::new("check").about("Check the current branch's note"))
+        .subcommand(Command::new("lint").about("Lint every note"));
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
         .version(crate::VERSION)
@@ -70,6 +85,7 @@ fn command() -> Command {
         )
         .subcommand(setup)
         .subcommand(roots)
+        .subcommand(handoff)
 }
 
 /// Runs the command line `args`, without the program's name, and returns
@@ -112,31 +128,76 @@ fn run(args: Vec<OsString>) -> u8 {
                 setup::run(target, exe.filter(|exe| !exe.is_empty())),
             )
         }
-        // `store` is the only thing to ask for so far.
-        Some(("where", _)) => finish("where", roots::store()),
+        Some(("where", what)) => finish(
+            "where",
+            match what.subcommand() {
+                Some(("public", public)) => {
+                    roots::public(public.get_one::<String>("checkout").map(String::as_str))
+                }
+                _ => roots::store(),
+            },
+        ),
+        Some(("handoff", action)) => {
+            let report = match action.subcommand_name() {
+                Some("check") => handoff::check(),
+                _ => handoff::lint(),
+            };
+            finish("handoff", report.map(Printed::from))
+        }
         _ => unreachable!("clap requires a known subcommand"),
     }
 }
 
-/// What a command printed: its stdout, and what it says on stderr besides.
+/// Runs a command that asks Git, which must be new enough, from the working
+/// directory. In a partial clone, Git says that an object is missing rather
+/// than fetching it: these commands only read.
+fn with_git<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
+    let mut env: Vec<_> = env::vars_os().collect();
+    env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
+    let deadline = Deadline::unarmed();
+    let git = Git::new(&deadline, &env);
+    git.require()?;
+    command(&git, &posix_path::abspath(".")?)
+}
+
+/// What a command printed: its stdout, what it says on stderr besides, and
+/// its exit status once both are written.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Printed {
     stdout: String,
     stderr: String,
+    status: u8,
+}
+
+impl From<Report> for Printed {
+    fn from(report: Report) -> Printed {
+        // Findings may be missing from an incomplete report, which matters
+        // more than those that are there.
+        let status = if report.incomplete {
+            2
+        } else {
+            u8::from(report.attention)
+        };
+        Printed {
+            stdout: report.to_string(),
+            status,
+            ..Printed::default()
+        }
+    }
 }
 
 /// Writes what `command` printed, or the error that stopped it, and
 /// returns the exit status.
 fn finish(command: &str, result: Result<Printed>) -> u8 {
     let written = match result {
-        Ok(printed) => write_all(&printed),
+        Ok(printed) => write_all(&printed).map(|()| printed.status),
         Err(why) => {
             let line = text::one_line(&format!("{} {command}: {why}", crate::NAME));
             let _ = writeln!(io::stderr(), "{line}");
             return 2;
         }
     };
-    if written.is_ok() { 0 } else { 2 }
+    written.unwrap_or(2)
 }
 
 /// Writes both streams, the second even when the first fails, as Python

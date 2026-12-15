@@ -81,7 +81,7 @@ jobs:
       # trace.py lists the Rust tests with cargo
       - run: rustup toolchain install
       # Lower this ceiling as tests move. Remove the flag for final acceptance.
-      - run: python difftest/trace.py --check --max-pending 849
+      - run: python difftest/trace.py --check --max-pending 824
       - uses: actions/checkout@v7
         with:
           ref: f76fb6b617fd01e2f48ea76b766ca43e1635ed99

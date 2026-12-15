@@ -3,7 +3,7 @@
 //! The dry-run states and `print_messages` come with the commands that use
 //! them.
 
-use std::io::{self, Write};
+use std::fmt;
 
 use crate::base::text::one_line;
 
@@ -39,13 +39,14 @@ impl Report {
         self.problem(state, message);
         self.incomplete = true;
     }
+}
 
-    /// The findings, the states padded to one width, each message on one
-    /// line.
-    pub fn print(&self, out: &mut impl Write) -> io::Result<()> {
+/// The findings, the states padded to one width, each message on one line.
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let width = self.lines.iter().map(|(s, _)| s.len()).max().unwrap_or(0);
         for (state, message) in &self.lines {
-            writeln!(out, "{state:<width$}  {}", one_line(message))?;
+            writeln!(f, "{state:<width$}  {}", one_line(message))?;
         }
         Ok(())
     }
@@ -55,19 +56,13 @@ impl Report {
 mod tests {
     use super::*;
 
-    fn printed(report: &Report) -> String {
-        let mut out = Vec::new();
-        report.print(&mut out).unwrap();
-        String::from_utf8(out).unwrap()
-    }
-
     #[test]
     fn states_line_up_and_findings_stay_on_one_line() {
         let mut report = Report::new();
         report.add("ok", "a");
         report.add("note", "a\nb\u{2028}c");
-        assert_eq!(printed(&report), "ok    a\nnote  a\\nb\\u2028c\n");
-        assert_eq!(printed(&Report::new()), "");
+        assert_eq!(report.to_string(), "ok    a\nnote  a\\nb\\u2028c\n");
+        assert_eq!(Report::new().to_string(), "");
     }
 
     #[test]
