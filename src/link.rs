@@ -326,8 +326,8 @@ mod tests {
         if rustix::process::getuid().is_root() {
             return;
         }
-        let home = TestDir::new();
-        let problem = place_problem("/usr", home.path(), []).unwrap();
+        let (home, worktree) = (TestDir::new(), TestDir::new());
+        let problem = place_problem("/usr", home.path(), [worktree.path()]).unwrap();
         let want = "the sidecar /usr is not owned by you";
         assert_eq!(problem.as_deref(), Some(want));
     }
