@@ -12,15 +12,19 @@
 //! These are the system calls only. Whether an absent name, a symlink or a
 //! file that is not regular is an error, and which, stays with each caller,
 //! as Python's callers each decide it differently.
+//! [`read_regular`] sorts these cases out for those that only read a file.
 
 mod dir;
 mod lock;
+mod regular;
 mod same;
 
+use std::ffi::CString;
 use std::io;
 
 pub use dir::{Component, Dir};
 pub use lock::lock_exclusive;
+pub use regular::{Found, read_regular};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 pub use same::{contains, same_path};
@@ -60,5 +64,29 @@ pub fn path_kind(path: &str) -> io::Result<Option<FileType>> {
         Ok(stat) => Ok(Some(Stat(stat).kind())),
         Err(Errno::NOENT) => Ok(None),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// The longest name, in bytes, that the file system at `path` takes: 255, as
+/// nearly all do, when it does not say.
+pub fn name_max(path: &str) -> usize {
+    let Ok(path) = CString::new(path) else {
+        return 255;
+    };
+    // SAFETY: the string is null-terminated and outlives the call.
+    let limit = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_NAME_MAX) };
+    usize::try_from(limit).unwrap_or(255)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_max;
+    use crate::base::testdir::TestDir;
+
+    #[test]
+    fn a_name_is_at_most_255_bytes_here() {
+        let dir = TestDir::new();
+        assert_eq!(name_max(dir.path()), 255);
+        assert_eq!(name_max(&dir.at("missing")), 255);
     }
 }

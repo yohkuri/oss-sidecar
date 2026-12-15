@@ -12,6 +12,7 @@ use std::fs;
 use rustix::fs::Access;
 
 use crate::agents::Agent;
+use crate::base::posix_path::below;
 use crate::base::shlex::quote;
 
 /// Git's variables that choose the repository, the config or the objects
@@ -69,10 +70,7 @@ pub fn executable_file(path: &str) -> bool {
 /// written from $HOME, so the same snippet works for any user name.
 pub fn word(exe: &str, home: &str) -> String {
     let home = home.trim_end_matches('/');
-    match exe
-        .strip_prefix(home)
-        .and_then(|rest| rest.strip_prefix('/'))
-    {
+    match below(exe, home) {
         Some(rest) if !home.is_empty() => format!("\"$HOME\"/{}", quote(rest)),
         _ => quote(exe).into_owned(),
     }

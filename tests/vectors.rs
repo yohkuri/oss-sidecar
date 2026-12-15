@@ -14,7 +14,7 @@ use oss_sidecar::base::json::{self, Dumps, Value};
 use oss_sidecar::base::{posix_path, shlex, text};
 use oss_sidecar::cli::setup;
 use oss_sidecar::manifest::{self, Handoff, Manifest};
-use oss_sidecar::modules::handoff;
+use oss_sidecar::modules::{handoff, translations};
 use oss_sidecar::prelude;
 use oss_sidecar::public::{RepoId, matches, parse_public, parse_url};
 use support::{TestDir, check, hex, str_arg};
@@ -126,6 +126,31 @@ fn name_cases_match_python() {
     check("names.json", |operation, row| {
         assert_eq!(operation, "note_name");
         Some(Ok(Value::from(handoff::note_name(str_arg(row, 0)))))
+    });
+}
+
+#[test]
+fn translation_cases_match_python() {
+    check("translations.json", |operation, row| {
+        Some(Ok(match operation {
+            "translation_name" => {
+                let name = translations::translation_name(str_arg(row, 0), str_arg(row, 1));
+                Value::from(name)
+            }
+            "placement" => {
+                let docs = row["args"][0].as_array().expect("documents").iter();
+                let docs: Vec<&str> = docs.map(|doc| doc.as_str().expect("a path")).collect();
+                let ignore_case = row["args"][2].as_bool().expect("a flag");
+                let limit = row["args"][3].as_u64().expect("a length") as usize;
+                let problems =
+                    translations::placement_problems(&docs, str_arg(row, 1), ignore_case, limit);
+                problems
+                    .into_iter()
+                    .map(|(doc, why)| (doc, Value::from(why)))
+                    .collect()
+            }
+            other => panic!("unknown operation {other}"),
+        }))
     });
 }
 

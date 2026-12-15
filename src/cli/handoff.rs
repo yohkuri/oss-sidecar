@@ -1,7 +1,7 @@
 //! `handoff`: the check of the current branch's note, and the lint of all.
 
 use super::roots::{Place, checked_link, place};
-use super::{Result, with_git};
+use super::{Result, module, with_git};
 use crate::manifest::{self, Handoff, HandoffSettings, Manifest};
 use crate::modules::handoff;
 use crate::report::Report;
@@ -42,18 +42,11 @@ pub(super) fn lint() -> Result<Report> {
     })
 }
 
-/// What `[handoff]` says, which must be there and valid. Another module's
-/// invalid table does not matter here.
+/// What `[handoff]` says, which must be there and valid.
 fn settings(manifest: &Manifest) -> Result<&HandoffSettings> {
-    manifest.require_supported()?;
-    let path = &manifest.path;
-    if let Some(reason) = manifest.invalid_reason("handoff") {
-        return Err(format!("{path}: [handoff] {reason}").into());
-    }
-    match &manifest.handoff {
-        Handoff::On(settings) => Ok(settings),
-        Handoff::Off | Handoff::PathOnly => {
-            Err(format!("{path}: no [handoff] table, so the sidecar keeps no notes").into())
-        }
-    }
+    let table = match &manifest.handoff {
+        Handoff::On(settings) => Some(settings),
+        Handoff::Off | Handoff::PathOnly => None,
+    };
+    module(manifest, "handoff", "notes", table)
 }
