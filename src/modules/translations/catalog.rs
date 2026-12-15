@@ -98,8 +98,9 @@ impl Catalog {
         Some((own, record.as_ref().ok()?))
     }
 
-    /// Whether all was read, so that it is known which translation applies.
-    pub fn complete(&self) -> bool {
+    /// Whether every record and translation looked at was read, so that it is
+    /// known which translation applies.
+    pub fn sets_read(&self) -> bool {
         self.unreadable.is_empty() && self.sets.iter().all(|(_, record)| record.is_ok())
     }
 }
@@ -184,7 +185,7 @@ impl Catalog {
         settings: &Translations,
         source: &str,
         digest: &str,
-        unplaceable: Option<String>,
+        mut unplaceable: Option<String>,
     ) -> (Status, Option<String>) {
         let own = self.own.as_deref();
         let (mut matching, mut modified, mut stale, mut edited) = (None, None, None, None);
@@ -199,6 +200,12 @@ impl Catalog {
                 Ok(None) => continue,
                 Err(why) => {
                     self.unreadable.push(why);
+                    if own == Some(set.as_str()) {
+                        let path = set_path(store, set, &path);
+                        unplaceable.get_or_insert_with(|| {
+                            format!("{path} cannot be read; look at it before writing there")
+                        });
+                    }
                     continue;
                 }
             };

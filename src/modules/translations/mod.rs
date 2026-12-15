@@ -89,7 +89,7 @@ pub fn status(
         shown.add(doc, report);
     }
     // Else `tr promote` copies nothing.
-    if catalog.complete() {
+    if catalog.sets_read() {
         for doc in &catalog.docs {
             match shown.promotable(doc) {
                 Ok(Some((from, own))) => {
@@ -147,8 +147,8 @@ impl Shown<'_> {
                 self.argument(source)
             )
         };
-        let write = || match (own, &self.catalog.own) {
-            (Some(own), _) => format!("write {} and run {}", path(own), record()),
+        let place = |verb: &str| match (own, &self.catalog.own) {
+            (Some(own), _) => format!("{verb} {} and run {}", path(own), record()),
             (None, Some(own)) => {
                 format!("the set {own} takes no translation until its record can be used")
             }
@@ -167,10 +167,16 @@ impl Shown<'_> {
             }
             Status::Stale { other } => {
                 let why = "translations exist only for another version, language or suffix";
-                ("stale", format!("{why}, such as {other}; {}", write()))
+                // The own set's comes first, and is there to be updated.
+                let verb = match own {
+                    Some(own) if path(own) == *other => "update",
+                    _ => "write",
+                };
+                let line = format!("{why}, such as {other}; {}", place(verb));
+                ("stale", line)
             }
             Status::Missing => {
-                let line = format!("no translation of source {digest}; {}", write());
+                let line = format!("no translation of source {digest}; {}", place("write"));
                 ("missing", line)
             }
         };
@@ -184,7 +190,8 @@ impl Shown<'_> {
         }
         let applies = match status {
             Status::Matching { set, .. } => format!("so the translation in {set} applies"),
-            _ => "and no recorded translation applies".to_owned(),
+            _ => "and no recorded translation applies; keep its changes when you update it"
+                .to_owned(),
         };
         if let Some(edited) = edited {
             let line = format!("{source}: {edited} changed after its record, {applies}");

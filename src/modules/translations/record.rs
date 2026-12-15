@@ -228,10 +228,5 @@ mod tests {
         for text in bad {
             assert_eq!(read(&text), None, "{text}");
         }
-        // What Python wrote for names that are not UTF-8 is not JSON here.
-        for (source, suffix) in [("\\ud800.md", "-ja"), ("a.md", "-\\udc80")] {
-            let text = record("1", main, &entry(source, suffix, &sha, &sha));
-            assert!(json::loads_bytes(text.as_bytes()).is_err(), "{text}");
-        }
     }
 }

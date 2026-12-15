@@ -1105,12 +1105,14 @@ fn tr_status_follows_a_translation() {
     let run = to_record("# New\n", "docs/guide.md");
     let stale =
         "stale docs/guide.md: translations exist only for another version, language or suffix";
-    let stale = format!("{stale}, such as {own}; write {own} and run {run}");
+    let stale = format!("{stale}, such as {own}; update {own} and run {run}");
     fx.says(1, &[&stale]);
 
     // A change to it is told beside the state.
     put(&own, "# 手引\n");
-    let changed = format!("{changed}, and no recorded translation applies");
+    let changed = format!(
+        "{changed}, and no recorded translation applies; keep its changes when you update it"
+    );
     fx.says(1, &[&stale, &changed]);
 }
 
@@ -1308,7 +1310,9 @@ fn tr_status_uses_another_sets_translation() {
     let own = fx.record("topic", "# Old\n", "# 旧\n");
     put(&own, "# 旧い\n");
     let edited = format!("modified docs/guide.md: {own} changed after its record");
-    let none = format!("{edited}, and no recorded translation applies");
+    let none = format!(
+        "{edited}, and no recorded translation applies; keep its changes when you update it"
+    );
     fx.says(1, &[&changed, &none]);
 }
 
@@ -1426,6 +1430,15 @@ fn tr_status_reports_what_it_cannot_read() {
     std::fs::rename(fx.set("main", ""), &main).unwrap();
     starts(&[], 2, &[&link, "missing "]);
     std::fs::rename(&main, fx.set("main", "")).unwrap();
+    // The own one is not to be written over unseen.
+    let own = fx.set("main", "docs/guide-ja.md");
+    std::fs::rename(&own, format!("{own}.real")).unwrap();
+    std::os::unix::fs::symlink("guide-ja.md.real", &own).unwrap();
+    let first = format!("{own} cannot be read; look at it before writing there");
+    let unplaceable = format!("unplaceable docs/guide.md: {first}");
+    starts(&[], 2, &["unreadable ", "unreadable ", &unplaceable]);
+    std::fs::remove_file(&own).unwrap();
+    std::fs::rename(format!("{own}.real"), &own).unwrap();
     // Another document's is not asked about.
     fx.write("a.md", "# a\n");
     starts(&["a.md"], 1, &["missing a.md"]);
