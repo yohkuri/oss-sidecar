@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::run::{Call, Error, Git};
+use super::run::{Call, Error, Git, failed};
 use crate::base::text;
 use crate::rt::Expired;
 use crate::rt::proc::{self, Options};
@@ -36,8 +36,11 @@ impl Git<'_> {
         // A name may start with `-`.
         let args = ["remote", "get-url", "--", name];
         let output = self.run(&args, cwd, Call::UNCHECKED)?;
-        if output.code != 0 {
-            return Ok(None);
+        match output.code {
+            0 => {}
+            // A signal ended it, so it gave no answer.
+            ..0 => return Err(failed(&args, &output)),
+            _ => return Ok(None),
         }
         let mut url = String::from_utf8(output.stdout).map_err(|_| Error::NotUtf8)?;
         if url.ends_with('\n') {

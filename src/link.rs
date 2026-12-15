@@ -8,7 +8,6 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 
 use crate::base::posix_path;
 use crate::fsx::contains;
@@ -29,7 +28,7 @@ pub struct Target {
 pub enum Error {
     /// What the link names is no sidecar for this checkout.
     Refused(String),
-    /// The sidecar's manifest does not read.
+    /// The sidecar's manifest does not read, also when the sidecar is gone.
     Manifest(manifest::Error),
     /// Git gave no answer, which says nothing about the link.
     Git(git::Error),
@@ -65,14 +64,14 @@ impl From<git::Error> for Error {
 ///
 /// The manifest may be newer than this tool or hold an invalid module's
 /// table ([`Manifest::problems`]), which each caller weighs for itself.
+///
+/// From a linked worktree of a clone with a separate Git directory, Git
+/// does not say where the main worktree is ([`Git::main_root`]), so a
+/// sidecar inside that one is refused only from there.
 pub fn resolve(git: &Git, home: &str, linked: &str, top: &str) -> Result<Target, Error> {
     // Else it would name another place from each working directory.
     if !posix_path::isabs(linked) {
         let why = format!("the link {linked} is not an absolute path");
-        return Err(Error::Refused(why));
-    }
-    if !Path::new(linked).is_dir() {
-        let why = format!("the sidecar {linked} does not exist");
         return Err(Error::Refused(why));
     }
     let unreadable = |e: io::Error| Error::Refused(format!("the sidecar {linked}: {e}"));
@@ -198,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_must_name_a_directory_by_its_absolute_path() {
+    fn a_relative_link_is_refused() {
         let l = Linked::new();
         for relative in ["", "foo-local", "../foo-local"] {
             let Err(Error::Refused(why)) = l.resolve_from(relative, "foo") else {
@@ -207,25 +206,20 @@ mod tests {
             let want = format!("the link {relative} is not an absolute path");
             assert_eq!(why, want);
         }
-        fs::write(l.at("file"), "").unwrap();
-        for name in ["missing", "file"] {
-            let want = format!("the sidecar {} does not exist", l.at(name));
-            assert_eq!(l.refused(name), want);
-        }
     }
 
     #[test]
     fn the_manifests_error_stays_apart() {
         let l = Linked::new();
         fs::create_dir(l.at("plain")).unwrap();
-        let missing = l.resolve("plain");
-        assert!(
-            matches!(
-                missing,
-                Err(Error::Manifest(manifest::Error::Unreadable(_)))
-            ),
-            "{missing:?}"
-        );
+        fs::write(l.at("file"), "").unwrap();
+        for store in ["plain", "file", "missing"] {
+            let got = l.resolve(store);
+            assert!(
+                matches!(got, Err(Error::Manifest(manifest::Error::Unreadable(_)))),
+                "{store}: {got:?}"
+            );
+        }
         l.sidecar("bad", "version = 1\npublic = \"foo\"\n");
         let invalid = l.resolve("bad");
         assert!(
@@ -368,6 +362,16 @@ mod tests {
     fn gits_failure_is_not_a_link_that_does_not_hold() {
         let mut l = Linked::new();
         l.fx.set_env("PATH", "/nonexistent");
+        let got = l.resolve("foo-local");
+        assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
+        // Nor is one that is stopped while it gives the remote's URL.
+        let real = std::env::var("PATH").unwrap();
+        fs::create_dir(l.at("bin")).unwrap();
+        let body = "#!/bin/sh\ncase \"$*\" in *get-url*) kill -KILL $$ ;; esac\n\
+                    PATH=$REAL_PATH exec git \"$@\"\n";
+        crate::base::testdir::executable(&l.at("bin/git"), body, 0o755);
+        l.fx.set_env("PATH", format!("{}:{real}", l.at("bin")));
+        l.fx.set_env("REAL_PATH", real);
         let got = l.resolve("foo-local");
         assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
     }

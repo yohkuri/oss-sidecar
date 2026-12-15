@@ -505,7 +505,10 @@ fn where_store_checks_the_link() {
     fx.link("../foo-local");
     broken("the link ../foo-local is not an absolute path");
     fx.link(&fx.at("moved"));
-    broken(&format!("the sidecar {} does not exist", fx.at("moved")));
+    broken(&format!(
+        "{}/.sidecar/manifest.toml: no manifest",
+        fx.at("moved")
+    ));
     fx.link(&fx.at("foo-local"));
     fx.manifest("[handoff]\n");
     broken("[handoff] sections must be three non-empty, one-line strings");
@@ -522,13 +525,14 @@ fn where_store_checks_the_link() {
     let bin = fx.at("bin");
     std::fs::create_dir(&bin).unwrap();
     let real = std::env::var("PATH").unwrap();
-    let failing = format!(
-        "#!/bin/sh\ncase \"$*\" in *'worktree list'*) echo no >&2; exit 128;; esac\nPATH='{real}' exec git \"$@\"\n"
-    );
-    support::executable(&format!("{bin}/git"), &failing, 0o755);
+    let failing = "#!/bin/sh\ncase \"$*\" in *'worktree list'*) echo no >&2; exit 128;; esac\nPATH=$REAL_PATH exec git \"$@\"\n";
+    support::executable(&format!("{bin}/git"), failing, 0o755);
     let mut command = fx.isolated(oss_sidecar());
     command.args(["where", "store"]).current_dir(fx.at("foo"));
-    let (code, out, err) = told(command.env("PATH", format!("{bin}:{real}")));
+    command
+        .env("PATH", format!("{bin}:{real}"))
+        .env("REAL_PATH", &real);
+    let (code, out, err) = told(&mut command);
     let want = "oss-sidecar where: git worktree list --porcelain -z: no\n";
     assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", want));
 }

@@ -204,10 +204,12 @@ impl Exec {
         let program = program.as_ref().as_bytes();
         // A name given twice keeps its last value, so that the PATH searched
         // is the one the child gets.
-        let env: Option<BTreeMap<&OsStr, &OsStr>> = env.map(|env| {
-            env.iter()
-                .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
-                .collect()
+        let env = env.map(|env| {
+            let mut merged: BTreeMap<&OsStr, &OsStr> = BTreeMap::new();
+            for (name, value) in env {
+                merged.insert(name, value);
+            }
+            merged
         });
         let path = match &env {
             Some(env) => env

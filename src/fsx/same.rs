@@ -90,17 +90,19 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_that_cannot_be_listed_still_contains() {
+    fn a_path_that_cannot_be_looked_up() {
         let dir = TestDir::new();
         let at = |name: &str| format!("{}/{name}", dir.path());
-        fs::create_dir_all(at("a/closed/b")).unwrap();
-        fs::create_dir(at("other")).unwrap();
+        let inner = at("a/closed/b");
+        fs::create_dir_all(&inner).unwrap();
         fs::set_permissions(at("a/closed"), Permissions::from_mode(0o0)).unwrap();
-        let below = contains(&at("a"), &at("a/closed/b"));
-        let apart = contains(&at("a/closed/b"), &at("other"));
+        // Root looks it up all the same.
+        let seen = identity(&inner).is_some();
+        let below = contains(&at("a"), &inner);
+        let itself = contains(&inner, &inner);
         fs::set_permissions(at("a/closed"), Permissions::from_mode(0o755)).unwrap();
         assert!(below.unwrap());
-        assert!(!apart.unwrap());
+        assert_eq!(itself.unwrap(), seen);
     }
 
     #[test]
