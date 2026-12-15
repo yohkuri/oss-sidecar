@@ -237,6 +237,15 @@ fn a_name_allowed_in_the_clone_passes() {
     assert_eq!(said[..said.len() - 1], [want]);
     // The path has no exception, so none is named.
     assert!(said[1].ends_with("Remove them"), "{said:?}");
+    // Nor does it hold for a word that is forbidden too.
+    fx.0.manifest(1, "[guard]\nforbid = [\"foo-local\"]\n");
+    let said = fx.said(&mut fx.guard(&["pre-commit"]));
+    assert!(
+        said[0].contains("the forbidden word 'foo-local'"),
+        "{said:?}"
+    );
+    assert!(said.last().unwrap().ends_with("Remove them"), "{said:?}");
+    fx.0.manifest(1, "");
     // The exception is for that name only.
     fx.git(&["config", "oss-sidecar.allowName", "other"]);
     assert_eq!(fx.found().len(), 3);
@@ -496,6 +505,16 @@ fn a_merge_without_a_trace_asks_nothing_about_its_parents() {
     assert_eq!(compared(), 2);
     fx.stage("up.txt", "fine\n");
     assert_eq!(compared(), 1);
+
+    // Nor about the other parents once nothing is left.
+    fx.git(&["merge", "--abort"]);
+    fx.git(&["switch", "-q", "-c", "other", "HEAD~1"]);
+    fx.stage("other.txt", "other\n");
+    fx.git_commit(&["-m", "other"]);
+    fx.git(&["update-ref", "refs/remotes/origin/other", "other"]);
+    fx.git(&["switch", "-q", "main"]);
+    fx.git(&["merge", "-q", "--no-commit", "up", "other"]);
+    assert_eq!(compared(), 2);
 }
 
 #[test]

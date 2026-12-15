@@ -160,14 +160,17 @@ fn check_index(git: &Git, repo: &Repo, policy: &Policy, hook: &str) -> Result<Ve
     let added = diff::of_index(git, top, None)?;
     let mut matches = diff::Matches::find(&added, &policy.words)?;
     let heads = merge_heads(repo, hook);
-    // Nothing to leave out, or no merge: ask nothing more, since in a partial
-    // clone another comparison can fetch.
     if let Some(public) = &policy.public
         && !matches.is_empty()
         && !heads.is_empty()
     {
         let published = Published::new(git, top, public)?;
         for head in heads {
+            // Ask no more than needed: in a partial clone, another
+            // comparison can fetch.
+            if matches.is_empty() {
+                break;
+            }
             if published.holds(git, top, &head)? {
                 matches.keep_added(&diff::of_index(git, top, Some(&head))?)?;
             }

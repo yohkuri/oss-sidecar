@@ -108,15 +108,16 @@ impl Policy {
                 add(Kind::Path, form);
             }
         }
+        // Before the name, whose exception does not hold for them.
+        for word in manifest.iter().flat_map(|m| &m.guard_forbid) {
+            add(Kind::Forbidden, word.clone());
+        }
         let allowed = git.config_get(&repo.top, ALLOW_KEY)?;
         for path in &paths {
             let directory = basename(path);
             if allowed.as_deref() != Some(directory) {
                 add(Kind::Name, directory.to_owned());
             }
-        }
-        for word in manifest.iter().flat_map(|m| &m.guard_forbid) {
-            add(Kind::Forbidden, word.clone());
         }
         Ok(Some(Policy {
             words,
