@@ -4,6 +4,7 @@
 //! Paths that are not UTF-8 are not supported: text here is `str`, and the
 //! callers report such a path as an error before it gets this far.
 
+pub mod digest;
 pub mod json;
 pub mod posix_path;
 pub mod shlex;

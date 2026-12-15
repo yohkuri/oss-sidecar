@@ -59,6 +59,27 @@ impl Git<'_> {
         self.out(&args, cwd, Call::CHECKED)
     }
 
+    /// The files of the worktree at `top`, tracked or neither tracked nor
+    /// ignored, as paths from there that each end in a NUL. A path with
+    /// conflicts is there once for each stage. No pathspec selects them, so
+    /// the variables that change how Git reads one do not matter.
+    pub fn files(&self, top: &str) -> Result<Vec<u8>, Error> {
+        let args = [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ];
+        Ok(self.run(&args, top, Call::CHECKED)?.stdout)
+    }
+
+    /// Whether Git found the file system at `cwd` to ignore case.
+    pub fn ignore_case(&self, cwd: &str) -> Result<bool, Error> {
+        let args = ["config", "--type=bool", "--get", "core.ignorecase"];
+        Ok(self.ask_text(&args, cwd)?.as_deref() == Some("true"))
+    }
+
     /// Whether HEAD names an object, which it does not on an unborn branch.
     /// Unlike Python, Git's failure is an error, not an unborn branch.
     pub fn has_head(&self, cwd: &str) -> Result<bool, Error> {

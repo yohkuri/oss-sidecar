@@ -1,5 +1,5 @@
 //! The `oss-sidecar` command line: Python's `cli`. Only `setup`,
-//! `where`, `handoff` and `--version` so far.
+//! `where`, `handoff`, `tr status` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -10,6 +10,7 @@
 mod handoff;
 mod roots;
 pub mod setup;
+mod tr;
 
 use std::env;
 use std::ffi::OsString;
@@ -23,6 +24,7 @@ use clap::{Arg, ArgAction, Command};
 use crate::agents::Agent;
 use crate::base::{posix_path, text};
 use crate::git::Git;
+use crate::manifest::Manifest;
 use crate::report::Report;
 use crate::rt::Deadline;
 
@@ -68,6 +70,14 @@ fn command() -> Command {
         .subcommand_required(true)
         .subcommand(Command::new("check").about("Check the current branch's note"))
         .subcommand(Command::new("lint").about("Lint every note"));
+    let tr = Command::new("tr")
+        .about("List the translations of the public documents")
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("status")
+                .about("List each public document with the state of its translation")
+                .arg(Arg::new("src").num_args(0..).help("Only these documents")),
+        );
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
         .version(crate::VERSION)
@@ -86,6 +96,7 @@ fn command() -> Command {
         .subcommand(setup)
         .subcommand(roots)
         .subcommand(handoff)
+        .subcommand(tr)
 }
 
 /// Runs the command line `args`, without the program's name, and returns
@@ -146,6 +157,14 @@ fn run(args: Vec<OsString>) -> u8 {
             };
             finish("handoff", report.map(Printed::from))
         }
+        Some(("tr", action)) => {
+            let Some(("status", status)) = action.subcommand() else {
+                unreachable!("clap requires a known subcommand");
+            };
+            let paths = status.get_many::<String>("src").unwrap_or_default();
+            let paths: Vec<&str> = paths.map(String::as_str).collect();
+            finish("tr", tr::status(&paths).map(Printed::from))
+        }
         _ => unreachable!("clap requires a known subcommand"),
     }
 }
@@ -160,6 +179,23 @@ fn with_git<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
     let git = Git::new(&deadline, &env);
     git.require()?;
     command(&git, &posix_path::abspath(".")?)
+}
+
+/// The table `[name]` of a manifest, `table`, which must be there and valid
+/// for a command about the `kept` of the sidecar. Another module's invalid
+/// table does not matter here.
+fn module<'m, T>(
+    manifest: &Manifest,
+    name: &str,
+    kept: &str,
+    table: Option<&'m T>,
+) -> Result<&'m T> {
+    manifest.require_supported()?;
+    let path = &manifest.path;
+    if let Some(reason) = manifest.invalid_reason(name) {
+        return Err(format!("{path}: [{name}] {reason}").into());
+    }
+    table.ok_or_else(|| format!("{path}: no [{name}] table, so the sidecar keeps no {kept}").into())
 }
 
 /// What a command printed: its stdout, what it says on stderr besides, and

@@ -6,6 +6,7 @@ mod support;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 
+use oss_sidecar::base::digest::sha256;
 use oss_sidecar::base::which::which;
 use oss_sidecar::modules::handoff::{DIR, note_path};
 use support::TestDir;
@@ -953,4 +954,572 @@ fn handoff_fetches_nothing() {
     command.env("GIT_NO_LAZY_FETCH", "0");
     let set = notes.fx.git_calls(&mut command, "$GIT_NO_LAZY_FETCH");
     assert!(set.lines().all(|line| line == "1"), "{set}");
+}
+
+const GUIDE: &str = "# Guide\n";
+const GUIDE_JA: &str = "# 手引き\n";
+
+/// A checkout on `main` with `docs/guide.md`, linked to a sidecar that keeps
+/// translations.
+struct Translated(Linked);
+
+impl Translated {
+    fn new() -> Translated {
+        let fx = Translated(Linked::new());
+        fx.manifest(TRANSLATIONS);
+        fx.write("docs/guide.md", GUIDE);
+        fx
+    }
+
+    fn manifest(&self, rest: &str) {
+        self.0.manifest(1, rest);
+    }
+
+    fn git(&self, args: &[&str]) {
+        self.0.git(&[&["-C", "foo"], args].concat());
+    }
+
+    /// Commits everything and leaves HEAD on no branch.
+    fn detach(&self) {
+        let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+        self.git(&["add", "-A"]);
+        self.git(&[&name[..], &["commit", "-q", "-m", "a"]].concat());
+        self.git(&["switch", "-q", "--detach"]);
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        put(&self.0.at(&format!("foo/{path}")), text);
+    }
+
+    /// Where the file at `path` in the set is.
+    fn set(&self, set: &str, path: &str) -> String {
+        self.0.at(&format!("foo-local/translations/{set}/{path}"))
+    }
+
+    /// Writes a translation of the guide, `text` for `source`, into the set
+    /// of the branch of that name, and records it. Returns its path.
+    fn record(&self, set: &str, source: &str, text: &str) -> String {
+        let path = self.set(set, "docs/guide-ja.md");
+        put(&path, text);
+        self.write_record(set, &format!("refs/heads/{set}"), source, text);
+        path
+    }
+
+    fn write_record(&self, set: &str, full_ref: &str, source: &str, text: &str) {
+        let (source, text) = (sha256(source.as_bytes()), sha256(text.as_bytes()));
+        let entry = entry("docs/guide.md", "-ja", &source, &text);
+        let record = format!(r#"{{"version":1,"ref":"{full_ref}","translations":{{{entry}}}}}"#);
+        put(&self.set(set, ".record.json"), &record);
+    }
+
+    /// The exit status and the lines of `tr status` in the checkout.
+    fn status(&self, paths: &[&str]) -> (Option<i32>, Vec<String>) {
+        let (code, out, err) = self.0.run("foo", &[&["tr", "status"], paths].concat());
+        assert_eq!(err, "");
+        (code, lines(&out))
+    }
+
+    /// Asserts the exit status and the lines of `tr status`.
+    fn says(&self, code: i32, want: &[String]) {
+        assert_eq!(self.status(&[]), (Some(code), want.to_vec()));
+    }
+
+    /// Asserts that the one line of `tr status` is of this state.
+    fn guide_is(&self, state: &str) {
+        let (_, lines) = self.status(&[]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&format!("{state} docs/guide.md: ")),
+            "{lines:?}"
+        );
+    }
+}
+
+const TRANSLATIONS: &str = "[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n";
+
+/// The lines of a report, with one space after the state.
+fn lines(out: &str) -> Vec<String> {
+    let one = |line: &str| {
+        let (state, rest) = line.split_once(' ').unwrap();
+        format!("{state} {}", rest.trim_start())
+    };
+    out.lines().map(one).collect()
+}
+
+/// Writes the file, with the directories it needs.
+fn put(path: &str, text: &str) {
+    std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// An entry of a record, as JSON.
+fn entry(source: &str, suffix: &str, source_sha: &str, sha: &str) -> String {
+    format!(
+        r#""{source}":{{"source_sha256":"{source_sha}","translation_sha256":"{sha}","lang":"ja","suffix":"{suffix}"}}"#
+    )
+}
+
+/// The command that records a translation of `text`.
+fn to_record(text: &str, path: &str) -> String {
+    let digest = sha256(text.as_bytes());
+    format!("oss-sidecar tr record --source-sha {digest} -- {path}")
+}
+
+#[test]
+fn tr_status_follows_a_translation() {
+    let fx = Translated::new();
+    let own = fx.set("main", "docs/guide-ja.md");
+    let digest = sha256(GUIDE.as_bytes());
+    let run = to_record(GUIDE, "docs/guide.md");
+    let missing = format!("missing docs/guide.md: no translation of source {digest}");
+    fx.says(1, &[format!("{missing}; write {own} and run {run}")]);
+
+    // A translation counts once it is recorded.
+    put(&own, GUIDE_JA);
+    fx.guide_is("missing");
+    fx.record("main", GUIDE, GUIDE_JA);
+    fx.says(0, &[format!("matching docs/guide.md: {own}")]);
+
+    put(&own, "# 手引\n");
+    let changed = format!("modified docs/guide.md: {own} changed after its record");
+    fx.says(1, &[format!("{changed}; once it is right, run {run}")]);
+
+    // An entry whose translation is gone counts for nothing.
+    std::fs::remove_file(&own).unwrap();
+    fx.guide_is("missing");
+
+    fx.record("main", GUIDE, GUIDE_JA);
+    fx.write("docs/guide.md", "# New\n");
+    let run = to_record("# New\n", "docs/guide.md");
+    let stale = "stale docs/guide.md: translations exist only for other versions of the source";
+    fx.says(
+        1,
+        &[format!("{stale}, such as {own}; write {own} and run {run}")],
+    );
+}
+
+#[test]
+fn tr_status_takes_another_language_or_suffix_for_stale() {
+    let fx = Translated::new();
+    let own = fx.record("main", GUIDE, GUIDE_JA);
+    for settings in [
+        "lang = \"ja-JP\"\nsuffix = \"-ja\"",
+        "lang = \"ja\"\nsuffix = \".ja\"",
+    ] {
+        fx.manifest(&format!("[translations]\n{settings}\n"));
+        let (code, lines) = fx.status(&[]);
+        assert_eq!(code, Some(1));
+        assert!(lines[0].starts_with("stale "), "{lines:?}");
+        assert!(lines[0].contains(&format!("such as {own}; ")), "{lines:?}");
+    }
+}
+
+#[test]
+fn tr_status_lists_the_public_documents() {
+    let fx = Translated::new();
+    fx.write("README.md", "# r\n");
+    fx.git(&["add", "-A"]);
+    // Neither added nor ignored; ignored; a symlink; not Markdown; gone; a
+    // repository of its own.
+    fx.write("new.md", "# n\n");
+    fx.write(".gitignore", "build/\n");
+    fx.write("build/out.md", "# o\n");
+    fx.write("docs/gone.md", "# g\n");
+    fx.write("docs/a.txt", "a\n");
+    std::os::unix::fs::symlink("new.md", fx.0.at("foo/link.md")).unwrap();
+    fx.git(&["add", "docs/gone.md"]);
+    std::fs::remove_file(fx.0.at("foo/docs/gone.md")).unwrap();
+    fx.0.git(&["init", "-q", "foo/own.md"]);
+    fx.write("#a.md", "# a\n");
+    put(
+        &fx.0.at("foo-local/.untranslated"),
+        "#a.md\n\n./README.md\r\n  new.md \n",
+    );
+    let sources = |command: &mut Command| {
+        let (_, out, err) = told(command);
+        assert_eq!(err, "");
+        let mut found: Vec<String> = lines(&out)
+            .iter()
+            .map(|line| line.split(':').next().unwrap().to_owned())
+            .collect();
+        found.sort();
+        found
+    };
+    let want = [
+        "excluded README.md",
+        "excluded new.md",
+        "missing #a.md",
+        "missing docs/guide.md",
+    ];
+    let mut command = fx.0.command("foo", &["tr", "status"]);
+    assert_eq!(sources(&mut command), want);
+    // How Git reads a pathspec does not matter.
+    assert_eq!(sources(command.env("GIT_LITERAL_PATHSPECS", "1")), want);
+
+    // Behind a symlinked directory there is no document.
+    std::fs::rename(fx.0.at("foo/docs"), fx.0.at("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(fx.0.at("elsewhere"), fx.0.at("foo/docs")).unwrap();
+    assert_eq!(sources(&mut command), want[..3]);
+}
+
+#[test]
+fn tr_status_lists_a_document_with_conflicts_once() {
+    let fx = Translated::new();
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+    let commit = || {
+        fx.git(&["add", "-A"]);
+        fx.git(&[&name[..], &["commit", "-q", "-m", "a"]].concat());
+    };
+    commit();
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    fx.write("docs/guide.md", "# topic\n");
+    commit();
+    fx.git(&["switch", "-q", "main"]);
+    fx.write("docs/guide.md", "# main\n");
+    commit();
+    let mut merge = fx.0.isolated(Command::new("git"));
+    let merge = merge.args([&["-C", "foo"], &name[..], &["merge", "-q", "topic"]].concat());
+    assert_eq!(told(merge).0, Some(1));
+    fx.guide_is("missing");
+}
+
+#[test]
+fn tr_status_tells_which_translations_cannot_be_placed() {
+    let fx = Translated::new();
+    fx.write("x.md", "# x\n");
+    fx.write("x-ja.md/y.md", "# y\n");
+    let why = "its translation needs a directory x-ja.md/ where the translation of x.md is";
+    let line = format!("unplaceable x-ja.md/y.md: {why}");
+    // Also when only the other document is asked about.
+    let digest = sha256(b"# y\n");
+    let want = (Some(1), vec![format!("{line} (source {digest})")]);
+    assert_eq!(fx.status(&["x-ja.md/y.md"]), want);
+    assert!(fx.status(&[]).1.contains(&line));
+    // Another set's translation applies, but has no place in the own one.
+    let sha = sha256("# ワイ\n".as_bytes());
+    let entry = entry("x-ja.md/y.md", "-ja", &digest, &sha);
+    let record = format!(r#"{{"version":1,"ref":"refs/heads/topic","translations":{{{entry}}}}}"#);
+    put(&fx.set("topic", ".record.json"), &record);
+    put(&fx.set("topic", "x-ja.md/y-ja.md"), "# ワイ\n");
+    let (code, lines) = fx.status(&["x-ja.md/y.md"]);
+    assert_eq!((code, lines.len()), (Some(0), 1), "{lines:?}");
+    assert!(lines[0].starts_with("matching "), "{lines:?}");
+    std::fs::remove_dir_all(fx.set("topic", "")).unwrap();
+    // An excluded document takes no place.
+    put(&fx.0.at("foo-local/.untranslated"), "x.md\n");
+    let (_, lines) = fx.status(&["x-ja.md/y.md"]);
+    assert!(lines[0].starts_with("missing "), "{lines:?}");
+}
+
+#[test]
+fn tr_status_uses_another_sets_translation() {
+    let fx = Translated::new();
+    let theirs = fx.record("main", GUIDE, GUIDE_JA);
+    fx.git(&["switch", "-q", "--orphan", "topic"]);
+    fx.write("docs/guide.md", GUIDE);
+    let matching = format!("matching docs/guide.md: {theirs}");
+    let copy = "oss-sidecar tr promote -- docs/guide.md copies it into topic";
+    let promotable = format!("promotable docs/guide.md: the translation in main matches; {copy}");
+    fx.says(0, &[matching.clone(), promotable.clone()]);
+
+    // The own one, there but never recorded, would be lost.
+    let own = fx.set("topic", "docs/guide-ja.md");
+    put(&own, "# 別\n");
+    fx.says(0, std::slice::from_ref(&matching));
+    // Also when the record has the same text for another file.
+    let sha = sha256("# 別\n".as_bytes());
+    let other = entry("other.md", "-ja", &sha, &sha);
+    let record = format!(r#"{{"version":1,"ref":"refs/heads/topic","translations":{{{other}}}}}"#);
+    put(&fx.set("topic", ".record.json"), &record);
+    fx.says(0, std::slice::from_ref(&matching));
+    put(&own, GUIDE_JA);
+    fx.says(0, &[matching.clone(), promotable.clone()]);
+    // One that still matches its record gives way.
+    fx.record("topic", "# Old\n", "# 旧\n");
+    fx.says(0, &[matching.clone(), promotable]);
+    // One that does not, or a record of another branch, does not.
+    put(&own, "# 旧い\n");
+    let edited = format!("modified docs/guide.md: {own} changed after its record");
+    let applies = format!("{edited}, so the translation in main applies");
+    fx.says(1, &[matching.clone(), applies]);
+    fx.record("topic", "# Old\n", "# 旧\n");
+    fx.write_record("topic", "refs/heads/other", "# Old\n", "# 旧\n");
+    fx.says(0, &[matching]);
+
+    // The own set comes first, whatever its name.
+    fx.record("topic", GUIDE, GUIDE_JA);
+    fx.record("a", GUIDE, GUIDE_JA);
+    fx.says(0, &[format!("matching docs/guide.md: {own}")]);
+    // Then the others in order, of which a hidden one and a file are none.
+    std::fs::remove_dir_all(fx.set("topic", "")).unwrap();
+    for name in ["b", "d", "Z", "c"] {
+        fx.record(name, GUIDE, GUIDE_JA);
+    }
+    put(&fx.set(".hidden", ".record.json"), "{");
+    put(&fx.0.at("foo-local/translations/0"), "");
+    let first = |set: &str| {
+        let (code, lines) = fx.status(&[]);
+        assert_eq!((code, lines.len()), (Some(0), 2), "{lines:?}");
+        let end = format!("/{set}/docs/guide-ja.md");
+        assert!(lines[0].ends_with(&end), "{lines:?}");
+    };
+    for set in ["Z", "a", "b", "c", "d"] {
+        first(set);
+        std::fs::remove_dir_all(fx.set(set, "")).unwrap();
+    }
+    // A change in another set is not ours to record.
+    put(&theirs, "# 変\n");
+    let changed = format!("modified docs/guide.md: {theirs} changed after its record");
+    fx.says(1, std::slice::from_ref(&changed));
+    let digest = sha256(GUIDE.as_bytes());
+    let named = vec![format!("{changed} (source {digest})")];
+    assert_eq!(fx.status(&["docs/guide.md"]), (Some(1), named));
+    let own = fx.record("topic", "# Old\n", "# 旧\n");
+    put(&own, "# 旧い\n");
+    let edited = format!("modified docs/guide.md: {own} changed after its record");
+    let none = format!("{edited}, and no recorded translation applies");
+    fx.says(1, &[changed, none]);
+}
+
+#[test]
+fn tr_status_tells_of_an_edited_translation_beside_the_state() {
+    let fx = Translated::new();
+    let own = fx.record("main", "# Old\n", GUIDE_JA);
+    put(&own, "# 変\n");
+    let (code, lines) = fx.status(&[]);
+    assert_eq!((code, lines.len()), (Some(1), 2));
+    assert!(lines[0].starts_with("stale "), "{lines:?}");
+    let edited = format!("modified docs/guide.md: {own} changed after its record");
+    assert_eq!(
+        lines[1],
+        format!("{edited}, and no recorded translation applies")
+    );
+}
+
+#[test]
+fn tr_status_on_a_detached_head_says_where_translations_go() {
+    let fx = Translated::new();
+    fx.detach();
+    let why = "HEAD is detached; translations are recorded per branch, so none is written here";
+    let detached = format!("detached {}: {why}", fx.0.at("foo"));
+    let digest = sha256(GUIDE.as_bytes());
+    let none = "HEAD is detached, so no set takes a translation here";
+    let missing = format!("missing docs/guide.md: no translation of source {digest}; {none}");
+    fx.says(1, &[detached.clone(), missing]);
+    let old = fx.record("main", "# Old\n", GUIDE_JA);
+    let versions = "translations exist only for other versions of the source";
+    let stale = format!("stale docs/guide.md: {versions}, such as {old}; {none}");
+    let want = vec![detached.clone(), format!("{stale} (source {digest})")];
+    assert_eq!(fx.status(&["docs/guide.md"]), (Some(1), want));
+    let theirs = fx.record("main", GUIDE, GUIDE_JA);
+    fx.says(0, &[detached, format!("matching docs/guide.md: {theirs}")]);
+}
+
+#[test]
+fn tr_status_takes_paths_from_where_it_runs() {
+    let fx = Translated::new();
+    fx.write("-a b.md", "# x\n");
+    let status = |cwd: &str, paths: &[&str]| {
+        let (code, out, err) = fx.0.run(cwd, &[&["tr", "status", "--"], paths].concat());
+        assert_eq!(err, "");
+        (code, lines(&out))
+    };
+    let ends = |(code, lines): (Option<i32>, Vec<String>), run: &str| {
+        assert_eq!((code, lines.len()), (Some(1), 1), "{lines:?}");
+        assert!(lines[0].ends_with(&format!(" and run {run}")), "{lines:?}");
+    };
+    ends(
+        status("foo", &["-a b.md"]),
+        &to_record("# x\n", "'-a b.md'"),
+    );
+    ends(
+        status("foo/docs", &["guide.md"]),
+        &to_record(GUIDE, "guide.md"),
+    );
+    let from_above = format!("'{}'", fx.0.at("foo/-a b.md"));
+    ends(
+        status("foo/docs", &["../-a b.md"]),
+        &to_record("# x\n", &from_above),
+    );
+
+    // `docs2` is not below `docs`.
+    fx.write("docs2/x.md", "# x\n");
+    ends(
+        status("foo/docs", &["../docs2/x.md"]),
+        &to_record("# x\n", &fx.0.at("foo/docs2/x.md")),
+    );
+
+    // The system goes up from where a symlink leads.
+    fx.write("else/guide.md", "# else\n");
+    std::fs::create_dir(fx.0.at("foo/else/sub")).unwrap();
+    std::os::unix::fs::symlink("../else/sub", fx.0.at("foo/docs/alias")).unwrap();
+    let (_, found) = status("foo", &["docs/alias/../guide.md"]);
+    assert!(found[0].starts_with("missing else/guide.md: "), "{found:?}");
+
+    for (path, why) in [
+        ("docs/..", "docs/.. names no file".to_owned()),
+        (
+            "../home/a.md",
+            format!("../home/a.md is not inside the worktree {}", fx.0.at("foo")),
+        ),
+    ] {
+        let want = format!("oss-sidecar tr: {why}\n");
+        let got = fx.0.run("foo", &["tr", "status", path]);
+        assert_eq!(got, (Some(2), String::new(), want));
+    }
+}
+
+#[test]
+fn tr_status_reports_what_it_cannot_read() {
+    let fx = Translated::new();
+    let why = "not a public document; git ls-files lists no such Markdown file";
+    let unknown = format!("unknown nope.md: {why}");
+    let want = (Some(1), vec![unknown.clone()]);
+    assert_eq!(fx.status(&["nope.md"]), want);
+
+    let starts = |paths: &[&str], code: i32, want: &[&str]| {
+        let (got, lines) = fx.status(paths);
+        assert_eq!((got, lines.len()), (Some(code), want.len()), "{lines:?}");
+        for (line, want) in lines.iter().zip(want) {
+            assert!(line.starts_with(want), "{line}");
+        }
+    };
+    let record = fx.set("odd", ".record.json");
+    put(&record, "{");
+    let odd = format!("unreadable {record}: not JSON: ");
+    starts(&[], 2, &[&odd, "missing "]);
+    starts(&["nope.md"], 2, &[&unknown, &odd]);
+    std::fs::remove_dir_all(fx.set("odd", "")).unwrap();
+
+    // A match elsewhere does not hide what cannot be read.
+    fx.record("main", GUIDE, GUIDE_JA);
+    let theirs = fx.record("topic", GUIDE, GUIDE_JA);
+    std::fs::rename(&theirs, format!("{theirs}.real")).unwrap();
+    std::os::unix::fs::symlink("guide-ja.md.real", &theirs).unwrap();
+    let link = format!("unreadable {theirs} is no regular file");
+    starts(&[], 2, &[&link, "matching "]);
+    // Another document's is not asked about.
+    fx.write("a.md", "# a\n");
+    starts(&["a.md"], 1, &["missing a.md"]);
+    std::fs::remove_file(fx.0.at("foo/a.md")).unwrap();
+    std::fs::remove_dir_all(fx.set("topic", "")).unwrap();
+
+    // The own set has to be a directory.
+    std::fs::rename(fx.set("main", ""), fx.0.at("moved")).unwrap();
+    std::os::unix::fs::symlink(fx.0.at("moved"), fx.0.at("foo-local/translations/main")).unwrap();
+    let own = format!("unreadable {}", fx.set("main", ".record.json"));
+    starts(&[], 2, &[&own, "missing "]);
+
+    put(&fx.0.at("foo-local/translations.txt"), "");
+    std::fs::remove_dir_all(fx.0.at("foo-local/translations")).unwrap();
+    std::fs::rename(
+        fx.0.at("foo-local/translations.txt"),
+        fx.0.at("foo-local/translations"),
+    )
+    .unwrap();
+    let sets = fx.0.at("foo-local/translations");
+    fx.says(2, &[format!("unreadable {sets} is not a directory")]);
+    std::fs::remove_file(sets).unwrap();
+
+    let list = fx.0.at("foo-local/.untranslated");
+    std::fs::write(&list, b"# \x82\xa0\ndocs/guide.md\n").unwrap();
+    starts(&[], 2, &[&format!("unreadable {list}: ")]);
+    std::fs::remove_file(list).unwrap();
+
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root usually passes permission checks
+    }
+    let guide = fx.0.at("foo/docs/guide.md");
+    let mode = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&guide, mode).unwrap();
+    };
+    mode(0);
+    starts(&[], 2, &[&format!("unreadable docs/guide.md: {guide}: ")]);
+    mode(0o644);
+}
+
+#[test]
+fn tr_status_reads_only_records_the_tool_wrote() {
+    let fx = Translated::new();
+    let sha = "0".repeat(64);
+    let good = entry("a.md", "-ja", &sha, &sha);
+    let of = |version: &str, full_ref: &str, entries: &str| {
+        format!(r#"{{"version":{version},"ref":"{full_ref}","translations":{{{entries}}},"x":1}}"#)
+    };
+    let main = "refs/heads/main";
+    let record = fx.set("main", ".record.json");
+    put(&record, &of("1", main, &good));
+    fx.guide_is("missing");
+    let mut bad = vec![
+        "[]".to_owned(),
+        of("2", main, &good),
+        of("1", "refs/tags/v1", &good),
+        of("1", main, &good.replace("\"lang\":\"ja\",", "")),
+        of("1", main, &good.replace("\"lang\"", "\"x\":1,\"lang\"")),
+        of("1", main, &good.replace("\"ja\"", "1")),
+        of("1", main, &entry("a.md", "-ja", &sha[1..], &sha)),
+        of("1", main, &entry("a.md", "-ja", &sha, &"A".repeat(64))),
+    ];
+    for source in ["../x.md", "/abs.md", "a//b.md", "./a.md", "a.txt", "a/", ""] {
+        bad.push(of("1", main, &entry(source, "-ja", &sha, &sha)));
+    }
+    for suffix in ["/../x", ""] {
+        bad.push(of("1", main, &entry("a.md", suffix, &sha, &sha)));
+    }
+    for text in bad {
+        put(&record, &text);
+        let (code, lines) = fx.status(&[]);
+        let why = "not a record this tool wrote; its translations were not checked";
+        assert_eq!(lines[0], format!("unreadable {record}: {why}"), "{text}");
+        assert_eq!(code, Some(2));
+    }
+    // What Python wrote for names that are not UTF-8.
+    for entry in [
+        entry("\\ud800.md", "-ja", &sha, &sha),
+        entry("a.md", "-\\udc80", &sha, &sha),
+    ] {
+        put(&record, &of("1", main, &entry));
+        let (code, lines) = fx.status(&[]);
+        assert!(lines[0].contains(": not JSON: "), "{lines:?}");
+        assert_eq!(code, Some(2));
+    }
+}
+
+#[test]
+fn tr_status_needs_a_linked_checkout_that_keeps_translations() {
+    let fx = Translated::new();
+    let refused = |cwd: &str, why: &str| {
+        let (code, out, err) = fx.0.run(cwd, &["tr", "status"]);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+        assert!(err.starts_with("oss-sidecar tr: "), "{err}");
+        assert!(err.contains(why), "{err}");
+    };
+    refused("foo-local", "run it in a linked checkout");
+    refused("home", "neither a sidecar nor a linked checkout");
+    fx.manifest("");
+    refused(
+        "foo",
+        "no [translations] table, so the sidecar keeps no translations",
+    );
+    fx.manifest("[translations]\nlang = 1\n");
+    refused("foo", "[translations] lang must be a BCP 47 language tag");
+    fx.manifest(TRANSLATIONS);
+    fx.0.git(&["-C", "foo-local", "config", "core.ignoreCase", "maybe"]);
+    refused("foo", "bad boolean config value 'maybe'");
+}
+
+#[test]
+fn tr_status_takes_the_own_sets_other_spelling_for_it() {
+    let fx = Translated::new();
+    fx.record("main", GUIDE, GUIDE_JA);
+    let sets = fx.0.at("foo-local/translations");
+    std::fs::rename(format!("{sets}/main"), format!("{sets}/MAIN")).unwrap();
+    if !std::path::Path::new(&format!("{sets}/main")).exists() {
+        return; // The file system tells the two names apart.
+    }
+    put(&format!("{sets}/main/.record.json"), "{");
+    let (code, lines) = fx.status(&[]);
+    assert_eq!((code, lines.len()), (Some(2), 2), "{lines:?}");
 }

@@ -9,15 +9,13 @@
 //! header is line 1 `branch:` and line 2 `head:`, and a header line is
 //! limited in bytes. A header line that is not UTF-8 holds no field.
 
-use std::fmt::Write;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::str;
 
-use sha2::{Digest, Sha256};
-
+use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, dirname, join};
 use crate::base::text::{self, repr};
 use crate::fsx::{self, FileType};
@@ -109,9 +107,7 @@ pub fn note_name(full_ref: &str) -> String {
     }
     name.truncate(KEEP);
     name.push('+');
-    for b in &Sha256::digest(full_ref.as_bytes())[..8] {
-        write!(name, "{b:02x}").unwrap();
-    }
+    name.push_str(&sha256(full_ref.as_bytes())[..16]);
     name
 }
 

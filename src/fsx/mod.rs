@@ -12,15 +12,18 @@
 //! These are the system calls only. Whether an absent name, a symlink or a
 //! file that is not regular is an error, and which, stays with each caller,
 //! as Python's callers each decide it differently.
+//! [`open_regular`] sorts these cases out for those that only read a file.
 
 mod dir;
 mod lock;
+mod regular;
 mod same;
 
 use std::io;
 
 pub use dir::{Component, Dir};
 pub use lock::lock_exclusive;
+pub use regular::{Found, name_max, open_regular};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 pub use same::{contains, same_path};
