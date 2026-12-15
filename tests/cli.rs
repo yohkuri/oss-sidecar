@@ -479,26 +479,26 @@ impl Linked {
     /// Puts a Git first on the PATH of `command` that fails with `no` when
     /// its arguments hold `failing`.
     fn break_git(&self, command: &mut Command, failing: &str) {
-        std::fs::create_dir(self.at("broken")).unwrap();
-        let script = format!(
-            "#!/bin/sh\ncase \"$*\" in *'{failing}'*) echo no >&2; exit 128;; esac\nexec '{}' \"$@\"\n",
-            self.at("bin/git")
-        );
-        support::executable(&self.at("broken/git"), &script, 0o755);
-        let path = format!("{}:{}", self.at("broken"), self.at("bin"));
-        command.env("PATH", path);
+        let first = format!("case \"$*\" in *'{failing}'*) echo no >&2; exit 128;; esac");
+        let broken = self.git_after("broken", &first);
+        command.env("PATH", format!("{broken}:{}", self.at("bin")));
+    }
+
+    /// A new directory `name` with a Git that runs the shell line `first`
+    /// before the real one.
+    fn git_after(&self, name: &str, first: &str) -> String {
+        let dir = self.at(name);
+        std::fs::create_dir(&dir).unwrap();
+        let script = format!("#!/bin/sh\n{first}\nexec '{}' \"$@\"\n", self.at("bin/git"));
+        support::executable(&format!("{dir}/git"), &script, 0o755);
+        dir
     }
 
     /// Runs `command` with a Git that writes the shell word `shown` a line a
     /// call, and returns those lines.
     fn git_calls(&self, command: &mut Command, shown: &str) -> String {
-        let (spy, log) = (self.at("spy"), self.at("spy/log"));
-        std::fs::create_dir(&spy).unwrap();
-        let script = format!(
-            "#!/bin/sh\necho \"{shown}\" >> '{log}'\nexec '{}' \"$@\"\n",
-            self.at("bin/git")
-        );
-        support::executable(&self.at("spy/git"), &script, 0o755);
+        let log = self.at("spy/log");
+        let spy = self.git_after("spy", &format!("echo \"{shown}\" >> '{log}'"));
         let (code, _, err) = told(command.env("PATH", &spy));
         assert_eq!(code, Some(0), "{err}");
         let calls = std::fs::read_to_string(&log).unwrap();
@@ -525,10 +525,17 @@ impl Linked {
 
     /// Asserts that `where store` in the checkout fails, as `why` says.
     fn refused(&self, why: &str) {
-        let line = format!("oss-sidecar where: {why}\n");
-        let want = (Some(2), String::new(), line);
-        assert_eq!(self.where_store("foo"), want);
+        assert_eq!(self.where_store("foo"), where_error(why));
     }
+}
+
+/// What `where` leaves when it fails, as `why` says.
+fn where_error(why: &str) -> (Option<i32>, String, String) {
+    (
+        Some(2),
+        String::new(),
+        format!("oss-sidecar where: {why}\n"),
+    )
 }
 
 fn told(command: &mut Command) -> (Option<i32>, String, String) {
@@ -627,14 +634,10 @@ fn where_public_prints_the_root_of_the_checkout() {
     }
     let want = (Some(0), fx.at("foo\n"), NO_GHQ.to_owned());
     assert_eq!(fx.run("foo-local", &["where", "public"]), want);
-    let want = (
-        Some(2),
-        String::new(),
-        format!(
-            "oss-sidecar where: {} is neither a sidecar nor inside a checkout\n",
-            fx.at("home")
-        ),
-    );
+    let home = fx.at("home");
+    let want = where_error(&format!(
+        "{home} is neither a sidecar nor inside a checkout"
+    ));
     assert_eq!(fx.run("home", &["where", "public"]), want);
 }
 
@@ -649,20 +652,19 @@ fn where_public_checks_the_checkout_given() {
     for cwd in ["foo-local", "home", "other"] {
         assert_eq!(public(cwd, "../foo/sub"), want, "{cwd}");
     }
-    let refused = |cwd: &str, checkout: &str, why: String| {
-        let line = format!("oss-sidecar where: {why}\n");
-        assert_eq!(public(cwd, checkout), (Some(2), String::new(), line));
+    let refused = |cwd: &str, checkout: &str, why: &str| {
+        assert_eq!(public(cwd, checkout), where_error(why));
     };
-    refused("foo-local", "gone", "gone is not a directory".to_owned());
-    let outside = "../home is not inside a Git working tree".to_owned();
+    refused("foo-local", "gone", "gone is not a directory");
+    let outside = "../home is not inside a Git working tree";
     refused("foo-local", "../home", outside);
     let other = fx.at("other");
     let mismatch = format!("{other}: no remote matches github.com/example/foo");
-    refused("foo-local", "../other", mismatch);
-    let unlinked = "../other is neither a sidecar nor a linked checkout".to_owned();
+    refused("foo-local", "../other", &mismatch);
+    let unlinked = "../other is neither a sidecar nor a linked checkout";
     refused("foo", "../other", unlinked);
     let sidecar = format!("{} is a sidecar, not a checkout", fx.at("foo-local"));
-    refused("foo", "../foo-local", sidecar);
+    refused("foo", "../foo-local", &sidecar);
     // `..` after a symlink is where it leads, not where it is.
     let origin = "https://github.com/example/foo.git";
     let far = fx.clone("far/foo", Some(origin));
@@ -691,21 +693,16 @@ fn where_public_finds_the_checkout_under_a_ghq_root() {
     std::fs::remove_dir_all(fx.at("foo")).unwrap();
     let root = fx.at("ghq");
     let found = |count: u32| {
-        (
-            Some(2),
-            String::new(),
-            format!("oss-sidecar where: found {count} checkouts of github.com/example/foo\n"),
-        )
+        where_error(&format!(
+            "found {count} checkouts of github.com/example/foo"
+        ))
     };
     let public = || fx.run("foo-local", &["where", "public"]);
     // Listed at another repository's place, so its remote is not asked.
-    let elsewhere = fx.clone(
-        "ghq/github.com/me/foo",
-        Some("https://github.com/example/foo.git"),
-    );
+    let origin = Some("https://github.com/example/foo.git");
+    let elsewhere = fx.clone("ghq/github.com/me/foo", origin);
     // At the right place, but only a directory in a clone of it.
-    let origin = "https://github.com/example/foo.git";
-    let around = fx.clone("ghq/github.com/example", Some(origin));
+    let around = fx.clone("ghq/github.com/example", origin);
     let inside = format!("{around}/foo");
     std::fs::create_dir(&inside).unwrap();
     fx.ghq(&root, &[&inside]);
@@ -718,18 +715,18 @@ fn where_public_finds_the_checkout_under_a_ghq_root() {
     assert_eq!(public(), found(0));
     let url = "git@github.com:example/foo.git";
     fx.git(&["-C", path, "remote", "set-url", "origin", url]);
-    assert_eq!(public(), (Some(0), format!("{clone}\n"), String::new()));
+    let want = (Some(0), format!("{clone}\n"), String::new());
+    assert_eq!(public(), want);
     // Beside the sidecar by another name, alone and then listed as well:
     // still one.
     std::os::unix::fs::symlink(&clone, fx.at("foo")).unwrap();
     fx.ghq(&root, &[]);
-    let want = (Some(0), format!("{clone}\n"), String::new());
     assert_eq!(public(), want);
     fx.ghq(&root, &[&clone]);
-    assert_eq!(public(), (Some(0), format!("{clone}\n"), String::new()));
+    assert_eq!(public(), want);
     // Another clone there makes two.
     std::fs::remove_file(fx.at("foo")).unwrap();
-    fx.clone("foo", Some("https://github.com/example/foo.git"));
+    fx.clone("foo", origin);
     assert_eq!(public(), found(2));
 }
 
@@ -892,16 +889,15 @@ fn handoff_needs_a_link_that_holds_and_the_handoff_table() {
     fx.manifest(1, &format!("{HANDOFF}max_section_lines = 0\n"));
     let limit = "max_section_lines must be a positive integer";
     notes.refused("foo-local", "lint", limit);
-    for cwd in ["foo", "foo-local"] {
-        fx.manifest(1, "");
-        notes.refused(cwd, "lint", "no [handoff] table, so the sidecar keeps no");
-        fx.manifest(2, HANDOFF);
-        notes.refused(cwd, "lint", "upgrade oss-sidecar");
+    for (version, table, why) in [
+        (1, "", "no [handoff] table, so the sidecar keeps no notes"),
+        (2, HANDOFF, "upgrade oss-sidecar"),
+    ] {
+        fx.manifest(version, table);
+        for (cwd, action) in [("foo", "check"), ("foo", "lint"), ("foo-local", "lint")] {
+            notes.refused(cwd, action, why);
+        }
     }
-    fx.manifest(1, "");
-    notes.refused("foo", "check", "no [handoff] table");
-    fx.manifest(2, HANDOFF);
-    notes.refused("foo", "check", "upgrade oss-sidecar");
     // Another module's table is another command's concern.
     fx.manifest(1, &format!("{HANDOFF}[translations]\nlang = 1\n"));
     assert_eq!(notes.lint("foo").0, Some(0));
@@ -926,17 +922,13 @@ fn handoff_lint_reads_every_note() {
     let topic = notes.write("topic", "topic", &notes.head, "## Later\n");
     let names = "'Next', 'Dropped', 'Done'";
     let section = format!("section   {topic}: line 4: section 'Later' is not one of {names}\n");
-    let limited = |limit: &str, main: String| {
-        notes.fx.manifest(1, &format!("{HANDOFF}{limit}"));
-        for cwd in ["foo-local", "foo"] {
-            let want = (Some(1), format!("{main}{section}"));
-            assert_eq!(notes.lint(cwd), want, "{limit}{cwd}");
-        }
-    };
-    limited(
-        "max_section_lines = 40\n",
-        format!("too-long  {main}: line 4: section 'Next' has 41 lines; at most 40\n"),
-    );
+    let limit = format!("{HANDOFF}max_section_lines = 40\n");
+    notes.fx.manifest(1, &limit);
+    let long = format!("too-long  {main}: line 4: section 'Next' has 41 lines; at most 40\n");
+    let want = (Some(1), long + &section);
+    for cwd in ["foo-local", "foo"] {
+        assert_eq!(notes.lint(cwd), want, "{cwd}");
+    }
     notes
         .fx
         .manifest(1, &format!("{HANDOFF}max_section_lines = 41\n"));

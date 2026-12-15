@@ -134,13 +134,15 @@ fn run(args: Vec<OsString>) -> u8 {
                 Some(("public", public)) => {
                     roots::public(public.get_one::<String>("checkout").map(String::as_str))
                 }
-                _ => roots::store(),
+                Some(("store", _)) => roots::store(),
+                _ => unreachable!("clap requires a known subcommand"),
             },
         ),
         Some(("handoff", action)) => {
             let report = match action.subcommand_name() {
                 Some("check") => handoff::check(),
-                _ => handoff::lint(),
+                Some("lint") => handoff::lint(),
+                _ => unreachable!("clap requires a known subcommand"),
             };
             finish("handoff", report.map(Printed::from))
         }
@@ -189,15 +191,14 @@ impl From<Report> for Printed {
 /// Writes what `command` printed, or the error that stopped it, and
 /// returns the exit status.
 fn finish(command: &str, result: Result<Printed>) -> u8 {
-    let written = match result {
-        Ok(printed) => write_all(&printed).map(|()| printed.status),
+    match result {
+        Ok(printed) => write_all(&printed).map_or(2, |()| printed.status),
         Err(why) => {
             let line = text::one_line(&format!("{} {command}: {why}", crate::NAME));
             let _ = writeln!(io::stderr(), "{line}");
-            return 2;
+            2
         }
-    };
-    written.unwrap_or(2)
+    }
 }
 
 /// Writes both streams, the second even when the first fails, as Python

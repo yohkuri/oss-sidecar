@@ -316,19 +316,19 @@ pub fn check(
             return Ok(());
         }
     };
-    let written = header.clone().unwrap_or_default();
-    let mut at = String::new();
-    let mut head = None;
-    if written.branch.as_deref() == Some(&full_ref) {
-        head = match head_commit(git, worktree) {
+    let branch = header.as_ref().and_then(|h| h.branch.as_deref());
+    let same_branch = branch == Some(&full_ref);
+    let head = if same_branch {
+        match head_commit(git, worktree) {
             Ok(head) => head,
             Err(e) => {
                 report.unchecked("no-head", e.to_string());
                 return Ok(());
             }
-        };
-        at = format!(" at {}", head.as_deref().unwrap_or(UNBORN));
-    }
+        }
+    } else {
+        None
+    };
     let verdict = compare(header.as_ref(), &full_ref, head.as_deref());
     let state = verdict.as_str();
     match verdict {
@@ -339,14 +339,16 @@ pub fn check(
         ),
         Verdict::Missing => report.problem(state, format!("{path}: no note for {full_ref}")),
         Verdict::Stale => {
+            let written = header.unwrap_or_default();
             let branch = written.branch.as_deref().unwrap_or("(no branch)");
-            let head = written.head.as_deref().unwrap_or("(no head)");
-            report.problem(
-                state,
-                format!(
-                    "{path}: written for {branch} at {head}; the worktree is on {full_ref}{at}"
-                ),
-            );
+            let written = written.head.as_deref().unwrap_or("(no head)");
+            let mut message =
+                format!("{path}: written for {branch} at {written}; the worktree is on {full_ref}");
+            if same_branch {
+                message += " at ";
+                message += head.as_deref().unwrap_or(UNBORN);
+            }
+            report.problem(state, message);
         }
     }
     Ok(())

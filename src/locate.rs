@@ -33,13 +33,13 @@ pub fn matching(
     // Paths that cannot be compared are not known to be the same.
     let same = |a: &str, b: &str| same_path(a, b).unwrap_or(false);
     for path in candidates(store, public, notes) {
-        if !Path::new(&path).is_dir() {
+        if !Path::new(&path).is_dir() || seen.iter().any(|root| same(root, &path)) {
             continue;
         }
         let Some(top) = git.toplevel(&path)? else {
             continue;
         };
-        if !same(&top, &path) || seen.iter().any(|s| same(s, &top)) {
+        if !same(&top, &path) {
             continue;
         }
         seen.push(top.clone());
