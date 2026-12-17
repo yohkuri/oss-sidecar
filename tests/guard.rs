@@ -1,5 +1,6 @@
-//! The guard in a linked checkout: which commits it stops and which it lets
-//! go on, run by hand as a hook runs it and from the hooks of real commits.
+//! The guard in a linked checkout: which commits and pushes it stops and
+//! which it lets go on, run by hand as a hook runs it and from the hooks of
+//! real commits and pushes.
 
 mod support;
 
@@ -7,10 +8,15 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
 
+use oss_sidecar::prelude::chained_pre_push;
 use support::executable;
 use support::linked::{IDENTITY, Linked, put, told};
 
 const NAME: &str = "holds the sidecar's directory name 'foo-local'";
+
+/// Where a push goes: a remote's name and a URL, as a hook gets them.
+const ORIGIN: [&str; 2] = ["origin", "https://github.com/example/foo.git"];
+const FORK: [&str; 2] = ["fork", "https://github.com/me/foo.git"];
 
 /// A linked checkout whose link `link` has verified, with one commit.
 struct Guarded(Linked);
@@ -67,6 +73,69 @@ impl Guarded {
 
     fn guard(&self, args: &[&str]) -> Command {
         self.0.command("foo", &[&["guard"], args].concat())
+    }
+
+    /// The guard for a push of the updates `<rev> <remote ref> <rev>`, where
+    /// `0` stands for no object, with the arguments `to`.
+    fn push(&self, to: &[&str], updates: &[&str]) -> Command {
+        let id = |rev: &str| match rev {
+            "0" => "0".repeat(40),
+            id if id.len() == 40 => id.to_owned(),
+            rev => self.git(&["rev-parse", rev]),
+        };
+        let line = |update: &&str| {
+            let [local, to, remote] = update.split(' ').collect::<Vec<_>>()[..] else {
+                panic!("{update}");
+            };
+            format!("{local} {} {to} {}\n", id(local), id(remote))
+        };
+        let lines: String = updates.iter().map(line).collect();
+        self.push_input(to, &lines)
+    }
+
+    fn push_input(&self, to: &[&str], input: &str) -> Command {
+        fs::write(self.0.at("refs"), input).unwrap();
+        let mut command = self.guard(&[&["pre-push"], to].concat());
+        command.stdin(fs::File::open(self.0.at("refs")).unwrap());
+        command
+    }
+
+    /// The problems of that push.
+    fn found_in_push(&self, to: [&str; 2], updates: &[&str]) -> Vec<String> {
+        problems(self.said(&mut self.push(&to, updates)))
+    }
+
+    /// Asserts that the push stops because it cannot be checked, as `why`
+    /// says.
+    fn push_stops(&self, mut push: Command, why: &str) {
+        let said = self.said(&mut push);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let cannot = "pre-push stopped, since the guard cannot check it: ";
+        let told = said[0].strip_prefix(cannot).expect(&said[0]);
+        assert!(told.contains(why), "{told}");
+    }
+
+    /// Commits `file` with `text` and returns the commit and the start of
+    /// its id that the guard gives.
+    fn commit(&self, file: &str, text: &str) -> (String, String) {
+        self.stage(file, text);
+        self.git_commit(&["-m", "change"]);
+        self.head()
+    }
+
+    fn head(&self) -> (String, String) {
+        let id = self.git(&["rev-parse", "HEAD"]);
+        let short = id[..12].to_owned();
+        (id, short)
+    }
+
+    /// Stores the object `data` and points the ref `name` at it.
+    fn store_object(&self, kind: &str, name: &str, data: &[u8]) -> String {
+        fs::write(self.0.at("object"), data).unwrap();
+        let file = self.0.at("object");
+        let id = self.git(&["hash-object", "-t", kind, "-w", &file]);
+        self.git(&["update-ref", name, &id]);
+        id
     }
 
     /// What the guard says of a commit that `command` would check, without
@@ -155,7 +224,9 @@ impl Guarded {
 /// `said` without its last line, which tells what to do.
 fn problems(mut said: Vec<String>) -> Vec<String> {
     if let Some(last) = said.pop() {
-        assert!(last.contains("stopped: the commit would carry"), "{last}");
+        let commit = last.contains("stopped: the commit would carry");
+        let push = last.starts_with("pre-push stopped: the push would carry");
+        assert!(commit || push, "{last}");
         assert!(!said.is_empty());
     }
     said
@@ -626,6 +697,415 @@ fn a_hook_it_does_not_know_is_a_usage_error() {
     }
     let said = fx.said(&mut fx.guard(&["commit-msg"]));
     assert!(said[0].ends_with("Git named no message file"), "{said:?}");
-    let said = fx.said(&mut fx.guard(&["pre-push", "--x", "/url"]));
-    assert!(said[0].ends_with("checks no push yet"), "{said:?}");
+    fx.push_stops(
+        fx.push(&["origin"], &["HEAD refs/heads/x 0"]),
+        "no destination",
+    );
+    fx.push_stops(
+        fx.push_input(&ORIGIN, "garbage\n"),
+        "cannot read what Git pushes from 'garbage'",
+    );
+}
+
+#[test]
+fn every_commit_to_be_pushed_is_checked() {
+    let fx = Guarded::new();
+    let main = ["HEAD refs/heads/main 0"];
+    assert!(fx.found_in_push(ORIGIN, &main).is_empty());
+    let (_, a) = fx.commit("a.txt", "foo-local\n");
+    // What a later commit takes away is in the history all the same.
+    fx.git(&["rm", "-q", "a.txt"]);
+    fx.git_commit(&["-m", "gone"]);
+    let (_, b) = fx.commit("docs/foo-local.md", "fine\n");
+    let said = fx.said(&mut fx.push(&ORIGIN, &main));
+    let want = [
+        &format!("{b} docs/foo-local.md (path): {NAME}"),
+        &format!("{a} a.txt:1: {NAME}"),
+        "pre-push stopped: the push would carry the sidecar's traces into the public \
+         repository. Removing them in a later commit leaves them in the history, so rewrite \
+         what holds them, or, if the directory name is meant to be public, run oss-sidecar link \
+         --allow-name",
+    ];
+    assert_eq!(said, want);
+    // A root commit is checked whole.
+    fx.git(&["switch", "-q", "--orphan", "fresh"]);
+    let (_, root) = fx.commit("r.txt", "foo-local\n");
+    let found = fx.found_in_push(ORIGIN, &["fresh refs/heads/fresh 0"]);
+    assert_eq!(found, [format!("{root} r.txt:1: {NAME}")]);
+}
+
+#[test]
+fn a_saved_message_is_checked_whole() {
+    let fx = Guarded::new();
+    fx.0.manifest(1, "[guard]\nforbid = [\"plans/\"]\n");
+    let cut = "------------------------ >8 ------------------------";
+    let message = format!("subject\n\n# foo-local\n# {cut}\nplans/");
+    let verbatim = ["--allow-empty", "--cleanup=verbatim", "-m", &message];
+    fx.git_commit(&verbatim);
+    let (_, short) = fx.head();
+    let want = [
+        format!("{short} commit message line 3: {NAME}"),
+        format!("{short} commit message line 5: holds the forbidden word 'plans/'"),
+    ];
+    assert_eq!(fx.found_in_push(ORIGIN, &["HEAD refs/heads/main 0"]), want);
+}
+
+#[test]
+fn what_is_published_or_at_the_destination_is_skipped() {
+    let fx = Guarded::new();
+    let (bad, _) = fx.commit("a.txt", "foo-local\n");
+    fx.commit("b.txt", "fine\n");
+    let found = |to, updates: &[&str]| fx.found_in_push(to, updates).len();
+    let new = "HEAD refs/heads/new 0";
+    assert_eq!(found(FORK, &[new]), 1);
+
+    // What a ref that the push updates or deletes names there now, if it is
+    // here.
+    assert_eq!(found(FORK, &["HEAD refs/heads/x HEAD~1"]), 0);
+    assert_eq!(found(FORK, &[new, "HEAD refs/heads/x HEAD~1"]), 0);
+    assert_eq!(found(FORK, &[new, "0 refs/heads/x HEAD~1"]), 0);
+    let missing = format!("HEAD refs/heads/x {}", "1".repeat(40));
+    assert_eq!(found(FORK, &[&missing]), 1);
+
+    // What the destination's refs hold, if it fetches from where Git pushes.
+    fx.git(&["remote", "add", FORK[0], FORK[1]]);
+    fx.git(&["update-ref", "refs/remotes/fork/main", &bad]);
+    assert_eq!(found(FORK, &[new]), 0);
+    assert_eq!(
+        found([FORK[0], "https://github.com/me/other.git"], &[new]),
+        1
+    );
+    assert_eq!(found([FORK[1], FORK[1]], &[new]), 1);
+    // Not those of another remote, also where the push goes.
+    let private = "https://github.com/me/private.git";
+    fx.git(&["config", "remote.fork/private.url", private]);
+    fx.git(&["update-ref", "-d", "refs/remotes/fork/main"]);
+    fx.git(&["update-ref", "refs/remotes/fork/private/main", &bad]);
+    assert_eq!(found(FORK, &[new]), 1);
+
+    // What the public repository holds, wherever the push goes.
+    fx.git(&["update-ref", "refs/remotes/origin/feature/x", &bad]);
+    assert_eq!(found(FORK, &[new]), 0);
+    assert_eq!(found([FORK[1], FORK[1]], &[new]), 0);
+    // Without a manifest, no remote is public.
+    fs::remove_file(fx.0.at("foo-local/.sidecar/manifest.toml")).unwrap();
+    assert_eq!(found(FORK, &[new]), 1);
+}
+
+#[test]
+fn a_partial_clone_fetches_nothing_for_what_the_destination_holds() {
+    let fx = Guarded::new();
+    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
+    fx.git(&["remote", "add", "dest", &fx.0.at("dest.git")]);
+    fx.0.clone("other", None);
+    let other = [&["-C", "other"], &IDENTITY[..]].concat();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "theirs"];
+    fx.0.git(&[&other[..], &commit].concat());
+    fx.0.git(&[
+        "-C",
+        "other",
+        "push",
+        "-q",
+        "../dest.git",
+        "HEAD:refs/heads/main",
+    ]);
+    let theirs = fx.0.git(&["-C", "other", "rev-parse", "HEAD"]);
+    fx.git(&["config", "core.repositoryFormatVersion", "1"]);
+    fx.git(&["config", "extensions.partialClone", "dest"]);
+    fx.git(&["config", "remote.dest.promisor", "true"]);
+
+    let update = format!("HEAD refs/heads/main {theirs}");
+    let found = fx.found_in_push(["dest", &fx.0.at("dest.git")], &[&update]);
+    assert!(found.is_empty());
+    let mut here = fx.0.isolated(Command::new("git"));
+    here.args(["-C", "foo", "cat-file", "-e", &theirs]);
+    assert_ne!(told(here.env("GIT_NO_LAZY_FETCH", "1")).0, Some(0));
+    // Git could have fetched it.
+    fx.git(&["cat-file", "-e", &theirs]);
+}
+
+#[test]
+fn a_pushed_merge_answers_for_what_is_not_published() {
+    let fx = Guarded::new();
+    fx.branch("up", "up.txt");
+    let up = fx.git(&["rev-parse", "up"])[..12].to_owned();
+    fx.git(&["merge", "-q", "--no-commit", "up"]);
+    let (_, merge) = fx.commit("evil.txt", "foo-local\n");
+    let of_merge = |file| format!("{merge} {file}:1: {NAME}");
+    let evil = of_merge("evil.txt");
+    let found = |update| {
+        let mut found = fx.found_in_push(FORK, &[update]);
+        found.sort();
+        found
+    };
+    let sorted = |mut want: Vec<String>| {
+        want.sort();
+        want
+    };
+    let all = vec![
+        evil.clone(),
+        of_merge("up.txt"),
+        format!("{up} up.txt:1: {NAME}"),
+    ];
+    assert_eq!(found("HEAD refs/heads/main 0"), sorted(all));
+    // A parent that only the destination holds is not published.
+    let both = vec![evil.clone(), of_merge("up.txt")];
+    assert_eq!(found("HEAD refs/heads/main up"), sorted(both));
+    fx.git(&["update-ref", "refs/remotes/origin/main", "up"]);
+    assert_eq!(found("HEAD refs/heads/main 0"), [evil.as_str()]);
+    assert_eq!(found("HEAD refs/heads/main up"), [evil]);
+}
+
+#[test]
+fn ref_names_and_tags_are_checked_also_for_what_is_published() {
+    let fx = Guarded::new();
+    fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let found = |update| fx.found_in_push(ORIGIN, &[update]);
+    assert_eq!(
+        found("HEAD refs/heads/foo-local-notes 0"),
+        [format!(
+            "refs/heads/foo-local-notes (destination ref): {NAME}"
+        )]
+    );
+    fx.git(&["tag", "-a", "-m", "release\n\nfrom foo-local", "v1"]);
+    fx.git(&["tag", "-a", "-m", "points at v1", "v2", "v1"]);
+    let message = format!("tag message line 3: {NAME}");
+    assert_eq!(
+        found("v1 refs/tags/v1 0"),
+        [format!("refs/tags/v1 {message}")]
+    );
+    assert_eq!(
+        found("v2 refs/tags/v2 0"),
+        [format!("refs/tags/v2 {message}")]
+    );
+    // A tag keeps its own name under any ref.
+    fx.git(&["tag", "-a", "-m", "release", "foo-local-1"]);
+    assert_eq!(
+        found("foo-local-1 refs/tags/v3 0"),
+        [format!("refs/tags/v3 tag name: {NAME}")]
+    );
+    // Who made it is not checked.
+    let named = ["-c", "user.name=foo-local", "tag", "-a", "-m", "fine", "v4"];
+    fx.git(&named);
+    assert!(found("v4 refs/tags/v4 0").is_empty());
+}
+
+#[test]
+fn a_tag_that_a_merge_kept_is_checked() {
+    let fx = Guarded::new();
+    let commit = fx.git(&["cat-file", "commit", "HEAD"]);
+    let (headers, _) = commit.split_once("\n\n").unwrap();
+    let (head, _) = fx.head();
+    fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let data = format!(
+        "{headers}\nmergetag object {head}\n type commit\n tag v2\n tagger T <t@x> 0 +0000\n \n \
+         signed, from foo-local\n\nmerge\n"
+    );
+    let id = fx.store_object("commit", "refs/heads/merged", data.as_bytes());
+    let want = format!("{} merged tag message line 1: {NAME}", &id[..12]);
+    assert_eq!(
+        fx.found_in_push(ORIGIN, &["merged refs/heads/merged 0"]),
+        [want]
+    );
+}
+
+#[test]
+fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
+    let fx = Guarded::new();
+    fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (head, _) = fx.head();
+    let latin = ["-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q"];
+    fx.git(&[&latin[..], &["--allow-empty", "-m", "about foo-local"]].concat());
+    let (_, short) = fx.head();
+    let tag = format!("object {head}\ntype commit\ntag v1\ntagger T <t@x> 0 +0000\n\n");
+    let tag = [tag.as_bytes(), b"priv\xe9\n"].concat();
+    fx.store_object("tag", "refs/tags/v1", &tag);
+
+    let commit = || fx.push(&ORIGIN, &["HEAD refs/heads/main 0"]);
+    let tag = || fx.push(&ORIGIN, &["v1 refs/tags/v1 0"]);
+    let want = [format!("{short} commit message line 1: {NAME}")];
+    assert_eq!(problems(fx.said(&mut commit())), want);
+    assert!(fx.said(&mut tag()).is_empty());
+
+    fx.0.manifest(1, "[guard]\nforbid = [\"privé\"]\n");
+    fx.git(&["config", "oss-sidecar.allowName", "foo-local"]);
+    let cannot = "so 'privé' cannot be looked for in it;";
+    let why = format!(
+        "the {short} commit message is not in UTF-8 but in ISO-8859-1, {cannot} write the commit \
+         again with i18n.commitEncoding unset"
+    );
+    fx.push_stops(commit(), &why);
+    let why = format!(
+        "the refs/tags/v1 tag message is not in UTF-8, {cannot} make the tag again in UTF-8"
+    );
+    fx.push_stops(tag(), &why);
+    // As it says.
+    fx.git(&["commit", "-q", "--amend", "--allow-empty", "--no-edit"]);
+    assert!(fx.said(&mut commit()).is_empty());
+}
+
+#[test]
+fn a_push_that_only_deletes_passes_whatever_the_link() {
+    let fx = Guarded::new();
+    fx.0.link("relative");
+    let delete = "0 refs/heads/foo-local HEAD";
+    assert!(fx.found_in_push(ORIGIN, &[delete]).is_empty());
+    assert!(fx.found_in_push(ORIGIN, &[]).is_empty());
+    let both = fx.push(&ORIGIN, &[delete, "HEAD refs/heads/x 0"]);
+    fx.push_stops(both, "run oss-sidecar link");
+}
+
+#[test]
+fn a_ref_that_comes_to_no_commit_stops() {
+    let fx = Guarded::new();
+    fx.git(&["tag", "-a", "-m", "a tree", "t", "HEAD^{tree}"]);
+    let tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+    for rev in ["t", "HEAD^{tree}"] {
+        fx.push_stops(
+            fx.push(&ORIGIN, &[&format!("{rev} refs/tags/t 0")]),
+            &format!("refs/tags/t: {tree} is a tree, and the guard checks only commits"),
+        );
+    }
+    let missing = "1".repeat(40);
+    let update = format!("{missing} refs/heads/x 0");
+    fx.push_stops(fx.push(&ORIGIN, &[&update]), "cat-file");
+}
+
+#[test]
+fn the_end_of_a_shallow_history_stops() {
+    let fx = Guarded::new();
+    fx.commit("a.txt", "one\n");
+    let (old, _) = fx.commit("b.txt", "two\n");
+    fx.write(".git/shallow", format!("{old}\n"));
+    let why = format!("the shallow clone's history at {old}, past which the guard cannot tell");
+    let update = "HEAD refs/heads/main 0";
+    fx.push_stops(fx.push(&FORK, &[update]), &why);
+    // Not when the push stays above it.
+    fx.commit("c.txt", "three\n");
+    let found = fx.found_in_push(FORK, &["HEAD refs/heads/main HEAD~1"]);
+    assert!(found.is_empty());
+    fx.push_stops(fx.push(&FORK, &[update]), "git fetch --unshallow");
+}
+
+#[test]
+fn neither_grafts_nor_replace_refs_hide_a_commit() {
+    let fx = Guarded::new();
+    let (public, _) = fx.head();
+    let (bad, short) = fx.commit("a.txt", "foo-local\n");
+    fx.git(&["switch", "-q", "--orphan", "public"]);
+    let (published, _) = fx.commit("p.txt", "public\n");
+    fx.git(&["update-ref", "refs/remotes/origin/main", &published]);
+    fx.git(&["switch", "-q", "main"]);
+    let want = [format!("{short} a.txt:1: {NAME}")];
+    let update = ["main refs/heads/main 0"];
+    fx.write(".git/info/grafts", format!("{published} {bad}\n"));
+    assert_eq!(fx.found_in_push(FORK, &update), want);
+    fs::remove_file(fx.0.at("foo/.git/info/grafts")).unwrap();
+    fx.git(&["replace", &bad, &public]);
+    assert_eq!(fx.found_in_push(FORK, &update), want);
+}
+
+#[test]
+fn nothing_hides_what_a_pushed_file_holds() {
+    let fx = Guarded::new();
+    fx.write(".gitattributes", "* -diff\n");
+    let (_, short) = fx.commit("a.bin", "\0\nfoo-local\n");
+    fx.git(&["mv", "a.bin", "b.bin"]);
+    fx.git_commit(&["-m", "move"]);
+    for (key, value) in [("diff.renames", "false"), ("diff.orderFile", "/none")] {
+        fx.git(&["config", key, value]);
+    }
+    let found = |update| fx.found_in_push(ORIGIN, &[update]);
+    let want = [format!("{short} a.bin:2: {NAME}")];
+    assert_eq!(found("HEAD~1 refs/heads/main HEAD~2"), want);
+    // A move adds its new path only.
+    assert!(found("HEAD refs/heads/main HEAD~1").is_empty());
+}
+
+#[test]
+fn a_real_push_is_stopped_before_it_sends_anything() {
+    let fx = Guarded::new();
+    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
+    let dest = fx.0.at("dest.git");
+    fx.git(&["remote", "add", "dest", &dest]);
+    fx.git_commit(&["--allow-empty", "-m", "about foo-local"]);
+    let (_, short) = fx.head();
+    let why = format!("{short} commit message line 1: {NAME}");
+    let push = ["push", "-q", "dest", "HEAD:refs/heads/main"];
+    fx.stopped(&push, "pre-push", &why);
+    assert_eq!(fx.git(&["ls-remote", "dest"]), "");
+    // A revision that holds a space, and more than one ref.
+    let found = ":/about foo:refs/heads/main";
+    fx.stopped(&["push", "-q", "dest", found], "pre-push", &why);
+    fx.passes(&[
+        "push",
+        "-q",
+        "dest",
+        "HEAD~1:refs/heads/main",
+        "HEAD~1:refs/tags/v1",
+    ]);
+    fx.passes(&["push", "-q", "dest", "--delete", "v1"]);
+    assert!(fx.git(&["ls-remote", "dest"]).ends_with("refs/heads/main"));
+    // From another worktree of the clone.
+    fx.git(&["worktree", "add", "-q", "../topic"]);
+    let (code, _, err) = told(&mut fx.hooked_in("topic", &push));
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains(&why), "{err}");
+}
+
+#[test]
+fn what_a_hook_hid_from_the_commit_is_found_in_the_push() {
+    let fx = Guarded::new();
+    fx.branch("up", "up.txt");
+    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
+    // Git has written the merge's tree by now.
+    let hide = "#!/bin/sh\ngit rm -q --cached up.txt\n";
+    executable(&fx.0.at("foo/.git/hooks/pre-merge-commit"), hide, 0o755);
+    fx.git(&["merge", "-q", "--no-ff", "--no-edit", "up"]);
+    let (_, merge) = fx.head();
+    let why = format!("{merge} up.txt:1: {NAME}");
+    let dest = fx.0.at("dest.git");
+    fx.stopped(
+        &["push", "-q", &dest, "HEAD:refs/heads/main"],
+        "pre-push",
+        &why,
+    );
+}
+
+#[test]
+fn a_pre_push_hook_already_there_gets_the_refs_too() {
+    let fx = Guarded::new();
+    let exe = env!("CARGO_BIN_EXE_oss-sidecar");
+    let hooks = fx.0.at("foo/.git/hooks");
+    executable(
+        &format!("{hooks}/pre-push"),
+        &format!("#!/bin/sh\n{}", chained_pre_push(exe)),
+        0o755,
+    );
+    let seen = fx.0.at("seen");
+    executable(
+        &format!("{hooks}/pre-push.orig"),
+        &format!("#!/bin/sh\ncat > '{seen}'\n"),
+        0o755,
+    );
+    fx.commit("a.txt", "foo-local\n");
+    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
+    let mut push = fx.0.isolated(Command::new("git"));
+    push.args([
+        "-C",
+        "foo",
+        "push",
+        "-q",
+        "../dest.git",
+        "HEAD:refs/heads/main",
+    ]);
+    push.env("PATH", format!("{}:/usr/bin:/bin", fx.0.at("bin")));
+    let (code, _, err) = told(&mut push);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains(&format!("a.txt:1: {NAME}")), "{err}");
+    assert!(
+        fs::read_to_string(seen)
+            .unwrap()
+            .contains(" refs/heads/main ")
+    );
 }

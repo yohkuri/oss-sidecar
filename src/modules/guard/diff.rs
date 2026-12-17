@@ -46,6 +46,17 @@ pub fn of_index(git: &Git, top: &str, base: Option<&str>) -> Result<Vec<u8>> {
     Ok(git.run(&args, top, Call::CHECKED)?.stdout)
 }
 
+/// The comparison of the commit `id` with `base`, or with its first parent,
+/// or with nothing for a root commit.
+pub fn of_commit(git: &Git, top: &str, base: Option<&str>, id: &str) -> Result<Vec<u8>> {
+    let mut args = vec!["-c", "core.quotePath=false", "diff-tree"];
+    args.extend(["--root", "--diff-merges=first-parent", "--no-commit-id"]);
+    args.extend(OPTIONS);
+    args.extend(base);
+    args.extend([id, "--"]);
+    Ok(git.run(&args, top, Call::CHECKED)?.stdout)
+}
+
 /// Where a comparison adds something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Place<'d> {

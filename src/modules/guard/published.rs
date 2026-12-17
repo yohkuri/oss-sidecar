@@ -14,26 +14,37 @@ use crate::public::{RepoId, matching_remote};
 /// pushes write. A fetch refspec that stores refs elsewhere is not read:
 /// what is there counts as unpublished, so the guard only checks more.
 pub struct Published {
+    /// The repository's remotes.
+    names: Vec<String>,
     /// The options that name the refs to `git rev-list`.
-    refs: Vec<String>,
+    pub refs: Vec<String>,
 }
 
 impl Published {
-    pub fn new(git: &Git, top: &str, public: &RepoId) -> Result<Published> {
+    /// Without `public`, no remote counts.
+    pub fn new(git: &Git, top: &str, public: Option<&RepoId>) -> Result<Published> {
         let names = git.remotes(top)?;
         let mut refs = Vec::new();
-        for name in &names {
-            let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-            let one = slice::from_ref(name);
-            if matching_remote(git, public, top, one, resolve_ssh)?.is_some() {
-                // Another remote's refs are there too when its name goes on
-                // from this one's.
-                let inside = names.iter().filter(|other| below(other, name).is_some());
-                refs.extend(inside.map(|other| format!("--exclude={other}/*")));
-                refs.push(format!("--remotes={name}"));
+        if let Some(public) = public {
+            for name in &names {
+                let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
+                let one = slice::from_ref(name);
+                if matching_remote(git, public, top, one, resolve_ssh)?.is_some() {
+                    refs.extend(refs_of(name, &names));
+                }
             }
         }
-        Ok(Published { refs })
+        Ok(Published { names, refs })
+    }
+
+    /// The options that name the refs of the remote `name`, which show what
+    /// a push to `url` finds there, if `url` is also what `name` fetches
+    /// from; none otherwise.
+    pub fn refs_at(&self, git: &Git, top: &str, name: &str, url: &str) -> Result<Vec<String>> {
+        if git.remote_fetch_url(top, name)?.as_deref() == Some(url) {
+            return Ok(refs_of(name, &self.names));
+        }
+        Ok(Vec::new())
     }
 
     /// Whether the public repository holds the commit `rev`, or the commit
@@ -43,4 +54,14 @@ impl Published {
         args.extend(self.refs.iter().map(String::as_str));
         Ok(git.run(&args, top, Call::CHECKED)?.stdout.is_empty())
     }
+}
+
+/// The options that name the refs of the remote `name`, one of `names`.
+/// Another remote's refs are among them too when its name goes on from this
+/// one's, so those are left out.
+fn refs_of(name: &str, names: &[String]) -> Vec<String> {
+    let inside = names.iter().filter(|other| below(other, name).is_some());
+    let mut refs: Vec<String> = inside.map(|other| format!("--exclude={other}/*")).collect();
+    refs.push(format!("--remotes={name}"));
+    refs
 }

@@ -43,7 +43,11 @@ pub fn check_file(git: &Git, top: &str, file: &OsStr, words: &[Word]) -> Result<
         .take_while(|line| *line != cut.as_bytes())
         .zip(1..)
         .filter(|(line, _)| !line.starts_with(comment.as_bytes()));
-    check("commit message", lines, encoding.as_deref(), words)
+    let text = Text {
+        encoding,
+        remedy: "write it in UTF-8, with i18n.commitEncoding unset",
+    };
+    text.check("commit message", lines, words)
 }
 
 /// The string that starts a comment. `core.commentChar` and
@@ -60,35 +64,65 @@ fn comment_string(git: &Git, top: &str) -> Result<String> {
     })
 }
 
-/// The problems of a message's `lines`, with their numbers, which are in
-/// `encoding`, UTF-8 when Git names none.
+/// How to read a message or a tag's name.
 ///
-/// A word that is not ASCII is found in UTF-8 only, so a message that is
-/// not in UTF-8 then stops the command rather than pass unread.
-fn check<'l>(
-    place: &str,
-    lines: impl Iterator<Item = (&'l [u8], usize)>,
-    encoding: Option<&str>,
-    words: &[Word],
-) -> Result<Vec<Problem>> {
-    let utf8 = |name: &str| ["utf-8", "utf8"].contains(&name.to_ascii_lowercase().as_str());
-    let encoding = encoding.filter(|name| !utf8(name));
-    let mut problems = Vec::new();
-    for (line, number) in lines {
-        if let Some(word) = first_in(words, line) {
-            problems.push(word.found(&format!("{place} line {number}")));
-        } else if let Some(word) = needs_utf8(words)
-            && (encoding.is_some() || str::from_utf8(line).is_err())
-        {
-            let encoding = encoding.map_or(String::new(), |name| format!(" but in {name}"));
-            return Err(Stop::new(format!(
-                "the {place} is not in UTF-8{encoding}, so {} cannot be looked for in it; \
-                 write it in UTF-8, with i18n.commitEncoding unset",
-                text::repr(&word.text)
-            )));
+/// A word that is not ASCII is found in UTF-8 only, so text that is not in
+/// UTF-8 then stops the command rather than pass unread.
+pub struct Text<'a> {
+    /// The encoding Git names, if any; UTF-8 otherwise.
+    pub encoding: Option<String>,
+    /// What to do about text that is not in UTF-8.
+    pub remedy: &'a str,
+}
+
+impl Text<'_> {
+    /// The problems of `lines`, which come with their numbers.
+    pub fn check<'l>(
+        &self,
+        place: &str,
+        lines: impl Iterator<Item = (&'l [u8], usize)>,
+        words: &[Word],
+    ) -> Result<Vec<Problem>> {
+        let mut problems = Vec::new();
+        for (line, number) in lines {
+            if let Some(word) = self.first_in(place, line, words)? {
+                problems.push(word.found(&format!("{place} line {number}")));
+            }
         }
+        Ok(problems)
     }
-    Ok(problems)
+
+    /// The problem of one `line` that has no number.
+    pub fn check_line(&self, place: &str, line: &[u8], words: &[Word]) -> Result<Option<Problem>> {
+        let word = self.first_in(place, line, words)?;
+        Ok(word.map(|word| word.found(place)))
+    }
+
+    fn first_in<'w>(
+        &self,
+        place: &str,
+        line: &[u8],
+        words: &'w [Word],
+    ) -> Result<Option<&'w Word>> {
+        let found = first_in(words, line);
+        if found.is_some() {
+            return Ok(found);
+        }
+        let Some(word) = needs_utf8(words) else {
+            return Ok(None);
+        };
+        let utf8 = |name: &&String| ["utf-8", "utf8"].contains(&name.to_ascii_lowercase().as_str());
+        let other = self.encoding.as_ref().filter(|name| !utf8(name));
+        if other.is_none() && str::from_utf8(line).is_ok() {
+            return Ok(None);
+        }
+        let other = other.map_or(String::new(), |name| format!(" but in {name}"));
+        Err(Stop::new(format!(
+            "the {place} is not in UTF-8{other}, so {} cannot be looked for in it; {}",
+            text::repr(&word.text),
+            self.remedy
+        )))
+    }
 }
 
 /// The first of `words` that can only be found in UTF-8.

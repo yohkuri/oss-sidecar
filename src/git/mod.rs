@@ -13,6 +13,6 @@ mod worktree;
 pub(crate) mod fixture;
 
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
-pub use repo::is_object_id;
+pub use repo::{Commit, is_object_id};
 pub use run::{Call, Error, Git, decode};
 pub use worktree::Worktree;
