@@ -8,7 +8,7 @@
 use std::io;
 
 use crate::base::posix_path::{dirname, join};
-use crate::fsx::{self, Component, Edit};
+use crate::fsx::{self, Edit};
 
 const BEGIN: &str = "# >>> oss-sidecar: connection files >>>";
 const END: &str = "# <<< oss-sidecar <<<";
@@ -70,25 +70,20 @@ pub fn remove<'p>(
     })
 }
 
-/// Edits the file as [`fsx::Dir::edit`] does, to hold the content that
-/// `change` gives. A symlink at `path` stays.
+/// Edits the file at `path`, to hold the content that `change` gives. A
+/// symlink there stays.
 fn edit<T>(path: &str, change: impl Fn(File) -> (Vec<u8>, T)) -> io::Result<T> {
     let edit = |data: Option<&[u8]>| {
         let data = data.unwrap_or_default();
         let (content, result) = change(File::parse(data));
-        let same = content == data;
-        Ok((
-            if same {
-                Edit::Keep
-            } else {
-                Edit::Write(content)
-            },
-            result,
-        ))
+        let edit = if content == data {
+            Edit::Keep
+        } else {
+            Edit::Write(content)
+        };
+        (edit, result)
     };
-    fsx::resolve_file(path)
-        .and_then(|(dir, name)| dir.edit(Component::of(&name), edit))
-        .map_err(|e| named(path, e))
+    fsx::edit_file(path, edit).map_err(|e| named(path, e))
 }
 
 fn named(path: &str, e: io::Error) -> io::Error {

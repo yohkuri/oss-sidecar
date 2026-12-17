@@ -8,15 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 
-use rustix::io::Errno;
-
 use crate::base::json::{self, Map, Value};
-use crate::base::posix_path::join;
+use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Component, Dir, Edit, FileType};
 
 /// Where the file is, in the worktree.
 pub const PATH: &str = ".claude/settings.local.json";
-const DIRECTORY: &str = ".claude";
 const NAME: Component = Component::of("settings.local.json");
 
 const PERMISSIONS: &str = "permissions";
@@ -54,18 +51,9 @@ impl Error {
         Error { kind, message }
     }
 
-    /// `e`, where the content is what is wrong with [`invalid`].
-    fn io(path: &str, e: io::Error) -> Error {
-        let kind = match e.kind() {
-            io::ErrorKind::InvalidData => Kind::Invalid,
-            _ => Kind::Failed,
-        };
-        Error::new(kind, path, e)
+    fn failed(path: &str, e: io::Error) -> Error {
+        Error::new(Kind::Failed, path, e)
     }
-}
-
-fn invalid(why: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, why)
 }
 
 impl fmt::Display for Error {
@@ -104,7 +92,6 @@ pub struct Changed {
 /// not followed to another file.
 #[derive(Debug)]
 pub struct Settings {
-    root: String,
     path: String,
     /// None when there is no `.claude`.
     directory: Option<Dir>,
@@ -114,23 +101,28 @@ impl Settings {
     /// Opens `.claude` in the worktree `root`. It and the file may be
     /// missing.
     pub fn open(root: &str) -> Result<Settings, Error> {
-        let settings = Settings {
-            root: root.to_owned(),
+        let mut settings = Settings {
             path: join(root, PATH),
-            directory: open_directory(&join(root, DIRECTORY))?,
+            directory: None,
         };
-        if let Some(directory) = &settings.directory {
-            match directory.stat_nofollow(NAME) {
-                Ok(stat) if stat.kind() == FileType::RegularFile => {}
-                Ok(_) => {
-                    let why = "not a regular file; the tool does not go through it";
-                    return Err(Error::new(Kind::NotAFile, &settings.path, why));
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(Error::io(&settings.path, e)),
-            }
-        }
+        settings.reopen()?;
         Ok(settings)
+    }
+
+    fn reopen(&mut self) -> Result<(), Error> {
+        self.directory = open_directory(dirname(&self.path))?;
+        let Some(directory) = &self.directory else {
+            return Ok(());
+        };
+        match directory.stat_nofollow(NAME) {
+            Ok(stat) if stat.kind() == FileType::RegularFile => Ok(()),
+            Ok(_) => {
+                let why = "not a regular file; the tool does not go through it";
+                Err(Error::new(Kind::NotAFile, &self.path, why))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Error::failed(&self.path, e)),
+        }
     }
 
     /// The path of the file.
@@ -141,9 +133,7 @@ impl Settings {
     /// What [`Settings::apply`] would do. The entries it would add are those
     /// that are missing.
     pub fn preview(&self, change: &Change) -> Result<Changed, Error> {
-        let mut changed = self.edit(change, false)?;
-        changed.made_directory = self.directory.is_none() && !changed.added.is_empty();
-        Ok(changed)
+        self.edit(change, false, self.needs_directory(change))
     }
 
     /// Makes `change`, and `.claude` when there is something to add and no
@@ -151,60 +141,70 @@ impl Settings {
     pub fn apply(&mut self, change: &Change) -> Result<Changed, Error> {
         // Not the one opened before: the caller records what it changed as
         // in the `.claude` that is there now.
-        let path = join(&self.root, DIRECTORY);
-        self.directory = open_directory(&path)?;
+        self.reopen()?;
         let mut made = false;
-        if self.preview(change)?.made_directory {
-            made = fsx::make_dir(&path).map_err(|e| Error::io(&path, e))?;
-            self.directory = open_directory(&path)?;
+        if self.needs_directory(change) {
+            let path = dirname(&self.path).to_owned();
+            made = fsx::make_dir(&path).map_err(|e| Error::failed(&path, e))?;
+            self.reopen()?;
+            if self.directory.is_none() {
+                let why = "gone as soon as it was made; nothing was written, so try again";
+                return Err(Error::new(Kind::Failed, &path, why));
+            }
         }
-        let mut changed = self.edit(change, true)?;
-        changed.made_directory = made;
-        Ok(changed)
+        self.edit(change, true, made)
     }
 
-    fn edit(&self, change: &Change, write: bool) -> Result<Changed, Error> {
-        let edit = |data: Option<&[u8]>| {
-            let (edit, changed) = merged(data, change)?;
-            Ok((if write { edit } else { Edit::Keep }, changed))
+    /// Whether there is something to add and no `.claude` for it.
+    fn needs_directory(&self, change: &Change) -> bool {
+        self.directory.is_none() && change.add.values().any(|entries| !entries.is_empty())
+    }
+
+    fn edit(&self, change: &Change, write: bool, made_directory: bool) -> Result<Changed, Error> {
+        let edit = |data: Option<&[u8]>| match merged(data, change) {
+            Ok((edit, changed)) => (if write { edit } else { Edit::Keep }, Ok(changed)),
+            Err(why) => (Edit::Keep, Err(why)),
         };
-        match &self.directory {
+        let changed = match &self.directory {
             Some(directory) => directory.edit(NAME, edit),
-            None => merged(None, change).map(|(_, changed)| changed),
+            None => Ok(edit(None).1),
+        };
+        match changed.map_err(|e| Error::failed(&self.path, e))? {
+            Ok(changed) => Ok(Changed {
+                made_directory,
+                ..changed
+            }),
+            Err(why) => Err(Error::new(Kind::Invalid, &self.path, why)),
         }
-        .map_err(|e| Error::io(&self.path, e))
     }
 }
 
+/// The directory at `path`, None when nothing is there.
 fn open_directory(path: &str) -> Result<Option<Dir>, Error> {
     let e = match Dir::open(path) {
         Ok(directory) => return Ok(Some(directory)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => e,
     };
-    if !matches!(Errno::from_io_error(&e), Some(Errno::LOOP | Errno::NOTDIR)) {
-        return Err(Error::io(path, e));
-    }
-    match fsx::path_kind(path) {
+    Err(match fsx::path_kind(path) {
         Ok(Some(FileType::Symlink)) => {
             let why = "a symlink; Claude Code holds its rules until you trust the folder, and the tool does not go through it";
-            Err(Error::new(Kind::LinkedDirectory, path, why))
+            Error::new(Kind::LinkedDirectory, path, why)
         }
-        _ => {
-            let why = "not a directory; left alone";
-            Err(Error::new(Kind::NotADirectory, path, why))
-        }
-    }
+        Ok(Some(FileType::Directory) | None) | Err(_) => Error::failed(path, e),
+        Ok(Some(_)) => Error::new(Kind::NotADirectory, path, "not a directory; left alone"),
+    })
 }
 
-/// What to do with the file holding `data`, and what that changes.
-fn merged(data: Option<&[u8]>, change: &Change) -> io::Result<(Edit, Changed)> {
+/// What to do with the file holding `data`, and what that changes, or what
+/// is wrong with the data.
+fn merged(data: Option<&[u8]>, change: &Change) -> Result<(Edit, Changed), String> {
     let mut settings = match data {
         Some(data) if !data.trim_ascii().is_empty() => {
             let value = json::loads_bytes(data);
-            match value.map_err(|e| invalid(format!("invalid JSON: {e}")))? {
+            match value.map_err(|e| format!("invalid JSON: {e}"))? {
                 Value::Object(settings) => settings,
-                _ => return Err(invalid("not a JSON object")),
+                _ => return Err("not a JSON object".to_owned()),
             }
         }
         _ => Map::new(),
@@ -212,29 +212,29 @@ fn merged(data: Option<&[u8]>, change: &Change) -> io::Result<(Edit, Changed)> {
     let (added, removed) = merge(&mut settings, change)?;
     let changed = Changed {
         existed: data.is_some(),
-        made_directory: false,
         deleted: change.delete_if_empty && data.is_some() && settings.is_empty(),
         added,
         removed,
+        ..Changed::default()
     };
     let edit = if changed.deleted {
         Edit::Delete
     } else if changed.added.is_empty() && changed.removed.is_empty() {
         Edit::Keep
     } else {
-        Edit::Write((serde_json::to_string_pretty(&settings)? + "\n").into_bytes())
+        Edit::Write(format!("{:#}\n", Value::Object(settings)).into_bytes())
     };
     Ok((edit, changed))
 }
 
 /// Changes the lists under `permissions`, and returns what was added and
 /// removed. A list or a `permissions` goes only when the tool emptied it.
-fn merge(settings: &mut Map<String, Value>, change: &Change) -> io::Result<(Entries, Entries)> {
+fn merge(settings: &mut Map<String, Value>, change: &Change) -> Result<(Entries, Entries), String> {
     let permissions = settings
         .entry(PERMISSIONS)
         .or_insert_with(|| Value::Object(Map::new()));
     let Value::Object(permissions) = permissions else {
-        return Err(invalid("permissions is not an object"));
+        return Err("permissions is not an object".to_owned());
     };
     let mut added = Entries::new();
     let mut removed = Entries::new();
@@ -246,7 +246,7 @@ fn merge(settings: &mut Map<String, Value>, change: &Change) -> io::Result<(Entr
         let mut list = match permissions.get(name) {
             None => Vec::new(),
             Some(Value::Array(list)) => list.clone(),
-            Some(_) => return Err(invalid(format!("permissions.{name} is not a list"))),
+            Some(_) => return Err(format!("permissions.{name} is not a list")),
         };
         remove.retain(|entry| list.iter().any(|value| value == entry));
         list.retain(|value| !remove.iter().any(|entry| value == entry));
@@ -508,38 +508,37 @@ mod tests {
         );
     }
 
+    /// Applies a change after `.claude`, if any, was moved away and `put`
+    /// put another there. The one that was moved stays as it was.
+    fn apply_after_swap(dir: &TestDir, put: impl Fn(&str)) -> Result<Changed, Error> {
+        let mut settings = Settings::open(dir.path()).unwrap();
+        let had = fs::rename(dir.at(".claude"), dir.at("moved")).is_ok();
+        put(&dir.at(".claude"));
+        let done = settings.apply(&add(&[(DENY, &["x"])]));
+        if had {
+            let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
+            assert_eq!(moved.unwrap(), "{}");
+        }
+        done
+    }
+
     #[test]
     fn a_claude_directory_swapped_after_it_was_opened_is_not_followed() {
         let elsewhere = worktree("{}");
-        let change = add(&[(DENY, &["x"])]);
         for dir in [worktree("{}"), TestDir::new()] {
-            let mut settings = Settings::open(dir.path()).unwrap();
-            let had = fs::rename(dir.at(".claude"), dir.at("moved")).is_ok();
-            symlink(elsewhere.at(".claude"), dir.at(".claude")).unwrap();
-            let error = settings.apply(&change).unwrap_err();
+            let link = |path: &str| symlink(elsewhere.at(".claude"), path).unwrap();
+            let error = apply_after_swap(&dir, link).unwrap_err();
             assert_eq!(error.kind, Kind::LinkedDirectory);
             assert_eq!(content(&elsewhere), "{}");
-            if had {
-                let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
-                assert_eq!(moved.unwrap(), "{}");
-            }
         }
     }
 
     #[test]
     fn a_claude_directory_put_there_meanwhile_is_used_and_not_the_tools() {
-        let change = add(&[(DENY, &["x"])]);
         for dir in [worktree("{}"), TestDir::new()] {
-            let mut settings = Settings::open(dir.path()).unwrap();
-            let had = fs::rename(dir.at(".claude"), dir.at("moved")).is_ok();
-            fs::create_dir(dir.at(".claude")).unwrap();
-            let done = settings.apply(&change).unwrap();
+            let done = apply_after_swap(&dir, |path| fs::create_dir(path).unwrap()).unwrap();
             assert!(!done.existed && !done.made_directory);
             assert!(content(&dir).contains("deny"));
-            if had {
-                let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
-                assert_eq!(moved.unwrap(), "{}");
-            }
         }
     }
 }

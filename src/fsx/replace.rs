@@ -33,7 +33,7 @@ impl Dir {
     pub fn edit<T>(
         &self,
         name: Component,
-        mut change: impl FnMut(Option<&[u8]>) -> io::Result<(Edit, T)>,
+        mut change: impl FnMut(Option<&[u8]>) -> (Edit, T),
     ) -> io::Result<T> {
         let read = || match self.read(name)? {
             Found::File(data) => Ok(Some(data)),
@@ -42,7 +42,7 @@ impl Dir {
         };
         for _ in 0..EDITS {
             let old = read()?;
-            let (edit, result) = change(old.as_deref())?;
+            let (edit, result) = change(old.as_deref());
             if !matches!(edit, Edit::Keep) && read()? != old {
                 continue;
             }
@@ -130,10 +130,18 @@ pub fn replace_file(path: &str, content: &[u8]) -> io::Result<()> {
     dir.replace(Component::of(&name), content)
 }
 
+/// Edits the file at `path` as [`Dir::edit`] does, reached as
+/// [`replace_file`] reaches it, but only once: a symlink that is pointed
+/// elsewhere meanwhile does not get another file written than was read.
+pub fn edit_file<T>(path: &str, change: impl FnMut(Option<&[u8]>) -> (Edit, T)) -> io::Result<T> {
+    let (dir, name) = resolve_file(path)?;
+    dir.edit(Component::of(&name), change)
+}
+
 /// The open directory and the name in it of the file that `path` leads to,
 /// through any symlink, or of the one to make there when nothing is at
-/// `path`. The file's directory has to exist.
-pub fn resolve_file(path: &str) -> io::Result<(Dir, String)> {
+/// `path`.
+fn resolve_file(path: &str) -> io::Result<(Dir, String)> {
     let resolve = |path: &str| utf8(fs::canonicalize(path)?.into_os_string());
     let real = match resolve(path) {
         Ok(real) => real,
@@ -229,7 +237,7 @@ mod tests {
         open.edit(Component::of("file"), |data| {
             asked += 1;
             change(asked);
-            Ok((Edit::Write([data.unwrap_or(b"none"), b"+"].concat()), asked))
+            (Edit::Write([data.unwrap_or(b"none"), b"+"].concat()), asked)
         })
     }
 
@@ -275,7 +283,7 @@ mod tests {
                     fs::write(&path, theirs).unwrap();
                 }
                 let ours = data == Some(b"ours");
-                Ok((if ours { Edit::Delete } else { Edit::Keep }, ours))
+                (if ours { Edit::Delete } else { Edit::Keep }, ours)
             })
         };
         assert!(!delete(Some("theirs")).unwrap());
@@ -302,18 +310,19 @@ mod tests {
     }
 
     #[test]
-    fn a_resolved_file_stays_the_one_the_symlink_led_to() {
+    fn a_symlink_pointed_elsewhere_meanwhile_is_not_followed_again() {
         let dir = TestDir::new();
         for name in ["one", "other"] {
             fs::create_dir(dir.at(name)).unwrap();
             fs::write(dir.at(&format!("{name}/file")), "old").unwrap();
         }
         symlink("one/file", dir.at("link")).unwrap();
-        let (open, name) = resolve_file(&dir.at("link")).unwrap();
-        fs::remove_file(dir.at("link")).unwrap();
-        symlink("other/file", dir.at("link")).unwrap();
-        let new = |_: Option<&[u8]>| Ok((Edit::Write(b"new".into()), ()));
-        open.edit(Component::of(&name), new).unwrap();
+        let edited = edit_file(&dir.at("link"), |_| {
+            fs::remove_file(dir.at("link")).unwrap();
+            symlink("other/file", dir.at("link")).unwrap();
+            (Edit::Write(b"new".into()), ())
+        });
+        edited.unwrap();
         assert_eq!(fs::read(dir.at("one/file")).unwrap(), b"new");
         assert_eq!(fs::read(dir.at("other/file")).unwrap(), b"old");
     }
