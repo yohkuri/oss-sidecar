@@ -54,7 +54,13 @@ pub fn of_commit(git: &Git, top: &str, base: Option<&str>, id: &str) -> Result<V
     args.extend(OPTIONS);
     args.extend(base);
     args.extend([id, "--"]);
-    Ok(git.run(&args, top, Call::CHECKED)?.stdout)
+    let output = git.run(&args, top, Call::CHECKED).map_err(|e| {
+        Stop::new(format!(
+            "cannot read what the commit {id} adds; if an object of it is missing here, as git \
+             fsck tells, get it with git fetch --refetch: {e}"
+        ))
+    })?;
+    Ok(output.stdout)
 }
 
 /// Where a comparison adds something.

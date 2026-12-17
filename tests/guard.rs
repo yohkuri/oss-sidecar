@@ -722,9 +722,9 @@ fn every_commit_to_be_pushed_is_checked() {
         &format!("{b} docs/foo-local.md (path): {NAME}"),
         &format!("{a} a.txt:1: {NAME}"),
         "pre-push stopped: the push would carry the sidecar's traces into the public \
-         repository. Removing them in a later commit leaves them in the history, so rewrite \
-         what holds them, or, if the directory name is meant to be public, run oss-sidecar link \
-         --allow-name",
+         repository. For a ref, push to another name; for a commit or a tag, rewrite it, since a \
+         later commit that removes them leaves them in the history, or, if the directory name is \
+         meant to be public, run oss-sidecar link --allow-name",
     ];
     assert_eq!(said, want);
     // A root commit is checked whole.
@@ -732,6 +732,22 @@ fn every_commit_to_be_pushed_is_checked() {
     let (_, root) = fx.commit("r.txt", "foo-local\n");
     let found = fx.found_in_push(ORIGIN, &["fresh refs/heads/fresh 0"]);
     assert_eq!(found, [format!("{root} r.txt:1: {NAME}")]);
+}
+
+#[test]
+fn every_ref_of_a_push_is_checked() {
+    let fx = Guarded::new();
+    fx.git(&["switch", "-q", "-c", "side"]);
+    let (_, side) = fx.commit("a.txt", "foo-local\n");
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("b.txt", "fine\n");
+    let want = [format!("{side} a.txt:1: {NAME}")];
+    let [main, other] = ["main refs/heads/main 0", "side refs/heads/side 0"];
+    assert_eq!(fx.found_in_push(ORIGIN, &[main, other]), want);
+    assert_eq!(fx.found_in_push(ORIGIN, &[other, main]), want);
+    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
+    let dest = fx.0.at("dest.git");
+    fx.stopped(&["push", "-q", "--all", &dest], "pre-push", &want[0]);
 }
 
 #[test]
@@ -860,7 +876,7 @@ fn a_pushed_merge_answers_for_what_is_not_published() {
 fn ref_names_and_tags_are_checked_also_for_what_is_published() {
     let fx = Guarded::new();
     fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let found = |update| fx.found_in_push(ORIGIN, &[update]);
+    let found = |update: &str| fx.found_in_push(ORIGIN, &[update]);
     assert_eq!(
         found("HEAD refs/heads/foo-local-notes 0"),
         [format!(
@@ -869,20 +885,19 @@ fn ref_names_and_tags_are_checked_also_for_what_is_published() {
     );
     fx.git(&["tag", "-a", "-m", "release\n\nfrom foo-local", "v1"]);
     fx.git(&["tag", "-a", "-m", "points at v1", "v2", "v1"]);
-    let message = format!("tag message line 3: {NAME}");
-    assert_eq!(
-        found("v1 refs/tags/v1 0"),
-        [format!("refs/tags/v1 {message}")]
-    );
-    assert_eq!(
-        found("v2 refs/tags/v2 0"),
-        [format!("refs/tags/v2 {message}")]
-    );
+    let tag = |name| fx.git(&["rev-parse", name])[..12].to_owned();
+    // Of a tag that names a tag, the one to make again.
+    let message = format!("tag {} message line 3: {NAME}", tag("v1"));
+    for name in ["v1", "v2"] {
+        let found = found(&format!("{name} refs/tags/{name} 0"));
+        assert_eq!(found, [format!("refs/tags/{name} {message}")]);
+    }
     // A tag keeps its own name under any ref.
     fx.git(&["tag", "-a", "-m", "release", "foo-local-1"]);
+    let id = tag("foo-local-1");
     assert_eq!(
         found("foo-local-1 refs/tags/v3 0"),
-        [format!("refs/tags/v3 tag name: {NAME}")]
+        [format!("refs/tags/v3 tag {id} name: {NAME}")]
     );
     // Who made it is not checked.
     let named = ["-c", "user.name=foo-local", "tag", "-a", "-m", "fine", "v4"];
@@ -918,14 +933,26 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
     fx.git(&[&latin[..], &["--allow-empty", "-m", "about foo-local"]].concat());
     let (_, short) = fx.head();
     let tag = format!("object {head}\ntype commit\ntag v1\ntagger T <t@x> 0 +0000\n\n");
+    let name = tag.replace("tag v1", "tag X");
+    let (start, end) = name.split_once('X').unwrap();
+    let name = [start.as_bytes(), b"priv\xe9", end.as_bytes(), b"fine\n"].concat();
     let tag = [tag.as_bytes(), b"priv\xe9\n"].concat();
-    fx.store_object("tag", "refs/tags/v1", &tag);
+    let tag = fx.store_object("tag", "refs/tags/v1", &tag);
+    let name = fx.store_object("tag", "refs/tags/v2", &name);
 
     let commit = || fx.push(&ORIGIN, &["HEAD refs/heads/main 0"]);
-    let tag = || fx.push(&ORIGIN, &["v1 refs/tags/v1 0"]);
+    let tags = [
+        (
+            "v1 refs/tags/v1 0",
+            format!("v1 tag {} message", &tag[..12]),
+        ),
+        ("v2 refs/tags/v2 0", format!("v2 tag {} name", &name[..12])),
+    ];
     let want = [format!("{short} commit message line 1: {NAME}")];
     assert_eq!(problems(fx.said(&mut commit())), want);
-    assert!(fx.said(&mut tag()).is_empty());
+    for (update, _) in &tags {
+        assert!(fx.found_in_push(ORIGIN, &[update]).is_empty());
+    }
 
     fx.0.manifest(1, "[guard]\nforbid = [\"privé\"]\n");
     fx.git(&["config", "oss-sidecar.allowName", "foo-local"]);
@@ -935,10 +962,11 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
          again with i18n.commitEncoding unset"
     );
     fx.push_stops(commit(), &why);
-    let why = format!(
-        "the refs/tags/v1 tag message is not in UTF-8, {cannot} make the tag again in UTF-8"
-    );
-    fx.push_stops(tag(), &why);
+    for (update, place) in tags {
+        let why =
+            format!("the refs/tags/{place} is not in UTF-8, {cannot} make the tag again in UTF-8");
+        fx.push_stops(fx.push(&ORIGIN, &[update]), &why);
+    }
     // As it says.
     fx.git(&["commit", "-q", "--amend", "--allow-empty", "--no-edit"]);
     assert!(fx.said(&mut commit()).is_empty());
@@ -985,6 +1013,26 @@ fn the_end_of_a_shallow_history_stops() {
     let found = fx.found_in_push(FORK, &["HEAD refs/heads/main HEAD~1"]);
     assert!(found.is_empty());
     fx.push_stops(fx.push(&FORK, &[update]), "git fetch --unshallow");
+    // Also when the environment names the end.
+    let shallow = fx.0.at("shallow");
+    fs::rename(fx.0.at("foo/.git/shallow"), &shallow).unwrap();
+    assert!(fx.found_in_push(FORK, &[update]).is_empty());
+    let mut push = fx.push(&FORK, &[update]);
+    push.env("GIT_SHALLOW_FILE", &shallow);
+    fx.push_stops(push, &why);
+}
+
+#[test]
+fn an_object_that_is_missing_stops_and_names_its_commit() {
+    let fx = Guarded::new();
+    let (id, _) = fx.commit("a.txt", "fine\n");
+    let blob = fx.git(&["rev-parse", "HEAD:a.txt"]);
+    let object = format!("foo/.git/objects/{}/{}", &blob[..2], &blob[2..]);
+    fs::remove_file(fx.0.at(&object)).unwrap();
+    // Git reads a file that has not changed since instead.
+    fs::remove_file(fx.0.at("foo/a.txt")).unwrap();
+    let why = format!("cannot read what the commit {id} adds; if an object of it is missing here");
+    fx.push_stops(fx.push(&ORIGIN, &["HEAD refs/heads/main 0"]), &why);
 }
 
 #[test]
@@ -1046,6 +1094,10 @@ fn a_real_push_is_stopped_before_it_sends_anything() {
     ]);
     fx.passes(&["push", "-q", "dest", "--delete", "v1"]);
     assert!(fx.git(&["ls-remote", "dest"]).ends_with("refs/heads/main"));
+    // A remote whose name reads as an option.
+    fx.git(&["config", "remote.-h.url", &dest]);
+    let named = ["push", "-q", "--", "-h", "HEAD:refs/heads/main"];
+    fx.stopped(&named, "pre-push", &why);
     // From another worktree of the clone.
     fx.git(&["worktree", "add", "-q", "../topic"]);
     let (code, _, err) = told(&mut fx.hooked_in("topic", &push));

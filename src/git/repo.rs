@@ -73,12 +73,12 @@ impl Git<'_> {
         let walked = self.out(&[&["rev-list", "--parents"], range].concat(), cwd, call)?;
         let commit = |line: &str| {
             let mut ids = line.split(' ').map(str::to_owned);
-            Some(Commit {
-                id: ids.next()?,
+            Commit {
+                id: ids.next().unwrap_or_default(),
                 parents: ids.collect(),
-            })
+            }
         };
-        Ok(walked.lines().filter_map(commit).collect())
+        Ok(walked.lines().map(commit).collect())
     }
 
     /// The absolute path of the worktree's Git directory.

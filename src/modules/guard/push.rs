@@ -151,7 +151,9 @@ impl Push<'_> {
                 "tag" => {
                     let data = self.object("tag", &id)?;
                     let tag = Object::read(&data);
-                    problems.extend(self.check_tag(&format!("{to} tag"), &tag, REWRITE_TAG)?);
+                    // A tag can name another, so which one it is.
+                    let place = format!("{to} tag {}", &id[..12]);
+                    problems.extend(self.check_tag(&place, &tag, REWRITE_TAG)?);
                     let named = tag.header("object").and_then(object_id);
                     let named = named.ok_or_else(|| {
                         Stop::new(format!("{to}: cannot read what the tag {id} names"))

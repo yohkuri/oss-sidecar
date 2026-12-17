@@ -25,8 +25,9 @@ pub(super) fn run(hook: &str, args: &[OsString]) -> Result<Printed> {
                 String::new()
             };
             let (what, remedy) = if hook == "pre-push" {
-                let remedy = "Removing them in a later commit leaves them in the history, so \
-                              rewrite what holds them";
+                let remedy = "For a ref, push to another name; for a commit or a tag, rewrite \
+                              it, since a later commit that removes them leaves them in the \
+                              history";
                 ("push", remedy)
             } else {
                 ("commit", "Remove them")

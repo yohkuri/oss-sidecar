@@ -60,6 +60,9 @@ fn command() -> Command {
         );
     let guard = Command::new("guard")
         .about("Check what Git is about to commit or push, run from Git's hooks")
+        // Git passes a remote's name on, and one such as -h must not print
+        // the help and let the push go on.
+        .disable_help_flag(true)
         .arg(
             Arg::new("hook")
                 .required(true)
