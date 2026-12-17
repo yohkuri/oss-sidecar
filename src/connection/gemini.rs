@@ -64,7 +64,7 @@ pub fn inspect(
         return Ok(State::Foreign);
     };
     let want = target(store);
-    let ours = item.is_some_and(|item| owns(item, current, &want));
+    let ours = item.is_some_and(|item| owns(item, current));
     Ok(match (current == want, ours) {
         (true, true) => State::Ours,
         (true, false) => State::Used,
@@ -76,11 +76,11 @@ pub fn inspect(
 }
 
 /// Whether a symlink to `current` is the one `item` records. A record that a
-/// `link` left pending, cut off before it was done, also takes what the tool
-/// would write now, and what it was about to replace.
-fn owns(item: &Entry, current: &str, want: &str) -> bool {
+/// `link` left pending, cut off before it was done, also takes what it was
+/// about to replace.
+fn owns(item: &Entry, current: &str) -> bool {
     let names = |key: &str| item.get(key).and_then(|value| value.as_str()) == Some(current);
-    names("target") || is_pending(item) && (current == want || names("previous"))
+    names("target") || is_pending(item) && names("previous")
 }
 
 #[cfg(test)]
@@ -143,12 +143,14 @@ mod tests {
         let mut replacing = item("pending", "/new");
         replacing.insert("previous".to_owned(), "/old".into());
         let left = |current| found(Some(current), Some(replacing.clone()));
-        assert_eq!(left(WANT), State::Ours);
+        // The record names no such target, so the user made it.
+        assert_eq!(left(WANT), State::Used);
         for current in ["/new", "/old"] {
             let current_ = current.to_owned();
             assert_eq!(left(current), State::Stale { current: current_ });
         }
         assert_eq!(left("/mine"), State::Foreign);
+        assert_eq!(found(Some(WANT), Some(item("pending", WANT))), State::Ours);
         // Once it is done, what it replaced is no longer the tool's.
         replacing.insert("state".to_owned(), "done".into());
         assert_eq!(found(Some("/old"), Some(replacing)), State::Foreign);

@@ -18,6 +18,8 @@ pub const PATH: &str = ".codex/";
 /// The directory's name, under which the record lists it.
 pub const NAME: &str = ".codex";
 pub const CONFIG: Component = Component::of("config.toml");
+/// The file in the worktree, as Git is asked about it.
+pub const CONFIG_PATH: &str = ".codex/config.toml";
 
 /// What is at the path, in the order it is decided.
 #[derive(Debug)]
@@ -118,19 +120,23 @@ pub fn inspect(
     };
     let want = config(store);
     let previous = previous.filter(|previous| *previous != store).map(config);
+    let names = dir.names()?;
+    let alone = if names == [CONFIG.as_str()] {
+        dir.read(CONFIG)?
+    } else {
+        Found::Missing
+    };
+    let holds_only =
+        |content: &str| matches!(&alone, Found::File(data) if data == content.as_bytes());
     let ours = match item {
         None => false,
         Some(item) if is_pending(item) => {
-            dir.names()?.is_empty()
-                || holds_only(&dir, &want)?
-                || previous
-                    .as_ref()
-                    .map_or(Ok(false), |p| holds_only(&dir, p))?
+            names.is_empty() || holds_only(&want) || previous.as_deref().is_some_and(holds_only)
         }
         Some(item) => fingerprint_matches(&fstat(&dir)?, item),
     };
     if !ours {
-        return Ok(if holds_only(&dir, &want)? {
+        return Ok(if holds_only(&want) {
             State::Used
         } else {
             State::Foreign
@@ -140,13 +146,6 @@ pub fn inspect(
     let mut earlier: Vec<String> = recorded.map(str::to_owned).into_iter().collect();
     earlier.extend(previous.map(|previous| sha256(previous.as_bytes())));
     Ok(State::Ours(Ours { dir, want, earlier }))
-}
-
-/// Whether the directory holds a `config.toml` with `content` and nothing
-/// else.
-fn holds_only(dir: &Dir, content: &str) -> io::Result<bool> {
-    Ok(dir.names()? == [CONFIG.as_str()]
-        && matches!(dir.read(CONFIG)?, Found::File(data) if data == content.as_bytes()))
 }
 
 #[cfg(test)]
@@ -260,13 +259,15 @@ mod tests {
 
     #[test]
     fn a_directory_that_cannot_be_read_is_an_error() {
+        if rustix::process::getuid().is_root() {
+            return; // Root reads it all the same.
+        }
         let dir = holding(Some(&config(STORE)));
         let item = done(&dir, &config(STORE));
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o000)).unwrap();
         let found = inspect(dir.path(), Standing::Ignored, Some(&item), STORE, None);
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o755)).unwrap();
-        // Root reads it all the same.
-        assert!(found.is_err() || rustix::process::getuid().is_root());
+        assert_eq!(found.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

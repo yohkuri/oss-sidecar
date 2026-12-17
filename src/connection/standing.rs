@@ -2,6 +2,7 @@
 //! does not have and Git ignores, so that nothing of the sidecar's reaches
 //! the public repository. See "Ignore checks" in docs/design.md.
 
+use super::{codex, gemini, settings};
 use crate::base::posix_path::{join, split};
 use crate::fsx::{FileType, path_kind};
 use crate::git::{self, Git};
@@ -20,32 +21,58 @@ pub enum Standing {
     Ignored,
 }
 
-/// The standing of each of `paths` in the worktree at `top`, in order. A
-/// path that ends in a slash is a directory's.
+/// The standing of each item in one worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standings {
+    pub gemini: Standing,
+    pub codex: Standing,
+    pub settings: Standing,
+}
+
+/// The standing of each item in the worktree at `top`.
 ///
 /// It holds only until someone switches branches or edits an ignore file,
 /// so the tool asks again right before it writes.
-pub fn standings<const N: usize>(
+pub fn standings(git: &Git, top: &str) -> Result<Standings, git::Error> {
+    let items: [&[&str]; 3] = [
+        &[gemini::PATH],
+        // Git may ignore the directory and still show the file, as under
+        // `/.codex/*` with `!/.codex/config.toml`.
+        &[codex::PATH, codex::CONFIG_PATH],
+        &[settings::PATH],
+    ];
+    let [gemini, codex, settings] = each(git, top, items)?;
+    Ok(Standings {
+        gemini,
+        codex,
+        settings,
+    })
+}
+
+/// The standing of each of `items`, in order: its own path, then those below
+/// it that the tool writes, of which Git has to ignore every one. A path that
+/// ends in a slash is a directory's.
+fn each<const N: usize>(
     git: &Git,
     top: &str,
-    paths: [&str; N],
+    items: [&[&str]; N],
 ) -> Result<[Standing; N], git::Error> {
-    let tracked = git.tracked_among(top, &paths)?;
+    let tracked = git.tracked_among(top, &items.map(|paths| paths[0]))?;
     let mut blocked = Vec::new();
-    for path in paths {
-        if blocks(&join(top, split(path).0))? {
-            blocked.push(path);
+    for paths in items {
+        if blocks(&join(top, split(paths[0]).0))? {
+            blocked.push(paths[0]);
         }
     }
-    let mut asked = paths.to_vec();
-    asked.retain(|path| !tracked.contains(path) && !blocked.contains(path));
-    let ignored = git.ignored_among(top, &asked)?;
-    Ok(paths.map(|path| {
-        if tracked.contains(&path) {
+    let mut asked = items.to_vec();
+    asked.retain(|paths| !tracked.contains(&paths[0]) && !blocked.contains(&paths[0]));
+    let ignored = git.ignored_among(top, &asked.concat())?;
+    Ok(items.map(|paths| {
+        if tracked.contains(&paths[0]) {
             Standing::Tracked
-        } else if blocked.contains(&path) {
+        } else if blocked.contains(&paths[0]) {
             Standing::Blocked
-        } else if ignored.contains(&path) {
+        } else if paths.iter().all(|path| ignored.contains(path)) {
             Standing::Ignored
         } else {
             Standing::Shown
@@ -68,12 +95,13 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::connection::{codex, gemini, settings};
+    use crate::base::shlex::quote;
     use crate::git::fixture::Fixture;
 
+    /// The standings of `GEMINI.md`, `.codex/` and the settings, in order.
     fn all(fx: &Fixture) -> [Standing; 3] {
-        let paths = [gemini::PATH, codex::PATH, settings::PATH];
-        standings(&fx.git(), fx.path(), paths).unwrap()
+        let found = standings(&fx.git(), fx.path()).unwrap();
+        [found.gemini, found.codex, found.settings]
     }
 
     #[test]
@@ -87,6 +115,35 @@ mod tests {
             all(&fx),
             [Standing::Tracked, Standing::Ignored, Standing::Shown]
         );
+    }
+
+    #[test]
+    fn a_directory_is_ignored_only_with_the_file_the_tool_writes_there() {
+        let fx = Fixture::repo();
+        let rules = "/.codex/*\n!/.codex/config.toml\n";
+        fs::write(fx.dir.at(".gitignore"), rules).unwrap();
+        assert_eq!(all(&fx)[1], Standing::Shown);
+        // Git looks at no rule for a file below a directory that is ignored
+        // itself, as by the pattern the tool adds.
+        fs::write(fx.dir.at(".git/info/exclude"), "/.codex/\n").unwrap();
+        assert_eq!(all(&fx)[1], Standing::Ignored);
+        fs::write(fx.dir.at(".gitignore"), "!/.codex/\n").unwrap();
+        assert_eq!(all(&fx)[1], Standing::Shown);
+    }
+
+    #[test]
+    fn the_users_pathspec_variables_change_nothing() {
+        let mut fx = Fixture::repo();
+        fs::write(fx.dir.at(".gitignore"), "/.codex/\n").unwrap();
+        fs::write(fx.dir.at("GEMINI.md"), "").unwrap();
+        fx.setup(&["add", "GEMINI.md"]);
+        let want = [Standing::Tracked, Standing::Ignored, Standing::Shown];
+        for mode in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
+            let variable = format!("GIT_{mode}_PATHSPECS");
+            fx.set_env(&variable, "1");
+            assert_eq!(all(&fx), want, "{variable}");
+            fx.env.retain(|(key, _)| key != variable.as_str());
+        }
     }
 
     #[test]
@@ -107,8 +164,9 @@ mod tests {
         let mut fx = Fixture::repo_with_commit();
         let real = crate::base::which::which("git", None).unwrap();
         let spy = format!(
-            "#!/bin/sh\necho >> '{}'\nexec '{real}' \"$@\"\n",
-            log.dir.at("log")
+            "#!/bin/sh\necho >> {}\nexec {} \"$@\"\n",
+            quote(&log.dir.at("log")),
+            quote(&real)
         );
         crate::base::testdir::executable(&log.dir.at("git"), &spy, 0o755);
         let path = format!("{}:{}", log.path(), std::env::var("PATH").unwrap());

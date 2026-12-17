@@ -307,8 +307,11 @@ mod tests {
     fn the_users_home_is_the_accounts_where_home_says_nothing() {
         let home = |value: &str| user_home(Some(OsStr::new(value))).unwrap();
         assert_eq!(home("/h").as_deref(), Some("/h"));
-        assert_eq!(home(""), user_home(None).unwrap());
-        assert_ne!(home(""), Some(String::new()));
+        let account = account_home(None).unwrap();
+        let account = account.filter(|home| !home.is_empty()).map(utf8);
+        let account = account.transpose().unwrap();
+        assert_eq!(home(""), account);
+        assert_eq!(user_home(None).unwrap(), account);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! finds saved: for the worktree, then for the main checkout, each in its
 //! canonical spelling before the one given (measured, codex-cli 0.173.0).
 //! Here the worktree is its project root, as it is unless
-//! `project_root_markers` says otherwise ([`Config::markers`]).
+//! `project_root_markers` says otherwise ([`Error::Markers`]).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -33,12 +33,16 @@ pub enum Error {
     NoHome(String),
     /// Its `config.toml` does not read, or not as Codex takes it.
     Config(String),
+    /// The file at this path sets [`MARKERS`]: then the project root may be
+    /// another directory, whose decision counts.
+    Markers(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::NoHome(why) | Error::Config(why) => f.write_str(why),
+            Error::Markers(path) => write!(f, "{path} sets {MARKERS}"),
         }
     }
 }
@@ -57,9 +61,6 @@ pub struct Config {
     pub path: String,
     /// The saved decisions, by the path as it is written there.
     projects: BTreeMap<String, Level>,
-    /// Whether [`MARKERS`] is set: then the project root may be another
-    /// directory, and nothing here holds.
-    pub markers: bool,
 }
 
 /// A saved decision, and the path it was saved for.
@@ -83,16 +84,13 @@ pub fn load(env: &[(OsString, OsString)]) -> Result<Option<Config>, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(Error::Config(format!("{path}: {e}"))),
     };
-    let parsed = base::toml::parse(&text).and_then(|data| {
-        Ok(Config {
-            projects: projects(&data)?,
-            markers: data.contains_key(MARKERS),
-            path: path.clone(),
-        })
-    });
-    parsed
-        .map(Some)
-        .map_err(|why| Error::Config(format!("{path}: {why}")))
+    let refused = |why| Error::Config(format!("{path}: {why}"));
+    let data = base::toml::parse(&text).map_err(refused)?;
+    let projects = projects(&data).map_err(refused)?;
+    if data.contains_key(MARKERS) {
+        return Err(Error::Markers(path));
+    }
+    Ok(Some(Config { path, projects }))
 }
 
 /// Codex's home directory. An empty CODEX_HOME, or one that is not UTF-8,
@@ -188,7 +186,7 @@ pub fn note(worktree: &str, decision: Option<&Decision>) -> String {
         ),
         None => format!(
             "codex: {worktree} is not trusted, so Codex loads none of its .codex/; \
-             {} codex grants the sidecar without trust",
+             {} codex starts Codex with the sidecar added (--add-dir)",
             crate::NAME
         ),
     }
@@ -358,8 +356,19 @@ mod tests {
         }
         let deep = format!("x = {}{}\n", "[".repeat(100_000), "]".repeat(100_000));
         assert!(matches!(loaded(&deep), Err(Error::Config(_))));
-        assert!(!loaded("[projects.\"/a\"]\n").unwrap().markers);
-        assert!(loaded("project_root_markers = []\n").unwrap().markers);
+        assert!(loaded("[projects.\"/a\"]\n").is_ok());
+    }
+
+    #[test]
+    fn with_markers_set_it_is_not_known_what_is_trusted() {
+        let text = "project_root_markers = []\n[projects.\"/a\"]\ntrust_level = \"trusted\"\n";
+        let error = loaded(text).unwrap_err();
+        assert!(matches!(error, Error::Markers(_)));
+        let error = error.to_string();
+        assert!(
+            error.ends_with("/config.toml sets project_root_markers"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -442,6 +451,6 @@ mod tests {
         };
         assert!(of(Level::Trusted).contains("/wt is trusted (/key), so Codex loads"));
         assert!(of(Level::Untrusted).contains("untrusted (/key), so Codex loads none"));
-        assert!(note("/wt", None).contains("oss-sidecar codex grants"));
+        assert!(note("/wt", None).contains("oss-sidecar codex starts Codex"));
     }
 }

@@ -1,7 +1,18 @@
 //! What Git makes of a path in a worktree: whether the project has it, and
 //! whether it is ignored.
 
+use std::ffi::OsString;
+
 use super::run::{Call, Error, Git, decode};
+
+/// With any of these set, Git reads names as patterns or refuses the ones it
+/// is given here: `check-ignore` takes no pathspec magic.
+const PATHSPEC_MODES: [&str; 4] = [
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
 
 impl Git<'_> {
     /// Those of `paths`, relative to the worktree's root `top`, that the
@@ -19,12 +30,14 @@ impl Git<'_> {
         // With a slash at its end, a path matches no file or symlink there.
         let spec = |path: &&str| format!(":({magic}){}", path.trim_end_matches('/'));
         let specs: Vec<String> = paths.iter().map(spec).collect();
+        let env = self.plain_env();
+        let git = Git::new(self.deadline, &env);
         let list = |options: &[&str]| {
-            let mut args = vec!["--no-literal-pathspecs", "ls-files", "-z"];
+            let mut args = vec!["ls-files", "-z"];
             args.extend_from_slice(options);
             args.push("--");
             args.extend(specs.iter().map(String::as_str));
-            self.run(&args, top, Call::CHECKED)
+            git.run(&args, top, Call::CHECKED)
         };
         let output = match list(&["--with-tree=HEAD"]) {
             // Before the first commit there is only the index.
@@ -50,10 +63,19 @@ impl Git<'_> {
             return Ok(Vec::new());
         }
         let args = [&["check-ignore", "--"], paths].concat();
-        let output = self.ask_text(&args, top)?.unwrap_or_default();
+        let env = self.plain_env();
+        let git = Git::new(self.deadline, &env);
+        let output = git.ask_text(&args, top)?.unwrap_or_default();
         let mut ignored = paths.to_vec();
         ignored.retain(|path| output.lines().any(|line| line == *path));
         Ok(ignored)
+    }
+
+    /// The runner's environment without [`PATHSPEC_MODES`].
+    fn plain_env(&self) -> Vec<(OsString, OsString)> {
+        let mut env = self.env.to_vec();
+        env.retain(|(key, _)| !PATHSPEC_MODES.iter().any(|mode| key == mode));
+        env
     }
 }
 
