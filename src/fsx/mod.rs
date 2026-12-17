@@ -26,7 +26,7 @@ use std::io;
 pub use dir::{Component, Dir};
 pub use lock::{lock_exclusive, try_lock_exclusive};
 pub use regular::{Found, read_regular};
-pub use replace::{read_file, replace_file};
+pub use replace::{Edit, edit_file, read_file, replace_file};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 pub use same::{contains, same_path};
@@ -99,6 +99,16 @@ pub fn path_kind(path: &str) -> io::Result<Option<FileType>> {
     }
 }
 
+/// Makes the directory `path` unless something is there, and returns whether
+/// it did. Its parent has to exist.
+pub fn make_dir(path: &str) -> io::Result<bool> {
+    match std::fs::create_dir(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The longest name, in bytes, that the file system at `path` takes: 255, as
 /// nearly all do, when it does not say.
 pub fn name_max(path: &str) -> usize {
@@ -127,6 +137,14 @@ mod tests {
             let want = created.duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
             assert!((birth - want).abs() < 1e-6, "{birth} {want}");
         }
+    }
+
+    #[test]
+    fn only_the_one_that_made_a_directory_is_told_so() {
+        let dir = TestDir::new();
+        assert!(make_dir(&dir.at("new")).unwrap());
+        assert!(!make_dir(&dir.at("new")).unwrap());
+        assert!(make_dir(&dir.at("gone/new")).is_err());
     }
 
     #[test]

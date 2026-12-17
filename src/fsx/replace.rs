@@ -7,10 +7,57 @@ use std::os::fd::IntoRawFd;
 
 use rustix::fs::fchmod;
 
-use super::{Component, Dir, FileType, Mode, path_kind};
+use super::{Component, Dir, FileType, Found, Mode, path_kind};
 use crate::base::posix_path::{basename, dirname, join, utf8};
 
+/// How often [`Dir::edit`] starts over for a file that keeps changing.
+const EDITS: usize = 5;
+
+/// What to do with a file that was read.
+pub enum Edit {
+    /// Leave it as it is, also when there is none.
+    Keep,
+    Write(Vec<u8>),
+    Delete,
+}
+
 impl Dir {
+    /// Edits the file `name` that other programs write too. `change` gets
+    /// what it holds, None when there is none, and says what to do with it.
+    /// That is done only if the file still holds the same; otherwise
+    /// `change` is asked again with the new content. Returns what `change`
+    /// gave the last time, which is about the content that was edited.
+    ///
+    /// A change made between that check and the rename is lost. Anything but
+    /// a regular file at `name`, a symlink included, is an error.
+    pub fn edit<T>(
+        &self,
+        name: Component,
+        mut change: impl FnMut(Option<&[u8]>) -> (Edit, T),
+    ) -> io::Result<T> {
+        let read = || match self.read(name)? {
+            Found::File(data) => Ok(Some(data)),
+            Found::Missing => Ok(None),
+            Found::Other => Err(not_regular()),
+        };
+        for _ in 0..EDITS {
+            let old = read()?;
+            let (edit, result) = change(old.as_deref());
+            if !matches!(edit, Edit::Keep) && read()? != old {
+                continue;
+            }
+            match edit {
+                Edit::Write(content) => self.replace(name, &content)?,
+                Edit::Delete if old.is_some() => self.unlink(name)?,
+                Edit::Delete | Edit::Keep => {}
+            }
+            return Ok(result);
+        }
+        Err(io::Error::other(
+            "kept changing while the tool edited it; nothing was written, so try again",
+        ))
+    }
+
     /// Replaces the file `name` with one of `content`, keeping its
     /// permissions, or makes it with those the umask leaves. Anything but a
     /// regular file at `name`, a symlink included, is an error.
@@ -20,7 +67,7 @@ impl Dir {
     pub fn replace(&self, name: Component, content: &[u8]) -> io::Result<()> {
         let mode = match self.stat_nofollow(name) {
             Ok(stat) if stat.kind() == FileType::RegularFile => Some(stat.mode()),
-            Ok(_) => return Err(io::Error::other("not a regular file")),
+            Ok(_) => return Err(not_regular()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
@@ -49,6 +96,10 @@ impl Dir {
     }
 }
 
+fn not_regular() -> io::Error {
+    io::Error::other("not a regular file")
+}
+
 /// Writes `content` to the new `file` and closes it. Some file systems, NFS
 /// among them, report a write that failed only when the file is closed, which
 /// dropping a [`File`] ignores.
@@ -75,6 +126,22 @@ pub fn read_file(path: &str) -> io::Result<Option<Vec<u8>>> {
 /// symlink there stays and the file it leads to is replaced, the one that
 /// [`read_file`] reads. The file's directory has to exist.
 pub fn replace_file(path: &str, content: &[u8]) -> io::Result<()> {
+    let (dir, name) = resolve_file(path)?;
+    dir.replace(Component::of(&name), content)
+}
+
+/// Edits the file at `path` as [`Dir::edit`] does, reached as
+/// [`replace_file`] reaches it, but only once: a symlink that is pointed
+/// elsewhere meanwhile does not get another file written than was read.
+pub fn edit_file<T>(path: &str, change: impl FnMut(Option<&[u8]>) -> (Edit, T)) -> io::Result<T> {
+    let (dir, name) = resolve_file(path)?;
+    dir.edit(Component::of(&name), change)
+}
+
+/// The open directory and the name in it of the file that `path` leads to,
+/// through any symlink, or of the one to make there when nothing is at
+/// `path`.
+fn resolve_file(path: &str) -> io::Result<(Dir, String)> {
     let resolve = |path: &str| utf8(fs::canonicalize(path)?.into_os_string());
     let real = match resolve(path) {
         Ok(real) => real,
@@ -86,7 +153,7 @@ pub fn replace_file(path: &str, content: &[u8]) -> io::Result<()> {
         }
     };
     let name = Component::new(basename(&real)).ok_or(io::ErrorKind::IsADirectory)?;
-    Dir::open(dirname(&real))?.replace(name, content)
+    Ok((Dir::open(dirname(&real))?, name.as_str().to_owned()))
 }
 
 /// Whether `error`, met at `path`, only says that nothing is there; an error
@@ -160,6 +227,104 @@ mod tests {
         assert!(fs::symlink_metadata(dir.at("link")).unwrap().is_symlink());
         assert_eq!(fs::read(dir.at("file")).unwrap(), b"old");
         assert_eq!(names(dir.path()), ["file", "link", "sub"]);
+    }
+
+    /// What `edit` did with the file `name`, when `change` is run before
+    /// each answer to write what was read and `+`.
+    fn appended(dir: &TestDir, change: impl Fn(usize)) -> io::Result<usize> {
+        let open = Dir::open(dir.path()).unwrap();
+        let mut asked = 0;
+        open.edit(Component::of("file"), |data| {
+            asked += 1;
+            change(asked);
+            (Edit::Write([data.unwrap_or(b"none"), b"+"].concat()), asked)
+        })
+    }
+
+    #[test]
+    fn an_edit_starts_over_when_the_file_changed_meanwhile() {
+        let dir = TestDir::new();
+        let path = dir.at("file");
+        assert_eq!(appended(&dir, |_| {}).unwrap(), 1);
+        assert_eq!(fs::read(&path).unwrap(), b"none+");
+        let theirs = |until| {
+            let path = &path;
+            move |n: usize| {
+                if n <= until {
+                    fs::write(path, format!("theirs {n}")).unwrap();
+                }
+            }
+        };
+        assert_eq!(appended(&dir, theirs(4)).unwrap(), 5);
+        assert_eq!(fs::read(&path).unwrap(), b"theirs 4+");
+        let error = appended(&dir, theirs(5)).unwrap_err();
+        assert!(error.to_string().contains("kept changing"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"theirs 5");
+        // Deleted, it is made again from nothing.
+        let delete = |n| {
+            if n == 1 {
+                fs::remove_file(&path).unwrap();
+            }
+        };
+        assert_eq!(appended(&dir, delete).unwrap(), 2);
+        assert_eq!(fs::read(&path).unwrap(), b"none+");
+        assert_eq!(names(dir.path()), ["file"]);
+    }
+
+    #[test]
+    fn a_file_that_changed_meanwhile_is_not_deleted() {
+        let dir = TestDir::new();
+        let path = dir.at("file");
+        let open = Dir::open(dir.path()).unwrap();
+        fs::write(&path, "ours").unwrap();
+        let delete = |theirs: Option<&str>| {
+            open.edit(Component::of("file"), |data| {
+                if let Some(theirs) = theirs {
+                    fs::write(&path, theirs).unwrap();
+                }
+                let ours = data == Some(b"ours");
+                (if ours { Edit::Delete } else { Edit::Keep }, ours)
+            })
+        };
+        assert!(!delete(Some("theirs")).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        fs::write(&path, "ours").unwrap();
+        assert!(delete(None).unwrap());
+        assert!(!delete(None).unwrap());
+        assert!(names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_file_swapped_for_a_symlink_after_it_was_read_is_not_written() {
+        let dir = TestDir::new();
+        fs::write(dir.at("file"), "old").unwrap();
+        fs::write(dir.at("other"), "old").unwrap();
+        let swap = |_| {
+            fs::remove_file(dir.at("file")).unwrap();
+            symlink("other", dir.at("file")).unwrap();
+        };
+        let error = appended(&dir, swap).unwrap_err();
+        assert_eq!(error.to_string(), "not a regular file");
+        assert_eq!(fs::read(dir.at("other")).unwrap(), b"old");
+        assert_eq!(names(dir.path()), ["file", "other"]);
+    }
+
+    #[test]
+    fn a_symlink_pointed_elsewhere_meanwhile_is_not_followed_again() {
+        let dir = TestDir::new();
+        for name in ["one", "other"] {
+            fs::create_dir(dir.at(name)).unwrap();
+            fs::write(dir.at(&format!("{name}/file")), "old").unwrap();
+        }
+        symlink("one/file", dir.at("link")).unwrap();
+        let edited = edit_file(&dir.at("link"), |_| {
+            fs::remove_file(dir.at("link")).unwrap();
+            symlink("other/file", dir.at("link")).unwrap();
+            (Edit::Write(b"new".into()), ())
+        });
+        edited.unwrap();
+        assert_eq!(fs::read(dir.at("one/file")).unwrap(), b"new");
+        assert_eq!(fs::read(dir.at("other/file")).unwrap(), b"old");
     }
 
     #[test]
