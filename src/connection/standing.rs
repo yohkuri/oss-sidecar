@@ -119,6 +119,10 @@ mod tests {
         let rules = "/.codex/*\n!/.codex/config.toml\n";
         fs::write(fx.dir.at(".gitignore"), rules).unwrap();
         assert_eq!(all(&fx)[1], Standing::Shown);
+        // Nor is the file enough: the tool owns the whole directory.
+        fs::write(fx.dir.at(".gitignore"), "/.codex/config.toml\n").unwrap();
+        assert_eq!(all(&fx)[1], Standing::Shown);
+        fs::write(fx.dir.at(".gitignore"), rules).unwrap();
         // Git looks at no rule for a file below a directory that is ignored
         // itself, as by the pattern the tool adds.
         fs::write(fx.dir.at(".git/info/exclude"), "/.codex/\n").unwrap();
