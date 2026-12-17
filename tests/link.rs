@@ -301,7 +301,44 @@ fn the_items_follow_a_sidecar_that_moved() {
     assert_eq!(record["store"], json!(store));
     let added = &record["shared"][1]["added"]["additionalDirectories"];
     assert_eq!(added, &json!([store]));
-    assert!(!record.to_string().contains("foo-local"), "{record}");
+    // Only the guard still has to know the old place.
+    assert_eq!(record["earlier"], json!([fx.at("foo-local")]));
+    assert_eq!(record.to_string().matches("foo-local").count(), 1);
+}
+
+#[test]
+fn the_guard_still_stops_what_could_not_follow_the_sidecar() {
+    let fx = Fresh::linked();
+    put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
+    fx.move_sidecar("elsewhere");
+    let ran = fx.link("elsewhere", &["../foo"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    fx.git(&["-C", "foo", "add", "-A"]);
+    let (code, _, err) = fx.run("foo", &["guard", "pre-commit"]);
+    assert_eq!(code, Some(1), "{err}");
+    let why = format!("the sidecar's earlier path '{}'", fx.at("foo-local"));
+    assert!(err.contains(&why), "{err}");
+}
+
+#[test]
+fn the_settings_follow_a_checkout_that_moved_with_its_sidecar() {
+    let fx = Fresh::linked();
+    fs::create_dir(fx.at("new")).unwrap();
+    for name in ["foo", "foo-local"] {
+        fs::rename(fx.at(name), fx.at(&format!("new/{name}"))).unwrap();
+    }
+    let ran = fx.link("new/foo-local", &["../foo"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.connected("new/foo", "new/foo-local");
+    let permissions = json!({"additionalDirectories": [fx.at("new/foo-local")], "deny": [DENY]});
+    let settings = fx.json(&format!("new/foo/{SETTINGS}"));
+    assert_eq!(settings, json!({"permissions": permissions}));
+    let record = fx.json("new/foo/.git/oss-sidecar/owned.json");
+    assert_eq!(record["shared"].as_array().unwrap().len(), 2, "{record}");
+    let entry = &record["shared"][1];
+    assert_eq!(entry["added"], permissions);
+    assert_eq!(entry["file"], json!(fx.at(&format!("new/foo/{SETTINGS}"))));
+    assert_eq!(entry["git_dir"], json!(fx.at("new/foo/.git")));
 }
 
 #[test]
@@ -497,6 +534,17 @@ fn what_the_project_tracks_is_not_touched() {
 }
 
 #[test]
+fn another_index_does_not_hide_what_the_project_tracks() {
+    let fx = Fresh::new();
+    put(&fx.at(&format!("foo/{SETTINGS}")), "{}\n");
+    fx.git(&["-C", "foo", "add", "-A"]);
+    let mut command = fx.command("foo-local", &["link"]);
+    let ran = Ran::of(command.env("GIT_INDEX_FILE", fx.at("other")));
+    ran.says("skipped", &[SETTINGS, "tracks it"]);
+    assert_eq!(fx.read(&format!("foo/{SETTINGS}")), "{}\n");
+}
+
+#[test]
 fn a_path_that_a_gitignore_shows_is_not_written() {
     let fx = Fresh::new();
     put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
@@ -543,6 +591,38 @@ fn settings_that_do_not_read_are_left_alone() {
     ran.says("error", &[SETTINGS, "invalid JSON"]);
     assert_eq!(fx.read(&format!("foo/{SETTINGS}")), "{bad");
     assert!(!fx.record().to_string().contains("settings:"));
+}
+
+#[test]
+fn what_could_not_be_written_is_not_recorded_as_the_tools() {
+    let fx = Fresh::new();
+    if fs::metadata(fx.at("foo")).unwrap().uid() == 0 {
+        return; // Root writes it all the same.
+    }
+    let mode = |path: &str, mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(fx.at(path), mode).unwrap();
+    };
+    mode("foo/.git/info", 0o555);
+    let ran = fx.link("foo-local", &[]);
+    mode("foo/.git/info", 0o755);
+    assert_eq!(ran.code, Some(2));
+    assert!(ran.err.contains("info/exclude"), "{}", ran.err);
+    assert!(!fx.exists("foo/.git/oss-sidecar/owned.json"));
+
+    fs::create_dir(fx.at("foo/.claude")).unwrap();
+    mode("foo/.claude", 0o555);
+    let ran = fx.link("foo-local", &[]);
+    mode("foo/.claude", 0o755);
+    assert_eq!(ran.code, Some(2));
+    ran.says("error", &[SETTINGS]);
+    assert!(!fx.record().to_string().contains("settings:"));
+    // So what the user puts there meanwhile is the user's.
+    let theirs = json!({"permissions": {"deny": [DENY]}});
+    put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    let added = json!({"additionalDirectories": [fx.at("foo-local")]});
+    assert_eq!(fx.record()["shared"][1]["added"], added);
 }
 
 #[test]
@@ -749,6 +829,18 @@ fn a_config_edited_or_removed_right_before_the_write_is_not_lost() {
     let moved = fx.record()["moved"][0].as_str().unwrap().to_owned();
     assert_eq!(fs::read_to_string(moved).unwrap(), "edited\n");
 
+    // While another file is on its way into the sidecar.
+    let fx = Fresh::linked();
+    old(&fx);
+    put(&fx.at("foo/.codex/a.toml"), "mine\n");
+    let first = before_writing(".state/", "echo edited > ../foo/.codex/config.toml");
+    fx.link_with("elsewhere", &["../foo"], &first);
+    fx.connected("foo", "elsewhere");
+    let record = fx.record();
+    let moved = record["moved"].as_array().unwrap().iter();
+    let moved = moved.map(|path| fs::read_to_string(path.as_str().unwrap()).unwrap());
+    assert_eq!(moved.collect::<Vec<_>>(), ["mine\n", "edited\n"]);
+
     let fx = Fresh::linked();
     old(&fx);
     let first = before_writing(path, "rm .codex/config.toml");
@@ -835,6 +927,28 @@ fn items_left_pending_follow_a_sidecar_that_moved() {
     fx.connected("foo", "elsewhere");
 }
 
+#[test]
+fn a_config_written_in_part_is_made_again() {
+    let fx = Fresh::linked();
+    if fs::metadata(fx.at("foo")).unwrap().uid() == 0 {
+        return; // Root writes it all the same.
+    }
+    fs::remove_dir_all(fx.at("foo/.codex")).unwrap();
+    // The directory that it makes cannot be written to, so it stops there.
+    let mut command = Command::new("/bin/sh");
+    let script = "umask 0222; exec \"$0\" link";
+    command.args(["-c", script, env!("CARGO_BIN_EXE_oss-sidecar")]);
+    let ran = Ran::of(fx.isolated(command).current_dir(fx.at("foo")));
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &[".codex/", "Permission denied"]);
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(fx.at("foo/.codex"), mode).unwrap();
+    put(&fx.at("foo/.codex/config.toml"), "[sandbox_wo");
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.connected("foo", "foo-local");
+}
+
 /// Moves the sidecar and cuts the link to its new place off at every call to
 /// Git that is `first` or every `step`-th after it. Returns how many calls
 /// there were to cut off at.
@@ -848,7 +962,7 @@ fn cut_off(first: usize, step: usize) -> usize {
         put(&fx.at("foo/leak"), format!("see {}\n", fx.at(old)));
         fx.git(&["-C", "foo", "add", "leak"]);
         let cut = format!(
-            "echo x >> \"$0.calls\"; [ $(/usr/bin/wc -l < \"$0.calls\") = {at} ] && kill -9 $PPID"
+            "echo x >> \"$0.calls\"; [ $(/usr/bin/wc -l < \"$0.calls\") = {at} ] && kill -9 $PPID && exit"
         );
         let ran = fx.link_with(new, &["../foo"], &cut);
         if ran.code.is_some() {
@@ -857,13 +971,18 @@ fn cut_off(first: usize, step: usize) -> usize {
         }
         // The old path is still in the items, so it must not get out.
         let guard = fx.run("foo", &["guard", "pre-commit"]);
-        assert_ne!(guard.0, Some(0), "cut off at {at}: {guard:?}");
+        assert_eq!(guard.0, Some(1), "cut off at {at}: {guard:?}");
+        let whys = ["path", "link has not verified", "link verified"];
+        let told = whys.iter().any(|why| guard.2.contains(why));
+        assert!(told, "cut off at {at}: {guard:?}");
         fx.git(&["-C", "foo", "rm", "-q", "-f", "leak"]);
 
         let again = fx.link(new, &["../foo"]);
         assert_eq!(again.code, Some(0), "cut off at {at}: {again:?}");
         assert!(!again.states().contains(&"moved"), "{again:?}");
         fx.connected("foo", new);
+        let guard = fx.run("foo", &["guard", "pre-commit"]);
+        assert_eq!(guard.0, Some(0), "cut off at {at}: {guard:?}");
         let added = &fx.record()["shared"][1]["added"];
         let want = json!({"additionalDirectories": [fx.at(new)], "deny": [DENY]});
         assert_eq!(added, &want, "cut off at {at}");

@@ -130,13 +130,25 @@ impl Record {
         self.0.get("store")?.as_str()
     }
 
+    /// Names the sidecar that a `link` verified. The one it takes the place
+    /// of stays as an earlier one.
     pub fn set_store(&mut self, store: &str) {
-        self.0.insert("store".to_owned(), store.into());
+        let previous = self.0.insert("store".to_owned(), store.into());
+        let mut earlier = self.list(EARLIER).to_vec();
+        earlier.retain(|path| previous.as_ref() != Some(path));
+        earlier.extend(previous);
+        earlier.retain(|path| path != store);
+        if earlier.is_empty() {
+            self.0.shift_remove(EARLIER);
+        } else {
+            self.0.insert(EARLIER.to_owned(), earlier.into());
+        }
     }
 
-    /// Forgets the sidecar, and what was moved into it.
+    /// Forgets the sidecar, the earlier ones, and what was moved into them.
     pub fn close(&mut self) {
         self.0.shift_remove("store");
+        self.0.shift_remove(EARLIER);
         self.0.shift_remove("moved");
     }
 
@@ -270,7 +282,18 @@ fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
     }
 }
 
+/// Where the common record keeps the sidecars that the clone was linked to
+/// before, since a `link` that could not write an item left their paths in
+/// it. The Python version keeps the list, but neither reads nor extends it.
+const EARLIER: &str = "earlier";
+
 const STORE_PROBLEM: &str = "store is not a path";
+const EARLIER_PROBLEM: &str = "earlier is not a list of paths";
+
+fn strings(value: &Value) -> bool {
+    let list = value.as_array();
+    list.is_some_and(|list| list.iter().all(Value::is_string))
+}
 
 /// Why a record is not one that the tool wrote, so that nothing it lists is
 /// taken for the tool's.
@@ -278,7 +301,6 @@ fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
     fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
         value.is_none_or(|list| list.as_array().is_some_and(|all| all.iter().all(valid)))
     }
-    let strings = |value: Option<&Value>| list_of(value, Value::is_string);
     let texts = |entry: &Value, keys: &[&str]| {
         keys.iter()
             .all(|key| entry.get(key).is_none_or(Value::is_string))
@@ -293,10 +315,10 @@ fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
     let shared = |entry: &Value| {
         entry[SHARED.key].is_string()
             && texts(entry, &["kind", "file", "git_dir", "rel"])
-            && strings(entry.get("patterns"))
+            && entry.get("patterns").is_none_or(strings)
             && entry.get("added").is_none_or(|added| {
                 let added = added.as_object();
-                added.is_some_and(|added| added.values().all(|list| strings(Some(list))))
+                added.is_some_and(|added| added.values().all(strings))
             })
     };
     if !list_of(record.get(SHARED.name), shared) {
@@ -305,8 +327,11 @@ fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
     if !record.get("store").is_none_or(Value::is_string) {
         return Some(STORE_PROBLEM);
     }
-    if !strings(record.get("moved")) {
+    if !record.get("moved").is_none_or(strings) {
         return Some("moved is not a list of paths");
+    }
+    if !record.get(EARLIER).is_none_or(strings) {
+        return Some(EARLIER_PROBLEM);
     }
     None
 }
@@ -436,16 +461,38 @@ fn open_lock(path: &str) -> Result<File, Error> {
         .map_err(|e| Error::new(path, e))
 }
 
-/// The real path of the sidecar that the record in the common Git directory
-/// `common_dir` names; None without a record, or when it names none. Nothing
+/// The sidecars of a clone, by their real paths.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stores {
+    /// The one that the last `link` verified.
+    pub current: String,
+    /// Those linked before it, which what was left then may still name.
+    pub earlier: Vec<String>,
+}
+
+/// The sidecars that the record in the common Git directory `common_dir`
+/// names; None without a record, or when it names no current one. Nothing
 /// else in the record is checked, so that the guard works beside entries
 /// that `link` and `unlink` refuse.
-pub fn store(common_dir: &str) -> Result<Option<String>, Error> {
+pub fn stores(common_dir: &str) -> Result<Option<Stores>, Error> {
     let path = join(common_dir, RECORD_PATH);
-    match read(&path)?.and_then(|mut record| record.remove("store")) {
+    let Some(record) = read(&path)?.map(Record) else {
+        return Ok(None);
+    };
+    let problem = |why| Err(Error::new(&path, why));
+    if !record.0.get(EARLIER).is_none_or(strings) {
+        return problem(EARLIER_PROBLEM);
+    }
+    match record.0.get("store") {
         None => Ok(None),
-        Some(Value::String(store)) => Ok(Some(store)),
-        Some(_) => Err(Error::new(&path, STORE_PROBLEM)),
+        Some(Value::String(current)) => {
+            let earlier = record.list(EARLIER).iter().filter_map(Value::as_str);
+            Ok(Some(Stores {
+                current: current.clone(),
+                earlier: earlier.map(str::to_owned).collect(),
+            }))
+        }
+        Some(_) => problem(STORE_PROBLEM),
     }
 }
 
@@ -488,7 +535,8 @@ mod tests {
     fn read(record: &str) -> Result<Option<String>, String> {
         let dir = git_dir(record);
         let path = format!("{}: ", dir.at(RECORD_PATH));
-        store(dir.path()).map_err(|e| e.to_string().replace(&path, ""))
+        let stores = stores(dir.path()).map_err(|e| e.to_string().replace(&path, ""))?;
+        Ok(stores.map(|stores| stores.current))
     }
 
     #[test]
@@ -496,7 +544,7 @@ mod tests {
         let record = r#"{"items": [], "store": "/s/foo-local", "version": 1}"#;
         assert_eq!(read(record), Ok(Some("/s/foo-local".to_owned())));
         assert_eq!(read(r#"{"items": [], "version": 1}"#), Ok(None));
-        assert_eq!(store(TestDir::new().path()).unwrap(), None);
+        assert_eq!(stores(TestDir::new().path()).unwrap(), None);
     }
 
     #[test]
@@ -507,6 +555,10 @@ mod tests {
         assert_eq!(
             read(r#"{"store": 1}"#),
             Err("store is not a path".to_owned())
+        );
+        assert_eq!(
+            read(r#"{"store": "/s", "earlier": "/old"}"#),
+            Err("earlier is not a list of paths".to_owned())
         );
         assert!(read(r#"{"version": 2}"#).unwrap_err().contains("upgrade"));
         assert!(read("{").is_err());
@@ -602,6 +654,28 @@ mod tests {
     }
 
     #[test]
+    fn the_sidecars_linked_before_stay_until_it_is_closed() {
+        let dir = git_dir(PYTHON);
+        let mut record = Record::load(dir.path()).unwrap();
+        for (store, earlier) in [
+            ("/s/foo-local", ""),
+            ("/b", "/s/foo-local"),
+            ("/c", "/s/foo-local /b"),
+            ("/b", "/s/foo-local /c"),
+        ] {
+            record.set_store(store);
+            record.save(dir.path()).unwrap();
+            let named = stores(dir.path()).unwrap().unwrap();
+            assert_eq!(
+                (named.current.as_str(), &*named.earlier.join(" ")),
+                (store, earlier)
+            );
+        }
+        record.close();
+        assert!(!record.0.contains_key(EARLIER));
+    }
+
+    #[test]
     fn a_record_with_nothing_left_is_deleted() {
         let dir = git_dir(PYTHON);
         let exists = || fs::exists(dir.at(RECORD_PATH)).unwrap();
@@ -611,7 +685,8 @@ mod tests {
         record.drop_shared("exclude");
         record.save(dir.path()).unwrap();
         // The guard takes its names from the store until it is closed.
-        assert_eq!(store(dir.path()).unwrap().as_deref(), Some("/s/foo-local"));
+        let named = stores(dir.path()).unwrap().unwrap();
+        assert_eq!(named.current, "/s/foo-local");
         record.close();
         assert!(record.is_empty());
         record.save(dir.path()).unwrap();
@@ -639,7 +714,7 @@ mod tests {
         let dir = TestDir::new();
         fs::create_dir(dir.at("oss-sidecar")).unwrap();
         std::os::unix::fs::symlink(dir.at("gone"), dir.at(RECORD_PATH)).unwrap();
-        assert!(store(dir.path()).is_err());
+        assert!(stores(dir.path()).is_err());
         assert!(Records::load(dir.path(), []).is_err());
         assert!(any(dir.path()).unwrap());
     }
@@ -723,7 +798,7 @@ mod tests {
         assert!(Record::load(dir.path()).unwrap().is_empty());
         // The guard reads the store of a record whose items are broken.
         let dir = git_dir(r#"{"items": {}, "store": "/s"}"#);
-        assert_eq!(store(dir.path()).unwrap().as_deref(), Some("/s"));
+        assert_eq!(stores(dir.path()).unwrap().unwrap().current, "/s");
     }
 
     #[test]

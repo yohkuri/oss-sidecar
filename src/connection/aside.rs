@@ -73,8 +73,9 @@ impl Aside {
                 io::ErrorKind::CrossesDevices => io::Error::new(
                     e.kind(),
                     format!(
-                        "{} is on another file system; move it away by hand and try again",
-                        self.path
+                        "{} is on another file system; move {} away by hand and try again",
+                        self.path,
+                        name.as_str()
                     ),
                 ),
                 _ => e,

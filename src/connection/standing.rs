@@ -32,13 +32,13 @@ pub struct Standings {
 /// The paths of each item: its own, then those below it that the tool
 /// writes, of which Git has to ignore every one. One that ends in a slash is
 /// a directory's.
-pub type Paths = &'static [&'static str];
+pub(crate) type Paths = &'static [&'static str];
 
-pub const GEMINI: Paths = &[gemini::PATH];
+pub(crate) const GEMINI: Paths = &[gemini::PATH];
 /// Git may ignore the directory and still show the file, as under
 /// `/.codex/*` with `!/.codex/config.toml`.
-pub const CODEX: Paths = &[codex::PATH, codex::CONFIG_PATH];
-pub const SETTINGS: Paths = &[settings::PATH];
+pub(crate) const CODEX: Paths = &[codex::PATH, codex::CONFIG_PATH];
+pub(crate) const SETTINGS: Paths = &[settings::PATH];
 
 /// The standing of each item in the worktree at `top`.
 ///
@@ -54,7 +54,7 @@ pub fn standings(git: &Git, top: &str) -> Result<Standings, git::Error> {
 }
 
 /// The standing of the one item with these paths in the worktree at `top`.
-pub fn standing(git: &Git, top: &str, paths: Paths) -> Result<Standing, git::Error> {
+pub(crate) fn standing(git: &Git, top: &str, paths: Paths) -> Result<Standing, git::Error> {
     each(git, top, [paths]).map(|[standing]| standing)
 }
 

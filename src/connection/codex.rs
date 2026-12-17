@@ -97,8 +97,8 @@ impl Ours {
             .map_err(not_made)
     }
 
-    /// What the record says of the directory once its `config.toml` is
-    /// [`Config::Current`].
+    /// What the record says of the directory, with the `config.toml` that
+    /// the tool writes there now.
     pub fn done(&self) -> io::Result<Entry> {
         let mut item = fingerprint(&fstat(&self.dir)?);
         item.extend(entry([
@@ -114,8 +114,9 @@ impl Ours {
 /// the Git directory `git_dir`, where [`inspect`] found nothing. The caller
 /// has asked Git about the path just before.
 ///
-/// The record says what is about to be made first, so that a call cut off
-/// midway leaves nothing that is not known as the tool's.
+/// The record says what is about to be made first, and which directory it is
+/// as soon as it is there, so that a call cut off midway leaves nothing that
+/// is not known as the tool's, a part of the file included.
 pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> Result<(), Error> {
     let path = join(top, NAME);
     let pending = entry([("kind", "codex".into()), ("state", "pending".into())]);
@@ -129,9 +130,9 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
         want: config(store),
         earlier: Vec::new(),
     };
-    made.write()?;
     let done = made.done()?;
     records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
+    made.write()?;
     Ok(())
 }
 

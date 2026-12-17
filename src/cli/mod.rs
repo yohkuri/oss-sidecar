@@ -28,6 +28,7 @@ use crate::base::{posix_path, text};
 use crate::git::Git;
 use crate::manifest::Manifest;
 use crate::modules::guard::EVENTS;
+use crate::prelude::REPO_ENV;
 use crate::report::Report;
 use crate::rt::Deadline;
 
@@ -225,9 +226,12 @@ fn with_git<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
 }
 
 /// Runs a command as [`with_git`] does, but one that changes things, for
-/// which Git fetches what it needs.
+/// which Git fetches what it needs. The environment does not choose another
+/// repository or index, in which what the project tracks would not show.
 fn with_git_writing<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
-    run_with_git(env::vars_os().collect(), command)
+    let mut env: Vec<_> = env::vars_os().collect();
+    env.retain(|(key, _)| !REPO_ENV.iter().any(|name| key == name));
+    run_with_git(env, command)
 }
 
 fn run_with_git<T>(

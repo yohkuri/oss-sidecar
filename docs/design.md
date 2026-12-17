@@ -333,10 +333,11 @@ These are the user's own instructions for this project, from <config.md path> in
   and the tool then takes it for its own: `link` moves its other files aside and
   restores `config.toml`, and `doctor` reports them so, where a replaced
   directory would be left alone as foreign (seen on Linux in the tool's own
-  tests). Entries in shared files, and the sidecar's real path that `link`
-  verified, go in the same file under the common Git directory; in the main
-  worktree the two are one file. Git never pushes these directories, and
-  removing or pruning a linked worktree deletes its record with it.
+  tests). Entries in shared files, the sidecar's real path that `link` verified,
+  and those of the sidecars linked before it, go in the same file under the
+  common Git directory; in the main worktree the two are one file. Git never
+  pushes these directories, and removing or pruning a linked worktree deletes
+  its record with it.
 - **What is the tool's.** An item is the tool's only if the record lists it and
   it still matches its fingerprint. An item identical to what the tool would
   write but not recorded, such as a hand-built one or one whose record was lost,
@@ -345,7 +346,10 @@ These are the user's own instructions for this project, from <config.md path> in
   if the path appears meanwhile, and never writes through a symlinked parent
   directory. It records an item as pending before creating it and as done after,
   so an item left by a call cut off at its deadline is still recognized as the
-  tool's; an identical item made by hand in that moment would be taken too. It
+  tool's; an identical item made by hand in that moment would be taken too. The
+  fingerprint of a `.codex/` is recorded once the directory is there, before its
+  `config.toml` is written, so a file written in part is made again. An entry in
+  a shared file that could not be written leaves the record as it was before. It
   replaces, moves or removes only an owned item, after checking the fingerprint
   again. To replace one, it removes the old item and creates the new one without
   overwriting, so what someone puts there in between stays.
@@ -357,9 +361,10 @@ These are the user's own instructions for this project, from <config.md path> in
   system, the file stays and the tool says so: a copy removed afterwards would
   lose what was written to the original meanwhile. The tool moves content only
   into a `.state/` that is ignored and untracked in the sidecar. A replaced
-  `.codex/` directory is reported instead. A changed or missing instruction
-  symlink is reported, and `sidecar link` restores it. A missing entry in
-  `settings.local.json` is reported; hooks never write that file.
+  `.codex/` directory is reported instead. A missing instruction symlink is
+  reported, and `sidecar link` makes it again; one that leads elsewhere than the
+  record says is foreign. A missing entry in `settings.local.json` is reported;
+  hooks never write that file.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -378,8 +383,13 @@ These are the user's own instructions for this project, from <config.md path> in
   can reach, the owned items whose fingerprint names the previous sidecar. It
   puts the new path into the common record last. Until then the record names the
   previous sidecar, whose path the items still hold, so after a `link` that was
-  cut off the guard stops commits until `link` runs again. `unlink` removes
-  owned items only (see [Unlinking](#unlinking)).
+  cut off the guard stops commits until `link` runs again. An item that could
+  not follow, as under a `.gitignore` rule that shows it or in a worktree that
+  is not there, keeps the previous path beyond that. So the common record also
+  lists the sidecars linked before, and the guard looks for their paths until
+  `unlink` closes the record. When the checkout itself moved, the entries of
+  `settings.local.json` follow its Git directory. `unlink` removes owned items
+  only (see [Unlinking](#unlinking)).
 
 ### `settings.local.json`
 
@@ -1695,7 +1705,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   one that runs is only noted.
 - **Matches.** The sidecar's absolute path and its `~` form, from the home
   directory as given and as its real path, each also as escaped in a JSON or
-  TOML string; its directory name; and each word in the manifest's
+  TOML string; the same of the sidecars that the clone was linked to before (see
+  [Ownership](#ownership)); its directory name; and each word in the manifest's
   `guard.forbid` (for example `handoff/`). The directory name comes from the
   verified link, not from the manifest, so each machine checks its own. For a
   name that the project holds on purpose, `link --allow-name` records in the
@@ -1936,9 +1947,9 @@ sidecar --version                                      print the version
   nothing else. With `--remote`, publication comes next, before the link.
 
   It then links as `link` does, under the clone's lock. If linking fails, the
-  sidecar stays, and `sidecar link <checkout>` run from it resumes. `new` and
-  `adopt` run Git without the variables that select another repository, such as
-  `GIT_DIR`.
+  sidecar stays, and `sidecar link <checkout>` run from it resumes. `new`,
+  `adopt` and `link` run Git without the variables that select another
+  repository, such as `GIT_DIR`.
 
 - **Output.** Every command exits 0 when nothing needs attention, 1 when
   something does, and 2 when it could not do its work, for example on a link
@@ -1959,9 +1970,9 @@ sidecar --version                                      print the version
   candidate counts only at the root of its working tree, a clone found in both
   places counts once, and each is checked against `public`. With exactly one, it
   links that one. With none or several, it links nothing, prints the command to
-  run, for each checkout it found, and exits 2; it does not ask. When `ghq` is
-  missing or fails, it says so, so that finding none is not taken for a full
-  search. A candidate with no remote is never linked by this search, since
+  run, for each checkout it found, and exits 2; it does not ask. It then also
+  says when `ghq` is missing or fails, so that finding none is not taken for a
+  full search. A candidate with no remote is never linked by this search, since
   `public` cannot be checked against it. A checkout in neither place is not
   found; pass its path. Run from a linked checkout, `link` repairs every
   worktree of the clone it can reach. Run from a checkout that is not linked
@@ -2223,11 +2234,14 @@ sidecar --version                                      print the version
   so an unlinked repository never starts Python.
 - **The Rust version**, which is replacing the Python one (see
   [CONTRIBUTING.md](../CONTRIBUTING.md#setup)), keeps the contract here. Until
-  then, the Python `link` differs from it in four ways: it also lets the
+  then, the Python `link` differs from it in these ways: it also lets the
   sidecar's name pass by itself when the files tracked at `HEAD` hold it, asks
   for the checkout when the search does not settle it and there is a terminal,
-  copies what it moves aside when `.state/` is on another file system, and puts
-  the new path into the common record before it writes the items.
+  copies what it moves aside when `.state/` is on another file system, puts the
+  new path into the common record before it writes the items, keeps recorded
+  what it could not write, does not follow a checkout that moved, and runs Git
+  with the variables that select another repository. Neither the Python `link`
+  nor its guard knows the sidecars linked before.
 - **Layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes

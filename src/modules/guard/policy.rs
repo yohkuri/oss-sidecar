@@ -7,7 +7,7 @@ use crate::base::text;
 use crate::git::Git;
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
-use crate::ownership;
+use crate::ownership::{self, Stores};
 use crate::prelude::STORE_KEY;
 use crate::public::RepoId;
 
@@ -20,6 +20,7 @@ pub struct Word {
 #[derive(PartialEq)]
 enum Kind {
     Path,
+    EarlierPath,
     Name,
     Forbidden,
 }
@@ -29,6 +30,7 @@ impl Word {
     pub fn found(&self, place: &str) -> Problem {
         let label = match self.kind {
             Kind::Path => "the sidecar's path",
+            Kind::EarlierPath => "the sidecar's earlier path",
             Kind::Name => "the sidecar's directory name",
             Kind::Forbidden => "the forbidden word",
         };
@@ -67,8 +69,8 @@ impl Policy {
         let name = crate::NAME;
         let linked = git.config_get(&repo.top, STORE_KEY)?;
         let common = &repo.common_dir;
-        let store = ownership::store(common).map_err(|e| Stop::new(e.to_string()))?;
-        let Some(store) = store else {
+        let stores = ownership::stores(common).map_err(|e| Stop::new(e.to_string()))?;
+        let Some(Stores { current, earlier }) = stores else {
             if let Some(linked) = linked {
                 return Err(Stop::new(format!(
                     "{name} link has not verified the link to {linked}; run {name} link"
@@ -82,7 +84,7 @@ impl Policy {
             return Ok(None);
         };
         let manifest = match &linked {
-            Some(linked) => verified(git, home, &repo.top, linked, &store)?,
+            Some(linked) => verified(git, home, &repo.top, linked, &current)?,
             None => None,
         };
 
@@ -94,7 +96,7 @@ impl Policy {
             }
         };
         // The link may reach the sidecar through a symlink.
-        let paths: Vec<&str> = [Some(store.as_str()), linked.as_deref()]
+        let paths: Vec<&str> = [Some(current.as_str()), linked.as_deref()]
             .into_iter()
             .flatten()
             .map(|path| path.trim_end_matches('/'))
@@ -102,6 +104,12 @@ impl Policy {
         for path in &paths {
             for form in path_forms(path, home) {
                 add(Kind::Path, form);
+            }
+        }
+        // What a link could not write may still hold them.
+        for path in &earlier {
+            for form in path_forms(path, home) {
+                add(Kind::EarlierPath, form);
             }
         }
         // Before the name, whose exception does not hold for them.
