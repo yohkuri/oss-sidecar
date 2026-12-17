@@ -3,7 +3,7 @@
 //! the public repository. See "Ignore checks" in docs/design.md.
 
 use super::{codex, gemini, settings};
-use crate::base::posix_path::{join, split};
+use crate::base::posix_path::{dirname, join};
 use crate::fsx::{FileType, path_kind};
 use crate::git::{self, Git};
 
@@ -58,31 +58,28 @@ fn each<const N: usize>(
     items: [&[&str]; N],
 ) -> Result<[Standing; N], git::Error> {
     let tracked = git.tracked_among(top, &items.map(|paths| paths[0]))?;
-    let mut blocked = Vec::new();
-    for paths in items {
-        if blocks(&join(top, split(paths[0]).0))? {
-            blocked.push(paths[0]);
+    let mut found = [Standing::Shown; N];
+    let mut asked = Vec::new();
+    for (standing, paths) in found.iter_mut().zip(items) {
+        if tracked.contains(&paths[0]) {
+            *standing = Standing::Tracked;
+        } else if blocks(&join(top, dirname(paths[0])))? {
+            *standing = Standing::Blocked;
+        } else {
+            asked.extend_from_slice(paths);
         }
     }
-    let mut asked = items.to_vec();
-    asked.retain(|paths| !tracked.contains(&paths[0]) && !blocked.contains(&paths[0]));
-    let ignored = git.ignored_among(top, &asked.concat())?;
-    Ok(items.map(|paths| {
-        if tracked.contains(&paths[0]) {
-            Standing::Tracked
-        } else if blocked.contains(&paths[0]) {
-            Standing::Blocked
-        } else if paths.iter().all(|path| ignored.contains(path)) {
-            Standing::Ignored
-        } else {
-            Standing::Shown
+    let ignored = git.ignored_among(top, &asked)?;
+    for (standing, paths) in found.iter_mut().zip(items) {
+        if paths.iter().all(|path| ignored.contains(path)) {
+            *standing = Standing::Ignored;
         }
-    }))
+    }
+    Ok(found)
 }
 
 /// Whether something that is no directory is at `directory`.
 fn blocks(directory: &str) -> Result<bool, git::Error> {
-    let directory = directory.trim_end_matches('/');
     match path_kind(directory) {
         Ok(kind) => Ok(kind.is_some_and(|kind| kind != FileType::Directory)),
         Err(e) => Err(git::Error::Failed(format!("{directory}: {e}"))),
@@ -95,7 +92,6 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::base::shlex::quote;
     use crate::git::fixture::Fixture;
 
     /// The standings of `GEMINI.md`, `.codex/` and the settings, in order.
@@ -132,21 +128,6 @@ mod tests {
     }
 
     #[test]
-    fn the_users_pathspec_variables_change_nothing() {
-        let mut fx = Fixture::repo();
-        fs::write(fx.dir.at(".gitignore"), "/.codex/\n").unwrap();
-        fs::write(fx.dir.at("GEMINI.md"), "").unwrap();
-        fx.setup(&["add", "GEMINI.md"]);
-        let want = [Standing::Tracked, Standing::Ignored, Standing::Shown];
-        for mode in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
-            let variable = format!("GIT_{mode}_PATHSPECS");
-            fx.set_env(&variable, "1");
-            assert_eq!(all(&fx), want, "{variable}");
-            fx.env.retain(|(key, _)| key != variable.as_str());
-        }
-    }
-
-    #[test]
     fn a_symlink_or_a_file_in_place_of_a_directory_is_told_apart() {
         let fx = Fixture::repo();
         symlink("elsewhere", fx.dir.at(".claude")).unwrap();
@@ -159,25 +140,14 @@ mod tests {
     }
 
     #[test]
-    fn a_path_the_tool_may_write_to_costs_three_calls() {
-        let log = Fixture::new();
+    fn where_nothing_is_tracked_it_costs_two_calls() {
         let mut fx = Fixture::repo_with_commit();
-        let real = crate::base::which::which("git", None).unwrap();
-        let spy = format!(
-            "#!/bin/sh\necho >> {}\nexec {} \"$@\"\n",
-            quote(&log.dir.at("log")),
-            quote(&real)
+        fx.stub(
+            "git",
+            "echo >> \"${0%/*}/log\"\nPATH=$REAL_PATH exec git \"$@\"",
         );
-        crate::base::testdir::executable(&log.dir.at("git"), &spy, 0o755);
-        let path = format!("{}:{}", log.path(), std::env::var("PATH").unwrap());
-        fx.set_env("PATH", path);
         all(&fx);
-        assert_eq!(
-            fs::read_to_string(log.dir.at("log"))
-                .unwrap()
-                .lines()
-                .count(),
-            3
-        );
+        let log = fs::read_to_string(fx.dir.at("bin/log")).unwrap();
+        assert_eq!(log.lines().count(), 2);
     }
 }

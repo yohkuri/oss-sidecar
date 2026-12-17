@@ -107,7 +107,6 @@ impl Git<'_> {
                 "{path}: a Git path holds a line feed"
             )));
         };
-        let same = |a: &str, b: &str| same_path(a, b).map_err(|e| Error::Failed(e.to_string()));
         if !same(top, path)? {
             return Ok(Err(NoWorktree::NotARoot));
         }
@@ -135,13 +134,17 @@ impl Git<'_> {
         let Some(main) = listed.first().filter(|main| !main.bare) else {
             return Ok(None);
         };
-        let same = |a: &str, b: &str| same_path(a, b).map_err(|e| Error::Failed(e.to_string()));
         if !same(&main.path, common)? {
             return Ok(Some(main.path.clone()));
         }
         let at_main = same(&self.git_dir(top)?, common)?;
         Ok(at_main.then(|| top.to_owned()))
     }
+}
+
+/// [`same_path`], with its failure as Git's.
+fn same(a: &str, b: &str) -> Result<bool, Error> {
+    same_path(a, b).map_err(|e| Error::Failed(e.to_string()))
 }
 
 #[cfg(test)]

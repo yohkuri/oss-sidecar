@@ -28,7 +28,7 @@ pub use lock::{lock_exclusive, try_lock_exclusive};
 pub use regular::{Found, read_regular};
 pub use replace::{Edit, edit_file, read_file, replace_file};
 pub use rustix::fs::{FileType, Mode};
-pub use rustix::io::Errno;
+use rustix::io::Errno;
 pub use same::{contains, same_path};
 
 /// What `fstat` or `fstatat` returned about an entry.

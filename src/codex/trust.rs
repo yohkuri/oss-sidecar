@@ -11,14 +11,12 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::File;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use toml::{Table, Value};
 
-use crate::base::posix_path::{abspath, basename, dirname, join, normpath, realpath, user_home};
+use crate::base::posix_path::{abspath, basename, dirname, join, normpath, user_home};
 use crate::base::{self, text};
 use crate::fsx::{FileType, Found, path_kind, read_regular};
 
@@ -56,7 +54,7 @@ pub enum Level {
 }
 
 /// What the user's `config.toml` says of trust.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Config {
     pub path: String,
     /// The saved decisions, by the path as it is written there.
@@ -196,21 +194,9 @@ pub fn note(worktree: &str, decision: Option<&Decision>) -> String {
 /// system has it, as Codex canonicalizes it. What does not resolve stays as
 /// it is, and so matches only a key written so.
 fn canonical(path: &str) -> String {
-    let real = realpath(path).unwrap_or_else(|_| path.to_owned());
-    spelled(&real).unwrap_or(real)
-}
-
-#[cfg(target_os = "macos")]
-fn spelled(path: &str) -> Option<String> {
-    // So as not to wait at a FIFO.
-    let mut options = File::options();
-    let file = options.read(true).custom_flags(libc::O_NONBLOCK).open(path);
-    rustix::fs::getpath(file.ok()?).ok()?.into_string().ok()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn spelled(_: &str) -> Option<String> {
-    None
+    let real = std::fs::canonicalize(path).ok();
+    real.and_then(|real| real.into_os_string().into_string().ok())
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// The main checkout's root as Codex finds it from the linked worktree at
@@ -301,8 +287,7 @@ mod tests {
     /// A repository in `foo` with a linked worktree in `wt`.
     fn worktrees() -> (Fixture, String, String) {
         let fx = Fixture::new();
-        let root = fs::canonicalize(fx.path()).unwrap();
-        let root = root.to_str().unwrap();
+        let root = canonical(fx.path());
         fx.setup(&["init", "-q", "foo"]);
         fx.setup(&[
             "-C", "foo", "worktree", "add", "-q", "--orphan", "-b", "wt", "../wt",

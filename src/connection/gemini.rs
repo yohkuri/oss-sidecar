@@ -5,7 +5,6 @@
 use std::fs;
 use std::io;
 
-use super::standing::Standing;
 use crate::base::posix_path::join;
 use crate::fsx::{FileType, path_kind};
 use crate::ownership::{Entry, is_pending};
@@ -16,13 +15,10 @@ pub const PATH: &str = "GEMINI.md";
 /// Where the symlink points: a file in the sidecar's root.
 pub const CONFIG_MD: &str = "config.md";
 
-/// What is at the path, in the order it is decided.
+/// What is at the path, whatever Git makes of it: whether the tool may write
+/// there is its [`Standing`](super::standing::Standing).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
-    /// The project's.
-    Tracked,
-    /// Git would show what the tool writes there.
-    Shown,
     Absent,
     /// The tool's, and as it should be.
     Ours,
@@ -42,17 +38,7 @@ pub fn target(store: &str) -> String {
 
 /// What is there in the worktree at `top`, for the sidecar at `store`.
 /// `item` is what the worktree's record says of [`PATH`].
-pub fn inspect(
-    top: &str,
-    standing: Standing,
-    item: Option<&Entry>,
-    store: &str,
-) -> io::Result<State> {
-    match standing {
-        Standing::Tracked => return Ok(State::Tracked),
-        Standing::Shown | Standing::Blocked => return Ok(State::Shown),
-        Standing::Ignored => {}
-    }
+pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State> {
     let path = join(top, PATH);
     match path_kind(&path)? {
         None => return Ok(State::Absent),
@@ -104,21 +90,7 @@ mod tests {
         if let Some(current) = current {
             symlink(current, dir.at(PATH)).unwrap();
         }
-        inspect(dir.path(), Standing::Ignored, item.as_ref(), STORE).unwrap()
-    }
-
-    #[test]
-    fn nothing_is_looked_at_where_the_tool_may_not_write() {
-        let dir = TestDir::new();
-        symlink(WANT, dir.at(PATH)).unwrap();
-        for (standing, state) in [
-            (Standing::Tracked, State::Tracked),
-            (Standing::Shown, State::Shown),
-        ] {
-            let item = item("done", WANT);
-            let found = inspect(dir.path(), standing, Some(&item), STORE);
-            assert_eq!(found.unwrap(), state);
-        }
+        inspect(dir.path(), item.as_ref(), STORE).unwrap()
     }
 
     #[test]
@@ -161,7 +133,7 @@ mod tests {
         let dir = TestDir::new();
         fs::write(dir.at(PATH), "mine\n").unwrap();
         let item = item("pending", WANT);
-        let found = inspect(dir.path(), Standing::Ignored, Some(&item), STORE);
+        let found = inspect(dir.path(), Some(&item), STORE);
         assert_eq!(found.unwrap(), State::Foreign);
     }
 }

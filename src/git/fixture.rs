@@ -25,12 +25,11 @@ exit 9
 /// the test's directory.
 pub fn env() -> Env {
     let mut env: Env = std::env::vars_os()
-        .filter(|(key, _)| !key.as_bytes().starts_with(b"GIT_"))
+        .filter(|(key, _)| !key.as_bytes().starts_with(b"GIT_") && key != "XDG_CONFIG_HOME")
         .collect();
     env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
     env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     // Where the user's ignore file is, whatever the config says.
-    env.retain(|(key, _)| key != "XDG_CONFIG_HOME");
     env.push(("XDG_CONFIG_HOME".into(), "/nonexistent".into()));
     // A TestDir is directly in it.
     env.push((
@@ -88,6 +87,18 @@ impl Fixture {
     pub fn set_env(&mut self, key: &str, value: impl AsRef<OsStr>) {
         self.env.retain(|(k, _)| k != key);
         self.env.push((key.into(), value.as_ref().to_owned()));
+    }
+
+    /// Puts the shell script `body` first on PATH as `name`. It finds the
+    /// PATH behind it in REAL_PATH.
+    pub fn stub(&mut self, name: &str, body: &str) {
+        let bin = self.dir.at("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let script = format!("#!/bin/sh\n{body}\n");
+        executable(&join(&bin, name), &script, 0o755);
+        let real = std::env::var("PATH").unwrap();
+        self.set_env("PATH", format!("{bin}:{real}"));
+        self.set_env("REAL_PATH", real);
     }
 
     /// A repository on `main` with one commit.

@@ -6,11 +6,10 @@
 
 use std::io;
 
-use super::standing::Standing;
 use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
-use crate::fsx::{Component, Dir, Errno, Found, fstat};
+use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind};
 use crate::ownership::{Entry, fingerprint_matches, is_pending};
 
 /// The directory in the worktree, as Git is asked about it.
@@ -21,16 +20,13 @@ pub const CONFIG: Component = Component::of("config.toml");
 /// The file in the worktree, as Git is asked about it.
 pub const CONFIG_PATH: &str = ".codex/config.toml";
 
-/// What is at the path, in the order it is decided.
+/// What is at the path, whatever Git makes of it: whether the tool may write
+/// there is its [`Standing`](super::standing::Standing).
 #[derive(Debug)]
 pub enum State {
-    /// The project has files there.
-    Tracked,
+    Absent,
     /// A symlink or a file.
     NotADirectory,
-    /// Git would show what the tool writes there.
-    Shown,
-    Absent,
     /// The directory that the tool made.
     Ours(Ours),
     /// Exactly what the tool would make, but made by someone else.
@@ -97,27 +93,17 @@ pub fn config(store: &str) -> String {
 /// whose it is.
 pub fn inspect(
     top: &str,
-    standing: Standing,
     item: Option<&Entry>,
     store: &str,
     previous: Option<&str>,
 ) -> io::Result<State> {
-    match standing {
-        Standing::Tracked => return Ok(State::Tracked),
-        Standing::Blocked => return Ok(State::NotADirectory),
-        Standing::Shown => return Ok(State::Shown),
-        Standing::Ignored => {}
+    let path = join(top, NAME);
+    match path_kind(&path)? {
+        None => return Ok(State::Absent),
+        Some(FileType::Directory) => {}
+        Some(_) => return Ok(State::NotADirectory),
     }
-    let dir = match Dir::open(&join(top, NAME)) {
-        Ok(dir) => dir,
-        Err(e) => {
-            return match Errno::from_io_error(&e) {
-                Some(Errno::NOENT) => Ok(State::Absent),
-                Some(Errno::LOOP | Errno::NOTDIR) => Ok(State::NotADirectory),
-                _ => Err(e),
-            };
-        }
-    };
+    let dir = Dir::open(&path)?;
     let want = config(store);
     let previous = previous.filter(|previous| *previous != store).map(config);
     let names = dir.names()?;
@@ -184,7 +170,7 @@ mod tests {
     }
 
     fn look(dir: &TestDir, item: Option<&Entry>, previous: Option<&str>) -> State {
-        inspect(dir.path(), Standing::Ignored, item, STORE, previous).unwrap()
+        inspect(dir.path(), item, STORE, previous).unwrap()
     }
 
     fn ours(dir: &TestDir, item: &Entry, previous: Option<&str>) -> Ours {
@@ -209,21 +195,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_looked_at_where_the_tool_may_not_write() {
-        let dir = holding(Some(&config(STORE)));
-        let item = done(&dir, &config(STORE));
-        let at = |standing| inspect(dir.path(), standing, Some(&item), STORE, None).unwrap();
-        assert!(matches!(at(Standing::Tracked), State::Tracked));
-        assert!(matches!(at(Standing::Blocked), State::NotADirectory));
-        assert!(matches!(at(Standing::Shown), State::Shown));
-    }
-
-    #[test]
     fn what_is_no_directory_is_not_gone_through() {
         let dir = TestDir::new();
         let elsewhere = holding(None);
         assert!(matches!(look(&dir, Some(&pending()), None), State::Absent));
-        // As when it appears after Git was asked.
         symlink(elsewhere.at(NAME), dir.at(NAME)).unwrap();
         assert!(matches!(
             look(&dir, Some(&pending()), None),
@@ -265,7 +240,7 @@ mod tests {
         let dir = holding(Some(&config(STORE)));
         let item = done(&dir, &config(STORE));
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o000)).unwrap();
-        let found = inspect(dir.path(), Standing::Ignored, Some(&item), STORE, None);
+        let found = inspect(dir.path(), Some(&item), STORE, None);
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(found.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
