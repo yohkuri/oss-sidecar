@@ -1,0 +1,526 @@
+//! The tool's entries in a worktree's `.claude/settings.local.json`, which
+//! Claude Code reads and writes too. Every other key and entry stays. See
+//! "`settings.local.json`" in docs/design.md.
+//!
+//! The Python version reads and writes the same entries.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io;
+
+use rustix::io::Errno;
+
+use crate::base::json::{self, Map, Value};
+use crate::base::posix_path::join;
+use crate::fsx::{self, Component, Dir, Edit, FileType};
+
+/// Where the file is, in the worktree.
+pub const PATH: &str = ".claude/settings.local.json";
+const DIRECTORY: &str = ".claude";
+const NAME: Component = Component::of("settings.local.json");
+
+const PERMISSIONS: &str = "permissions";
+/// The lists under `permissions` that the tool has entries in.
+pub const DIRECTORIES: &str = "additionalDirectories";
+pub const DENY: &str = "deny";
+
+/// Entries by the list they are in, as the ownership record keeps them.
+pub type Entries = BTreeMap<String, Vec<String>>;
+
+/// Why the settings were not read or not written.
+#[derive(Debug)]
+pub struct Error {
+    pub kind: Kind,
+    message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// `.claude` is a symlink, which the tool does not go through.
+    LinkedDirectory,
+    /// `.claude` is something else than a directory.
+    NotADirectory,
+    /// The file is a symlink or no regular file.
+    NotAFile,
+    /// The file does not hold what Claude Code writes there.
+    Invalid,
+    /// Reading or writing failed, or the file kept changing.
+    Failed,
+}
+
+impl Error {
+    fn new(kind: Kind, path: &str, why: impl fmt::Display) -> Error {
+        let message = format!("{path}: {why}");
+        Error { kind, message }
+    }
+
+    /// `e`, where the content is what is wrong with [`invalid`].
+    fn io(path: &str, e: io::Error) -> Error {
+        let kind = match e.kind() {
+            io::ErrorKind::InvalidData => Kind::Invalid,
+            _ => Kind::Failed,
+        };
+        Error::new(kind, path, e)
+    }
+}
+
+fn invalid(why: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What to change in the file.
+#[derive(Clone, Debug, Default)]
+pub struct Change {
+    pub add: Entries,
+    pub remove: Entries,
+    /// Delete the file when nothing is left in it, as one the tool made.
+    pub delete_if_empty: bool,
+}
+
+/// What a change did: only what it really changed, since the entries that
+/// were there already, or gone already, are not the tool's doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    /// Whether the file was there before.
+    pub existed: bool,
+    pub added: Entries,
+    pub removed: Entries,
+    pub deleted: bool,
+}
+
+/// The settings file of one worktree. Its `.claude` is opened once, without
+/// following a symlink, so that what was checked there is what is read and
+/// written: a `.claude` or a file swapped for a symlink afterwards is not
+/// followed to another file.
+#[derive(Debug)]
+pub struct Settings {
+    root: String,
+    path: String,
+    /// None when there is no `.claude`.
+    directory: Option<Dir>,
+}
+
+impl Settings {
+    /// Opens `.claude` in the worktree `root`. It and the file may be
+    /// missing.
+    pub fn open(root: &str) -> Result<Settings, Error> {
+        let settings = Settings {
+            root: root.to_owned(),
+            path: join(root, PATH),
+            directory: open_directory(&join(root, DIRECTORY))?,
+        };
+        if let Some(directory) = &settings.directory {
+            match directory.stat_nofollow(NAME) {
+                Ok(stat) if stat.kind() == FileType::RegularFile => {}
+                Ok(_) => {
+                    let why = "not a regular file; the tool does not go through it";
+                    return Err(Error::new(Kind::NotAFile, &settings.path, why));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io(&settings.path, e)),
+            }
+        }
+        Ok(settings)
+    }
+
+    /// The path of the file.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether there is a `.claude`.
+    pub fn has_directory(&self) -> bool {
+        self.directory.is_some()
+    }
+
+    /// What [`Settings::apply`] would do. The entries it would add are those
+    /// that are missing.
+    pub fn preview(&self, change: &Change) -> Result<Changed, Error> {
+        self.edit(change, false)
+    }
+
+    /// Makes `change`, and `.claude` when there is something to add and no
+    /// `.claude`.
+    pub fn apply(&mut self, change: &Change) -> Result<Changed, Error> {
+        if self.directory.is_none() && !self.preview(change)?.added.is_empty() {
+            let path = join(&self.root, DIRECTORY);
+            fsx::make_dir(&path).map_err(|e| Error::io(&path, e))?;
+            self.directory = open_directory(&path)?;
+        }
+        self.edit(change, true)
+    }
+
+    fn edit(&self, change: &Change, write: bool) -> Result<Changed, Error> {
+        let edit = |data: Option<&[u8]>| {
+            let (edit, changed) = merged(data, change)?;
+            Ok((if write { edit } else { Edit::Keep }, changed))
+        };
+        match &self.directory {
+            Some(directory) => directory.edit(NAME, edit),
+            None => merged(None, change).map(|(_, changed)| changed),
+        }
+        .map_err(|e| Error::io(&self.path, e))
+    }
+}
+
+fn open_directory(path: &str) -> Result<Option<Dir>, Error> {
+    let e = match Dir::open(path) {
+        Ok(directory) => return Ok(Some(directory)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => e,
+    };
+    if !matches!(Errno::from_io_error(&e), Some(Errno::LOOP | Errno::NOTDIR)) {
+        return Err(Error::io(path, e));
+    }
+    match fsx::path_kind(path) {
+        Ok(Some(FileType::Symlink)) => {
+            let why = "a symlink; Claude Code holds its rules until you trust the folder, and the tool does not go through it";
+            Err(Error::new(Kind::LinkedDirectory, path, why))
+        }
+        _ => {
+            let why = "not a directory; left alone";
+            Err(Error::new(Kind::NotADirectory, path, why))
+        }
+    }
+}
+
+/// What to do with the file holding `data`, and what that changes.
+fn merged(data: Option<&[u8]>, change: &Change) -> io::Result<(Edit, Changed)> {
+    let mut settings = match data {
+        Some(data) if !data.trim_ascii().is_empty() => {
+            let value = json::loads_bytes(data);
+            match value.map_err(|e| invalid(format!("invalid JSON: {e}")))? {
+                Value::Object(settings) => settings,
+                _ => return Err(invalid("not a JSON object")),
+            }
+        }
+        _ => Map::new(),
+    };
+    let (added, removed) = merge(&mut settings, change)?;
+    let changed = Changed {
+        existed: data.is_some(),
+        deleted: change.delete_if_empty && data.is_some() && settings.is_empty(),
+        added,
+        removed,
+    };
+    let edit = if changed.deleted {
+        Edit::Delete
+    } else if changed.added.is_empty() && changed.removed.is_empty() {
+        Edit::Keep
+    } else {
+        Edit::Write((serde_json::to_string_pretty(&settings)? + "\n").into_bytes())
+    };
+    Ok((edit, changed))
+}
+
+/// Changes the lists under `permissions`, and returns what was added and
+/// removed. A list or a `permissions` goes only when the tool emptied it.
+fn merge(settings: &mut Map<String, Value>, change: &Change) -> io::Result<(Entries, Entries)> {
+    let permissions = settings
+        .entry(PERMISSIONS)
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(permissions) = permissions else {
+        return Err(invalid("permissions is not an object"));
+    };
+    let mut added = Entries::new();
+    let mut removed = Entries::new();
+    // A set, so that of several broken lists the same one is always named.
+    let names: BTreeSet<&String> = change.add.keys().chain(change.remove.keys()).collect();
+    for name in names {
+        let wanted = |entries: &Entries| entries.get(name).cloned().unwrap_or_default();
+        let (mut add, mut remove) = (wanted(&change.add), wanted(&change.remove));
+        let mut list = match permissions.get(name) {
+            None => Vec::new(),
+            Some(Value::Array(list)) => list.clone(),
+            Some(_) => return Err(invalid(format!("permissions.{name} is not a list"))),
+        };
+        remove.retain(|entry| list.iter().any(|value| value == entry));
+        list.retain(|value| !remove.iter().any(|entry| value == entry));
+        add.retain(|entry| !list.iter().any(|value| value == entry));
+        list.extend(add.iter().cloned().map(Value::String));
+        if add.is_empty() && remove.is_empty() {
+            continue;
+        }
+        if list.is_empty() {
+            // Not `remove`, which moves the last key here.
+            permissions.shift_remove(name);
+        } else {
+            permissions.insert(name.clone(), Value::Array(list));
+        }
+        if !add.is_empty() {
+            added.insert(name.clone(), add);
+        }
+        if !remove.is_empty() {
+            removed.insert(name.clone(), remove);
+        }
+    }
+    // When nothing was removed, the file is not written without it.
+    if permissions.is_empty() {
+        settings.shift_remove(PERMISSIONS);
+    }
+    Ok((added, removed))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::base::testdir::{TestDir, fifo, names};
+
+    fn worktree(settings: &str) -> TestDir {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at(".claude")).unwrap();
+        fs::write(dir.at(PATH), settings).unwrap();
+        dir
+    }
+
+    fn content(dir: &TestDir) -> String {
+        fs::read_to_string(dir.at(PATH)).unwrap()
+    }
+
+    fn entries(lists: &[(&str, &[&str])]) -> Entries {
+        let owned = |list: &[&str]| list.iter().map(|entry| (*entry).to_owned()).collect();
+        lists
+            .iter()
+            .map(|(name, list)| ((*name).to_owned(), owned(list)))
+            .collect()
+    }
+
+    fn add(lists: &[(&str, &[&str])]) -> Change {
+        Change {
+            add: entries(lists),
+            ..Change::default()
+        }
+    }
+
+    fn remove(lists: &[(&str, &[&str])]) -> Change {
+        Change {
+            remove: entries(lists),
+            ..Change::default()
+        }
+    }
+
+    fn apply(dir: &TestDir, change: &Change) -> Result<Changed, Error> {
+        Settings::open(dir.path())?.apply(change)
+    }
+
+    /// Settings as Claude Code has them, with keys in no order.
+    const THEIRS: &str = r#"{
+  "model": "x",
+  "permissions": {
+    "deny": [
+      "Read(./é)"
+    ],
+    "allow": [
+      "Bash(ls:*)"
+    ],
+    "ask": []
+  },
+  "env": {
+    "B": "1",
+    "A": "2"
+  }
+}
+"#;
+
+    #[test]
+    fn only_the_entries_of_the_tool_come_and_go() {
+        let dir = worktree(THEIRS);
+        let ours: [(&str, &[&str]); 2] = [(DIRECTORIES, &["/s"]), (DENY, &["Edit(/.codex/**)"])];
+        let done = apply(&dir, &add(&ours)).unwrap();
+        assert_eq!((done.existed, &done.added), (true, &entries(&ours)));
+        let text = content(&dir);
+        let value = json::loads_bytes(text.as_bytes()).unwrap();
+        assert_eq!(value["permissions"][DIRECTORIES][0], "/s");
+        assert_eq!(value["permissions"][DENY][1], "Edit(/.codex/**)");
+        // What is there already is not added, so not the tool's to remove.
+        assert_eq!(apply(&dir, &add(&ours)).unwrap().added, entries(&[]));
+        assert_eq!(content(&dir), text);
+
+        let done = apply(&dir, &remove(&ours)).unwrap();
+        assert_eq!(done.removed, entries(&ours));
+        assert_eq!(content(&dir), THEIRS);
+        assert_eq!(apply(&dir, &remove(&ours)).unwrap().removed, entries(&[]));
+    }
+
+    #[test]
+    fn one_change_replaces_an_entry() {
+        let dir = worktree(r#"{"permissions": {"additionalDirectories": ["/old", "/theirs"]}}"#);
+        let change = Change {
+            add: entries(&[(DIRECTORIES, &["/new", "/theirs"])]),
+            remove: entries(&[(DIRECTORIES, &["/old", "/gone"])]),
+            ..Change::default()
+        };
+        let done = apply(&dir, &change).unwrap();
+        assert_eq!(done.added, entries(&[(DIRECTORIES, &["/new"])]));
+        assert_eq!(done.removed, entries(&[(DIRECTORIES, &["/old"])]));
+        let value = json::loads_bytes(content(&dir).as_bytes()).unwrap();
+        let want = serde_json::json!({"permissions": {DIRECTORIES: ["/theirs", "/new"]}});
+        assert_eq!(value, want);
+    }
+
+    #[test]
+    fn what_the_tool_did_not_empty_stays() {
+        let empty = r#"{"permissions": {}}"#;
+        let dir = worktree(empty);
+        apply(&dir, &remove(&[(DENY, &["x"])])).unwrap();
+        assert_eq!(content(&dir), empty);
+
+        // The keys after what goes keep their order.
+        let text = r#"{"permissions": {"deny": ["x"]}, "c": 1, "b": {"deny": ["x"]}, "a": 2}"#;
+        let compact = |dir: &TestDir| {
+            let value = json::loads_bytes(content(dir).as_bytes()).unwrap();
+            value.to_string()
+        };
+        let dir = worktree(text);
+        apply(&dir, &remove(&[(DENY, &["x"])])).unwrap();
+        assert_eq!(compact(&dir), r#"{"c":1,"b":{"deny":["x"]},"a":2}"#);
+        let dir = worktree(r#"{"permissions": {"deny": ["x"], "c": [], "b": ["x"], "a": []}}"#);
+        apply(&dir, &remove(&[(DENY, &["x"])])).unwrap();
+        assert_eq!(
+            compact(&dir),
+            r#"{"permissions":{"c":[],"b":["x"],"a":[]}}"#
+        );
+    }
+
+    #[test]
+    fn a_file_the_tool_made_goes_once_it_is_empty() {
+        let dir = TestDir::new();
+        let ours: [(&str, &[&str]); 1] = [(DIRECTORIES, &["/s"])];
+        let made = apply(&dir, &add(&ours)).unwrap();
+        assert!(!made.existed && !made.deleted);
+        let undo = Change {
+            delete_if_empty: true,
+            ..remove(&ours)
+        };
+        // With something of the user's in it, it stays.
+        apply(&dir, &add(&[("allow", &["x"])])).unwrap();
+        assert!(!apply(&dir, &undo).unwrap().deleted);
+        let preview = Settings::open(dir.path()).unwrap().preview(&Change {
+            delete_if_empty: true,
+            ..remove(&[("allow", &["x"])])
+        });
+        assert!(preview.unwrap().deleted);
+        assert!(fs::exists(dir.at(PATH)).unwrap());
+        apply(&dir, &remove(&[("allow", &["x"])])).unwrap();
+        assert_eq!(content(&dir), "{}\n");
+        assert!(apply(&dir, &undo).unwrap().deleted);
+        assert!(names(&dir.at(".claude")).is_empty());
+        // Nor is a missing file one that was deleted.
+        assert_eq!(apply(&dir, &undo).unwrap(), Changed::default());
+    }
+
+    #[test]
+    fn a_preview_says_what_would_change_and_writes_nothing() {
+        let change = add(&[(DIRECTORIES, &["/s"])]);
+        let dir = worktree("{}");
+        let settings = Settings::open(dir.path()).unwrap();
+        let preview = settings.preview(&change).unwrap();
+        assert_eq!((preview.existed, preview.added), (true, change.add.clone()));
+        assert_eq!(content(&dir), "{}");
+
+        let dir = TestDir::new();
+        let mut settings = Settings::open(dir.path()).unwrap();
+        assert!(!settings.has_directory());
+        let preview = settings.preview(&change).unwrap();
+        assert_eq!((preview.existed, &preview.added), (false, &change.add));
+        let nothing = settings.apply(&remove(&[(DENY, &["x"])])).unwrap();
+        assert_eq!(nothing, Changed::default());
+        assert!(names(dir.path()).is_empty());
+        assert_eq!(settings.apply(&change).unwrap(), preview);
+        assert!(settings.has_directory());
+        assert!(content(&dir).contains("/s"));
+    }
+
+    #[test]
+    fn settings_of_another_shape_are_left_alone() {
+        let change = add(&[(DENY, &["x"]), (DIRECTORIES, &["/s"])]);
+        for (settings, why) in [
+            ("{", "invalid JSON"),
+            ("{} // a comment", "invalid JSON"),
+            ("[]", "not a JSON object"),
+            (r#"{"permissions": []}"#, "permissions is not an object"),
+            (
+                r#"{"permissions": {"deny": {}, "additionalDirectories": "/s"}}"#,
+                "permissions.additionalDirectories is not a list",
+            ),
+        ] {
+            let dir = worktree(settings);
+            let error = apply(&dir, &change).unwrap_err();
+            assert_eq!(error.kind, Kind::Invalid, "{error}");
+            let want = format!("{}: {why}", dir.at(PATH));
+            assert!(error.to_string().starts_with(&want), "{error}");
+            assert_eq!(content(&dir), settings);
+        }
+        // A list the tool does not touch is not its concern, and an empty
+        // file is as good as none.
+        for settings in [r#"{"permissions": {"allow": "x"}}"#, "", " \n"] {
+            assert_eq!(
+                apply(&worktree(settings), &change).unwrap().added,
+                change.add
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_no_plain_directory_or_file_is_not_opened() {
+        let elsewhere = worktree("{}");
+        let kind = |make: &dyn Fn(&TestDir)| {
+            let dir = TestDir::new();
+            make(&dir);
+            let error = Settings::open(dir.path()).unwrap_err();
+            assert!(error.to_string().starts_with(&dir.at(".claude")), "{error}");
+            error.kind
+        };
+        let claude = |dir: &TestDir| dir.at(".claude");
+        let made = |dir: &TestDir| {
+            fs::create_dir(claude(dir)).unwrap();
+            dir.at(PATH)
+        };
+        let target = elsewhere.at(".claude");
+        let linked = |dir: &TestDir| symlink(&target, claude(dir)).unwrap();
+        assert_eq!(kind(&linked), Kind::LinkedDirectory);
+        let file = |dir: &TestDir| fs::write(claude(dir), "").unwrap();
+        assert_eq!(kind(&file), Kind::NotADirectory);
+        let target = elsewhere.at(PATH);
+        let linked = |dir: &TestDir| symlink(&target, made(dir)).unwrap();
+        assert_eq!(kind(&linked), Kind::NotAFile);
+        assert_eq!(kind(&|dir| fifo(&made(dir))), Kind::NotAFile);
+        assert_eq!(
+            kind(&|dir| fs::create_dir(made(dir)).unwrap()),
+            Kind::NotAFile
+        );
+    }
+
+    #[test]
+    fn a_claude_directory_swapped_after_it_was_opened_is_not_followed() {
+        let dir = worktree("{}");
+        let elsewhere = worktree("{}");
+        let change = add(&[(DENY, &["x"])]);
+        let mut settings = Settings::open(dir.path()).unwrap();
+        fs::rename(dir.at(".claude"), dir.at("moved")).unwrap();
+        symlink(elsewhere.at(".claude"), dir.at(".claude")).unwrap();
+        settings.apply(&change).unwrap();
+        assert_eq!(content(&elsewhere), "{}");
+        let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
+        assert!(moved.unwrap().contains("deny"));
+
+        // One that appears before the tool makes it.
+        let dir = TestDir::new();
+        let mut settings = Settings::open(dir.path()).unwrap();
+        symlink(elsewhere.at(".claude"), dir.at(".claude")).unwrap();
+        let error = settings.apply(&change).unwrap_err();
+        assert_eq!(error.kind, Kind::LinkedDirectory);
+        assert_eq!(content(&elsewhere), "{}");
+    }
+}

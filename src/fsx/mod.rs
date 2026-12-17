@@ -26,7 +26,7 @@ use std::io;
 pub use dir::{Component, Dir};
 pub use lock::{lock_exclusive, try_lock_exclusive};
 pub use regular::{Found, read_regular};
-pub use replace::{read_file, replace_file};
+pub use replace::{Edit, read_file, replace_file, resolve_file};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 pub use same::{contains, same_path};
@@ -96,6 +96,15 @@ pub fn path_kind(path: &str) -> io::Result<Option<FileType>> {
         Ok(stat) => Ok(Some(Stat(stat).kind())),
         Err(Errno::NOENT) => Ok(None),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Makes the directory `path` unless something is there. Its parent has to
+/// exist.
+pub fn make_dir(path: &str) -> io::Result<()> {
+    match std::fs::create_dir(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        made => made,
     }
 }
 

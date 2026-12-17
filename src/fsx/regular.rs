@@ -1,5 +1,6 @@
 //! Regular files below a directory, reached through no symlink.
 
+use std::fs::File;
 use std::io::{self, Read};
 
 use rustix::io::Errno;
@@ -25,7 +26,18 @@ pub fn read_regular(root: &str, path: &str) -> io::Result<Found> {
     let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
         return Ok(Found::Other);
     };
-    let opened = Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name));
+    found(Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
+}
+
+impl Dir {
+    /// Reads the regular file `name` in this directory, as [`read_regular`]
+    /// does.
+    pub fn read(&self, name: Component) -> io::Result<Found> {
+        found(self.read_nofollow(name))
+    }
+}
+
+fn found(opened: io::Result<File>) -> io::Result<Found> {
     let mut file = match opened {
         Ok(file) => file,
         Err(e) => {

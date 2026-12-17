@@ -87,7 +87,7 @@ impl Record {
         } else {
             // Not create_dir_all: the Git directory of a worktree that was
             // removed meanwhile is not made again.
-            make_dir(dirname(&path)).and_then(|()| {
+            fsx::make_dir(dirname(&path)).and_then(|()| {
                 let text = serde_json::to_string_pretty(&self.0)? + "\n";
                 fsx::replace_file(&path, text.as_bytes())
             })
@@ -399,20 +399,12 @@ pub fn lock_within(common_dir: &str, wait: Duration) -> Result<Option<Lock>, Err
 }
 
 fn open_lock(path: &str) -> Result<File, Error> {
-    make_dir(dirname(path))
+    fsx::make_dir(dirname(path))
         .and_then(|()| {
             let mut options = File::options();
             options.write(true).create(true).truncate(false).open(path)
         })
         .map_err(|e| Error::new(path, e))
-}
-
-/// Makes the directory `path` unless it exists.
-fn make_dir(path: &str) -> io::Result<()> {
-    match fs::create_dir(path) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        made => made,
-    }
 }
 
 /// The real path of the sidecar that the record in the common Git directory
