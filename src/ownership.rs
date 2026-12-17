@@ -52,7 +52,7 @@ impl std::error::Error for Error {}
 pub type Entry = Map<String, Value>;
 
 /// What a record holds. Keys this version does not know stay as they are.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Record(Map<String, Value>);
 
 impl Record {
@@ -93,6 +93,16 @@ impl Record {
             })
         };
         saved.map_err(|e| Error::new(&path, e))
+    }
+
+    /// Changes the record and saves it. When it cannot be saved, it stays as
+    /// it was, so that no later save writes the change after all.
+    fn change(&mut self, git_dir: &str, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
+        let mut changed = self.clone();
+        change(&mut changed);
+        changed.save(git_dir)?;
+        *self = changed;
+        Ok(())
     }
 
     /// Whether nothing of the tool's is left.
@@ -316,8 +326,7 @@ impl Records {
 
     /// Changes the common record and writes it.
     pub fn change_common(&mut self, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
-        change(&mut self.common);
-        self.common.save(&self.common_dir)
+        self.common.change(&self.common_dir, change)
     }
 
     /// The record of the worktree with this Git directory, one of those
@@ -334,10 +343,7 @@ impl Records {
     ) -> Result<(), Error> {
         let record = self.worktrees.get_mut(git_dir);
         match record.expect("a worktree whose record was loaded") {
-            Some(record) => {
-                change(record);
-                record.save(git_dir)
-            }
+            Some(record) => record.change(git_dir, change),
             None => self.change_common(change),
         }
     }
@@ -425,10 +431,13 @@ pub fn store(common_dir: &str) -> Result<Option<String>, Error> {
 /// Whether any worktree of the clone has a record, also one that cannot be
 /// read.
 pub fn any(common_dir: &str) -> io::Result<bool> {
-    let recorded = |git_dir: &Path| match fs::exists(git_dir.join(RECORD_PATH)) {
+    // Not `exists`, which is false for a symlink that leads nowhere.
+    let recorded = |git_dir: &Path| match fs::symlink_metadata(git_dir.join(RECORD_PATH)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         // Beside the worktrees' directories, as a .DS_Store is.
         Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(false),
-        found => found,
+        Err(e) => Err(e),
     };
     if recorded(Path::new(common_dir))? {
         return Ok(true);
@@ -611,6 +620,26 @@ mod tests {
         std::os::unix::fs::symlink(dir.at("gone"), dir.at(RECORD_PATH)).unwrap();
         assert!(store(dir.path()).is_err());
         assert!(Records::load(dir.path(), []).is_err());
+        assert!(any(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn a_change_that_was_not_saved_is_not_saved_later() {
+        let dir = git_dir(PYTHON);
+        let mut records = Records::load(dir.path(), [dir.path()]).unwrap();
+        // A directory in its place keeps the record from being written.
+        fs::remove_file(dir.at(RECORD_PATH)).unwrap();
+        fs::create_dir(dir.at(RECORD_PATH)).unwrap();
+        let put =
+            |path: &'static str| move |record: &mut Record| record.put_item(path, Entry::new());
+        assert!(records.change_worktree(dir.path(), put("a")).is_err());
+        assert!(records.common().item("a").is_none());
+        fs::remove_dir(dir.at(RECORD_PATH)).unwrap();
+        records.change_common(put("b")).unwrap();
+
+        let again = Records::load(dir.path(), []).unwrap();
+        let paths: Vec<_> = again.common().items().map(|item| &item["path"]).collect();
+        assert_eq!(paths, [".codex", "b"]);
     }
 
     #[test]
