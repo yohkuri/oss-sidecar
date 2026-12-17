@@ -1,5 +1,7 @@
 //! JSON, read and written with serde_json. The Python version reads what
-//! this one writes, and the other way round; the bytes may differ.
+//! this one writes, and the other way round; the bytes may differ. `{:#}`
+//! writes a value indented by two spaces a level, keeping the order of the
+//! keys and text outside ASCII as it is.
 //!
 //! Reading needs two serde_json features. `preserve_order` keeps keys in the
 //! order of the input, as a Python dict does; a repeated key keeps its first
@@ -74,12 +76,6 @@ fn replace_lone_surrogates(data: &[u8]) -> Cow<'_, [u8]> {
         }
     }
     out
-}
-
-/// Writes `value` indented by two spaces a level, keeping the order of the
-/// keys and text outside ASCII as it is.
-pub fn pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(value).expect("a JSON value always serializes into memory")
 }
 
 #[cfg(test)]
@@ -159,8 +155,9 @@ mod tests {
     }
 
     #[test]
-    fn pretty_keeps_the_order_and_the_text() {
+    fn an_indented_value_keeps_the_order_and_the_text() {
         let text = "{\n  \"b\": [\n    1,\n    2.5,\n    {}\n  ],\n  \"a\": \"\u{e9}\\n\",\n  \"c\": []\n}";
-        assert_eq!(pretty(&loads_bytes(text.as_bytes()).unwrap()), text);
+        let value = loads_bytes(text.as_bytes()).unwrap();
+        assert_eq!(format!("{value:#}"), text);
     }
 }

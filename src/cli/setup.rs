@@ -7,7 +7,6 @@ use std::ffi::OsStr;
 
 use super::{Printed, Result, Target};
 use crate::agents::{self, Agent};
-use crate::base::json;
 use crate::base::posix_path;
 use crate::base::which::which;
 use crate::git::Git;
@@ -78,7 +77,7 @@ pub fn snippet(agent: Agent, exe: &str) -> String {
             "timeout": agents::timeout(event),
         })
     });
-    json::pretty(&snippet)
+    format!("{snippet:#}")
 }
 
 /// `value` quoted for a Git config file, where `;` and `#` would start a

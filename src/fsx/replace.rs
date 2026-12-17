@@ -8,7 +8,7 @@ use std::os::fd::IntoRawFd;
 use rustix::fs::fchmod;
 
 use super::{Component, Dir, FileType, Mode, path_kind};
-use crate::base::posix_path::{basename, dirname, join};
+use crate::base::posix_path::{basename, dirname, join, utf8};
 
 impl Dir {
     /// Replaces the file `name` with one of `content`, keeping its
@@ -75,10 +75,7 @@ pub fn read_file(path: &str) -> io::Result<Option<Vec<u8>>> {
 /// symlink there stays and the file it leads to is replaced, the one that
 /// [`read_file`] reads. The file's directory has to exist.
 pub fn replace_file(path: &str, content: &[u8]) -> io::Result<()> {
-    let resolve = |path: &str| {
-        let real = fs::canonicalize(path)?.into_os_string().into_string();
-        real.map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the path is not UTF-8"))
-    };
+    let resolve = |path: &str| utf8(fs::canonicalize(path)?.into_os_string());
     let real = match resolve(path) {
         Ok(real) => real,
         Err(e) => {
@@ -113,21 +110,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::base::testdir::TestDir;
-
-    /// The names in `path`, in order.
-    fn names(path: &str) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(path)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
-
-    fn mode(path: &str) -> u32 {
-        fs::metadata(path).unwrap().permissions().mode() & 0o7777
-    }
+    use crate::base::testdir::{TestDir, mode, names};
 
     #[test]
     fn a_file_gets_the_content_and_keeps_its_permissions() {

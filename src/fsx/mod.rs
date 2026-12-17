@@ -53,10 +53,7 @@ impl Stat {
     /// The device the entry is on.
     pub fn dev(&self) -> i64 {
         // Its type differs between the systems; no device is beyond i64.
-        fn number(dev: impl TryInto<i64>) -> i64 {
-            dev.try_into().unwrap_or(-1)
-        }
-        number(self.0.st_dev)
+        self.0.st_dev as i64
     }
 
     /// The inode.

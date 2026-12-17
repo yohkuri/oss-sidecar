@@ -15,13 +15,13 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Stat};
 use crate::prelude::RECORD_PATH;
+use crate::rt::proc::pause_until;
 
 /// The only version of the records so far.
 const VERSION: u64 = 1;
@@ -88,7 +88,7 @@ impl Record {
             // Not create_dir_all: the Git directory of a worktree that was
             // removed meanwhile is not made again.
             make_dir(dirname(&path)).and_then(|()| {
-                let text = json::pretty(&Value::Object(self.0.clone())) + "\n";
+                let text = serde_json::to_string_pretty(&self.0)? + "\n";
                 fsx::replace_file(&path, text.as_bytes())
             })
         };
@@ -225,11 +225,10 @@ fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
     let Value::Object(record) = json::loads_text(&data).map_err(|e| Error::new(path, e))? else {
         return Err(unknown());
     };
-    let version = record.get("version").map_or(Some(VERSION), Value::as_u64);
-    match version.ok_or_else(unknown)? {
-        VERSION => Ok(Some(record)),
-        0 => Err(unknown()),
-        newer => {
+    match record.get("version").map_or(Some(VERSION), Value::as_u64) {
+        Some(VERSION) => Ok(Some(record)),
+        None | Some(0) => Err(unknown()),
+        Some(newer) => {
             let name = crate::NAME;
             let why =
                 format!("record version {newer} is newer than this tool supports; upgrade {name}");
@@ -243,43 +242,37 @@ const STORE_PROBLEM: &str = "store is not a path";
 /// Why a record is not one that the tool wrote, so that nothing it lists is
 /// taken for the tool's.
 fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
-    let strings = |value: &Value| {
-        let values = value.as_array();
-        values.is_some_and(|values| values.iter().all(Value::is_string))
+    fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
+        value.is_none_or(|list| list.as_array().is_some_and(|all| all.iter().all(valid)))
+    }
+    let strings = |value: Option<&Value>| list_of(value, Value::is_string);
+    let texts = |entry: &Value, keys: &[&str]| {
+        keys.iter()
+            .all(|key| entry.get(key).is_none_or(Value::is_string))
     };
-    let entries = |list: List, texts: &[&str], check: &dyn Fn(&Entry) -> bool| {
-        let valid = |entry: &Entry| {
-            entry.get(list.key).is_some_and(Value::is_string)
-                && texts
-                    .iter()
-                    .all(|key| entry.get(*key).is_none_or(Value::is_string))
-                && check(entry)
-        };
-        record.get(list.name).is_none_or(|value| {
-            value
-                .as_array()
-                .is_some_and(|all| all.iter().all(|e| e.as_object().is_some_and(valid)))
-        })
+    let item = |item: &Value| {
+        let keys = ["kind", "state", "target", "previous", "sha256"];
+        item[ITEMS.key].is_string() && texts(item, &keys)
     };
-    let item_texts = ["kind", "state", "target", "previous", "sha256"];
-    if !entries(ITEMS, &item_texts, &|_| true) {
+    if !list_of(record.get(ITEMS.name), item) {
         return Some("items is not a list of entries with a path");
     }
-    let shared = |entry: &Entry| {
-        entry.get("patterns").is_none_or(strings)
+    let shared = |entry: &Value| {
+        entry[SHARED.key].is_string()
+            && texts(entry, &["kind", "file", "git_dir", "rel"])
+            && strings(entry.get("patterns"))
             && entry.get("added").is_none_or(|added| {
-                added
-                    .as_object()
-                    .is_some_and(|added| added.values().all(strings))
+                let added = added.as_object();
+                added.is_some_and(|added| added.values().all(|list| strings(Some(list))))
             })
     };
-    if !entries(SHARED, &["kind", "file", "git_dir", "rel"], &shared) {
+    if !list_of(record.get(SHARED.name), shared) {
         return Some("shared is not a list of entries with an id");
     }
     if !record.get("store").is_none_or(Value::is_string) {
         return Some(STORE_PROBLEM);
     }
-    if !record.get("moved").is_none_or(strings) {
+    if !strings(record.get("moved")) {
         return Some("moved is not a list of paths");
     }
     None
@@ -321,11 +314,9 @@ impl Records {
         &self.common
     }
 
-    pub fn common_mut(&mut self) -> &mut Record {
-        &mut self.common
-    }
-
-    pub fn save_common(&self) -> Result<(), Error> {
+    /// Changes the common record and writes it.
+    pub fn change_common(&mut self, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
+        change(&mut self.common);
         self.common.save(&self.common_dir)
     }
 
@@ -335,18 +326,19 @@ impl Records {
         self.worktrees[git_dir].as_ref().unwrap_or(&self.common)
     }
 
-    pub fn worktree_mut(&mut self, git_dir: &str) -> &mut Record {
+    /// Changes the record of that worktree and writes it.
+    pub fn change_worktree(
+        &mut self,
+        git_dir: &str,
+        change: impl FnOnce(&mut Record),
+    ) -> Result<(), Error> {
         let record = self.worktrees.get_mut(git_dir);
-        record
-            .expect("a worktree whose record was loaded")
-            .as_mut()
-            .unwrap_or(&mut self.common)
-    }
-
-    pub fn save_worktree(&self, git_dir: &str) -> Result<(), Error> {
-        match &self.worktrees[git_dir] {
-            Some(record) => record.save(git_dir),
-            None => self.save_common(),
+        match record.expect("a worktree whose record was loaded") {
+            Some(record) => {
+                change(record);
+                record.save(git_dir)
+            }
+            None => self.change_common(change),
         }
     }
 }
@@ -393,25 +385,18 @@ pub fn lock(common_dir: &str) -> Result<Lock, Error> {
 pub fn lock_within(common_dir: &str, wait: Duration) -> Result<Option<Lock>, Error> {
     let path = join(common_dir, LOCK_PATH);
     let file = open_lock(&path)?;
-    let end = Instant::now() + wait;
-    loop {
-        if fsx::try_lock_exclusive(&file).map_err(|e| Error::new(&path, e))? {
-            return Ok(Some(Lock { _file: file }));
-        }
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
-        thread::sleep(left.min(Duration::from_millis(20)));
-    }
+    let taken = pause_until(Instant::now() + wait, || {
+        Ok(fsx::try_lock_exclusive(&file)?.then_some(()))
+    });
+    let taken = taken.map_err(|e| Error::new(&path, e))?;
+    Ok(taken.map(|()| Lock { _file: file }))
 }
 
 fn open_lock(path: &str) -> Result<File, Error> {
     make_dir(dirname(path))
         .and_then(|()| {
             let mut options = File::options();
-            options.read(true).write(true).create(true).truncate(false);
-            options.open(path)
+            options.write(true).create(true).truncate(false).open(path)
         })
         .map_err(|e| Error::new(path, e))
 }
@@ -463,6 +448,7 @@ pub fn any(common_dir: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+    use std::thread;
 
     use serde_json::json;
 
@@ -470,9 +456,7 @@ mod tests {
     use crate::base::testdir::TestDir;
 
     fn read(record: &str) -> Result<Option<String>, String> {
-        let dir = TestDir::new();
-        fs::create_dir(dir.at("oss-sidecar")).unwrap();
-        fs::write(dir.at(RECORD_PATH), record).unwrap();
+        let dir = git_dir(record);
         let path = format!("{}: ", dir.at(RECORD_PATH));
         store(dir.path()).map_err(|e| e.to_string().replace(&path, ""))
     }
@@ -647,7 +631,10 @@ mod tests {
         };
         for (record, why) in [
             (json!({"items": {}}), "items is not"),
-            (json!({"items": [{"kind": "codex"}]}), "items is not"),
+            (
+                json!({"items": [{"path": "a"}, {"kind": "codex"}]}),
+                "items is not",
+            ),
             (
                 json!({"items": [{"path": "a", "target": 1}]}),
                 "items is not",
@@ -666,6 +653,9 @@ mod tests {
         ] {
             assert!(problem(record).contains(why), "{why}");
         }
+        // Lists that hold nothing are as good as none.
+        let dir = git_dir(r#"{"items": [], "shared": [], "moved": []}"#);
+        assert!(Record::load(dir.path()).unwrap().is_empty());
         // The guard reads the store of a record whose items are broken.
         let dir = git_dir(r#"{"items": {}, "store": "/s"}"#);
         assert_eq!(store(dir.path()).unwrap().as_deref(), Some("/s"));
@@ -678,16 +668,14 @@ mod tests {
         fs::create_dir_all(&linked).unwrap();
         let main = format!("{}/.", common.path());
         let mut records = Records::load(common.path(), [main.as_str(), &linked]).unwrap();
-        records
-            .worktree_mut(&main)
-            .put_item("GEMINI.md", Entry::new());
-        records.save_worktree(&main).unwrap();
-        records.common_mut().put_shared("settings:x", Entry::new());
-        records.save_common().unwrap();
-        records.worktree_mut(&main).drop_item(".codex");
-        records.save_worktree(&main).unwrap();
-        records.worktree_mut(&linked).put_item("a", Entry::new());
-        records.save_worktree(&linked).unwrap();
+        let put =
+            |path: &'static str| move |record: &mut Record| record.put_item(path, Entry::new());
+        records.change_worktree(&main, put("GEMINI.md")).unwrap();
+        let settings = |record: &mut Record| record.put_shared("settings:x", Entry::new());
+        records.change_common(settings).unwrap();
+        let drop_codex = |record: &mut Record| record.drop_item(".codex");
+        records.change_worktree(&main, drop_codex).unwrap();
+        records.change_worktree(&linked, put("a")).unwrap();
 
         let again = Records::load(common.path(), [linked.as_str()]).unwrap();
         assert_eq!(again.common().store(), Some("/s/foo-local"));
@@ -720,7 +708,6 @@ mod tests {
         let (one, other) = (stat("one"), stat("other"));
         let mut record = Record::empty();
         record.put_item(".codex", fingerprint(&one));
-        record.0.insert("store".into(), "/s".into());
         record.save(dir.path()).unwrap();
         let record = Record::load(dir.path()).unwrap();
         let item = record.item(".codex").unwrap();
