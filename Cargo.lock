@@ -180,7 +180,6 @@ dependencies = [
  "libc",
  "regex",
  "rustix",
- "serde",
  "serde_json",
  "sha2",
  "toml",

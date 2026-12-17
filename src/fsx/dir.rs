@@ -158,16 +158,11 @@ mod tests {
 
     use super::*;
     use crate::base::posix_path::join;
-    use crate::base::testdir::{TestDir, fifo, file};
+    use crate::base::testdir::{TestDir, fifo, file, mode, names};
     use crate::fsx::{FileType, fstat, lock_exclusive};
 
     const PRIVATE: Mode = Mode::from_raw_mode(0o700);
     const PRIVATE_FILE: Mode = Mode::from_raw_mode(0o600);
-
-    /// The permission bits of what `path` names.
-    fn mode_of(path: &str) -> u32 {
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
 
     #[test]
     fn a_component_is_one_plain_name() {
@@ -213,7 +208,7 @@ mod tests {
 
         let made = Dir::open_under(dir.path(), &parts, Some(PRIVATE)).unwrap();
         for path in [".state", ".state/sessions"] {
-            assert_eq!(mode_of(&join(dir.path(), path)), 0o700, "{path}");
+            assert_eq!(mode(&join(dir.path(), path)), 0o700, "{path}");
         }
         made.create_excl(Component::of("x"), PRIVATE_FILE).unwrap();
         assert!(fs::exists(join(dir.path(), ".state/sessions/x")).unwrap());
@@ -290,14 +285,8 @@ mod tests {
             held.stat_nofollow(Component::of("renamed")).unwrap().kind() == FileType::RegularFile
         );
 
-        let names = |path: &str| {
-            fs::read_dir(at(path))
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names("moved"), ["renamed"]);
-        assert!(names("other").is_empty());
+        assert_eq!(names(&at("moved")), ["renamed"]);
+        assert!(names(&at("other")).is_empty());
     }
 
     #[test]
@@ -327,7 +316,7 @@ mod tests {
         base.open_lockable(Component::of("lock"), PRIVATE_FILE)
             .unwrap();
         for name in ["new", "lock"] {
-            assert_eq!(mode_of(&join(dir.path(), name)), 0o600, "{name}");
+            assert_eq!(mode(&join(dir.path(), name)), 0o600, "{name}");
         }
     }
 

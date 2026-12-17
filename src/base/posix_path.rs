@@ -277,7 +277,7 @@ fn getcwd() -> io::Result<String> {
 }
 
 /// A name from the system, which must be UTF-8 here.
-fn utf8(name: OsString) -> io::Result<String> {
+pub(crate) fn utf8(name: OsString) -> io::Result<String> {
     name.into_string().map_err(|name| {
         io::Error::new(
             io::ErrorKind::InvalidData,

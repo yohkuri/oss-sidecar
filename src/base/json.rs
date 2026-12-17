@@ -1,5 +1,7 @@
-//! JSON read with serde_json and written byte for byte as Python's
-//! `json.dumps` writes it.
+//! JSON, read and written with serde_json. The Python version reads what
+//! this one writes, and the other way round; the bytes may differ. `{:#}`
+//! writes a value indented by two spaces a level, keeping the order of the
+//! keys and text outside ASCII as it is.
 //!
 //! Reading needs two serde_json features. `preserve_order` keeps keys in the
 //! order of the input, as a Python dict does; a repeated key keeps its first
@@ -15,9 +17,7 @@
 //! unreadable, except in a hook payload (see [`loads_payload`]).
 
 use std::borrow::Cow;
-use std::io::{self, Write};
 
-use serde::Serialize;
 pub use serde_json::{Error, Map, Value};
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
@@ -78,219 +78,6 @@ fn replace_lone_surrogates(data: &[u8]) -> Cow<'_, [u8]> {
     out
 }
 
-/// The options of `json.dumps` that the tool sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dumps {
-    /// Escape everything outside printable ASCII as `\uXXXX`.
-    pub ensure_ascii: bool,
-    /// Put each item on its own line, indented by two spaces a level: the
-    /// tool writes `indent=2` or no indent at all.
-    pub pretty: bool,
-    /// Write the keys of every object in code point order.
-    pub sort_keys: bool,
-}
-
-impl Dumps {
-    /// `json.dumps(value)`.
-    pub const DEFAULT: Dumps = Dumps {
-        ensure_ascii: true,
-        pretty: false,
-        sort_keys: false,
-    };
-}
-
-/// Writes `value` as `json.dumps(value, ...)` does with these options.
-pub fn dumps(value: &Value, options: Dumps) -> String {
-    let mut out = Vec::new();
-    let formatter = PyFormatter {
-        options,
-        level: 0,
-        has_value: false,
-    };
-    let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
-    let written = if options.sort_keys {
-        Sorted(value).serialize(&mut serializer)
-    } else {
-        value.serialize(&mut serializer)
-    };
-    written.expect("a JSON value always serializes into memory");
-    String::from_utf8(out).expect("serde_json writes UTF-8")
-}
-
-// Sort references to entries without cloning the keys or their values.
-struct Sorted<'a>(&'a Value);
-
-impl Serialize for Sorted<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
-            Value::Array(items) => serializer.collect_seq(items.iter().map(Sorted)),
-            Value::Object(map) => {
-                let mut entries: Vec<_> = map.iter().collect();
-                entries.sort_unstable_by_key(|&(key, _)| key);
-                serializer.collect_map(entries.into_iter().map(|(k, v)| (k, Sorted(v))))
-            }
-            other => other.serialize(serializer),
-        }
-    }
-}
-
-/// serde_json's output with Python's separators, ASCII escapes and float
-/// repr. serde_json escapes quotes, backslashes and control characters
-/// itself, the same way Python does.
-struct PyFormatter {
-    options: Dumps,
-    level: usize,
-    has_value: bool,
-}
-
-impl PyFormatter {
-    fn newline<W: ?Sized + Write>(&self, w: &mut W) -> io::Result<()> {
-        if self.options.pretty {
-            w.write_all(b"\n")?;
-            for _ in 0..self.level {
-                w.write_all(b"  ")?;
-            }
-        }
-        Ok(())
-    }
-
-    fn separator<W: ?Sized + Write>(&self, w: &mut W, first: bool) -> io::Result<()> {
-        if !first {
-            // Python drops the space after the comma only when it indents.
-            let comma: &[u8] = if self.options.pretty { b"," } else { b", " };
-            w.write_all(comma)?;
-        }
-        self.newline(w)
-    }
-
-    fn open<W: ?Sized + Write>(&mut self, w: &mut W, bracket: &[u8]) -> io::Result<()> {
-        self.level += 1;
-        self.has_value = false;
-        w.write_all(bracket)
-    }
-
-    fn close<W: ?Sized + Write>(&mut self, w: &mut W, bracket: &[u8]) -> io::Result<()> {
-        self.level -= 1;
-        // An empty container stays on one line: `[]` and `{}`.
-        if self.has_value {
-            self.newline(w)?;
-        }
-        w.write_all(bracket)
-    }
-}
-
-impl serde_json::ser::Formatter for PyFormatter {
-    fn begin_array<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        self.open(w, b"[")
-    }
-
-    fn end_array<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        self.close(w, b"]")
-    }
-
-    fn begin_array_value<W: ?Sized + Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
-        self.separator(w, first)
-    }
-
-    fn end_array_value<W: ?Sized + Write>(&mut self, _w: &mut W) -> io::Result<()> {
-        self.has_value = true;
-        Ok(())
-    }
-
-    fn begin_object<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        self.open(w, b"{")
-    }
-
-    fn end_object<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        self.close(w, b"}")
-    }
-
-    fn begin_object_key<W: ?Sized + Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
-        self.separator(w, first)
-    }
-
-    fn begin_object_value<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
-        w.write_all(b": ")
-    }
-
-    fn end_object_value<W: ?Sized + Write>(&mut self, _w: &mut W) -> io::Result<()> {
-        self.has_value = true;
-        Ok(())
-    }
-
-    fn write_f64<W: ?Sized + Write>(&mut self, w: &mut W, value: f64) -> io::Result<()> {
-        w.write_all(float_repr(value).as_bytes())
-    }
-
-    fn write_string_fragment<W: ?Sized + Write>(
-        &mut self,
-        w: &mut W,
-        text: &str,
-    ) -> io::Result<()> {
-        if !self.options.ensure_ascii {
-            return w.write_all(text.as_bytes());
-        }
-        // Python's ESCAPE_ASCII keeps only ' ' to '~', so DEL is escaped too.
-        let mut start = 0;
-        for (i, c) in text.match_indices(|c| !(' '..='~').contains(&c)) {
-            w.write_all(&text.as_bytes()[start..i])?;
-            for unit in c.encode_utf16() {
-                write!(w, "\\u{unit:04x}")?;
-            }
-            start = i + c.len();
-        }
-        w.write_all(&text.as_bytes()[start..])
-    }
-}
-
-/// Python's `repr(float)`, which `json.dumps` writes.
-fn float_repr(x: f64) -> String {
-    debug_assert!(x.is_finite());
-    if x == 0.0 {
-        return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
-    }
-    // `{:e}` finds the fewest digits n that read back as x. When two n-digit
-    // numbers are equally near, it rounds the tie up and Python rounds it to
-    // even; `{:.(n-1)e}` rounds x correctly to n digits, which picks the even
-    // one. Just above a power of two the floats below are closer together
-    // than those above, so the correctly rounded number can read back as the
-    // float below; there `{:e}` is already the one Python writes.
-    let shortest = format!("{x:e}");
-    let mantissa = shortest.split_once('e').map_or("", |(m, _)| m);
-    let n = mantissa.bytes().filter(u8::is_ascii_digit).count();
-    let rounded = format!("{x:.*e}", n - 1);
-    let mut chosen = if rounded == shortest || rounded.parse::<f64>() == Ok(x) {
-        rounded
-    } else {
-        shortest
-    };
-    let (mantissa, exponent) = chosen.split_once('e').expect("{:e} writes an exponent");
-    let exponent: i32 = exponent.parse().expect("{:e} writes a decimal exponent");
-    // repr writes a plain decimal from 1e-4 up to, but not including, 1e16.
-    if !(-4..16).contains(&exponent) {
-        return format!("{mantissa}e{exponent:+03}");
-    }
-    chosen.truncate(mantissa.len());
-    let sign = usize::from(x.is_sign_negative());
-    chosen.retain(|c| c != '.');
-    let point = exponent + 1;
-    if point <= 0 {
-        for _ in point..0 {
-            chosen.insert(sign, '0');
-        }
-        chosen.insert_str(sign, "0.");
-    } else {
-        let index = sign + point as usize;
-        if index >= chosen.len() {
-            chosen.extend(std::iter::repeat_n('0', index - chosen.len()));
-            chosen.push_str(".0");
-        } else {
-            chosen.insert(index, '.');
-        }
-    }
-    chosen
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,7 +136,7 @@ mod tests {
     #[test]
     fn a_repeated_key_keeps_its_first_place_and_its_last_value() {
         let value = loads_bytes(br#"{"a": 1, "b": 2, "a": 3}"#).unwrap();
-        assert_eq!(dumps(&value, Dumps::DEFAULT), r#"{"a": 3, "b": 2}"#);
+        assert_eq!(value.to_string(), r#"{"a":3,"b":2}"#);
     }
 
     #[test]
@@ -363,114 +150,14 @@ mod tests {
         ] {
             let value = loads_text(text.as_bytes()).unwrap();
             assert_eq!(value.as_f64(), Some(text.parse().unwrap()), "{text}");
-            assert_eq!(dumps(&value, Dumps::DEFAULT), text);
+            assert_eq!(value.to_string(), text);
         }
     }
 
     #[test]
-    fn the_settings_the_tool_writes_with() {
-        let value =
-            loads_bytes("{\"b\": [1, 2.5, {}], \"a\": \"\u{e9}\\u007f\", \"c\": []}".as_bytes())
-                .unwrap();
-        let options = |ensure_ascii, pretty, sort_keys| Dumps {
-            ensure_ascii,
-            pretty,
-            sort_keys,
-        };
-        assert_eq!(
-            dumps(&value, options(true, false, false)),
-            r#"{"b": [1, 2.5, {}], "a": "\u00e9\u007f", "c": []}"#
-        );
-        assert_eq!(
-            dumps(&value, options(true, false, true)),
-            r#"{"a": "\u00e9\u007f", "b": [1, 2.5, {}], "c": []}"#
-        );
-        assert_eq!(
-            dumps(&value, options(false, true, false)),
-            "{\n  \"b\": [\n    1,\n    2.5,\n    {}\n  ],\n  \"a\": \"\u{e9}\u{7f}\",\n  \"c\": []\n}"
-        );
-        assert_eq!(
-            dumps(&value, options(true, true, true)),
-            "{\n  \"a\": \"\\u00e9\\u007f\",\n  \"b\": [\n    1,\n    2.5,\n    {}\n  ],\n  \"c\": []\n}"
-        );
-    }
-
-    #[test]
-    fn sorting_reaches_nested_objects_and_keeps_arrays_in_order() {
-        let value = loads_bytes(br#"{"z": [{"y": 1, "x": 2}, 0], "\u00e9": 1, "Z": 2}"#).unwrap();
-        let options = Dumps {
-            sort_keys: true,
-            ..Dumps::DEFAULT
-        };
-        assert_eq!(
-            dumps(&value, options),
-            r#"{"Z": 2, "z": [{"x": 2, "y": 1}, 0], "\u00e9": 1}"#
-        );
-    }
-
-    #[test]
-    fn ascii_between_escapes_is_kept() {
-        let value = Value::from("a\u{e9}B\u{1f600}z");
-        assert_eq!(dumps(&value, Dumps::DEFAULT), r#""a\u00e9B\ud83d\ude00z""#);
-    }
-
-    #[test]
-    fn characters_beyond_the_basic_plane_are_escaped_as_pairs() {
-        let value = Value::from("\u{1f600}\u{2028}\"\\\n\u{1}");
-        assert_eq!(
-            dumps(&value, Dumps::DEFAULT),
-            r#""\ud83d\ude00\u2028\"\\\n\u0001""#
-        );
-        let raw = Dumps {
-            ensure_ascii: false,
-            ..Dumps::DEFAULT
-        };
-        assert_eq!(
-            dumps(&value, raw),
-            "\"\u{1f600}\u{2028}\\\"\\\\\\n\\u0001\""
-        );
-    }
-
-    #[test]
-    fn every_power_of_two_and_its_neighbors_read_back() {
-        // The subnormal powers of two, then the normal ones up to 2**1023.
-        let subnormal = (0..52).map(|k| 1u64 << k);
-        let normal = (1..2047).map(|exponent| exponent << 52);
-        for bits in subnormal.chain(normal) {
-            for bits in [bits - 1, bits, bits + 1] {
-                let x = f64::from_bits(bits);
-                assert_eq!(float_repr(x).parse::<f64>(), Ok(x), "{x:e}");
-                assert_eq!(float_repr(-x).parse::<f64>(), Ok(-x), "{x:e}");
-            }
-        }
-    }
-
-    #[test]
-    // The tie below is written as the float's exact value, which has more
-    // digits than its repr.
-    #[allow(clippy::excessive_precision)]
-    fn float_repr_matches_python() {
-        for (x, repr) in [
-            (0.0, "0.0"),
-            (-0.0, "-0.0"),
-            (1.0, "1.0"),
-            (0.1, "0.1"),
-            (1e-4, "0.0001"),
-            (1e-5, "1e-05"),
-            (1e15, "1000000000000000.0"),
-            (1e16, "1e+16"),
-            (1.5e300, "1.5e+300"),
-            (5e-324, "5e-324"),
-            (f64::MAX, "1.7976931348623157e+308"),
-            (123456.789, "123456.789"),
-            (-1765432109.25, "-1765432109.25"),
-            // A tie between two shortest candidates goes to the even one.
-            (-991700824265885.25, "-991700824265885.2"),
-            // Correct rounding to 16 digits would give ...062e-08, which
-            // reads back as the float below 2**-24.
-            (2f64.powi(-24), "5.960464477539063e-08"),
-        ] {
-            assert_eq!(float_repr(x), repr, "{x:e}");
-        }
+    fn an_indented_value_keeps_the_order_and_the_text() {
+        let text = "{\n  \"b\": [\n    1,\n    2.5,\n    {}\n  ],\n  \"a\": \"\u{e9}\\n\",\n  \"c\": []\n}";
+        let value = loads_bytes(text.as_bytes()).unwrap();
+        assert_eq!(format!("{value:#}"), text);
     }
 }

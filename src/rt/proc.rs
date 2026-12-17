@@ -449,8 +449,8 @@ fn reap(child: &mut Child) -> Result<i32, Error> {
 }
 
 /// Asks `probe` with growing pauses between, until it gives a value or
-/// `limit` passes.
-fn pause_until<T>(
+/// `limit` passes. It asks at least once.
+pub(crate) fn pause_until<T>(
     limit: Instant,
     mut probe: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {

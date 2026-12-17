@@ -66,3 +66,18 @@ pub fn executable(path: &str, body: &str, mode: u32) {
     assert!(status.success(), "{path}: {status}");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
+
+/// The permission bits of what `path` leads to.
+pub fn mode(path: &str) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// The names in the directory `path`, in order.
+pub fn names(path: &str) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}

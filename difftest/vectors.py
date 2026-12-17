@@ -11,13 +11,11 @@ import errno
 import functools
 import io
 import json
-import math
 import os
 import posixpath
 import shlex
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -653,26 +651,10 @@ def add_fsx(add):
         case(f"unlink_{name}", "unlink", name)
 
 
-def json_value(loads):
-    # The value as json.dumps writes it: types, key order and float digits.
-    return lambda raw: json.dumps(loads(raw))
-
-
-# The json.dumps options of each kind of output the tool writes.
-DUMPS = {
-    "hook": {},
-    "setup": {"indent": 2},
-    "toml": {"ensure_ascii": False},
-    "settings": {"indent": 2, "ensure_ascii": False},
-    "record": {"indent": 2, "sort_keys": True},
-    "session": {"sort_keys": True},
-}
-
-
 def add_json(add):
     readers = {
-        "bytes": json_value(json.loads),
-        "text": json_value(lambda raw: json.loads(raw.decode("utf-8"))),
+        "bytes": json.loads,
+        "text": lambda raw: json.loads(raw.decode("utf-8")),
     }
     for name, raw in {
         "object": b'{"b": 1, "a": [true, false, null], "c": {"d": "e"}}',
@@ -701,49 +683,6 @@ def add_json(add):
                 raw,
                 errors=(ValueError,),
             )
-    text = "".join(map(chr, [0x22, 0x5C, 0, 0x1F, 0x7F, 0xE9, 0x1F600, 0x2028, 0xFEFF]))
-    for name, value in {
-        "nested": b'{"z": [1, 2.5, {}, []], "a": {"y": null, "b": true}, "m": ""}',
-        "strings": json.dumps({"s": text, text: 1}).encode(),
-        # Printable ASCII on both sides of each escaped character.
-        "mixed": json.dumps("a" + chr(0xE9) + "B" + chr(0x1F600) + "z").encode(),
-        "empty_object": b"{}",
-        "empty_array": b"[]",
-        "string": b'"x"',
-        "numbers": b"[1765432109.8123457, 1e16, 1e-05, 0.0001, 123456789012345678, "
-        b"-0.0, 5e-324, 1.7976931348623157e308]",
-    }.items():
-        for kind, options in DUMPS.items():
-            add(
-                "json",
-                f"dumps_{kind}_{name}",
-                "dumps",
-                lambda raw, options: json.dumps(json.loads(raw), **options),
-                value,
-                options,
-            )
-    for x in [
-        0.1,
-        0.1 + 0.2,
-        1e-7,
-        1e22,
-        2.0**53,
-        1765432109.8123457,
-        1760564859.3188741,
-        -991700824265885.25,
-        123456.789,
-        1e-4,
-        math.nextafter(1e16, 0.0),
-        1e16,
-        2.0**-24,
-    ]:
-        add(
-            "json",
-            "float_" + repr(x),
-            "float_repr",
-            lambda raw: repr(struct.unpack(">d", raw)[0]),
-            struct.pack(">d", x),
-        )
 
 
 def add_text(add):
@@ -827,7 +766,8 @@ def old_git_setup(exe):
 
 
 def setup(agent, exe):
-    return json.dumps(cli.setup(agent, exe), indent=2) + "\n"
+    # The Rust version writes text outside ASCII as it is.
+    return json.dumps(cli.setup(agent, exe), indent=2, ensure_ascii=False) + "\n"
 
 
 def setup_git(exe, scripts):
