@@ -98,11 +98,14 @@ pub fn link(
     // All of them before anything is changed, so that one that cannot be
     // read stops the command first.
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
-    let records = Records::load(&checkout.common_dir, git_dirs)?;
+    let mut records = Records::load(&checkout.common_dir, git_dirs)?;
 
     let store = target.store.as_str();
     let previous = records.common().store().filter(|old| *old != store);
     let previous = previous.map(str::to_owned);
+    if previous.is_some() {
+        records.change_common(|record| record.plan_store(store))?;
+    }
     if linked.as_deref() != Some(store) {
         git.config_set(top, STORE_KEY, store)?;
         report.add("set", format!("{STORE_KEY} = {store}"));
@@ -248,9 +251,11 @@ struct Connection<'a> {
 }
 
 impl Connection<'_> {
-    /// Brings the entries of settings whose files and Git directory are both
-    /// gone to where those are now, if the clone was moved, and drops them if
-    /// the worktree was removed, as by `git worktree remove`.
+    /// Brings the entry of the main worktree's settings to where its file
+    /// and Git directory are now, once both are gone from where the record
+    /// says, as when the clone moved. Those of linked worktrees that are
+    /// gone so are dropped, since `git worktree remove` deletes both: one
+    /// made again under the same name is not taken for the removed one.
     fn follow_settings(&mut self, worktrees: &[Worktree]) -> Result<()> {
         let gone = |path: Option<&str>| {
             path.is_some_and(|path| path_kind(path).is_ok_and(|kind| kind.is_none()))
@@ -261,15 +266,11 @@ impl Connection<'_> {
         let entries: Vec<Entry> = entries.cloned().collect();
         for mut entry in entries {
             let before = text(&entry, "id").unwrap_or_default().to_owned();
-            let (parent, name) = split(text(&entry, "git_dir").unwrap_or_default());
-            let git_dir = if basename(parent) == "worktrees" {
-                join(&join(self.common_dir, "worktrees"), name)
-            } else {
-                self.common_dir.to_owned()
-            };
+            let (parent, _) = split(text(&entry, "git_dir").unwrap_or_default());
+            let git_dir = self.common_dir.to_owned();
             let id = settings_id(&git_dir);
-            let moved =
-                path_kind(&git_dir)?.is_some() && self.records.common().shared_entry(&id).is_none();
+            let moved = basename(parent) != "worktrees"
+                && self.records.common().shared_entry(&id).is_none();
             if let Some(tree) = worktrees.iter().find(|tree| tree.git_dir == git_dir) {
                 let file = join(&tree.top, settings::PATH);
                 entry.insert("file".to_owned(), file.into());
@@ -472,7 +473,13 @@ impl Connection<'_> {
         }
         let made = codex::create(&tree.top, &tree.git_dir, self.store, &mut self.records);
         match made {
-            Err(e) => self.not_written(path, e).map(|()| false),
+            Err(e) => {
+                self.not_written(path, e)?;
+                // A directory that it made and recorded is the tool's, also
+                // without its file.
+                let record = self.records.worktree(&tree.git_dir);
+                Ok(record.item(codex::NAME).is_some())
+            }
             Ok(()) => {
                 let config = join(&tree.top, codex::CONFIG_PATH);
                 self.report.add("created", config);

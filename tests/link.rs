@@ -347,6 +347,24 @@ fn the_guard_still_stops_what_could_not_follow_the_sidecar() {
 }
 
 #[test]
+fn the_guard_knows_a_sidecar_that_a_link_cut_off_was_writing_for() {
+    let fx = Fresh::moved();
+    let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
+    assert_eq!(fx.link_with("elsewhere", &["../foo"], &cut).code, None);
+    fs::rename(fx.at("elsewhere"), fx.at("third")).unwrap();
+    put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
+    let ran = fx.link("third", &["../foo"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    let target = fs::read_link(fx.at("foo/GEMINI.md")).unwrap();
+    assert!(target.starts_with(fx.at("elsewhere")), "{target:?}");
+    fx.git(&["-C", "foo", "add", "-A"]);
+    let (code, _, err) = fx.run("foo", &["guard", "pre-commit"]);
+    assert_eq!(code, Some(1), "{err}");
+    let why = format!("the sidecar's earlier path '{}'", fx.at("elsewhere"));
+    assert!(err.contains(&why), "{err}");
+}
+
+#[test]
 fn the_settings_follow_a_checkout_that_moved_with_its_sidecar() {
     let fx = Fresh::linked();
     fs::create_dir(fx.at("new")).unwrap();
@@ -643,7 +661,16 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
     assert_eq!(fx.link("foo", &[]).code, Some(0));
     let added = json!({"additionalDirectories": [fx.at("foo-local")]});
-    assert_eq!(shared(&fx.record(), &fx.at("foo/.git"))["added"], added);
+    let before = fx.record();
+    assert_eq!(shared(&before, &fx.at("foo/.git"))["added"], added);
+    // And a record that was there before stays as it was.
+    let settings = fx.at(&format!("foo/{SETTINGS}"));
+    put(&settings, "{}\n");
+    fx.chmod("foo/.claude", 0o555);
+    let ran = fx.link("foo", &[]);
+    fx.chmod("foo/.claude", 0o755);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert_eq!(fx.record(), before);
 }
 
 #[test]
@@ -942,18 +969,23 @@ fn items_left_pending_follow_a_sidecar_that_moved() {
 
 #[test]
 fn a_config_written_in_part_is_made_again() {
-    let fx = Fresh::linked();
+    let fx = Fresh::new();
     if fx.as_root() {
         return; // Root writes it all the same.
     }
-    fs::remove_dir_all(fx.at("foo/.codex")).unwrap();
     // The directory that it makes cannot be written to, so it stops there.
+    // What else it makes is there already.
+    put(&fx.at("foo/.git/oss-sidecar/lock"), "");
+    fs::create_dir(fx.at("foo/.claude")).unwrap();
     let mut command = Command::new("/bin/sh");
-    let script = "umask 0222; exec \"$0\" link";
+    let script = "umask 0222; exec \"$0\" link ../foo";
     command.args(["-c", script, env!("CARGO_BIN_EXE_oss-sidecar")]);
-    let ran = Ran::of(fx.isolated(command).current_dir(fx.at("foo")));
+    let ran = Ran::of(fx.isolated(command).current_dir(fx.at("foo-local")));
     assert_eq!(ran.code, Some(2), "{ran:?}");
     ran.says("error", &[".codex/", "Permission denied"]);
+    // The directory is the tool's, and so is the rule that guards it.
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    fx.chmod(&format!("foo/{SETTINGS}"), 0o644);
     fx.chmod("foo/.codex", 0o755);
     put(&fx.at("foo/.codex/config.toml"), "[sandbox_wo");
     let ran = fx.link("foo", &[]);

@@ -144,6 +144,16 @@ impl Record {
         }
     }
 
+    /// Lists `store` among the earlier sidecars while a `link` writes for
+    /// it, so that one cut off midway leaves its path known even after the
+    /// sidecar moves on; [`Record::set_store`] takes it out again.
+    pub fn plan_store(&mut self, store: &str) {
+        let earlier = self.list_mut(EARLIER);
+        if !earlier.iter().any(|path| path == store) {
+            earlier.push(store.into());
+        }
+    }
+
     /// Forgets the sidecar, the earlier ones, and what was moved into them.
     pub fn close(&mut self) {
         self.0.shift_remove("store");
@@ -690,6 +700,7 @@ mod tests {
             ("/c", "/s/foo-local /b"),
             ("/b", "/s/foo-local /c"),
         ] {
+            record.plan_store(store);
             record.set_store(store);
             record.save(dir.path()).unwrap();
             let named = stores(dir.path()).unwrap().unwrap();

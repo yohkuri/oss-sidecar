@@ -387,9 +387,13 @@ These are the user's own instructions for this project, from <config.md path> in
   not follow, as under a `.gitignore` rule that shows it or in a worktree that
   is not there, keeps the previous path beyond that. So the common record also
   lists the sidecars linked before, and the guard looks for their paths until
-  `unlink` closes the record. When the checkout itself moved, the entries of
-  `settings.local.json` follow its Git directory. `unlink` removes owned items
-  only (see [Unlinking](#unlinking)).
+  `unlink` closes the record. A sidecar that a `link` writes for is listed so
+  as well until that `link` ends, in case it is cut off and the sidecar moves
+  again. When the main checkout moved with its Git directory, the record of its
+  `settings.local.json` follows; that of a linked worktree with a file of its
+  own does not, since a worktree made again under the same name could not be
+  told from it. `unlink` removes owned items only (see
+  [Unlinking](#unlinking)).
 
 ### `settings.local.json`
 
