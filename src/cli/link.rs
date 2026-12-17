@@ -17,22 +17,16 @@ use crate::{locate, manifest};
 /// the sidecar, the one checkout that a search finds.
 pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
     with_git_writing(|git, cwd| {
-        let store = git.toplevel(cwd)?.filter(|top| manifest::present(top));
-        let found = match (checkout, &store) {
-            (None, Some(store)) => match search(git, store)? {
-                Ok(only) => Some(only),
+        let here = git.toplevel(cwd)?;
+        let in_sidecar = here.as_deref().is_some_and(manifest::present);
+        let top = match (checkout, &here) {
+            (Some(path), _) => toplevel(git, path)?,
+            (None, Some(store)) if in_sidecar => match search(git, store)? {
+                Ok(only) => toplevel(git, &only)?,
                 Err(unsettled) => return Ok(unsettled),
             },
-            _ => None,
-        };
-        // The system follows a `..` after a symlink, so the path stays as it
-        // was given.
-        let start = checkout.or(found.as_deref()).unwrap_or(cwd);
-        if !Path::new(start).is_dir() {
-            return Err(format!("{start} is not a directory").into());
-        }
-        let Some(top) = git.toplevel(start)? else {
-            return Err(format!("{start} is not inside a Git working tree").into());
+            (None, Some(top)) => top.clone(),
+            (None, None) => return Err(format!("{cwd} is not inside a Git working tree").into()),
         };
         if manifest::present(&top) {
             let name = crate::NAME;
@@ -40,37 +34,47 @@ pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
                 format!("{top} is a sidecar, not a checkout; to link it, run {name} link there");
             return Err(why.into());
         }
+        let store = here.filter(|_| in_sidecar);
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
-        let linked = connect::link(git, &home, store.as_deref(), &top, allow_name, &mut report);
-        let stopped = match linked {
+        match connect::link(git, &home, store.as_deref(), &top, allow_name, &mut report) {
             Ok(worktrees) => {
                 note_trust(&worktrees, &mut report);
-                None
+                Ok(report.into())
             }
-            Err(why) => Some(why),
-        };
-        let mut printed = Printed::from(report);
-        if let Some(why) = stopped {
-            // After what was done until then.
-            printed.stderr = told("link", &*why);
-            printed.status = 2;
+            Err(why) => {
+                // After what was done until then.
+                let mut printed = Printed::from(report);
+                printed.stderr = told("link", &*why);
+                printed.status = 2;
+                Ok(printed)
+            }
         }
-        Ok(printed)
     })
+}
+
+/// The root of the working tree at `start`. The system follows a `..` after
+/// a symlink, so the path stays as it was given.
+fn toplevel(git: &Git, start: &str) -> Result<String> {
+    if !Path::new(start).is_dir() {
+        return Err(format!("{start} is not a directory").into());
+    }
+    match git.toplevel(start)? {
+        Some(top) => Ok(top),
+        None => Err(format!("{start} is not inside a Git working tree").into()),
+    }
 }
 
 /// The one checkout that a search from the sidecar at `store` finds, or what
 /// to tell the user otherwise.
 fn search(git: &Git, store: &str) -> Result<std::result::Result<String, Printed>> {
     let public = manifest::load(store)?.public;
-    let mut notes = Vec::new();
-    let found = locate::matching(git, store, &public, &mut notes)?;
+    let mut lines = Vec::new();
+    let found = locate::matching(git, store, &public, &mut lines)?;
     if let [only] = found.as_slice() {
         return Ok(Ok(only.clone()));
     }
     let name = crate::NAME;
-    let mut lines = notes;
     if found.is_empty() {
         let how = format!("run {name} link <checkout> with its path");
         lines.push(format!("{name} link: found no checkout of {public}; {how}"));

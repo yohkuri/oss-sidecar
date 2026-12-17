@@ -13,7 +13,7 @@ pub mod linked;
 mod testdir;
 
 #[allow(unused_imports)]
-pub use testdir::{TestDir, executable, fifo, file};
+pub use testdir::{TestDir, executable, fifo, file, mode, names};
 
 /// The cases of a file in tests/vectors, by name.
 pub fn rows(file: &str) -> json::Map<String, Value> {

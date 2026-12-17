@@ -128,12 +128,17 @@ struct Checkout<'t> {
 
 impl<'t> Checkout<'t> {
     fn find(git: &Git, top: &'t str) -> Result<Checkout<'t>, Error> {
+        Checkout::with(git, top, git.common_dir(top)?)
+    }
+
+    /// The clone as [`Checkout::find`] finds it, whose common Git directory
+    /// is known already.
+    fn with(git: &Git, top: &'t str, common_dir: String) -> Result<Checkout<'t>, Error> {
         let worktrees = git.worktrees(top)?;
         if worktrees.first().is_none_or(|main| main.bare) {
             let why = "a bare repository with worktrees is not supported".to_owned();
             return Err(Error::Refused(why));
         }
-        let common_dir = git.common_dir(top)?;
         let main = git.main_root(top, &common_dir, &worktrees)?;
         Ok(Checkout {
             top,

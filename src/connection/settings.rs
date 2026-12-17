@@ -13,6 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Component, Dir, Edit, FileType};
+use crate::ownership::{Entry, entry};
 
 /// Where the file is, in the worktree.
 pub const PATH: &str = ".claude/settings.local.json";
@@ -115,6 +116,102 @@ pub struct Changed {
     pub added: Entries,
     pub removed: Entries,
     pub deleted: bool,
+}
+
+impl Changed {
+    /// Whether no entry was added or removed.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// What the common ownership record says of the tool's entries in one
+/// worktree's settings, and what it is to say once they are changed.
+#[derive(Debug)]
+pub struct Owned {
+    entry: Entry,
+    added: Entries,
+}
+
+impl Owned {
+    /// The record `recorded` of the settings of the worktree with the Git
+    /// directory `git_dir`, or a new one.
+    pub fn new(recorded: Option<&Entry>, git_dir: &str) -> Owned {
+        let entry = recorded.cloned().unwrap_or_else(|| {
+            entry([
+                ("kind", "settings".into()),
+                ("git_dir", git_dir.into()),
+                ("rel", PATH.into()),
+            ])
+        });
+        let added = entry.get("added").cloned().unwrap_or_default();
+        let added = serde_json::from_value(added).unwrap_or_default();
+        Owned { entry, added }
+    }
+
+    /// The change that puts the sidecar at `store` into the settings, and
+    /// with `deny` the rule against editing `.codex/`, and takes out a
+    /// sidecar the tool put there before.
+    pub fn change(&self, store: &str, deny: bool) -> Change {
+        let mut stale = self.added.get(DIRECTORIES).cloned().unwrap_or_default();
+        stale.retain(|directory| directory != store);
+        let mut change = Change::default();
+        change.remove.insert(DIRECTORIES.to_owned(), stale);
+        change
+            .add
+            .insert(DIRECTORIES.to_owned(), vec![store.to_owned()]);
+        if deny {
+            change
+                .add
+                .insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
+        }
+        change
+    }
+
+    /// The record before the file at `path` is changed as `changed` says,
+    /// with all the tool has added so far and is to add.
+    pub fn planned(&self, path: &str, changed: &Changed) -> Entry {
+        self.entry(path, changed, self.added_with(changed))
+    }
+
+    /// The record once the file at `path` was changed as `changed` says,
+    /// for the sidecar at `store`, or None when nothing of the tool's is
+    /// left there.
+    pub fn done(&self, path: &str, changed: &Changed, store: &str) -> Option<Entry> {
+        let mut added = self.added_with(changed);
+        if let Some(directories) = added.get_mut(DIRECTORIES) {
+            directories.retain(|directory| directory == store);
+        }
+        added.retain(|_, entries| !entries.is_empty());
+        let keep = !added.is_empty();
+        let entry = self.entry(path, changed, added);
+        (keep || entry.contains_key("created_dir")).then_some(entry)
+    }
+
+    fn added_with(&self, changed: &Changed) -> Entries {
+        let mut added = self.added.clone();
+        for (list, entries) in &changed.added {
+            let there = added.entry(list.clone()).or_default();
+            there.extend(entries.iter().cloned());
+            there.sort();
+            there.dedup();
+        }
+        added
+    }
+
+    fn entry(&self, path: &str, changed: &Changed, added: Entries) -> Entry {
+        let mut entry = self.entry.clone();
+        entry.insert("file".to_owned(), path.into());
+        if changed.made_directory {
+            entry.insert("created_dir".to_owned(), true.into());
+        }
+        if !changed.existed && !changed.added.is_empty() {
+            entry.insert("created_file".to_owned(), true.into());
+        }
+        let added = serde_json::to_value(added).expect("lists of strings");
+        entry.insert("added".to_owned(), added);
+        entry
+    }
 }
 
 /// The settings file of one worktree. Each call opens the `.claude` that is
@@ -248,7 +345,7 @@ fn merged(data: Option<&[u8]>, change: &Change) -> Result<(Edit, Changed), Strin
     };
     let edit = if changed.deleted {
         Edit::Delete
-    } else if changed.added.is_empty() && changed.removed.is_empty() {
+    } else if changed.is_empty() {
         Edit::Keep
     } else {
         Edit::Write(format!("{:#}\n", Value::Object(settings)).into_bytes())

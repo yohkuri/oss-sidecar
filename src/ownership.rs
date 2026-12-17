@@ -135,9 +135,8 @@ impl Record {
     pub fn set_store(&mut self, store: &str) {
         let previous = self.0.insert("store".to_owned(), store.into());
         let mut earlier = self.list(EARLIER).to_vec();
-        earlier.retain(|path| previous.as_ref() != Some(path));
-        earlier.extend(previous);
-        earlier.retain(|path| path != store);
+        earlier.retain(|path| path != store && previous.as_ref() != Some(path));
+        earlier.extend(previous.filter(|path| path != store));
         if earlier.is_empty() {
             self.0.shift_remove(EARLIER);
         } else {
@@ -290,17 +289,19 @@ const EARLIER: &str = "earlier";
 const STORE_PROBLEM: &str = "store is not a path";
 const EARLIER_PROBLEM: &str = "earlier is not a list of paths";
 
+/// Whether `value`, where there is one, is a list whose every element is
+/// `valid`.
+fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
+    value.is_none_or(|list| list.as_array().is_some_and(|all| all.iter().all(valid)))
+}
+
 fn strings(value: &Value) -> bool {
-    let list = value.as_array();
-    list.is_some_and(|list| list.iter().all(Value::is_string))
+    list_of(Some(value), Value::is_string)
 }
 
 /// Why a record is not one that the tool wrote, so that nothing it lists is
 /// taken for the tool's.
 fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
-    fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
-        value.is_none_or(|list| list.as_array().is_some_and(|all| all.iter().all(valid)))
-    }
     let texts = |entry: &Value, keys: &[&str]| {
         keys.iter()
             .all(|key| entry.get(key).is_none_or(Value::is_string))
@@ -375,6 +376,29 @@ impl Records {
     /// Changes the common record and writes it.
     pub fn change_common(&mut self, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
         self.common.change(&self.common_dir, change)
+    }
+
+    /// Records `planned` as the shared entry `id` before `write` changes
+    /// the file, so that a call cut off in between leaves what it was to
+    /// add known as the tool's. When `write` fails, having changed nothing,
+    /// the entry is put back as it was, so that an entry the user makes
+    /// later stays the user's. Returns what `write` did.
+    pub fn plan_shared<T, E>(
+        &mut self,
+        id: &str,
+        planned: Entry,
+        write: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, Error> {
+        let before = self.common.shared_entry(id).cloned();
+        self.change_common(|record| record.put_shared(id, planned))?;
+        let written = write();
+        if written.is_err() {
+            self.change_common(|record| match before {
+                Some(entry) => record.put_shared(id, entry),
+                None => record.drop_shared(id),
+            })?;
+        }
+        Ok(written)
     }
 
     /// The record of the worktree with this Git directory, one of those
@@ -476,22 +500,25 @@ pub struct Stores {
 /// that `link` and `unlink` refuse.
 pub fn stores(common_dir: &str) -> Result<Option<Stores>, Error> {
     let path = join(common_dir, RECORD_PATH);
-    let Some(record) = read(&path)?.map(Record) else {
+    let Some(mut record) = read(&path)? else {
         return Ok(None);
     };
     let problem = |why| Err(Error::new(&path, why));
-    if !record.0.get(EARLIER).is_none_or(strings) {
-        return problem(EARLIER_PROBLEM);
-    }
-    match record.0.get("store") {
+    let earlier = match record.shift_remove(EARLIER) {
+        None => Vec::new(),
+        Some(Value::Array(list)) if list.iter().all(Value::is_string) => list,
+        Some(_) => return problem(EARLIER_PROBLEM),
+    };
+    let earlier = earlier.into_iter().filter_map(|path| match path {
+        Value::String(path) => Some(path),
+        _ => None,
+    });
+    match record.shift_remove("store") {
         None => Ok(None),
-        Some(Value::String(current)) => {
-            let earlier = record.list(EARLIER).iter().filter_map(Value::as_str);
-            Ok(Some(Stores {
-                current: current.clone(),
-                earlier: earlier.map(str::to_owned).collect(),
-            }))
-        }
+        Some(Value::String(current)) => Ok(Some(Stores {
+            current,
+            earlier: earlier.collect(),
+        })),
         Some(_) => problem(STORE_PROBLEM),
     }
 }

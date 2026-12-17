@@ -10,6 +10,7 @@ use std::process::Command;
 use oss_sidecar::base::json::{self, Value};
 use serde_json::json;
 use support::linked::{IDENTITY, Linked, put, told};
+use support::{mode, names};
 
 const SETTINGS: &str = ".claude/settings.local.json";
 const DENY: &str = "Edit(/.codex/**)";
@@ -66,8 +67,7 @@ impl Ran {
 
 impl Fresh {
     fn new() -> Fresh {
-        let fx = Linked::new();
-        fx.git(&["-C", "foo", "config", "--unset", "oss-sidecar.store"]);
+        let fx = Linked::unlinked();
         put(&fx.at("foo-local/config.md"), "rules\n");
         put(&fx.at("foo-local/.gitignore"), "/.state/\n");
         Fresh(fx)
@@ -79,16 +79,36 @@ impl Fresh {
         fx
     }
 
+    /// Linked, and then the sidecar moved to `elsewhere`.
+    fn moved() -> Fresh {
+        let fx = Fresh::linked();
+        fx.move_sidecar("elsewhere");
+        fx
+    }
+
+    /// The command line of `link` with `args` in `cwd`.
+    fn link_command(&self, cwd: &str, args: &[&str]) -> Command {
+        self.command(cwd, &[&["link"], args].concat())
+    }
+
     /// Runs `link` with `args` in `cwd`.
     fn link(&self, cwd: &str, args: &[&str]) -> Ran {
-        Ran::of(&mut self.command(cwd, &[&["link"], args].concat()))
+        Ran::of(&mut self.link_command(cwd, args))
+    }
+
+    /// Whether the tests run as root, whom permissions do not stop.
+    fn as_root(&self) -> bool {
+        fs::metadata(self.at("foo")).unwrap().uid() == 0
+    }
+
+    fn chmod(&self, path: &str, mode: u32) {
+        fs::set_permissions(self.at(path), fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// Runs `link` in `cwd` with a Git that first runs the shell line `first`.
     fn link_with(&self, cwd: &str, args: &[&str], first: &str) -> Ran {
         let git = self.git_after("wrapped", first);
-        let mut command = self.command(cwd, &[&["link"], args].concat());
-        let ran = Ran::of(command.env("PATH", &git));
+        let ran = Ran::of(self.link_command(cwd, args).env("PATH", &git));
         fs::remove_dir_all(git).unwrap();
         ran
     }
@@ -159,11 +179,8 @@ impl Fresh {
         let store = self.at(sidecar);
         let target = fs::read_link(self.at(&format!("{worktree}/GEMINI.md"))).unwrap();
         assert_eq!(target.to_str(), Some(format!("{store}/config.md").as_str()));
-        let names: Vec<_> = fs::read_dir(self.at(&format!("{worktree}/.codex")))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["config.toml"]);
+        let files = names(&self.at(&format!("{worktree}/.codex")));
+        assert_eq!(files, ["config.toml"]);
         let config = self.read(&format!("{worktree}/.codex/config.toml"));
         assert_eq!(config, self.codex(&store));
         let status = self.git(&["-C", worktree, "status", "--porcelain"]);
@@ -186,6 +203,15 @@ impl Fresh {
     }
 }
 
+/// The entry of the record `record` for the settings of the worktree with
+/// the Git directory `git_dir`.
+fn shared<'r>(record: &'r Value, git_dir: &str) -> &'r Value {
+    let id = format!("settings:{git_dir}");
+    let entries = record["shared"].as_array().unwrap();
+    let entry = entries.iter().find(|entry| entry["id"] == id.as_str());
+    entry.unwrap_or_else(|| panic!("no {id} in {record}"))
+}
+
 // --- ordinary use -------------------------------------------------------------
 
 #[test]
@@ -206,7 +232,7 @@ fn from_the_sidecar_it_connects_the_checkout_beside_it() {
     assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
     let items = record["items"].as_array().unwrap();
     assert!(items.iter().all(|item| item["state"] == "done"));
-    assert_eq!(record["shared"][1]["added"], permissions);
+    assert_eq!(shared(&record, &fx.at("foo/.git"))["added"], permissions);
 }
 
 #[test]
@@ -299,7 +325,7 @@ fn the_items_follow_a_sidecar_that_moved() {
     assert_eq!(directories, &json!([store]));
     let record = fx.record();
     assert_eq!(record["store"], json!(store));
-    let added = &record["shared"][1]["added"]["additionalDirectories"];
+    let added = &shared(&record, &fx.at("foo/.git"))["added"]["additionalDirectories"];
     assert_eq!(added, &json!([store]));
     // Only the guard still has to know the old place.
     assert_eq!(record["earlier"], json!([fx.at("foo-local")]));
@@ -335,10 +361,9 @@ fn the_settings_follow_a_checkout_that_moved_with_its_sidecar() {
     assert_eq!(settings, json!({"permissions": permissions}));
     let record = fx.json("new/foo/.git/oss-sidecar/owned.json");
     assert_eq!(record["shared"].as_array().unwrap().len(), 2, "{record}");
-    let entry = &record["shared"][1];
+    let entry = shared(&record, &fx.at("new/foo/.git"));
     assert_eq!(entry["added"], permissions);
     assert_eq!(entry["file"], json!(fx.at(&format!("new/foo/{SETTINGS}"))));
-    assert_eq!(entry["git_dir"], json!(fx.at("new/foo/.git")));
 }
 
 #[test]
@@ -526,7 +551,7 @@ fn what_the_project_tracks_is_not_touched() {
     let ran = fx.link("foo-local", &[]);
     assert_eq!(
         (ran.code, ran.states()),
-        (Some(1), { vec!["set", "skipped", "skipped", "skipped"] })
+        (Some(1), vec!["set", "skipped", "skipped", "skipped"])
     );
     assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
     assert!(!fx.exists("foo/.codex/config.toml"));
@@ -596,24 +621,20 @@ fn settings_that_do_not_read_are_left_alone() {
 #[test]
 fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     let fx = Fresh::new();
-    if fs::metadata(fx.at("foo")).unwrap().uid() == 0 {
+    if fx.as_root() {
         return; // Root writes it all the same.
     }
-    let mode = |path: &str, mode| {
-        let mode = fs::Permissions::from_mode(mode);
-        fs::set_permissions(fx.at(path), mode).unwrap();
-    };
-    mode("foo/.git/info", 0o555);
+    fx.chmod("foo/.git/info", 0o555);
     let ran = fx.link("foo-local", &[]);
-    mode("foo/.git/info", 0o755);
+    fx.chmod("foo/.git/info", 0o755);
     assert_eq!(ran.code, Some(2));
     assert!(ran.err.contains("info/exclude"), "{}", ran.err);
     assert!(!fx.exists("foo/.git/oss-sidecar/owned.json"));
 
     fs::create_dir(fx.at("foo/.claude")).unwrap();
-    mode("foo/.claude", 0o555);
+    fx.chmod("foo/.claude", 0o555);
     let ran = fx.link("foo-local", &[]);
-    mode("foo/.claude", 0o755);
+    fx.chmod("foo/.claude", 0o755);
     assert_eq!(ran.code, Some(2));
     ran.says("error", &[SETTINGS]);
     assert!(!fx.record().to_string().contains("settings:"));
@@ -622,7 +643,7 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
     assert_eq!(fx.link("foo", &[]).code, Some(0));
     let added = json!({"additionalDirectories": [fx.at("foo-local")]});
-    assert_eq!(fx.record()["shared"][1]["added"], added);
+    assert_eq!(shared(&fx.record(), &fx.at("foo/.git"))["added"], added);
 }
 
 #[test]
@@ -704,13 +725,12 @@ fn the_config_moved_out_in_another_spelling_is_written_again() {
 #[test]
 fn a_codex_that_cannot_be_read_stays_the_tools() {
     let fx = Fresh::linked();
-    if fs::metadata(fx.at("foo")).unwrap().uid() == 0 {
+    if fx.as_root() {
         return; // Root reads it all the same.
     }
-    let mode = |mode| fs::set_permissions(fx.at("foo/.codex"), fs::Permissions::from_mode(mode));
-    mode(0o000).unwrap();
+    fx.chmod("foo/.codex", 0o000);
     let ran = fx.link("foo", &[]);
-    mode(0o755).unwrap();
+    fx.chmod("foo/.codex", 0o755);
     assert_eq!(ran.code, Some(2));
     ran.says("error", &[".codex/", "Permission denied"]);
     assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
@@ -754,8 +774,7 @@ fn the_exclude_file_keeps_its_mode_and_its_place() {
     assert_eq!(fx.link("foo-local", &[]).code, Some(0));
     assert!(fs::symlink_metadata(&exclude).unwrap().is_symlink());
     assert!(fx.read("exclude").contains("/GEMINI.md\n"));
-    let mode = fs::metadata(&real).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(mode(&real) & 0o777, 0o600);
 }
 
 #[test]
@@ -816,12 +835,8 @@ fn what_someone_makes_right_before_the_write_stays() {
 
 #[test]
 fn a_config_edited_or_removed_right_before_the_write_is_not_lost() {
-    let old = |fx: &Fresh| {
-        fx.move_sidecar("elsewhere");
-    };
     let path = ".codex/ .codex/config.toml";
-    let fx = Fresh::linked();
-    old(&fx);
+    let fx = Fresh::moved();
     let first = before_writing(path, "echo edited > .codex/config.toml");
     let ran = fx.link_with("elsewhere", &["../foo"], &first);
     ran.says("moved", &["config.toml"]);
@@ -830,8 +845,7 @@ fn a_config_edited_or_removed_right_before_the_write_is_not_lost() {
     assert_eq!(fs::read_to_string(moved).unwrap(), "edited\n");
 
     // While another file is on its way into the sidecar.
-    let fx = Fresh::linked();
-    old(&fx);
+    let fx = Fresh::moved();
     put(&fx.at("foo/.codex/a.toml"), "mine\n");
     let first = before_writing(".state/", "echo edited > ../foo/.codex/config.toml");
     fx.link_with("elsewhere", &["../foo"], &first);
@@ -841,8 +855,7 @@ fn a_config_edited_or_removed_right_before_the_write_is_not_lost() {
     let moved = moved.map(|path| fs::read_to_string(path.as_str().unwrap()).unwrap());
     assert_eq!(moved.collect::<Vec<_>>(), ["mine\n", "edited\n"]);
 
-    let fx = Fresh::linked();
-    old(&fx);
+    let fx = Fresh::moved();
     let first = before_writing(path, "rm .codex/config.toml");
     let ran = fx.link_with("elsewhere", &["../foo"], &first);
     assert_eq!(ran.code, Some(0), "{ran:?}");
@@ -860,7 +873,7 @@ fn an_entry_someone_else_adds_right_before_the_write_is_theirs() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     assert_eq!(fx.settings()["model"], "x");
     let record = fx.record();
-    let entry = &record["shared"][1];
+    let entry = shared(&record, &fx.at("foo/.git"));
     let added = json!({"additionalDirectories": [fx.at("foo-local")]});
     assert_eq!(entry["added"], added);
     assert_eq!(entry.get("created_file"), None);
@@ -930,7 +943,7 @@ fn items_left_pending_follow_a_sidecar_that_moved() {
 #[test]
 fn a_config_written_in_part_is_made_again() {
     let fx = Fresh::linked();
-    if fs::metadata(fx.at("foo")).unwrap().uid() == 0 {
+    if fx.as_root() {
         return; // Root writes it all the same.
     }
     fs::remove_dir_all(fx.at("foo/.codex")).unwrap();
@@ -941,8 +954,7 @@ fn a_config_written_in_part_is_made_again() {
     let ran = Ran::of(fx.isolated(command).current_dir(fx.at("foo")));
     assert_eq!(ran.code, Some(2), "{ran:?}");
     ran.says("error", &[".codex/", "Permission denied"]);
-    let mode = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(fx.at("foo/.codex"), mode).unwrap();
+    fx.chmod("foo/.codex", 0o755);
     put(&fx.at("foo/.codex/config.toml"), "[sandbox_wo");
     let ran = fx.link("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
@@ -962,7 +974,8 @@ fn cut_off(first: usize, step: usize) -> usize {
         put(&fx.at("foo/leak"), format!("see {}\n", fx.at(old)));
         fx.git(&["-C", "foo", "add", "leak"]);
         let cut = format!(
-            "echo x >> \"$0.calls\"; [ $(/usr/bin/wc -l < \"$0.calls\") = {at} ] && kill -9 $PPID && exit"
+            "n=0; [ -f \"$0.calls\" ] && read -r n < \"$0.calls\"; n=$((n + 1)); \
+             echo $n > \"$0.calls\"; [ $n = {at} ] && kill -9 $PPID && exit"
         );
         let ran = fx.link_with(new, &["../foo"], &cut);
         if ran.code.is_some() {
@@ -983,7 +996,8 @@ fn cut_off(first: usize, step: usize) -> usize {
         fx.connected("foo", new);
         let guard = fx.run("foo", &["guard", "pre-commit"]);
         assert_eq!(guard.0, Some(0), "cut off at {at}: {guard:?}");
-        let added = &fx.record()["shared"][1]["added"];
+        let record = fx.record();
+        let added = &shared(&record, &fx.at("foo/.git"))["added"];
         let want = json!({"additionalDirectories": [fx.at(new)], "deny": [DENY]});
         assert_eq!(added, &want, "cut off at {at}");
         names = [new, old];
@@ -995,7 +1009,8 @@ fn cut_off(first: usize, step: usize) -> usize {
 fn cut_off_anywhere_it_goes_on_and_the_guard_watches_meanwhile() {
     const THREADS: usize = 6;
     std::thread::scope(|scope| {
-        let runs = [1, 2, 3, 4, 5, 6].map(|first| scope.spawn(move || cut_off(first, THREADS)));
+        let runs: [_; THREADS] =
+            std::array::from_fn(|i| scope.spawn(move || cut_off(i + 1, THREADS)));
         for run in runs {
             assert!(run.join().unwrap() > 15);
         }

@@ -6,13 +6,11 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use serde_json::json;
-
 use super::{Checkout, belongs, sidecar};
 use crate::base::posix_path::{basename, join, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
-use crate::connection::settings::{self, CODEX_DENY, Change, Changed, Entries, Settings};
+use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, Standings, standing, standings};
 use crate::connection::{self, codex, exclude, gemini};
 use crate::fsx::{FileType, contains, path_kind};
@@ -29,13 +27,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// staged leak exempt itself.
 pub(crate) const ALLOW_KEY: &str = "oss-sidecar.allowName";
 
-/// The pattern of each item in the clone's exclude file, and how the item
-/// stands in one worktree.
-fn patterns(standings: &Standings) -> [(&'static str, Standing); 3] {
+/// The path of each item in a worktree, and how it stands there.
+fn items(standings: &Standings) -> [(&'static str, Standing); 3] {
     [
-        ("/GEMINI.md", standings.gemini),
-        ("/.codex/", standings.codex),
-        ("/.claude/settings.local.json", standings.settings),
+        (gemini::PATH, standings.gemini),
+        (codex::PATH, standings.codex),
+        (settings::PATH, standings.settings),
     ]
 }
 
@@ -71,7 +68,8 @@ pub fn link(
     allow_name: bool,
     report: &mut Report,
 ) -> Result<Vec<String>> {
-    let _lock = ownership::lock(&git.common_dir(top)?)?;
+    let common_dir = git.common_dir(top)?;
+    let _lock = ownership::lock(&common_dir)?;
     // Read under the lock: an unlink may have just finished.
     let linked = git.config_get(top, STORE_KEY)?;
     let store = match (store, &linked) {
@@ -88,7 +86,7 @@ pub fn link(
     if !problems.is_empty() {
         return Err(format!("{}: {}", target.manifest.path, problems.join("; ")).into());
     }
-    let checkout = Checkout::find(git, top)?;
+    let checkout = Checkout::with(git, top, common_dir)?;
     let public = &target.manifest.public;
     let check = belongs(git, public, top)?;
     let bind = !check.ok && git.remotes(top)?.is_empty();
@@ -137,13 +135,13 @@ pub fn link(
     let mut owns_codex = Vec::new();
     for tree in &worktrees {
         connection.gemini(tree)?;
-        owns_codex.push(connection.codex(tree)?);
+        owns_codex.push((tree, connection.codex(tree)?));
         connection.legacy(tree)?;
     }
     if let Some(main) = &checkout.main {
         let each = settings::per_worktree(main, home)?;
-        let any = owns_codex.contains(&true);
-        for (tree, owns) in worktrees.iter().zip(owns_codex) {
+        let any = owns_codex.iter().any(|(_, owns)| *owns);
+        for (tree, owns) in owns_codex {
             if each || tree.main {
                 connection.settings(tree, if each { owns } else { any })?;
             }
@@ -254,24 +252,21 @@ impl Connection<'_> {
     /// gone to where those are now, if the clone was moved, and drops them if
     /// the worktree was removed, as by `git worktree remove`.
     fn follow_settings(&mut self, worktrees: &[Worktree]) -> Result<()> {
-        let entries: Vec<Entry> = self.records.common().shared().cloned().collect();
+        let gone = |path: Option<&str>| {
+            path.is_some_and(|path| path_kind(path).is_ok_and(|kind| kind.is_none()))
+        };
+        let entries = self.records.common().shared();
+        let entries =
+            entries.filter(|entry| gone(text(entry, "git_dir")) && gone(text(entry, "file")));
+        let entries: Vec<Entry> = entries.cloned().collect();
         for mut entry in entries {
-            let gone = |key| {
-                let path = text(&entry, key)?;
-                path_kind(path)
-                    .is_ok_and(|kind| kind.is_none())
-                    .then_some(path)
-            };
-            let (Some(old), Some(_)) = (gone("git_dir"), gone("file")) else {
-                continue;
-            };
-            let (parent, name) = split(old);
+            let before = text(&entry, "id").unwrap_or_default().to_owned();
+            let (parent, name) = split(text(&entry, "git_dir").unwrap_or_default());
             let git_dir = if basename(parent) == "worktrees" {
                 join(&join(self.common_dir, "worktrees"), name)
             } else {
                 self.common_dir.to_owned()
             };
-            let before = text(&entry, "id").unwrap_or_default().to_owned();
             let id = settings_id(&git_dir);
             let moved =
                 path_kind(&git_dir)?.is_some() && self.records.common().shared_entry(&id).is_none();
@@ -290,29 +285,24 @@ impl Connection<'_> {
         Ok(())
     }
 
-    /// Records `entry` as the shared one `id`, or that there is none.
-    fn set_shared(&mut self, id: &str, entry: Option<Entry>) -> Result<()> {
-        self.records.change_common(|record| match entry {
-            Some(entry) => record.put_shared(id, entry),
-            None => record.drop_shared(id),
-        })?;
-        Ok(())
-    }
-
     /// Adds the patterns of the items that Git would show in any worktree to
     /// the clone's exclude file, and returns whether there were any to add.
     fn exclude(&mut self, worktrees: &[Worktree]) -> Result<bool> {
         let present = exclude::read(self.common_dir)?;
-        let mut missing = Vec::new();
-        for (pattern, standing) in worktrees.iter().flat_map(|tree| patterns(&tree.standings)) {
-            let known = missing.contains(&pattern) || present.iter().any(|line| line == pattern);
-            if standing == Standing::Shown && !known {
+        let mut missing: Vec<String> = Vec::new();
+        for (path, standing) in worktrees.iter().flat_map(|tree| items(&tree.standings)) {
+            let pattern = format!("/{path}");
+            if standing == Standing::Shown
+                && !missing.contains(&pattern)
+                && !present.contains(&pattern)
+            {
                 missing.push(pattern);
             }
         }
         if missing.is_empty() {
             return Ok(false);
         }
+        let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
         let file = exclude::path(self.common_dir);
         let recorded = self.records.common().shared_entry("exclude").cloned();
         let with = |added: &[&str]| {
@@ -327,20 +317,16 @@ impl Connection<'_> {
                 ("patterns", patterns.into()),
             ])
         };
-        // Before they are added, so that a call cut off in between leaves
-        // them known as the tool's; then only those that it did add.
-        self.set_shared("exclude", Some(with(&missing)))?;
-        let added = match exclude::add(self.common_dir, &missing) {
-            Ok(added) => added,
-            Err(e) => {
-                self.set_shared("exclude", recorded)?;
-                return Err(e.into());
-            }
-        };
+        let common_dir = self.common_dir;
+        let add = || exclude::add(common_dir, &missing);
+        let added = self.records.plan_shared("exclude", with(&missing), add)??;
         for pattern in &added {
             self.report.add("added", format!("{pattern} to {file}"));
         }
-        self.set_shared("exclude", Some(with(&added)))?;
+        // Only those that it did add.
+        let done = with(&added);
+        self.records
+            .change_common(|record| record.put_shared("exclude", done))?;
         Ok(true)
     }
 
@@ -465,19 +451,16 @@ impl Connection<'_> {
         let in_order = |ours: &codex::Ours| -> io::Result<bool> {
             Ok(ours.extra()?.is_empty() && ours.config()? == codex::Config::Current)
         };
-        match in_order(&ours) {
-            Err(e) => return self.not_written(&path, e.into()).map(|()| true),
+        let made = match in_order(&ours) {
+            Err(e) => Err(e.into()),
             Ok(true) => {
                 self.report.add("ok", path.as_str());
-                if let Err(e) = self.codex_done(tree, &ours) {
-                    self.not_written(&path, e)?;
-                }
-                return Ok(true);
+                self.codex_done(tree, &ours)
             }
             Ok(false) if !self.may_still_write(&path, tree, standing::CODEX)? => return Ok(false),
-            Ok(false) => {}
-        }
-        if let Err(e) = self.restore_codex(tree, &path, &ours) {
+            Ok(false) => self.restore_codex(tree, &path, &ours),
+        };
+        if let Err(e) = made {
             self.not_written(&path, e)?;
         }
         Ok(true)
@@ -590,44 +573,20 @@ impl Connection<'_> {
             return Ok(());
         }
         let id = settings_id(&tree.git_dir);
-        let before = self.records.common().shared_entry(&id).cloned();
-        let recorded = before.clone().unwrap_or_else(|| {
-            entry([
-                ("kind", "settings".into()),
-                ("git_dir", tree.git_dir.as_str().into()),
-                ("rel", settings::PATH.into()),
-            ])
-        });
-        let mut change = Change::default();
-        let directories = settings::DIRECTORIES.to_owned();
-        let mut stale = added_by_tool(&recorded)
-            .remove(&directories)
-            .unwrap_or_default();
-        stale.retain(|directory| directory != self.store);
-        change.remove.insert(directories.clone(), stale);
-        change.add.insert(directories, vec![self.store.to_owned()]);
-        if deny {
-            let rule = vec![CODEX_DENY.to_owned()];
-            change.add.insert(settings::DENY.to_owned(), rule);
-        }
-
+        let owned = Owned::new(self.records.common().shared_entry(&id), &tree.git_dir);
+        let change = owned.change(self.store, deny);
         let mut changed = match settings.preview(&change) {
             Err(e) => return self.settings_failed(&e),
             Ok(changed) => changed,
         };
-        if !changed.added.is_empty() || !changed.removed.is_empty() {
+        if !changed.is_empty() {
             if !self.may_still_write(path, tree, standing::SETTINGS)? {
                 return Ok(());
             }
-            // Before they are added, so that a call cut off in between leaves
-            // them known as the tool's; then only what it did.
-            let planned = settings_entry(&recorded, path, &changed);
-            self.set_shared(&id, Some(planned))?;
-            changed = match settings.apply(&change) {
-                Err(e) => {
-                    self.set_shared(&id, before)?;
-                    return self.settings_failed(&e);
-                }
+            let planned = owned.planned(path, &changed);
+            let apply = || settings.apply(&change);
+            changed = match self.records.plan_shared(&id, planned, apply)? {
+                Err(e) => return self.settings_failed(&e),
                 Ok(changed) => changed,
             };
         }
@@ -642,19 +601,15 @@ impl Connection<'_> {
                 }
             }
         }
-        if changed.added.is_empty() && changed.removed.is_empty() {
+        if changed.is_empty() {
             self.report.add("ok", path);
         }
-
-        let mut done = settings_entry(&recorded, path, &changed);
-        let mut added = added_by_tool(&done);
-        if let Some(directories) = added.get_mut(settings::DIRECTORIES) {
-            directories.retain(|directory| directory == self.store);
-        }
-        added.retain(|_, entries| !entries.is_empty());
-        let keep = !added.is_empty() || done.contains_key("created_dir");
-        done.insert("added".to_owned(), json!(added));
-        self.set_shared(&id, keep.then_some(done))
+        let done = owned.done(path, &changed, self.store);
+        self.records.change_common(|record| match done {
+            Some(done) => record.put_shared(&id, done),
+            None => record.drop_shared(&id),
+        })?;
+        Ok(())
     }
 
     fn settings_failed(&mut self, e: &settings::Error) -> Result<()> {
@@ -676,31 +631,4 @@ impl Connection<'_> {
 /// directory as.
 fn settings_id(git_dir: &str) -> String {
     format!("settings:{git_dir}")
-}
-
-/// The entries in the settings that the record `entry` says the tool added.
-fn added_by_tool(entry: &Entry) -> Entries {
-    let added = entry.get("added").cloned().unwrap_or_default();
-    serde_json::from_value(added).unwrap_or_default()
-}
-
-/// The record `recorded` of the settings at `path`, once `changed` is done.
-fn settings_entry(recorded: &Entry, path: &str, changed: &Changed) -> Entry {
-    let mut entry = recorded.clone();
-    entry.insert("file".to_owned(), path.into());
-    if changed.made_directory {
-        entry.insert("created_dir".to_owned(), true.into());
-    }
-    if !changed.existed && !changed.added.is_empty() {
-        entry.insert("created_file".to_owned(), true.into());
-    }
-    let mut added = added_by_tool(recorded);
-    for (list, entries) in &changed.added {
-        let there = added.entry(list.clone()).or_default();
-        there.extend(entries.iter().cloned());
-        there.sort();
-        there.dedup();
-    }
-    entry.insert("added".to_owned(), json!(added));
-    entry
 }

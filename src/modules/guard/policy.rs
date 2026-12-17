@@ -17,7 +17,7 @@ pub struct Word {
     pub text: String,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Path,
     EarlierPath,
@@ -95,21 +95,22 @@ impl Policy {
                 words.push(Word { kind, text });
             }
         };
+        let real_home = realpath(home).ok();
+        let homes = [Some(home), real_home.as_deref()];
+        let homes: Vec<&str> = homes.into_iter().flatten().collect();
         // The link may reach the sidecar through a symlink.
         let paths: Vec<&str> = [Some(current.as_str()), linked.as_deref()]
             .into_iter()
             .flatten()
             .map(|path| path.trim_end_matches('/'))
             .collect();
-        for path in &paths {
-            for form in path_forms(path, home) {
-                add(Kind::Path, form);
-            }
-        }
         // What a link could not write may still hold them.
-        for path in &earlier {
-            for form in path_forms(path, home) {
-                add(Kind::EarlierPath, form);
+        let earlier = earlier
+            .iter()
+            .map(|path| (Kind::EarlierPath, path.as_str()));
+        for (kind, path) in paths.iter().map(|path| (Kind::Path, *path)).chain(earlier) {
+            for form in path_forms(path, &homes) {
+                add(kind, form);
             }
         }
         // Before the name, whose exception does not hold for them.
@@ -159,13 +160,12 @@ fn verified(
     Ok(Some(manifest))
 }
 
-/// `path` as the tool or a person may write it: as it is, from `~`, also
-/// when the home directory is reached through a symlink, and each escaped as
-/// in the JSON and TOML strings the tool writes. Some may be the same.
-fn path_forms(path: &str, home: &str) -> Vec<String> {
+/// `path` as the tool or a person may write it: as it is, from `~`, with
+/// `homes` the home directory as given and as its real path, and each escaped
+/// as in the JSON and TOML strings the tool writes. Some may be the same.
+fn path_forms(path: &str, homes: &[&str]) -> Vec<String> {
     let mut forms = vec![path.to_owned()];
-    let real = realpath(home).ok();
-    for home in [Some(home), real.as_deref()].into_iter().flatten() {
+    for home in homes {
         let home = home.trim_end_matches('/');
         if !home.is_empty()
             && let Some(rest) = below(path, home)
@@ -188,22 +188,22 @@ mod tests {
 
     #[test]
     fn a_path_is_written_in_several_forms() {
-        let mut forms = path_forms("/home/u/a\"b", "/home/u/");
+        let mut forms = path_forms("/home/u/a\"b", &["/home/u/"]);
         forms.sort();
-        // The home directory may or may not be its own real path.
-        forms.dedup();
         assert_eq!(
             forms,
             ["/home/u/a\"b", "/home/u/a\\\"b", "~/a\"b", "~/a\\\"b"]
         );
-        assert!(!path_forms("/home/user2/foo-local", "/home/u").contains(&"~".to_owned()));
-        assert!(path_forms("/foo", "/").iter().all(|form| form == "/foo"));
+        assert!(!path_forms("/home/user2/foo-local", &["/home/u"]).contains(&"~".to_owned()));
+        assert!(path_forms("/foo", &["/"]).iter().all(|form| form == "/foo"));
 
         let dir = TestDir::new();
         std::fs::create_dir(dir.at("real")).unwrap();
         std::os::unix::fs::symlink("real", dir.at("home")).unwrap();
         let real = realpath(&dir.at("real")).unwrap();
-        let forms = path_forms(&format!("{real}/foo-local"), &dir.at("home"));
+        let home = dir.at("home");
+        let real_home = realpath(&home).unwrap();
+        let forms = path_forms(&format!("{real}/foo-local"), &[&home, &real_home]);
         assert!(forms.contains(&"~/foo-local".to_owned()), "{forms:?}");
     }
 }
