@@ -51,8 +51,19 @@ impl std::error::Error for Error {}
 /// One thing a record lists: an item or an entry in a shared file.
 pub type Entry = Map<String, Value>;
 
+/// An entry of these fields.
+pub fn entry<const N: usize>(fields: [(&str, Value); N]) -> Entry {
+    let owned = |(key, value): (&str, Value)| (key.to_owned(), value);
+    fields.into_iter().map(owned).collect()
+}
+
+/// The text an entry has at `key`, if any.
+pub fn text<'e>(entry: &'e Entry, key: &str) -> Option<&'e str> {
+    entry.get(key)?.as_str()
+}
+
 /// What a record holds. Keys this version does not know stay as they are.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Record(Map<String, Value>);
 
 impl Record {
@@ -95,11 +106,15 @@ impl Record {
         saved.map_err(|e| Error::new(&path, e))
     }
 
-    /// Changes the record and saves it. When it cannot be saved, it stays as
-    /// it was, so that no later save writes the change after all.
+    /// Changes the record and saves it, unless the change leaves it as it
+    /// was. When it cannot be saved, it stays as it was, so that no later
+    /// save writes the change after all.
     fn change(&mut self, git_dir: &str, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
         let mut changed = self.clone();
         change(&mut changed);
+        if changed == *self {
+            return Ok(());
+        }
         changed.save(git_dir)?;
         *self = changed;
         Ok(())
@@ -115,13 +130,34 @@ impl Record {
         self.0.get("store")?.as_str()
     }
 
+    /// Names the sidecar that a `link` verified. The one it takes the place
+    /// of stays as an earlier one.
     pub fn set_store(&mut self, store: &str) {
-        self.0.insert("store".to_owned(), store.into());
+        let previous = self.0.insert("store".to_owned(), store.into());
+        let mut earlier = self.list(EARLIER).to_vec();
+        earlier.retain(|path| path != store && previous.as_ref() != Some(path));
+        earlier.extend(previous.filter(|path| path != store));
+        if earlier.is_empty() {
+            self.0.shift_remove(EARLIER);
+        } else {
+            self.0.insert(EARLIER.to_owned(), earlier.into());
+        }
     }
 
-    /// Forgets the sidecar, and what was moved into it.
+    /// Lists `store` among the earlier sidecars while a `link` writes for
+    /// it, so that one cut off midway leaves its path known even after the
+    /// sidecar moves on; [`Record::set_store`] takes it out again.
+    pub fn plan_store(&mut self, store: &str) {
+        let earlier = self.list_mut(EARLIER);
+        if !earlier.iter().any(|path| path == store) {
+            earlier.push(store.into());
+        }
+    }
+
+    /// Forgets the sidecar, the earlier ones, and what was moved into them.
     pub fn close(&mut self) {
         self.0.shift_remove("store");
+        self.0.shift_remove(EARLIER);
         self.0.shift_remove("moved");
     }
 
@@ -192,14 +228,18 @@ impl Record {
     }
 
     fn put(&mut self, list: List, id: &str, mut entry: Entry) {
-        self.drop(list, id);
         entry.insert(list.key.to_owned(), id.into());
-        self.list_mut(list.name).push(Value::Object(entry));
+        let entry = Value::Object(entry);
+        let entries = self.list_mut(list.name);
+        match entries.iter_mut().find(|entry| list.holds(entry, id)) {
+            Some(there) => *there = entry,
+            None => entries.push(entry),
+        }
     }
 
     fn drop(&mut self, list: List, id: &str) {
         self.list_mut(list.name)
-            .retain(|entry| !entry.as_object().is_some_and(|e| list.names(e, id)));
+            .retain(|entry| !list.holds(entry, id));
     }
 }
 
@@ -221,7 +261,11 @@ const SHARED: List = List {
 
 impl List {
     fn names(self, entry: &Entry, id: &str) -> bool {
-        entry.get(self.key).and_then(Value::as_str) == Some(id)
+        text(entry, self.key) == Some(id)
+    }
+
+    fn holds(self, value: &Value, id: &str) -> bool {
+        value.as_object().is_some_and(|entry| self.names(entry, id))
     }
 }
 
@@ -247,15 +291,27 @@ fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
     }
 }
 
+/// Where the common record keeps the sidecars that the clone was linked to
+/// before, since a `link` that could not write an item left their paths in
+/// it. The Python version keeps the list, but neither reads nor extends it.
+const EARLIER: &str = "earlier";
+
 const STORE_PROBLEM: &str = "store is not a path";
+const EARLIER_PROBLEM: &str = "earlier is not a list of paths";
+
+/// Whether `value`, where there is one, is a list whose every element is
+/// `valid`.
+fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
+    value.is_none_or(|list| list.as_array().is_some_and(|all| all.iter().all(valid)))
+}
+
+fn strings(value: &Value) -> bool {
+    list_of(Some(value), Value::is_string)
+}
 
 /// Why a record is not one that the tool wrote, so that nothing it lists is
 /// taken for the tool's.
 fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
-    fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
-        value.is_none_or(|list| list.as_array().is_some_and(|all| all.iter().all(valid)))
-    }
-    let strings = |value: Option<&Value>| list_of(value, Value::is_string);
     let texts = |entry: &Value, keys: &[&str]| {
         keys.iter()
             .all(|key| entry.get(key).is_none_or(Value::is_string))
@@ -270,10 +326,10 @@ fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
     let shared = |entry: &Value| {
         entry[SHARED.key].is_string()
             && texts(entry, &["kind", "file", "git_dir", "rel"])
-            && strings(entry.get("patterns"))
+            && entry.get("patterns").is_none_or(strings)
             && entry.get("added").is_none_or(|added| {
                 let added = added.as_object();
-                added.is_some_and(|added| added.values().all(|list| strings(Some(list))))
+                added.is_some_and(|added| added.values().all(strings))
             })
     };
     if !list_of(record.get(SHARED.name), shared) {
@@ -282,8 +338,11 @@ fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
     if !record.get("store").is_none_or(Value::is_string) {
         return Some(STORE_PROBLEM);
     }
-    if !strings(record.get("moved")) {
+    if !record.get("moved").is_none_or(strings) {
         return Some("moved is not a list of paths");
+    }
+    if !record.get(EARLIER).is_none_or(strings) {
+        return Some(EARLIER_PROBLEM);
     }
     None
 }
@@ -329,6 +388,29 @@ impl Records {
         self.common.change(&self.common_dir, change)
     }
 
+    /// Records `planned` as the shared entry `id` before `write` changes
+    /// the file, so that a call cut off in between leaves what it was to
+    /// add known as the tool's. When `write` fails, having changed nothing,
+    /// the entry is put back as it was, so that an entry the user makes
+    /// later stays the user's. Returns what `write` did.
+    pub fn plan_shared<T, E>(
+        &mut self,
+        id: &str,
+        planned: Entry,
+        write: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, Error> {
+        let before = self.common.shared_entry(id).cloned();
+        self.change_common(|record| record.put_shared(id, planned))?;
+        let written = write();
+        if written.is_err() {
+            self.change_common(|record| match before {
+                Some(entry) => record.put_shared(id, entry),
+                None => record.drop_shared(id),
+            })?;
+        }
+        Ok(written)
+    }
+
     /// The record of the worktree with this Git directory, one of those
     /// loaded.
     pub fn worktree(&self, git_dir: &str) -> &Record {
@@ -352,15 +434,15 @@ impl Records {
 /// Whether the call that recorded `item` was cut off before it was done, so
 /// that what it was to leave may be there in part, or not at all.
 pub fn is_pending(item: &Entry) -> bool {
-    item.get("state").and_then(Value::as_str) == Some("pending")
+    text(item, "state") == Some("pending")
 }
 
 /// What tells a directory from another made later in its place, to be kept
 /// in its item.
 pub fn fingerprint(directory: &Stat) -> Entry {
-    let mut fingerprint = Map::from_iter([
-        ("dev".to_owned(), directory.dev().into()),
-        ("ino".to_owned(), directory.ino().into()),
+    let mut fingerprint = entry([
+        ("dev", directory.dev().into()),
+        ("ino", directory.ino().into()),
     ]);
     if let Some(birth) = directory.birth() {
         fingerprint.insert("birth".to_owned(), birth.into());
@@ -413,16 +495,41 @@ fn open_lock(path: &str) -> Result<File, Error> {
         .map_err(|e| Error::new(path, e))
 }
 
-/// The real path of the sidecar that the record in the common Git directory
-/// `common_dir` names; None without a record, or when it names none. Nothing
+/// The sidecars of a clone, by their real paths.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stores {
+    /// The one that the last `link` verified.
+    pub current: String,
+    /// Those linked before it, which what was left then may still name.
+    pub earlier: Vec<String>,
+}
+
+/// The sidecars that the record in the common Git directory `common_dir`
+/// names; None without a record, or when it names no current one. Nothing
 /// else in the record is checked, so that the guard works beside entries
 /// that `link` and `unlink` refuse.
-pub fn store(common_dir: &str) -> Result<Option<String>, Error> {
+pub fn stores(common_dir: &str) -> Result<Option<Stores>, Error> {
     let path = join(common_dir, RECORD_PATH);
-    match read(&path)?.and_then(|mut record| record.remove("store")) {
+    let Some(mut record) = read(&path)? else {
+        return Ok(None);
+    };
+    let problem = |why| Err(Error::new(&path, why));
+    let earlier = match record.shift_remove(EARLIER) {
+        None => Vec::new(),
+        Some(Value::Array(list)) if list.iter().all(Value::is_string) => list,
+        Some(_) => return problem(EARLIER_PROBLEM),
+    };
+    let earlier = earlier.into_iter().filter_map(|path| match path {
+        Value::String(path) => Some(path),
+        _ => None,
+    });
+    match record.shift_remove("store") {
         None => Ok(None),
-        Some(Value::String(store)) => Ok(Some(store)),
-        Some(_) => Err(Error::new(&path, STORE_PROBLEM)),
+        Some(Value::String(current)) => Ok(Some(Stores {
+            current,
+            earlier: earlier.collect(),
+        })),
+        Some(_) => problem(STORE_PROBLEM),
     }
 }
 
@@ -465,7 +572,8 @@ mod tests {
     fn read(record: &str) -> Result<Option<String>, String> {
         let dir = git_dir(record);
         let path = format!("{}: ", dir.at(RECORD_PATH));
-        store(dir.path()).map_err(|e| e.to_string().replace(&path, ""))
+        let stores = stores(dir.path()).map_err(|e| e.to_string().replace(&path, ""))?;
+        Ok(stores.map(|stores| stores.current))
     }
 
     #[test]
@@ -473,7 +581,7 @@ mod tests {
         let record = r#"{"items": [], "store": "/s/foo-local", "version": 1}"#;
         assert_eq!(read(record), Ok(Some("/s/foo-local".to_owned())));
         assert_eq!(read(r#"{"items": [], "version": 1}"#), Ok(None));
-        assert_eq!(store(TestDir::new().path()).unwrap(), None);
+        assert_eq!(stores(TestDir::new().path()).unwrap(), None);
     }
 
     #[test]
@@ -484,6 +592,10 @@ mod tests {
         assert_eq!(
             read(r#"{"store": 1}"#),
             Err("store is not a path".to_owned())
+        );
+        assert_eq!(
+            read(r#"{"store": "/s", "earlier": "/old"}"#),
+            Err("earlier is not a list of paths".to_owned())
         );
         assert!(read(r#"{"version": 2}"#).unwrap_err().contains("upgrade"));
         assert!(read("{").is_err());
@@ -535,7 +647,7 @@ mod tests {
 }
 "#;
 
-    fn entry(fields: Value) -> Entry {
+    fn object(fields: Value) -> Entry {
         fields.as_object().unwrap().clone()
     }
 
@@ -557,13 +669,13 @@ mod tests {
         assert_eq!(record.moved().count(), 1);
         record.put_item(
             "GEMINI.md",
-            entry(json!({"kind": "symlink", "state": "pending"})),
+            object(json!({"kind": "symlink", "state": "pending"})),
         );
         record.put_item(
             "GEMINI.md",
-            entry(json!({"kind": "symlink", "state": "done"})),
+            object(json!({"kind": "symlink", "state": "done"})),
         );
-        record.put_shared("exclude", entry(json!({"patterns": ["/.codex/"]})));
+        record.put_shared("exclude", object(json!({"patterns": ["/.codex/"]})));
         record.add_moved("/s/foo-local/.state/moved/x");
         record.save(dir.path()).unwrap();
 
@@ -579,6 +691,29 @@ mod tests {
     }
 
     #[test]
+    fn the_sidecars_linked_before_stay_until_it_is_closed() {
+        let dir = git_dir(PYTHON);
+        let mut record = Record::load(dir.path()).unwrap();
+        for (store, earlier) in [
+            ("/s/foo-local", ""),
+            ("/b", "/s/foo-local"),
+            ("/c", "/s/foo-local /b"),
+            ("/b", "/s/foo-local /c"),
+        ] {
+            record.plan_store(store);
+            record.set_store(store);
+            record.save(dir.path()).unwrap();
+            let named = stores(dir.path()).unwrap().unwrap();
+            assert_eq!(
+                (named.current.as_str(), &*named.earlier.join(" ")),
+                (store, earlier)
+            );
+        }
+        record.close();
+        assert!(!record.0.contains_key(EARLIER));
+    }
+
+    #[test]
     fn a_record_with_nothing_left_is_deleted() {
         let dir = git_dir(PYTHON);
         let exists = || fs::exists(dir.at(RECORD_PATH)).unwrap();
@@ -588,7 +723,8 @@ mod tests {
         record.drop_shared("exclude");
         record.save(dir.path()).unwrap();
         // The guard takes its names from the store until it is closed.
-        assert_eq!(store(dir.path()).unwrap().as_deref(), Some("/s/foo-local"));
+        let named = stores(dir.path()).unwrap().unwrap();
+        assert_eq!(named.current, "/s/foo-local");
         record.close();
         assert!(record.is_empty());
         record.save(dir.path()).unwrap();
@@ -616,7 +752,7 @@ mod tests {
         let dir = TestDir::new();
         fs::create_dir(dir.at("oss-sidecar")).unwrap();
         std::os::unix::fs::symlink(dir.at("gone"), dir.at(RECORD_PATH)).unwrap();
-        assert!(store(dir.path()).is_err());
+        assert!(stores(dir.path()).is_err());
         assert!(Records::load(dir.path(), []).is_err());
         assert!(any(dir.path()).unwrap());
     }
@@ -638,6 +774,21 @@ mod tests {
         let again = Records::load(dir.path(), []).unwrap();
         let paths: Vec<_> = again.common().items().map(|item| &item["path"]).collect();
         assert_eq!(paths, [".codex", "b"]);
+    }
+
+    #[test]
+    fn a_change_to_what_is_there_already_writes_nothing() {
+        let dir = git_dir(PYTHON);
+        let mut records = Records::load(dir.path(), []).unwrap();
+        let codex = records.common().item(".codex").unwrap().clone();
+        records
+            .change_common(|record| record.put_item("a", Entry::new()))
+            .unwrap();
+        fs::remove_file(dir.at(RECORD_PATH)).unwrap();
+        records
+            .change_common(|record| record.put_item(".codex", codex))
+            .unwrap();
+        assert!(!fs::exists(dir.at(RECORD_PATH)).unwrap());
     }
 
     #[test]
@@ -685,7 +836,7 @@ mod tests {
         assert!(Record::load(dir.path()).unwrap().is_empty());
         // The guard reads the store of a record whose items are broken.
         let dir = git_dir(r#"{"items": {}, "store": "/s"}"#);
-        assert_eq!(store(dir.path()).unwrap().as_deref(), Some("/s"));
+        assert_eq!(stores(dir.path()).unwrap().unwrap().current, "/s");
     }
 
     #[test]

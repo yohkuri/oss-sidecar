@@ -1,16 +1,18 @@
 //! `.codex/` at the worktree's root, which holds only the `config.toml` that
 //! lets Codex write to the sidecar. Codex loads everything in that
-//! directory, so the tool owns it whole or not at all. Here is only what is
-//! there and whose it is. See "Keeping `.codex/` the tool's own" in
-//! docs/design.md.
+//! directory, so the tool owns it whole or not at all. See "Keeping
+//! `.codex/` the tool's own" in docs/design.md.
 
+use std::fs;
 use std::io;
 
+use super::aside::Aside;
+use super::{Error, not_made};
 use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind};
-use crate::ownership::{Entry, fingerprint_matches, is_pending};
+use crate::ownership::{Entry, Records, entry, fingerprint, fingerprint_matches, is_pending, text};
 
 /// The directory in the worktree, as Git is asked about it.
 pub const PATH: &str = ".codex/";
@@ -74,6 +76,64 @@ impl Ours {
             Found::File(_) | Found::Other => Config::Changed,
         })
     }
+
+    /// Moves `name` out of the directory, and returns its new path.
+    pub fn move_aside(&self, name: &str, aside: &Aside) -> io::Result<String> {
+        let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
+        aside.take(&self.dir, name)
+    }
+
+    /// Writes `config.toml` where there is none, or one that the tool wrote
+    /// before. Any other stays, also one made just now.
+    pub fn write(&self) -> io::Result<()> {
+        match self.config()? {
+            Config::Current => return Ok(()),
+            Config::Missing => {}
+            Config::Stale => self.dir.unlink(CONFIG)?,
+            Config::Changed => return Err(not_made(io::ErrorKind::AlreadyExists.into())),
+        }
+        self.dir
+            .create(CONFIG, self.want.as_bytes())
+            .map_err(not_made)
+    }
+
+    /// What the record says of the directory, with the `config.toml` that
+    /// the tool writes there now.
+    pub fn done(&self) -> io::Result<Entry> {
+        let mut item = fingerprint(&fstat(&self.dir)?);
+        item.extend(entry([
+            ("kind", "codex".into()),
+            ("state", "done".into()),
+            ("sha256", sha256(self.want.as_bytes()).into()),
+        ]));
+        Ok(item)
+    }
+}
+
+/// Makes the directory with its `config.toml` in the worktree at `top`, with
+/// the Git directory `git_dir`, where [`inspect`] found nothing. The caller
+/// has asked Git about the path just before.
+///
+/// The record says what is about to be made first, and which directory it is
+/// as soon as it is there, so that a call cut off midway leaves nothing that
+/// is not known as the tool's, a part of the file included.
+pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> Result<(), Error> {
+    let path = join(top, NAME);
+    let pending = entry([("kind", "codex".into()), ("state", "pending".into())]);
+    records.change_worktree(git_dir, |record| record.put_item(NAME, pending))?;
+    if let Err(e) = fs::create_dir(&path) {
+        records.change_worktree(git_dir, |record| record.drop_item(NAME))?;
+        return Err(not_made(e).into());
+    }
+    let made = Ours {
+        dir: Dir::open(&path)?,
+        want: config(store),
+        earlier: Vec::new(),
+    };
+    let done = made.done()?;
+    records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
+    made.write()?;
+    Ok(())
 }
 
 /// The tool's `config.toml` for the sidecar at `store`. The Python version
@@ -128,7 +188,7 @@ pub fn inspect(
             State::Foreign
         });
     }
-    let recorded = item.and_then(|item| item.get("sha256")?.as_str());
+    let recorded = item.and_then(|item| text(item, "sha256"));
     let mut earlier: Vec<String> = recorded.map(str::to_owned).into_iter().collect();
     earlier.extend(previous.map(|previous| sha256(previous.as_bytes())));
     Ok(State::Ours(Ours { dir, want, earlier }))
@@ -136,13 +196,11 @@ pub fn inspect(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
     use crate::base::json::Map;
-    use crate::base::testdir::TestDir;
-    use crate::ownership::fingerprint;
+    use crate::base::testdir::{TestDir, names};
 
     const STORE: &str = "/s";
     const OLD: &str = "/old";
@@ -275,6 +333,56 @@ mod tests {
         fs::create_dir(dir.at(".codex/rules")).unwrap();
         fs::write(dir.at(".codex/a.toml"), "").unwrap();
         assert_eq!(found.extra().unwrap(), ["a.toml", "rules"]);
+    }
+
+    #[test]
+    fn the_directory_is_made_with_its_file_and_recorded() {
+        let dir = TestDir::new();
+        let mut records = Records::load(dir.path(), [dir.path()]).unwrap();
+        create(dir.path(), dir.path(), STORE, &mut records).unwrap();
+        assert_eq!(names(&dir.at(NAME)), [CONFIG.as_str()]);
+        let item = records.common().item(NAME).unwrap();
+        assert!(!is_pending(item));
+        let found = ours(&dir, item, None);
+        assert_eq!(found.config().unwrap(), Config::Current);
+        assert_eq!(
+            text(item, "sha256"),
+            Some(&*sha256(config(STORE).as_bytes()))
+        );
+    }
+
+    #[test]
+    fn a_directory_someone_made_meanwhile_stays_and_is_not_recorded() {
+        let dir = holding(None);
+        let mut records = Records::load(dir.path(), [dir.path()]).unwrap();
+        let failed = create(dir.path(), dir.path(), STORE, &mut records);
+        assert!(matches!(failed, Err(Error::Item(_))), "{failed:?}");
+        assert!(names(&dir.at(NAME)).is_empty());
+        assert_eq!(records.common().item(NAME), None);
+    }
+
+    #[test]
+    fn only_what_the_tool_wrote_is_written_over() {
+        let dir = holding(Some(&config(OLD)));
+        let path = dir.at(CONFIG_PATH);
+        let item = done(&dir, &config(OLD));
+        let found = ours(&dir, &item, None);
+        found.write().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), config(STORE));
+        fs::write(&path, "mine").unwrap();
+        assert!(found.write().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
+        fs::remove_file(&path).unwrap();
+        symlink(dir.at("elsewhere"), &path).unwrap();
+        assert!(found.write().is_err());
+        assert_eq!(names(dir.path()), [NAME]);
+        // What the path leads to by now is not written to either.
+        fs::remove_file(&path).unwrap();
+        fs::rename(dir.at(NAME), dir.at("aside")).unwrap();
+        fs::create_dir(dir.at(NAME)).unwrap();
+        found.write().unwrap();
+        assert!(names(&dir.at(NAME)).is_empty());
+        assert_eq!(names(&dir.at("aside")), [CONFIG.as_str()]);
     }
 
     #[test]

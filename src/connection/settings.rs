@@ -6,11 +6,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Component, Dir, Edit, FileType};
+use crate::ownership::{Entry, entry};
 
 /// Where the file is, in the worktree.
 pub const PATH: &str = ".claude/settings.local.json";
@@ -21,8 +24,31 @@ const PERMISSIONS: &str = "permissions";
 pub const DIRECTORIES: &str = "additionalDirectories";
 pub const DENY: &str = "deny";
 
+/// The entry of [`DENY`] that keeps Claude Code from editing the `.codex/`
+/// at the root of its working directory.
+pub const CODEX_DENY: &str = "Edit(/.codex/**)";
+
 /// Entries by the list they are in, as the ownership record keeps them.
 pub type Entries = BTreeMap<String, Vec<String>>;
+
+/// Whether Claude Code keeps the file with each worktree of the clone rather
+/// than in the main one, whose root is `main`: where that is the home
+/// directory `home`, or where its root, `.git` or `.claude` is not the
+/// user's (docs; since 2.1.211).
+pub fn per_worktree(main: &str, home: &str) -> io::Result<bool> {
+    if fsx::same_path(main, home)? {
+        return Ok(true);
+    }
+    let user = rustix::process::getuid().as_raw();
+    for name in ["", ".git", ".claude"] {
+        match fs::symlink_metadata(join(main, name)) {
+            Ok(entry) if entry.uid() != user => return Ok(true),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
+}
 
 /// Why the settings were not read or not written.
 #[derive(Debug)]
@@ -90,6 +116,102 @@ pub struct Changed {
     pub added: Entries,
     pub removed: Entries,
     pub deleted: bool,
+}
+
+impl Changed {
+    /// Whether no entry was added or removed.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// What the common ownership record says of the tool's entries in one
+/// worktree's settings, and what it is to say once they are changed.
+#[derive(Debug)]
+pub struct Owned {
+    entry: Entry,
+    added: Entries,
+}
+
+impl Owned {
+    /// The record `recorded` of the settings of the worktree with the Git
+    /// directory `git_dir`, or a new one.
+    pub fn new(recorded: Option<&Entry>, git_dir: &str) -> Owned {
+        let entry = recorded.cloned().unwrap_or_else(|| {
+            entry([
+                ("kind", "settings".into()),
+                ("git_dir", git_dir.into()),
+                ("rel", PATH.into()),
+            ])
+        });
+        let added = entry.get("added").cloned().unwrap_or_default();
+        let added = serde_json::from_value(added).unwrap_or_default();
+        Owned { entry, added }
+    }
+
+    /// The change that puts the sidecar at `store` into the settings, and
+    /// with `deny` the rule against editing `.codex/`, and takes out a
+    /// sidecar the tool put there before.
+    pub fn change(&self, store: &str, deny: bool) -> Change {
+        let mut stale = self.added.get(DIRECTORIES).cloned().unwrap_or_default();
+        stale.retain(|directory| directory != store);
+        let mut change = Change::default();
+        change.remove.insert(DIRECTORIES.to_owned(), stale);
+        change
+            .add
+            .insert(DIRECTORIES.to_owned(), vec![store.to_owned()]);
+        if deny {
+            change
+                .add
+                .insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
+        }
+        change
+    }
+
+    /// The record before the file at `path` is changed as `changed` says,
+    /// with all the tool has added so far and is to add.
+    pub fn planned(&self, path: &str, changed: &Changed) -> Entry {
+        self.entry(path, changed, self.added_with(changed))
+    }
+
+    /// The record once the file at `path` was changed as `changed` says,
+    /// for the sidecar at `store`, or None when nothing of the tool's is
+    /// left there.
+    pub fn done(&self, path: &str, changed: &Changed, store: &str) -> Option<Entry> {
+        let mut added = self.added_with(changed);
+        if let Some(directories) = added.get_mut(DIRECTORIES) {
+            directories.retain(|directory| directory == store);
+        }
+        added.retain(|_, entries| !entries.is_empty());
+        let keep = !added.is_empty();
+        let entry = self.entry(path, changed, added);
+        (keep || entry.contains_key("created_dir")).then_some(entry)
+    }
+
+    fn added_with(&self, changed: &Changed) -> Entries {
+        let mut added = self.added.clone();
+        for (list, entries) in &changed.added {
+            let there = added.entry(list.clone()).or_default();
+            there.extend(entries.iter().cloned());
+            there.sort();
+            there.dedup();
+        }
+        added
+    }
+
+    fn entry(&self, path: &str, changed: &Changed, added: Entries) -> Entry {
+        let mut entry = self.entry.clone();
+        entry.insert("file".to_owned(), path.into());
+        if changed.made_directory {
+            entry.insert("created_dir".to_owned(), true.into());
+        }
+        if !changed.existed && !changed.added.is_empty() {
+            entry.insert("created_file".to_owned(), true.into());
+        }
+        let added = serde_json::to_value(added).expect("lists of strings");
+        entry.insert("added".to_owned(), added);
+        entry
+    }
 }
 
 /// The settings file of one worktree. Each call opens the `.claude` that is
@@ -223,7 +345,7 @@ fn merged(data: Option<&[u8]>, change: &Change) -> Result<(Edit, Changed), Strin
     };
     let edit = if changed.deleted {
         Edit::Delete
-    } else if changed.added.is_empty() && changed.removed.is_empty() {
+    } else if changed.is_empty() {
         Edit::Keep
     } else {
         Edit::Write(format!("{:#}\n", Value::Object(settings)).into_bytes())
@@ -281,11 +403,20 @@ fn merge(settings: &mut Map<String, Value>, change: &Change) -> Result<(Entries,
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::os::unix::fs::symlink;
 
     use super::*;
     use crate::base::testdir::{TestDir, fifo, names};
+
+    #[test]
+    fn the_file_is_with_each_worktree_where_the_main_one_is_not_usable() {
+        let (dir, home) = (TestDir::new(), TestDir::new());
+        assert!(!per_worktree(dir.path(), home.path()).unwrap());
+        assert!(per_worktree(home.path(), home.path()).unwrap());
+        if !rustix::process::getuid().is_root() {
+            assert!(per_worktree("/usr", home.path()).unwrap());
+        }
+    }
 
     fn worktree(settings: &str) -> TestDir {
         let dir = TestDir::new();

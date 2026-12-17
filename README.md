@@ -361,9 +361,9 @@ not fetched the public repository, the first push checks the whole history.
 - **It catches accidents.** `git commit --no-verify` and `git push --no-verify`
   skip it, and it does not see pull request bodies or comments written on
   GitHub.
-- **A name meant to be public.** When the sidecar's directory name is already
-  in the tracked files, `link` lets it pass in that clone and says so.
-  `sidecar link --allow-name` does the same for a name you are about to commit.
+- **A name meant to be public.** When the project holds the sidecar's directory
+  name on purpose, `sidecar link --allow-name` lets it pass in that clone. A
+  later `link` without the option checks the name again.
 
 ## Commands
 

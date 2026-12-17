@@ -1,8 +1,10 @@
 //! The link from a checkout to its sidecar: whether it holds, without
-//! changing anything.
+//! changing anything, and in [`connect`], what `link` writes.
 //!
 //! The link is the sidecar's absolute path in the clone's own Git config
 //! ([`crate::prelude::STORE_KEY`]). See "Linking" in docs/design.md.
+
+pub mod connect;
 
 use std::fmt;
 use std::fs;
@@ -12,9 +14,9 @@ use std::path::Path;
 
 use crate::base::posix_path;
 use crate::fsx::contains;
-use crate::git::{self, Git, SSH_TIMEOUT};
+use crate::git::{self, Git, SSH_TIMEOUT, Worktree};
 use crate::manifest::{self, Manifest};
-use crate::public;
+use crate::public::{self, Check, RepoId};
 
 /// A sidecar that a link was found to name rightly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,39 +78,86 @@ pub fn broken(why: &str) -> String {
 /// does not say where the main worktree is ([`Git::main_root`]), so a
 /// sidecar inside that one is refused only from there.
 pub fn resolve(git: &Git, home: &str, linked: &str, top: &str) -> Result<Target, Error> {
+    let target = sidecar(linked)?;
+    let checkout = Checkout::find(git, top)?;
+    let check = belongs(git, &target.manifest.public, top)?;
+    if !check.ok {
+        return Err(Error::Refused(format!("{top}: {}", check.reason)));
+    }
+    checkout.allows(&target.store, home)?;
+    Ok(target)
+}
+
+/// The sidecar that `linked` leads to, whatever checkout it is for.
+fn sidecar(linked: &str) -> Result<Target, Error> {
     // Else it would name another place from each working directory.
     if !posix_path::isabs(linked) {
         let why = format!("the link {linked} is not an absolute path");
         return Err(Error::Refused(why));
     }
-    let unreadable = |e: io::Error| Error::Refused(format!("the sidecar {linked}: {e}"));
-    let store = posix_path::realpath(linked).map_err(unreadable)?;
+    let store = posix_path::realpath(linked).map_err(|e| unreadable(linked, e))?;
     let manifest = manifest::load(&store)?;
     // realpath passes over what is not there, so `gone/../sidecar` gets here.
     if !Path::new(linked).is_dir() {
         let why = format!("the link {linked} does not lead to a directory");
         return Err(Error::Refused(why));
     }
+    Ok(Target { store, manifest })
+}
 
-    let worktrees = git.worktrees(top)?;
-    if worktrees.first().is_none_or(|main| main.bare) {
-        let why = "a bare repository with worktrees is not supported".to_owned();
-        return Err(Error::Refused(why));
-    }
-    let main = git.main_root(top, &git.common_dir(top)?, &worktrees)?;
+fn unreadable(store: &str, e: io::Error) -> Error {
+    Error::Refused(format!("the sidecar {store}: {e}"))
+}
 
+/// Whether the worktree at `top` is a checkout of `public`.
+fn belongs(git: &Git, public: &RepoId, top: &str) -> Result<Check, git::Error> {
     let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-    let check = public::check_checkout(git, &manifest.public, top, resolve_ssh)?;
-    if !check.ok {
-        return Err(Error::Refused(format!("{top}: {}", check.reason)));
+    public::check_checkout(git, public, top, resolve_ssh)
+}
+
+/// The clone that a worktree belongs to.
+struct Checkout<'t> {
+    /// The root of that worktree.
+    top: &'t str,
+    common_dir: String,
+    /// The worktrees as Git lists them, the main one first.
+    worktrees: Vec<Worktree>,
+    /// The main worktree's root, when it is known from here.
+    main: Option<String>,
+}
+
+impl<'t> Checkout<'t> {
+    fn find(git: &Git, top: &'t str) -> Result<Checkout<'t>, Error> {
+        Checkout::with(git, top, git.common_dir(top)?)
     }
 
-    // The main worktree as Git lists it can be its Git directory instead.
-    let linked_worktrees = worktrees[1..].iter().map(|worktree| worktree.path.as_str());
-    let paths = linked_worktrees.chain(main.as_deref()).chain([top]);
-    match place_problem(&store, home, paths).map_err(unreadable)? {
-        Some(why) => Err(Error::Refused(why)),
-        None => Ok(Target { store, manifest }),
+    /// The clone as [`Checkout::find`] finds it, whose common Git directory
+    /// is known already.
+    fn with(git: &Git, top: &'t str, common_dir: String) -> Result<Checkout<'t>, Error> {
+        let worktrees = git.worktrees(top)?;
+        if worktrees.first().is_none_or(|main| main.bare) {
+            let why = "a bare repository with worktrees is not supported".to_owned();
+            return Err(Error::Refused(why));
+        }
+        let main = git.main_root(top, &common_dir, &worktrees)?;
+        Ok(Checkout {
+            top,
+            common_dir,
+            worktrees,
+            main,
+        })
+    }
+
+    /// Refuses a sidecar that would not stay private at the real path
+    /// `store`.
+    fn allows(&self, store: &str, home: &str) -> Result<(), Error> {
+        // The main worktree as Git lists it can be its Git directory instead.
+        let linked = self.worktrees[1..].iter().map(|tree| tree.path.as_str());
+        let paths = linked.chain(self.main.as_deref()).chain([self.top]);
+        match place_problem(store, home, paths).map_err(|e| unreadable(store, e))? {
+            Some(why) => Err(Error::Refused(why)),
+            None => Ok(()),
+        }
     }
 }
 

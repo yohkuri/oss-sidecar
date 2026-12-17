@@ -18,6 +18,13 @@ pub struct Linked {
 
 impl Linked {
     pub fn new() -> Linked {
+        let fx = Linked::unlinked();
+        fx.link(&fx.at("foo-local"));
+        fx
+    }
+
+    /// The checkout and its sidecar, with no link yet.
+    pub fn unlinked() -> Linked {
         let dir = TestDir::new();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let root = root.to_str().unwrap().to_owned();
@@ -32,7 +39,6 @@ impl Linked {
         fx.git(&["init", "-q", "foo-local"]);
         std::fs::create_dir(fx.at("foo-local/.sidecar")).unwrap();
         fx.manifest(1, "");
-        fx.link(&fx.at("foo-local"));
         fx
     }
 
@@ -57,6 +63,9 @@ impl Linked {
             }
         }
         command
+            // Where the user's own ignore file and Codex's config are.
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CODEX_HOME")
             .current_dir(&self.root)
             .env("PATH", self.at("bin"))
             .env("HOME", self.at("home"))
