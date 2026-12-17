@@ -46,6 +46,24 @@ pub fn of_index(git: &Git, top: &str, base: Option<&str>) -> Result<Vec<u8>> {
     Ok(git.run(&args, top, Call::CHECKED)?.stdout)
 }
 
+/// The comparison of the commit `id` with `base`, or with its first parent,
+/// or with nothing for a root commit.
+pub fn of_commit(git: &Git, top: &str, base: Option<&str>, id: &str) -> Result<Vec<u8>> {
+    let mut args = vec!["-c", "core.quotePath=false", "diff-tree"];
+    args.extend(["--root", "--diff-merges=first-parent", "--no-commit-id"]);
+    args.extend(OPTIONS);
+    args.extend(base);
+    args.extend([id, "--"]);
+    let output = git.run(&args, top, Call::CHECKED).map_err(|e| {
+        Stop::new(format!(
+            "cannot read what the commit {id} adds; if an object of it is missing here, as git \
+             fsck tells, get it with git fetch --refetch, or from a copy of this clone if no \
+             remote has it: {e}"
+        ))
+    })?;
+    Ok(output.stdout)
+}
+
 /// Where a comparison adds something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Place<'d> {
@@ -61,11 +79,11 @@ fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
     let mut rest = output;
     // `:<mode> <mode> <id> <id> <status>`, then a path or, for a rename, two
     while let Some(entry) = rest.strip_prefix(b":") {
-        let (about, after) = cut(entry)?;
+        let (about, after) = cut(entry, 0)?;
         let status = about.rsplit(|&b| b == b' ').next()?.first()?;
-        let (mut path, mut after) = cut(after)?;
+        let (mut path, mut after) = cut(after, 0)?;
         if matches!(status, b'R' | b'C') {
-            (path, after) = cut(after)?;
+            (path, after) = cut(after, 0)?;
         }
         if matches!(status, b'A' | b'R' | b'C') {
             added.push((Place::Path(path), path));
@@ -127,9 +145,9 @@ fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
     Some(added)
 }
 
-/// What is before and after the first NUL.
-fn cut(data: &[u8]) -> Option<(&[u8], &[u8])> {
-    let at = data.iter().position(|&b| b == 0)?;
+/// What is before and after the first `end`.
+pub fn cut(data: &[u8], end: u8) -> Option<(&[u8], &[u8])> {
+    let at = data.iter().position(|&b| b == end)?;
     Some((&data[..at], &data[at + 1..]))
 }
 
@@ -160,11 +178,12 @@ impl<'d, 'w> Matches<'d, 'w> {
         self.0.is_empty()
     }
 
-    pub fn problems(&self) -> Vec<Problem> {
+    /// The problems, with `of` before each place.
+    pub fn problems(&self, of: &str) -> Vec<Problem> {
         let problem = |(place, word): &(Place, &Word)| {
             word.found(&match place {
-                Place::Path(path) => format!("{} (path)", String::from_utf8_lossy(path)),
-                Place::Line(file, at) => format!("{}:{at}", String::from_utf8_lossy(file)),
+                Place::Path(path) => format!("{of}{} (path)", String::from_utf8_lossy(path)),
+                Place::Line(file, at) => format!("{of}{}:{at}", String::from_utf8_lossy(file)),
             })
         };
         self.0.iter().map(problem).collect()

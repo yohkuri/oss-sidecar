@@ -406,7 +406,7 @@
 "test_git.TrackedTest.test_ignore_case_is_read_for_each_check" = "pending"
 "test_git.TrackedTest.test_index_without_head" = "pending"
 "test_guard.CliTest.test_exit_codes_and_messages" = "rust:oss-sidecar/test/guard::a_commit_that_adds_a_trace_stops"
-"test_guard.CliTest.test_pre_push_reads_standard_input" = "pending"
+"test_guard.CliTest.test_pre_push_reads_standard_input" = "rust:oss-sidecar/test/guard::every_commit_to_be_pushed_is_checked"
 "test_guard.DoctorGuardTest.test_a_commented_out_hook_script" = "pending"
 "test_guard.DoctorGuardTest.test_a_disabled_entry_beside_one_that_runs" = "pending"
 "test_guard.DoctorGuardTest.test_a_hook_script_in_the_hook_directory" = "pending"
@@ -425,12 +425,12 @@
 "test_guard.EndToEndTest.test_doctor_sees_the_registration" = "pending"
 "test_guard.EndToEndTest.test_merge_commit" = "rust:oss-sidecar/test/guard::a_merge_answers_for_what_is_not_published"
 "test_guard.EndToEndTest.test_pulling_published_work" = "rust:oss-sidecar/test/guard::a_merge_answers_for_what_is_not_published"
-"test_guard.EndToEndTest.test_push" = "pending"
+"test_guard.EndToEndTest.test_push" = "rust:oss-sidecar/test/guard::a_real_push_is_stopped_before_it_sends_anything"
 # An intended difference: Python reports an unchecked call that did not
 # start as exit status 128; Rust reports it as an error.
 "test_guard.GitHelpersTest.test_an_argument_list_too_long_is_a_git_error" = "rust:oss-sidecar/lib/oss_sidecar::git::run::tests::an_argument_list_too_long_is_a_git_error"
-"test_guard.GitHelpersTest.test_objects_skip_names_git_cannot_find" = "pending"
-"test_guard.GitHelpersTest.test_present_objects_in_an_older_partial_clone" = "pending"
+"test_guard.GitHelpersTest.test_objects_skip_names_git_cannot_find" = "n/a:Rust reads no objects in a batch"
+"test_guard.GitHelpersTest.test_present_objects_in_an_older_partial_clone" = "n/a:git rev-list --ignore-missing passes over what is not here"
 "test_guard.IndexTest.test_a_clean_change_passes" = "rust:oss-sidecar/test/guard::a_commit_goes_on_when_nothing_is_found"
 "test_guard.IndexTest.test_a_copy_is_read_as_new_content" = "rust:oss-sidecar/test/guard::a_move_adds_its_new_path_and_a_copy_everything"
 # An intended difference: an item holds the sidecar's path, which Rust finds
@@ -479,36 +479,45 @@
 "test_guard.NameExceptionTest.test_allow_name_and_a_name_in_a_path" = "pending"
 "test_guard.NameExceptionTest.test_link_skips_a_name_already_at_head_and_clears_it_later" = "pending"
 "test_guard.ParseTest.test_added_lines_follow_hunk_counts" = "rust:oss-sidecar/lib/oss_sidecar::modules::guard::diff::tests::hunks_are_read_by_their_counts"
-"test_guard.ParseTest.test_batches_keep_groups_whole" = "pending"
+"test_guard.ParseTest.test_batches_keep_groups_whole" = "n/a:Rust looks for no copies of items"
 "test_guard.ParseTest.test_message_lines_drop_comments_and_the_diff_below_the_cut" = "rust:oss-sidecar/test/guard::a_message_is_checked_without_its_comments"
 "test_guard.ParseTest.test_path_forms" = "rust:oss-sidecar/lib/oss_sidecar::modules::guard::policy::tests::a_path_is_written_in_several_forms"
 "test_guard.ParseTest.test_path_forms_through_a_symlinked_home" = "rust:oss-sidecar/lib/oss_sidecar::modules::guard::policy::tests::a_path_is_written_in_several_forms"
-"test_guard.ParseTest.test_pre_push_lines_with_a_line_break_in_the_local_ref" = ["vectors:git.json#update_multiline", "vectors:git.json#update_empty", "vectors:git.json#update_broken"]
-"test_guard.ParseTest.test_refspec_destinations" = "pending"
-"test_guard.PushTest.test_a_merge_answers_only_for_what_it_adds_to_published_work" = "pending"
-"test_guard.PushTest.test_a_parent_only_the_destination_holds_is_not_published" = "pending"
-"test_guard.PushTest.test_a_private_remote_does_not_count_but_a_public_one_does" = "pending"
-"test_guard.PushTest.test_a_push_that_only_deletes_passes_whatever_the_link" = "pending"
-"test_guard.PushTest.test_a_remote_that_fetches_from_public_and_pushes_to_a_fork" = "pending"
-"test_guard.PushTest.test_a_root_commit_and_the_tools_items" = "pending"
-"test_guard.PushTest.test_a_shallow_boundary_from_the_environment" = "pending"
-"test_guard.PushTest.test_a_shallow_boundary_stops" = "pending"
-"test_guard.PushTest.test_a_tag_name_in_the_commit_encoding" = "pending"
-"test_guard.PushTest.test_copies_of_the_tools_items_are_read_once_a_batch" = "pending"
-"test_guard.PushTest.test_deletions_pass_and_what_is_no_commit_stops" = "pending"
-"test_guard.PushTest.test_every_commit_to_be_pushed" = "pending"
-"test_guard.PushTest.test_grafts_do_not_hide_commits" = "pending"
-"test_guard.PushTest.test_one_walk_answers_for_the_parents_the_push_walk_did_not_reach" = "pending"
-"test_guard.PushTest.test_ref_names_and_tag_messages" = "pending"
-"test_guard.PushTest.test_refs_people_make_prove_nothing" = "pending"
-"test_guard.PushTest.test_tag_names_and_merged_tags" = "pending"
-"test_guard.PushTest.test_the_commit_encoding" = "pending"
-"test_guard.PushTest.test_the_full_message" = "pending"
-"test_guard.PushTest.test_the_tips_of_refs_the_push_deletes" = "pending"
-"test_guard.PushTest.test_the_tips_of_the_other_refs_the_push_updates" = "pending"
-"test_guard.PushTest.test_tracking_refs_are_read_as_refspecs" = "pending"
-"test_guard.PushTest.test_what_the_destination_has_is_skipped" = "pending"
-"test_guard.ScriptHooksTest.test_pre_push_beside_a_hook_already_there" = "pending"
+"test_guard.ParseTest.test_pre_push_lines_with_a_line_break_in_the_local_ref" = ["vectors:git.json#update_multiline", "vectors:git.json#update_empty", "vectors:git.json#update_broken", "rust:oss-sidecar/lib/oss_sidecar::modules::guard::push::tests::updates_are_read_from_the_right"]
+"test_guard.ParseTest.test_refspec_destinations" = "n/a:Rust reads no refspec"
+"test_guard.PushTest.test_a_merge_answers_only_for_what_it_adds_to_published_work" = "rust:oss-sidecar/test/guard::a_pushed_merge_answers_for_what_is_not_published"
+"test_guard.PushTest.test_a_parent_only_the_destination_holds_is_not_published" = "rust:oss-sidecar/test/guard::a_pushed_merge_answers_for_what_is_not_published"
+"test_guard.PushTest.test_a_private_remote_does_not_count_but_a_public_one_does" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
+"test_guard.PushTest.test_a_push_that_only_deletes_passes_whatever_the_link" = "rust:oss-sidecar/test/guard::a_push_that_only_deletes_passes_whatever_the_link"
+"test_guard.PushTest.test_a_remote_that_fetches_from_public_and_pushes_to_a_fork" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
+# An intended difference: an item holds the sidecar's path, which Rust finds
+# as anywhere else, without a check of its own for copies.
+"test_guard.PushTest.test_a_root_commit_and_the_tools_items" = "rust:oss-sidecar/test/guard::every_commit_to_be_pushed_is_checked"
+"test_guard.PushTest.test_a_shallow_boundary_from_the_environment" = "rust:oss-sidecar/test/guard::the_end_of_a_shallow_history_stops"
+"test_guard.PushTest.test_a_shallow_boundary_stops" = "rust:oss-sidecar/test/guard::the_end_of_a_shallow_history_stops"
+# An intended difference: Rust decodes nothing, and stops when a word can
+# only be found in UTF-8 and the text is not in it.
+"test_guard.PushTest.test_a_tag_name_in_the_commit_encoding" = "rust:oss-sidecar/test/guard::a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8"
+"test_guard.PushTest.test_copies_of_the_tools_items_are_read_once_a_batch" = "n/a:Rust looks for no copies of items"
+"test_guard.PushTest.test_deletions_pass_and_what_is_no_commit_stops" = "rust:oss-sidecar/test/guard::a_ref_that_comes_to_no_commit_stops"
+"test_guard.PushTest.test_every_commit_to_be_pushed" = "rust:oss-sidecar/test/guard::every_commit_to_be_pushed_is_checked"
+"test_guard.PushTest.test_grafts_do_not_hide_commits" = "rust:oss-sidecar/test/guard::neither_grafts_nor_replace_refs_hide_a_commit"
+"test_guard.PushTest.test_one_walk_answers_for_the_parents_the_push_walk_did_not_reach" = "rust:oss-sidecar/test/guard::a_pushed_merge_answers_for_what_is_not_published"
+"test_guard.PushTest.test_ref_names_and_tag_messages" = "rust:oss-sidecar/test/guard::ref_names_and_tags_are_checked_also_for_what_is_published"
+# An intended difference: Rust reads no refspec and takes what is below
+# refs/remotes/<remote>/ for what the remote holds.
+"test_guard.PushTest.test_refs_people_make_prove_nothing" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
+"test_guard.PushTest.test_tag_names_and_merged_tags" = ["rust:oss-sidecar/test/guard::ref_names_and_tags_are_checked_also_for_what_is_published", "rust:oss-sidecar/test/guard::a_tag_that_a_merge_kept_is_checked"]
+# An intended difference: Rust decodes nothing, and stops when a word can
+# only be found in UTF-8 and the message is not in it.
+"test_guard.PushTest.test_the_commit_encoding" = "rust:oss-sidecar/test/guard::a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8"
+"test_guard.PushTest.test_the_full_message" = "rust:oss-sidecar/test/guard::a_saved_message_is_checked_whole"
+"test_guard.PushTest.test_the_tips_of_refs_the_push_deletes" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
+"test_guard.PushTest.test_the_tips_of_the_other_refs_the_push_updates" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
+# An intended difference: Rust reads no refspec.
+"test_guard.PushTest.test_tracking_refs_are_read_as_refspecs" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
+"test_guard.PushTest.test_what_the_destination_has_is_skipped" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
+"test_guard.ScriptHooksTest.test_pre_push_beside_a_hook_already_there" = "rust:oss-sidecar/test/guard::a_pre_push_hook_already_there_gets_the_refs_too"
 "test_guard.ScriptHooksTest.test_the_scripts_pass_the_message_file_on" = "rust:oss-sidecar/test/guard::a_message_is_checked_without_its_comments"
 "test_guard.SetupGitTest.test_config_that_git_reads_back" = "rust:oss-sidecar/lib/oss_sidecar::cli::setup::tests::git_reads_the_config_back_as_the_guards_commands"
 "test_guard.SetupGitTest.test_the_form_follows_the_git_version" = ["rust:oss-sidecar/test/cli::setup_git_follows_the_git_version", "vectors:registration.json#old_git"]
@@ -519,7 +528,7 @@
 "test_guard.VerifyTest.test_an_unknown_hook_stops" = "rust:oss-sidecar/test/guard::a_hook_it_does_not_know_is_a_usage_error"
 "test_guard.VerifyTest.test_an_unreadable_manifest_still_checks_the_path" = "rust:oss-sidecar/test/guard::the_path_and_the_name_are_checked_without_a_manifest"
 "test_guard.VerifyTest.test_an_unverified_link_stops" = "rust:oss-sidecar/test/guard::a_link_that_cannot_be_verified_stops"
-"test_guard.VerifyTest.test_guard_restores_the_git_environment_when_it_stops" = "pending"
+"test_guard.VerifyTest.test_guard_restores_the_git_environment_when_it_stops" = "n/a:Rust gives Git its environment and never changes its own"
 "test_handoff.CheckTest.test_a_detached_head" = "rust:oss-sidecar/test/cli::handoff_check_gives_the_verdict_for_the_branchs_note"
 "test_handoff.CheckTest.test_a_fresh_note" = "rust:oss-sidecar/test/cli::handoff_check_gives_the_verdict_for_the_branchs_note"
 "test_handoff.CheckTest.test_a_head_with_no_readable_commit" = ["rust:oss-sidecar/test/cli::handoff_check_reads_head_only_for_the_branchs_own_note", "rust:oss-sidecar/lib/oss_sidecar::modules::handoff::tests::a_head_with_no_readable_commit_is_unknown"]

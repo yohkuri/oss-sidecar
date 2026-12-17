@@ -2,6 +2,7 @@
 
 use std::env;
 use std::ffi::OsString;
+use std::io::{self, Read};
 
 use super::{Printed, Result};
 use crate::base::{posix_path, text};
@@ -23,9 +24,17 @@ pub(super) fn run(hook: &str, args: &[OsString]) -> Result<Printed> {
             } else {
                 String::new()
             };
+            let (what, remedy) = if hook == "pre-push" {
+                let remedy = "For a ref, push to another name; for a commit or a tag, rewrite \
+                              it and each tag that names it, since a later commit that removes \
+                              them leaves them in the history";
+                ("push", remedy)
+            } else {
+                ("commit", "Remove them")
+            };
             let last = format!(
-                "{hook} stopped: the commit would carry the sidecar's traces into the public \
-                 repository. Remove them{allow}"
+                "{hook} stopped: the {what} would carry the sidecar's traces into the public \
+                 repository. {remedy}{allow}"
             );
             let problems = problems.into_iter().map(|problem| problem.text);
             problems.chain([last]).collect()
@@ -54,5 +63,9 @@ fn check(hook: &str, args: &[OsString]) -> Result<Vec<Problem>> {
     let git = Git::new(&deadline, &env);
     let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
     let cwd = posix_path::abspath(".")?;
-    Ok(guard::run(&git, &home, hook, args, &cwd)?)
+    let mut input = Vec::new();
+    if hook == "pre-push" {
+        io::stdin().read_to_end(&mut input)?;
+    }
+    Ok(guard::run(&git, &home, hook, args, &input, &cwd)?)
 }

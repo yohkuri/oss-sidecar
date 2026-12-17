@@ -1,6 +1,7 @@
 //! The guard that Git's hooks start: Python's `modules.guard`. It stops a
 //! commit or a push that would carry the sidecar's path, its directory name
-//! or a forbidden word into the public repository. So far it checks commits.
+//! or a forbidden word into the public repository. What the hooks of a commit
+//! missed or never saw, the one of a push finds in the saved commits.
 //!
 //! It reads Git's environment as the hook got it: `GIT_INDEX_FILE` names the
 //! index being committed, a temporary one under `git commit -a`. Every match
@@ -16,6 +17,7 @@ mod diff;
 mod message;
 mod policy;
 mod published;
+mod push;
 
 use std::env;
 use std::ffi::OsString;
@@ -117,15 +119,21 @@ impl Repo {
 }
 
 /// Runs the guard for the Git hook `hook` with the arguments Git gave it:
-/// its problems, none when the command may go on. `home` is the user's home
-/// directory.
+/// its problems, none when the command may go on. `input` is what Git wrote
+/// to a pre-push hook's standard input, and `home` the user's home directory.
 pub fn run(
     git: &Git,
     home: &str,
     hook: &str,
     args: &[OsString],
+    input: &[u8],
     cwd: &str,
 ) -> Result<Vec<Problem>> {
+    let updates = push::updates(input)?;
+    if hook == "pre-push" && updates.iter().all(push::Update::deletes) {
+        // Nothing is published, whatever the state of the link.
+        return Ok(Vec::new());
+    }
     let Some(repo) = Repo::find(git, cwd)? else {
         return Ok(Vec::new());
     };
@@ -133,7 +141,7 @@ pub fn run(
         return Ok(Vec::new());
     };
     match hook {
-        "pre-push" => Err(Stop::new("this version checks no push yet")),
+        "pre-push" => push::check(git, &repo, &policy, args, &updates),
         // A pre-commit hook that runs after the guard's may have staged
         // more, so commit-msg checks the index again.
         "commit-msg" => {
@@ -154,29 +162,19 @@ pub fn run(
 ///
 /// Git settles what it commits before `pre-merge-commit` and before
 /// `prepare-commit-msg`, so a hook that takes a trace out of the index there,
-/// ahead of the guard, hides it. `pre-push` is to find it in the commit.
+/// ahead of the guard, hides it. `pre-push` finds it in the commit.
 fn check_index(git: &Git, repo: &Repo, policy: &Policy, hook: &str) -> Result<Vec<Problem>> {
     let top = &repo.top;
     let added = diff::of_index(git, top, None)?;
     let mut matches = diff::Matches::find(&added, &policy.words)?;
     let heads = merge_heads(repo, hook);
-    if let Some(public) = &policy.public
-        && !matches.is_empty()
-        && !heads.is_empty()
-    {
-        let published = Published::new(git, top, public)?;
-        for head in heads {
-            // Ask no more than needed: in a partial clone, another
-            // comparison can fetch.
-            if matches.is_empty() {
-                break;
-            }
-            if published.holds(git, top, &head)? {
-                matches.keep_added(&diff::of_index(git, top, Some(&head))?)?;
-            }
-        }
+    if !matches.is_empty() && !heads.is_empty() {
+        let published = Published::new(git, top, policy.public.as_ref())?;
+        published.keep_new(&mut matches, &heads, |head| {
+            diff::of_index(git, top, Some(head))
+        })?;
     }
-    Ok(matches.problems())
+    Ok(matches.problems(""))
 }
 
 /// The commits being merged, or the annotated tags that name them.
