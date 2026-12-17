@@ -91,15 +91,17 @@ pub struct Change {
 pub struct Changed {
     /// Whether the file was there before.
     pub existed: bool,
+    /// Whether `.claude` was made for it.
+    pub made_directory: bool,
     pub added: Entries,
     pub removed: Entries,
     pub deleted: bool,
 }
 
-/// The settings file of one worktree. Its `.claude` is opened once, without
-/// following a symlink, so that what was checked there is what is read and
-/// written: a `.claude` or a file swapped for a symlink afterwards is not
-/// followed to another file.
+/// The settings file of one worktree. Its `.claude` is opened without
+/// following a symlink, and the file is read and replaced in the directory
+/// that was opened: a `.claude` or a file swapped for a symlink meanwhile is
+/// not followed to another file.
 #[derive(Debug)]
 pub struct Settings {
     root: String,
@@ -136,26 +138,29 @@ impl Settings {
         &self.path
     }
 
-    /// Whether there is a `.claude`.
-    pub fn has_directory(&self) -> bool {
-        self.directory.is_some()
-    }
-
     /// What [`Settings::apply`] would do. The entries it would add are those
     /// that are missing.
     pub fn preview(&self, change: &Change) -> Result<Changed, Error> {
-        self.edit(change, false)
+        let mut changed = self.edit(change, false)?;
+        changed.made_directory = self.directory.is_none() && !changed.added.is_empty();
+        Ok(changed)
     }
 
     /// Makes `change`, and `.claude` when there is something to add and no
     /// `.claude`.
     pub fn apply(&mut self, change: &Change) -> Result<Changed, Error> {
-        if self.directory.is_none() && !self.preview(change)?.added.is_empty() {
-            let path = join(&self.root, DIRECTORY);
-            fsx::make_dir(&path).map_err(|e| Error::io(&path, e))?;
+        // Not the one opened before: the caller records what it changed as
+        // in the `.claude` that is there now.
+        let path = join(&self.root, DIRECTORY);
+        self.directory = open_directory(&path)?;
+        let mut made = false;
+        if self.preview(change)?.made_directory {
+            made = fsx::make_dir(&path).map_err(|e| Error::io(&path, e))?;
             self.directory = open_directory(&path)?;
         }
-        self.edit(change, true)
+        let mut changed = self.edit(change, true)?;
+        changed.made_directory = made;
+        Ok(changed)
     }
 
     fn edit(&self, change: &Change, write: bool) -> Result<Changed, Error> {
@@ -207,6 +212,7 @@ fn merged(data: Option<&[u8]>, change: &Change) -> io::Result<(Edit, Changed)> {
     let (added, removed) = merge(&mut settings, change)?;
     let changed = Changed {
         existed: data.is_some(),
+        made_directory: false,
         deleted: change.delete_if_empty && data.is_some() && settings.is_empty(),
         added,
         removed,
@@ -431,15 +437,15 @@ mod tests {
 
         let dir = TestDir::new();
         let mut settings = Settings::open(dir.path()).unwrap();
-        assert!(!settings.has_directory());
         let preview = settings.preview(&change).unwrap();
         assert_eq!((preview.existed, &preview.added), (false, &change.add));
+        assert!(preview.made_directory);
         let nothing = settings.apply(&remove(&[(DENY, &["x"])])).unwrap();
         assert_eq!(nothing, Changed::default());
         assert!(names(dir.path()).is_empty());
         assert_eq!(settings.apply(&change).unwrap(), preview);
-        assert!(settings.has_directory());
         assert!(content(&dir).contains("/s"));
+        assert!(!settings.preview(&change).unwrap().made_directory);
     }
 
     #[test]
@@ -504,23 +510,36 @@ mod tests {
 
     #[test]
     fn a_claude_directory_swapped_after_it_was_opened_is_not_followed() {
-        let dir = worktree("{}");
         let elsewhere = worktree("{}");
         let change = add(&[(DENY, &["x"])]);
-        let mut settings = Settings::open(dir.path()).unwrap();
-        fs::rename(dir.at(".claude"), dir.at("moved")).unwrap();
-        symlink(elsewhere.at(".claude"), dir.at(".claude")).unwrap();
-        settings.apply(&change).unwrap();
-        assert_eq!(content(&elsewhere), "{}");
-        let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
-        assert!(moved.unwrap().contains("deny"));
+        for dir in [worktree("{}"), TestDir::new()] {
+            let mut settings = Settings::open(dir.path()).unwrap();
+            let had = fs::rename(dir.at(".claude"), dir.at("moved")).is_ok();
+            symlink(elsewhere.at(".claude"), dir.at(".claude")).unwrap();
+            let error = settings.apply(&change).unwrap_err();
+            assert_eq!(error.kind, Kind::LinkedDirectory);
+            assert_eq!(content(&elsewhere), "{}");
+            if had {
+                let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
+                assert_eq!(moved.unwrap(), "{}");
+            }
+        }
+    }
 
-        // One that appears before the tool makes it.
-        let dir = TestDir::new();
-        let mut settings = Settings::open(dir.path()).unwrap();
-        symlink(elsewhere.at(".claude"), dir.at(".claude")).unwrap();
-        let error = settings.apply(&change).unwrap_err();
-        assert_eq!(error.kind, Kind::LinkedDirectory);
-        assert_eq!(content(&elsewhere), "{}");
+    #[test]
+    fn a_claude_directory_put_there_meanwhile_is_used_and_not_the_tools() {
+        let change = add(&[(DENY, &["x"])]);
+        for dir in [worktree("{}"), TestDir::new()] {
+            let mut settings = Settings::open(dir.path()).unwrap();
+            let had = fs::rename(dir.at(".claude"), dir.at("moved")).is_ok();
+            fs::create_dir(dir.at(".claude")).unwrap();
+            let done = settings.apply(&change).unwrap();
+            assert!(!done.existed && !done.made_directory);
+            assert!(content(&dir).contains("deny"));
+            if had {
+                let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
+                assert_eq!(moved.unwrap(), "{}");
+            }
+        }
     }
 }

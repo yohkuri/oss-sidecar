@@ -59,9 +59,8 @@ pub fn remove<'p>(
     marks: Marks,
 ) -> io::Result<Vec<&'p str>> {
     let path = path(common_dir);
-    // Also when its directory is missing.
-    let data = fsx::read_file(&path).map_err(|e| named(&path, e))?;
-    if data.is_none() {
+    let info = fsx::path_kind(dirname(&path)).map_err(|e| named(&path, e))?;
+    if info.is_none() {
         return Ok(Vec::new());
     }
     edit(&path, |file| {

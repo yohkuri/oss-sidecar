@@ -54,7 +54,7 @@ impl Dir {
             return Ok(result);
         }
         Err(io::Error::other(
-            "kept changing while the tool edited it; nothing was written",
+            "kept changing while the tool edited it; nothing was written, so try again",
         ))
     }
 
