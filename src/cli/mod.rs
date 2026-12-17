@@ -1,5 +1,5 @@
-//! The `oss-sidecar` command line: Python's `cli`. Only `setup`, `guard`,
-//! `where`, `handoff`, `tr status` and `--version` so far.
+//! The `oss-sidecar` command line: Python's `cli`. Only `link`, `setup`,
+//! `guard`, `where`, `handoff`, `tr status` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -9,6 +9,7 @@
 
 mod guard;
 mod handoff;
+mod link;
 mod roots;
 pub mod setup;
 mod tr;
@@ -77,6 +78,18 @@ fn command() -> Command {
                 .value_parser(value_parser!(OsString))
                 .help("What Git passes the hook"),
         );
+    let link = Command::new("link")
+        .about("Create or repair the connection between a checkout and its sidecar")
+        .arg(Arg::new("checkout").help(
+            "The checkout, from the sidecar (default: the one found beside it or with ghq); \
+             from a checkout, its clone is repaired",
+        ))
+        .arg(
+            Arg::new("allow-name")
+                .long("allow-name")
+                .action(ArgAction::SetTrue)
+                .help("Let the guard pass the sidecar's directory name in this clone"),
+        );
     let roots = Command::new("where")
         .about("Print the sidecar's or the checkout's root, for scripts in the sidecar")
         .subcommand_required(true)
@@ -114,6 +127,7 @@ fn command() -> Command {
                 .action(ArgAction::Version)
                 .help("Print version"),
         )
+        .subcommand(link)
         .subcommand(setup)
         .subcommand(guard)
         .subcommand(roots)
@@ -149,6 +163,10 @@ fn run(args: Vec<OsString>) -> u8 {
         }
     };
     match matches.subcommand() {
+        Some(("link", link)) => {
+            let checkout = link.get_one::<String>("checkout").map(String::as_str);
+            finish("link", link::run(checkout, link.get_flag("allow-name")))
+        }
         Some(("setup", setup)) => {
             let target = setup.get_one::<String>("target").expect("required");
             let target = Agent::ALL
@@ -197,12 +215,25 @@ fn run(args: Vec<OsString>) -> u8 {
     }
 }
 
-/// Runs a command that asks Git, which must be new enough, from the working
-/// directory. In a partial clone, Git says that an object is missing rather
-/// than fetching it: these commands only read.
+/// Runs a command that only reads and asks Git, which must be new enough,
+/// from the working directory. In a partial clone, Git says that an object
+/// is missing rather than fetching it.
 fn with_git<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
     let mut env: Vec<_> = env::vars_os().collect();
     env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
+    run_with_git(env, command)
+}
+
+/// Runs a command as [`with_git`] does, but one that changes things, for
+/// which Git fetches what it needs.
+fn with_git_writing<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
+    run_with_git(env::vars_os().collect(), command)
+}
+
+fn run_with_git<T>(
+    env: Vec<(OsString, OsString)>,
+    command: impl FnOnce(&Git, &str) -> Result<T>,
+) -> Result<T> {
     let deadline = Deadline::unarmed();
     let git = Git::new(&deadline, &env);
     git.require()?;
@@ -256,11 +287,20 @@ fn finish(command: &str, result: Result<Printed>) -> u8 {
     match result {
         Ok(printed) => write_all(&printed).map_or(2, |()| printed.status),
         Err(why) => {
-            let line = text::one_line(&format!("{} {command}: {why}", crate::NAME));
-            let _ = writeln!(io::stderr(), "{line}");
+            let _ = io::stderr().write_all(told(command, &*why).as_bytes());
             2
         }
     }
+}
+
+/// How the user is told what stopped `command`.
+fn told(command: &str, why: &dyn std::error::Error) -> String {
+    line(&format!("{} {command}: {why}", crate::NAME))
+}
+
+/// `text` as one line of output.
+fn line(text: &str) -> String {
+    text::one_line(text) + "\n"
 }
 
 /// Writes both streams, the second even when the first fails, as Python

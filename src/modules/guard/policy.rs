@@ -5,15 +5,11 @@ use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
 use crate::base::text;
 use crate::git::Git;
-use crate::link;
+use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
 use crate::ownership;
 use crate::prelude::STORE_KEY;
 use crate::public::RepoId;
-
-/// The directory name that the clone may carry, in its Git config. Only an
-/// explicit `link` sets it.
-const ALLOW_KEY: &str = "oss-sidecar.allowName";
 
 /// What must not reach the public repository.
 pub struct Word {

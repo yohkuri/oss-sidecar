@@ -57,6 +57,9 @@ impl Linked {
             }
         }
         command
+            // Where the user's own ignore file and Codex's config are.
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CODEX_HOME")
             .current_dir(&self.root)
             .env("PATH", self.at("bin"))
             .env("HOME", self.at("home"))
