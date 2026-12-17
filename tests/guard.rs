@@ -730,9 +730,9 @@ fn every_commit_to_be_pushed_is_checked() {
         &format!("{} docs/foo-local.md (path): {NAME}", short(&b)),
         &format!("{} a.txt:1: {NAME}", short(&a)),
         "pre-push stopped: the push would carry the sidecar's traces into the public \
-         repository. For a ref, push to another name; for a commit or a tag, rewrite it, since a \
-         later commit that removes them leaves them in the history, or, if the directory name is \
-         meant to be public, run oss-sidecar link --allow-name",
+         repository. For a ref, push to another name; for a commit or a tag, rewrite it and each \
+         tag that names it, since a later commit that removes them leaves them in the history, \
+         or, if the directory name is meant to be public, run oss-sidecar link --allow-name",
     ];
     assert_eq!(said, want);
     // A root commit is checked whole.

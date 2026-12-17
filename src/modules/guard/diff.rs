@@ -57,7 +57,8 @@ pub fn of_commit(git: &Git, top: &str, base: Option<&str>, id: &str) -> Result<V
     let output = git.run(&args, top, Call::CHECKED).map_err(|e| {
         Stop::new(format!(
             "cannot read what the commit {id} adds; if an object of it is missing here, as git \
-             fsck tells, get it with git fetch --refetch: {e}"
+             fsck tells, get it with git fetch --refetch, or from a copy of this clone if no \
+             remote has it: {e}"
         ))
     })?;
     Ok(output.stdout)
