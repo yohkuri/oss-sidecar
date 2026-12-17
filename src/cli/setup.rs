@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 
 use super::{Printed, Result, Target};
 use crate::agents::{self, Agent};
-use crate::base::json::{self, Dumps};
+use crate::base::json;
 use crate::base::posix_path;
 use crate::base::which::which;
 use crate::git::Git;
@@ -68,8 +68,8 @@ fn executable(exe: Option<&str>, home: Option<&OsStr>, path: Option<&OsStr>) -> 
     Ok(exe)
 }
 
-/// The JSON for `agent`, as Python's `json.dumps(..., indent=2)` writes it,
-/// with `exe` the executable as `prelude::word` writes it.
+/// The JSON for `agent`, with `exe` the executable as `prelude::word` writes
+/// it.
 pub fn snippet(agent: Agent, exe: &str) -> String {
     let snippet = agent.snippet(|event| {
         serde_json::json!({
@@ -78,11 +78,7 @@ pub fn snippet(agent: Agent, exe: &str) -> String {
             "timeout": agents::timeout(event),
         })
     });
-    let options = Dumps {
-        pretty: true,
-        ..Dumps::DEFAULT
-    };
-    json::dumps(&snippet, options)
+    json::pretty(&snippet)
 }
 
 /// `value` quoted for a Git config file, where `;` and `#` would start a

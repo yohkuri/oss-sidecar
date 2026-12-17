@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::os::unix::fs::symlink;
 
 use oss_sidecar::agents::Agent;
-use oss_sidecar::base::json::{self, Dumps, Value};
+use oss_sidecar::base::json::{self, Value};
 use oss_sidecar::base::{posix_path, shlex, text};
 use oss_sidecar::cli::setup;
 use oss_sidecar::manifest::{self, Handoff, Manifest};
@@ -19,51 +19,13 @@ use oss_sidecar::prelude;
 use oss_sidecar::public::{RepoId, matches, parse_public, parse_url};
 use support::{TestDir, check, hex, str_arg};
 
-fn dumps_options(options: &Value) -> Dumps {
-    let flag = |key: &str, default| {
-        options
-            .get(key)
-            .map_or(default, |v| v.as_bool().expect("a bool"))
-    };
-    Dumps {
-        ensure_ascii: flag("ensure_ascii", Dumps::DEFAULT.ensure_ascii),
-        pretty: match options.get("indent") {
-            None => false,
-            Some(indent) => {
-                assert_eq!(
-                    indent.as_u64(),
-                    Some(2),
-                    "the tool indents by 2 or not at all"
-                );
-                true
-            }
-        },
-        sort_keys: flag("sort_keys", Dumps::DEFAULT.sort_keys),
-    }
-}
-
 #[test]
 fn json_cases_match_python() {
     check("json.json", |operation, row| {
-        let args = &row["args"];
-        let raw = hex(&args[0]);
-        let written = |value: Result<Value, json::Error>| {
-            value
-                .map(|v| Value::from(json::dumps(&v, Dumps::DEFAULT)))
-                .map_err(|_| ())
-        };
+        let raw = hex(&row["args"][0]);
         Some(match operation {
-            "loads_bytes" => written(json::loads_bytes(&raw)),
-            "loads_text" => written(json::loads_text(&raw)),
-            "dumps" => {
-                let value = json::loads_bytes(&raw).expect("valid input");
-                Ok(Value::from(json::dumps(&value, dumps_options(&args[1]))))
-            }
-            "float_repr" => {
-                let bits: [u8; 8] = raw.try_into().expect("8 bytes");
-                let value = Value::from(f64::from_be_bytes(bits));
-                Ok(Value::from(json::dumps(&value, Dumps::DEFAULT)))
-            }
+            "loads_bytes" => json::loads_bytes(&raw).map_err(drop),
+            "loads_text" => json::loads_text(&raw).map_err(drop),
             other => panic!("unknown operation {other}"),
         })
     });

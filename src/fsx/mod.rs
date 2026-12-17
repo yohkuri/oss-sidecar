@@ -17,14 +17,16 @@
 mod dir;
 mod lock;
 mod regular;
+mod replace;
 mod same;
 
 use std::ffi::CString;
 use std::io;
 
 pub use dir::{Component, Dir};
-pub use lock::lock_exclusive;
+pub use lock::{lock_exclusive, try_lock_exclusive};
 pub use regular::{Found, read_regular};
+pub use replace::replace_file;
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 pub use same::{contains, same_path};
@@ -41,6 +43,39 @@ impl Stat {
     /// The size in bytes.
     pub fn size(&self) -> u64 {
         u64::try_from(self.0.st_size).unwrap_or(0)
+    }
+
+    /// The permission bits, with the set-id and sticky ones.
+    pub fn mode(&self) -> Mode {
+        Mode::from_raw_mode(self.0.st_mode)
+    }
+
+    /// The device the entry is on.
+    pub fn dev(&self) -> i64 {
+        // Its type differs between the systems; no device is beyond i64.
+        fn number(dev: impl TryInto<i64>) -> i64 {
+            dev.try_into().unwrap_or(-1)
+        }
+        number(self.0.st_dev)
+    }
+
+    /// The inode.
+    pub fn ino(&self) -> u64 {
+        self.0.st_ino
+    }
+
+    /// When the entry was made, in seconds, as Python's `st_birthtime` gives
+    /// it; None on Linux, where Python has none.
+    #[cfg(target_os = "macos")]
+    pub fn birth(&self) -> Option<f64> {
+        Some(self.0.st_birthtime as f64 + 1e-9 * self.0.st_birthtime_nsec as f64)
+    }
+
+    /// When the entry was made, in seconds, as Python's `st_birthtime` gives
+    /// it; None on Linux, where Python has none.
+    #[cfg(not(target_os = "macos"))]
+    pub fn birth(&self) -> Option<f64> {
+        None
     }
 
     /// Python's `os.path.samestat`: the same device and inode.
@@ -80,8 +115,22 @@ pub fn name_max(path: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::name_max;
+    use std::time::UNIX_EPOCH;
+
+    use super::*;
     use crate::base::testdir::TestDir;
+
+    #[test]
+    fn the_birth_time_is_in_seconds_where_python_has_one() {
+        let dir = TestDir::new();
+        let birth = fstat(&Dir::open(dir.path()).unwrap()).unwrap().birth();
+        assert_eq!(birth.is_some(), cfg!(target_os = "macos"));
+        if let Some(birth) = birth {
+            let created = std::fs::metadata(dir.path()).unwrap().created().unwrap();
+            let want = created.duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+            assert!((birth - want).abs() < 1e-6, "{birth} {want}");
+        }
+    }
 
     #[test]
     fn a_name_is_at_most_255_bytes_here() {
