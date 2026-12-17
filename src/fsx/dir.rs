@@ -95,6 +95,13 @@ impl Dir {
         }
     }
 
+    /// Makes the directory `name` in this one with `mode` and opens it.
+    /// Anything already there is an error.
+    pub fn make(&self, name: Component, mode: Mode) -> io::Result<Dir> {
+        mkdirat(self, name.0, mode)?;
+        self.child(name, None)
+    }
+
     /// The names in this directory, in order. One that is not UTF-8 is an
     /// error.
     pub fn names(&self) -> io::Result<Vec<String>> {
@@ -148,6 +155,18 @@ impl Dir {
     /// Renames `from` to `to` in this directory, replacing what `to` names.
     pub fn rename(&self, from: Component, to: Component) -> io::Result<()> {
         Ok(renameat(self, from.0, self, to.0)?)
+    }
+
+    /// Moves `name`, whatever it is, into `to` under the same name. The
+    /// caller knows that `to` has none: a file there would be replaced. Both
+    /// have to be on one file system.
+    pub fn rename_into(&self, name: Component, to: &Dir) -> io::Result<()> {
+        Ok(renameat(self, name.0, to, name.0)?)
+    }
+
+    /// Removes the directory `name`, which is empty.
+    pub fn remove_dir(&self, name: Component) -> io::Result<()> {
+        Ok(unlinkat(self, name.0, AtFlags::REMOVEDIR)?)
     }
 
     /// Removes the name `name`, which is not a directory.
@@ -232,6 +251,21 @@ mod tests {
         assert!(fs::exists(join(dir.path(), ".state/sessions/x")).unwrap());
         // A part that is there already is opened, not made again.
         Dir::open_under(dir.path(), &parts, Some(PRIVATE)).unwrap();
+    }
+
+    #[test]
+    fn a_directory_is_made_only_where_nothing_is() {
+        let dir = TestDir::new();
+        let open = Dir::open(dir.path()).unwrap();
+        let name = Component::of("new");
+        open.make(name, PRIVATE).unwrap();
+        assert_eq!(mode(&dir.at("new")), 0o700);
+        let taken = open.make(name, PRIVATE).unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        open.remove_dir(name).unwrap();
+        symlink("/", dir.at("new")).unwrap();
+        let taken = open.make(name, PRIVATE).unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
     }
 
     #[test]

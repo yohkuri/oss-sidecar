@@ -51,8 +51,19 @@ impl std::error::Error for Error {}
 /// One thing a record lists: an item or an entry in a shared file.
 pub type Entry = Map<String, Value>;
 
+/// An entry of these fields.
+pub fn entry<const N: usize>(fields: [(&str, Value); N]) -> Entry {
+    let owned = |(key, value): (&str, Value)| (key.to_owned(), value);
+    fields.into_iter().map(owned).collect()
+}
+
+/// The text an entry has at `key`, if any.
+pub fn text<'e>(entry: &'e Entry, key: &str) -> Option<&'e str> {
+    entry.get(key)?.as_str()
+}
+
 /// What a record holds. Keys this version does not know stay as they are.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Record(Map<String, Value>);
 
 impl Record {
@@ -95,11 +106,15 @@ impl Record {
         saved.map_err(|e| Error::new(&path, e))
     }
 
-    /// Changes the record and saves it. When it cannot be saved, it stays as
-    /// it was, so that no later save writes the change after all.
+    /// Changes the record and saves it, unless the change leaves it as it
+    /// was. When it cannot be saved, it stays as it was, so that no later
+    /// save writes the change after all.
     fn change(&mut self, git_dir: &str, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
         let mut changed = self.clone();
         change(&mut changed);
+        if changed == *self {
+            return Ok(());
+        }
         changed.save(git_dir)?;
         *self = changed;
         Ok(())
@@ -192,14 +207,18 @@ impl Record {
     }
 
     fn put(&mut self, list: List, id: &str, mut entry: Entry) {
-        self.drop(list, id);
         entry.insert(list.key.to_owned(), id.into());
-        self.list_mut(list.name).push(Value::Object(entry));
+        let entry = Value::Object(entry);
+        let entries = self.list_mut(list.name);
+        match entries.iter_mut().find(|entry| list.holds(entry, id)) {
+            Some(there) => *there = entry,
+            None => entries.push(entry),
+        }
     }
 
     fn drop(&mut self, list: List, id: &str) {
         self.list_mut(list.name)
-            .retain(|entry| !entry.as_object().is_some_and(|e| list.names(e, id)));
+            .retain(|entry| !list.holds(entry, id));
     }
 }
 
@@ -221,7 +240,11 @@ const SHARED: List = List {
 
 impl List {
     fn names(self, entry: &Entry, id: &str) -> bool {
-        entry.get(self.key).and_then(Value::as_str) == Some(id)
+        text(entry, self.key) == Some(id)
+    }
+
+    fn holds(self, value: &Value, id: &str) -> bool {
+        value.as_object().is_some_and(|entry| self.names(entry, id))
     }
 }
 
@@ -352,15 +375,15 @@ impl Records {
 /// Whether the call that recorded `item` was cut off before it was done, so
 /// that what it was to leave may be there in part, or not at all.
 pub fn is_pending(item: &Entry) -> bool {
-    item.get("state").and_then(Value::as_str) == Some("pending")
+    text(item, "state") == Some("pending")
 }
 
 /// What tells a directory from another made later in its place, to be kept
 /// in its item.
 pub fn fingerprint(directory: &Stat) -> Entry {
-    let mut fingerprint = Map::from_iter([
-        ("dev".to_owned(), directory.dev().into()),
-        ("ino".to_owned(), directory.ino().into()),
+    let mut fingerprint = entry([
+        ("dev", directory.dev().into()),
+        ("ino", directory.ino().into()),
     ]);
     if let Some(birth) = directory.birth() {
         fingerprint.insert("birth".to_owned(), birth.into());
@@ -535,7 +558,7 @@ mod tests {
 }
 "#;
 
-    fn entry(fields: Value) -> Entry {
+    fn object(fields: Value) -> Entry {
         fields.as_object().unwrap().clone()
     }
 
@@ -557,13 +580,13 @@ mod tests {
         assert_eq!(record.moved().count(), 1);
         record.put_item(
             "GEMINI.md",
-            entry(json!({"kind": "symlink", "state": "pending"})),
+            object(json!({"kind": "symlink", "state": "pending"})),
         );
         record.put_item(
             "GEMINI.md",
-            entry(json!({"kind": "symlink", "state": "done"})),
+            object(json!({"kind": "symlink", "state": "done"})),
         );
-        record.put_shared("exclude", entry(json!({"patterns": ["/.codex/"]})));
+        record.put_shared("exclude", object(json!({"patterns": ["/.codex/"]})));
         record.add_moved("/s/foo-local/.state/moved/x");
         record.save(dir.path()).unwrap();
 
@@ -638,6 +661,21 @@ mod tests {
         let again = Records::load(dir.path(), []).unwrap();
         let paths: Vec<_> = again.common().items().map(|item| &item["path"]).collect();
         assert_eq!(paths, [".codex", "b"]);
+    }
+
+    #[test]
+    fn a_change_to_what_is_there_already_writes_nothing() {
+        let dir = git_dir(PYTHON);
+        let mut records = Records::load(dir.path(), []).unwrap();
+        let codex = records.common().item(".codex").unwrap().clone();
+        records
+            .change_common(|record| record.put_item("a", Entry::new()))
+            .unwrap();
+        fs::remove_file(dir.at(RECORD_PATH)).unwrap();
+        records
+            .change_common(|record| record.put_item(".codex", codex))
+            .unwrap();
+        assert!(!fs::exists(dir.at(RECORD_PATH)).unwrap());
     }
 
     #[test]

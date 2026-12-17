@@ -1,5 +1,6 @@
 //! What Git and ssh say about a repository's remotes: Python's
-//! `git.remotes`, `remote_fetch_url`, `config_get` and `ssh_hostname`.
+//! `git.remotes`, `remote_fetch_url`, `ssh_hostname` and the calls about
+//! the repository's own config.
 
 use std::time::Duration;
 
@@ -53,6 +54,19 @@ impl Git<'_> {
         // The keys are the tool's own, so 1 never means an invalid one.
         let args = ["config", "--local", "--get", key];
         self.ask_text(&args, cwd)
+    }
+
+    /// Sets `key` in the repository's own config, in place of any value it
+    /// has there.
+    pub fn config_set(&self, cwd: &str, key: &str, value: &str) -> Result<(), Error> {
+        let args = ["config", "--local", "--replace-all", key, value];
+        self.run(&args, cwd, Call::CHECKED).map(drop)
+    }
+
+    /// Removes `key`, which is set there, from the repository's own config.
+    pub fn config_unset(&self, cwd: &str, key: &str) -> Result<(), Error> {
+        let args = ["config", "--local", "--unset-all", key];
+        self.run(&args, cwd, Call::CHECKED).map(drop)
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves
@@ -147,6 +161,22 @@ mod tests {
             let got = fx.git().remote_fetch_url(fx.path(), "origin").unwrap();
             assert_eq!(got, None, "{url:?}");
         }
+    }
+
+    #[test]
+    fn a_config_value_is_set_alone_and_unset() {
+        let fx = Fixture::repo();
+        let (git, key) = (fx.git(), "oss-sidecar.allowName");
+        for value in ["a", "b"] {
+            fx.setup(&["config", "--add", key, value]);
+        }
+        for value in ["-x y", "c"] {
+            git.config_set(fx.path(), key, value).unwrap();
+            let all = git.out(&["config", "--get-all", key], fx.path(), Call::CHECKED);
+            assert_eq!(all.unwrap(), value);
+        }
+        git.config_unset(fx.path(), key).unwrap();
+        assert_eq!(git.config_get(fx.path(), key).unwrap(), None);
     }
 
     #[test]

@@ -1,13 +1,14 @@
 //! `GEMINI.md`, a symlink to the sidecar's `config.md` at the worktree's
-//! root, through which Antigravity reads it. Here is only what is there and
-//! whose it is.
+//! root, through which Antigravity reads it.
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::symlink;
 
+use super::{Error, not_made};
 use crate::base::posix_path::join;
 use crate::fsx::{FileType, path_kind};
-use crate::ownership::{Entry, is_pending};
+use crate::ownership::{Entry, Records, entry, is_pending, text};
 
 /// Where the symlink is, in the worktree; the record lists it so too.
 pub const PATH: &str = "GEMINI.md";
@@ -65,16 +66,76 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
 /// `link` left pending, cut off before it was done, also takes what it was
 /// about to replace.
 fn owns(item: &Entry, current: &str) -> bool {
-    let names = |key: &str| item.get(key).and_then(|value| value.as_str()) == Some(current);
+    let names = |key: &str| text(item, key) == Some(current);
     names("target") || is_pending(item) && names("previous")
+}
+
+/// What the record says of the tool's symlink for the sidecar at `store`.
+pub fn done(store: &str) -> Entry {
+    recorded(store, "done")
+}
+
+fn recorded(store: &str, state: &str) -> Entry {
+    entry([
+        ("kind", "symlink".into()),
+        ("target", target(store).into()),
+        ("state", state.into()),
+    ])
+}
+
+/// Makes the symlink in the worktree at `top`, with the Git directory
+/// `git_dir`, where [`inspect`] found nothing or, with `stale`, the tool's
+/// symlink to that. The caller has asked Git about the path just before.
+///
+/// The record says what is about to be done first, so that a call cut off
+/// midway leaves nothing that is not known as the tool's.
+pub fn write(
+    top: &str,
+    git_dir: &str,
+    store: &str,
+    stale: Option<&str>,
+    records: &mut Records,
+) -> Result<(), Error> {
+    let path = join(top, PATH);
+    let before = records.worktree(git_dir).item(PATH).cloned();
+    let mut pending = recorded(store, "pending");
+    if let Some(stale) = stale {
+        pending.insert("previous".to_owned(), stale.into());
+    }
+    records.change_worktree(git_dir, |record| record.put_item(PATH, pending))?;
+    let made = match stale {
+        Some(stale) => remove(&path, stale),
+        None => Ok(()),
+    };
+    let made = made.and_then(|()| symlink(target(store), &path).map_err(not_made));
+    let after = match made {
+        Ok(()) => Some(done(store)),
+        // Unless it is still there, the record lets go of the old one.
+        Err(_) => before.filter(|item| {
+            let left = inspect(top, Some(item), store);
+            !matches!(left, Ok(State::Absent | State::Used | State::Foreign))
+        }),
+    };
+    records.change_worktree(git_dir, |record| match after {
+        Some(item) => record.put_item(PATH, item),
+        None => record.drop_item(PATH),
+    })?;
+    Ok(made?)
+}
+
+/// Removes the symlink at `path` if it still leads to `current`.
+fn remove(path: &str, current: &str) -> io::Result<()> {
+    if fs::read_link(path)?.to_str() != Some(current) {
+        let why = "changed just now; left alone, so try again";
+        return Err(io::Error::other(why));
+    }
+    fs::remove_file(path)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
-
     use super::*;
-    use crate::base::testdir::TestDir;
+    use crate::base::testdir::{TestDir, names};
 
     const STORE: &str = "/s";
     const WANT: &str = "/s/config.md";
@@ -126,6 +187,68 @@ mod tests {
         // Once it is done, what it replaced is no longer the tool's.
         replacing.insert("state".to_owned(), "done".into());
         assert_eq!(found(Some("/old"), Some(replacing)), State::Foreign);
+    }
+
+    /// A worktree that is its own Git directory, for a record with `item`.
+    fn worktree(item: Option<Entry>) -> (TestDir, Records) {
+        let dir = TestDir::new();
+        let mut records = Records::load(dir.path(), [dir.path()]).unwrap();
+        if let Some(item) = item {
+            let put = |record: &mut crate::ownership::Record| record.put_item(PATH, item);
+            records.change_common(put).unwrap();
+        }
+        (dir, records)
+    }
+
+    fn link(dir: &TestDir) -> String {
+        let target = fs::read_link(dir.at(PATH)).unwrap();
+        target.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn the_symlink_is_made_or_replaced_and_recorded() {
+        let (dir, mut records) = worktree(None);
+        write(dir.path(), dir.path(), "/old", None, &mut records).unwrap();
+        assert_eq!(link(&dir), "/old/config.md");
+        let stale = Some("/old/config.md");
+        write(dir.path(), dir.path(), STORE, stale, &mut records).unwrap();
+        assert_eq!(link(&dir), WANT);
+        assert_eq!(names(dir.path()), [PATH, "oss-sidecar"]);
+        let item = records.common().item(PATH);
+        assert_eq!(item, Some(&item_done(WANT)));
+        let found = inspect(dir.path(), item, STORE);
+        assert_eq!(found.unwrap(), State::Ours);
+    }
+
+    fn item_done(target: &str) -> Entry {
+        let mut item = item("done", target);
+        item.insert("kind".to_owned(), "symlink".into());
+        item
+    }
+
+    #[test]
+    fn what_someone_made_meanwhile_stays_and_is_not_recorded() {
+        for old in [None, Some(item_done("/old"))] {
+            let (dir, mut records) = worktree(old);
+            fs::write(dir.at(PATH), "mine").unwrap();
+            let failed = write(dir.path(), dir.path(), STORE, None, &mut records);
+            let Err(Error::Item(e)) = failed else {
+                panic!("{failed:?}");
+            };
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(dir.at(PATH)).unwrap(), b"mine");
+            assert_eq!(records.common().item(PATH), None);
+        }
+    }
+
+    #[test]
+    fn a_symlink_pointed_elsewhere_meanwhile_stays() {
+        let (dir, mut records) = worktree(Some(item_done("/old")));
+        symlink("/mine", dir.at(PATH)).unwrap();
+        let stale = Some("/old");
+        assert!(write(dir.path(), dir.path(), STORE, stale, &mut records).is_err());
+        assert_eq!(link(&dir), "/mine");
+        assert_eq!(records.common().item(PATH), None);
     }
 
     #[test]

@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
@@ -21,8 +23,31 @@ const PERMISSIONS: &str = "permissions";
 pub const DIRECTORIES: &str = "additionalDirectories";
 pub const DENY: &str = "deny";
 
+/// The entry of [`DENY`] that keeps Claude Code from editing the `.codex/`
+/// at the root of its working directory.
+pub const CODEX_DENY: &str = "Edit(/.codex/**)";
+
 /// Entries by the list they are in, as the ownership record keeps them.
 pub type Entries = BTreeMap<String, Vec<String>>;
+
+/// Whether Claude Code keeps the file with each worktree of the clone rather
+/// than in the main one, whose root is `main`: where that is the home
+/// directory `home`, or where its root, `.git` or `.claude` is not the
+/// user's (docs; since 2.1.211).
+pub fn per_worktree(main: &str, home: &str) -> io::Result<bool> {
+    if fsx::same_path(main, home)? {
+        return Ok(true);
+    }
+    let user = rustix::process::getuid().as_raw();
+    for name in ["", ".git", ".claude"] {
+        match fs::symlink_metadata(join(main, name)) {
+            Ok(entry) if entry.uid() != user => return Ok(true),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
+}
 
 /// Why the settings were not read or not written.
 #[derive(Debug)]
@@ -281,11 +306,20 @@ fn merge(settings: &mut Map<String, Value>, change: &Change) -> Result<(Entries,
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::os::unix::fs::symlink;
 
     use super::*;
     use crate::base::testdir::{TestDir, fifo, names};
+
+    #[test]
+    fn the_file_is_with_each_worktree_where_the_main_one_is_not_usable() {
+        let (dir, home) = (TestDir::new(), TestDir::new());
+        assert!(!per_worktree(dir.path(), home.path()).unwrap());
+        assert!(per_worktree(home.path(), home.path()).unwrap());
+        if !rustix::process::getuid().is_root() {
+            assert!(per_worktree("/usr", home.path()).unwrap());
+        }
+    }
 
     fn worktree(settings: &str) -> TestDir {
         let dir = TestDir::new();

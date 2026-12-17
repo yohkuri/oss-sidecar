@@ -58,6 +58,17 @@ impl Dir {
         ))
     }
 
+    /// Makes the file `name` of `content`, with the permissions the umask
+    /// leaves. Anything already there, a symlink included, is an error.
+    pub fn create(&self, name: Component, content: &[u8]) -> io::Result<()> {
+        let file = self.create_excl(name, Mode::from_raw_mode(0o666))?;
+        let written = write(file, content, None);
+        if written.is_err() {
+            let _ = self.unlink(name);
+        }
+        written
+    }
+
     /// Replaces the file `name` with one of `content`, keeping its
     /// permissions, or makes it with those the umask leaves. Anything but a
     /// regular file at `name`, a symlink included, is an error.
@@ -199,6 +210,21 @@ mod tests {
         fs::write(dir.at("other"), "").unwrap();
         replace_file(&dir.at("new"), b"new").unwrap();
         assert_eq!(mode(&dir.at("new")), mode(&dir.at("other")));
+    }
+
+    #[test]
+    fn a_file_is_made_only_where_nothing_is() {
+        let dir = TestDir::new();
+        let open = Dir::open(dir.path()).unwrap();
+        open.create(Component::of("new"), b"new").unwrap();
+        assert_eq!(fs::read(dir.at("new")).unwrap(), b"new");
+        symlink("gone", dir.at("link")).unwrap();
+        for name in ["new", "link"] {
+            let taken = open.create(Component::of(name), b"x").unwrap_err();
+            assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(fs::read(dir.at("new")).unwrap(), b"new");
+        assert_eq!(names(dir.path()), ["link", "new"]);
     }
 
     #[test]

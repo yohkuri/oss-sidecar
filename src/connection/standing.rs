@@ -29,19 +29,23 @@ pub struct Standings {
     pub settings: Standing,
 }
 
+/// The paths of each item: its own, then those below it that the tool
+/// writes, of which Git has to ignore every one. One that ends in a slash is
+/// a directory's.
+pub type Paths = &'static [&'static str];
+
+pub const GEMINI: Paths = &[gemini::PATH];
+/// Git may ignore the directory and still show the file, as under
+/// `/.codex/*` with `!/.codex/config.toml`.
+pub const CODEX: Paths = &[codex::PATH, codex::CONFIG_PATH];
+pub const SETTINGS: Paths = &[settings::PATH];
+
 /// The standing of each item in the worktree at `top`.
 ///
 /// It holds only until someone switches branches or edits an ignore file,
-/// so the tool asks again right before it writes.
+/// so the tool asks for the [`standing`] again right before it writes.
 pub fn standings(git: &Git, top: &str) -> Result<Standings, git::Error> {
-    let items: [&[&str]; 3] = [
-        &[gemini::PATH],
-        // Git may ignore the directory and still show the file, as under
-        // `/.codex/*` with `!/.codex/config.toml`.
-        &[codex::PATH, codex::CONFIG_PATH],
-        &[settings::PATH],
-    ];
-    let [gemini, codex, settings] = each(git, top, items)?;
+    let [gemini, codex, settings] = each(git, top, [GEMINI, CODEX, SETTINGS])?;
     Ok(Standings {
         gemini,
         codex,
@@ -49,13 +53,15 @@ pub fn standings(git: &Git, top: &str) -> Result<Standings, git::Error> {
     })
 }
 
-/// The standing of each of `items`, in order: its own path, then those below
-/// it that the tool writes, of which Git has to ignore every one. A path that
-/// ends in a slash is a directory's.
+/// The standing of the one item with these paths in the worktree at `top`.
+pub fn standing(git: &Git, top: &str, paths: Paths) -> Result<Standing, git::Error> {
+    each(git, top, [paths]).map(|[standing]| standing)
+}
+
 fn each<const N: usize>(
     git: &Git,
     top: &str,
-    items: [&[&str]; N],
+    items: [Paths; N],
 ) -> Result<[Standing; N], git::Error> {
     let tracked = git.tracked_among(top, &items.map(|paths| paths[0]))?;
     let mut found = [Standing::Shown; N];
