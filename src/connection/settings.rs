@@ -73,6 +73,12 @@ pub struct Change {
     pub delete_if_empty: bool,
 }
 
+impl Change {
+    fn adds(&self) -> bool {
+        self.add.values().any(|entries| !entries.is_empty())
+    }
+}
+
 /// What a change did: only what it really changed, since the entries that
 /// were there already, or gone already, are not the tool's doing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -86,43 +92,23 @@ pub struct Changed {
     pub deleted: bool,
 }
 
-/// The settings file of one worktree. Its `.claude` is opened without
-/// following a symlink, and the file is read and replaced in the directory
-/// that was opened: a `.claude` or a file swapped for a symlink meanwhile is
-/// not followed to another file.
+/// The settings file of one worktree. Each call opens the `.claude` that is
+/// there then, without following a symlink, and reads and replaces the file
+/// in the directory it opened: a `.claude` or a file swapped for a symlink
+/// meanwhile is not followed to another file.
 #[derive(Debug)]
 pub struct Settings {
     path: String,
-    /// None when there is no `.claude`.
-    directory: Option<Dir>,
 }
 
 impl Settings {
-    /// Opens `.claude` in the worktree `root`. It and the file may be
-    /// missing.
+    /// The settings of the worktree `root`, once nothing speaks against
+    /// reading them. `.claude` and the file may be missing.
     pub fn open(root: &str) -> Result<Settings, Error> {
-        let mut settings = Settings {
-            path: join(root, PATH),
-            directory: None,
-        };
-        settings.reopen()?;
+        let path = join(root, PATH);
+        let settings = Settings { path };
+        settings.directory()?;
         Ok(settings)
-    }
-
-    fn reopen(&mut self) -> Result<(), Error> {
-        self.directory = open_directory(dirname(&self.path))?;
-        let Some(directory) = &self.directory else {
-            return Ok(());
-        };
-        match directory.stat_nofollow(NAME) {
-            Ok(stat) if stat.kind() == FileType::RegularFile => Ok(()),
-            Ok(_) => {
-                let why = "not a regular file; the tool does not go through it";
-                Err(Error::new(Kind::NotAFile, &self.path, why))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(Error::failed(&self.path, e)),
-        }
     }
 
     /// The path of the file.
@@ -133,39 +119,57 @@ impl Settings {
     /// What [`Settings::apply`] would do. The entries it would add are those
     /// that are missing.
     pub fn preview(&self, change: &Change) -> Result<Changed, Error> {
-        self.edit(change, false, self.needs_directory(change))
+        let directory = self.directory()?;
+        let made = directory.is_none() && change.adds();
+        self.edit(directory.as_ref(), change, false, made)
     }
 
     /// Makes `change`, and `.claude` when there is something to add and no
     /// `.claude`.
-    pub fn apply(&mut self, change: &Change) -> Result<Changed, Error> {
-        // Not the one opened before: the caller records what it changed as
-        // in the `.claude` that is there now.
-        self.reopen()?;
+    pub fn apply(&self, change: &Change) -> Result<Changed, Error> {
+        let mut directory = self.directory()?;
         let mut made = false;
-        if self.needs_directory(change) {
-            let path = dirname(&self.path).to_owned();
-            made = fsx::make_dir(&path).map_err(|e| Error::failed(&path, e))?;
-            self.reopen()?;
-            if self.directory.is_none() {
+        if directory.is_none() && change.adds() {
+            let path = dirname(&self.path);
+            made = fsx::make_dir(path).map_err(|e| Error::failed(path, e))?;
+            directory = self.directory()?;
+            if directory.is_none() {
                 let why = "gone as soon as it was made; nothing was written, so try again";
-                return Err(Error::new(Kind::Failed, &path, why));
+                return Err(Error::new(Kind::Failed, path, why));
             }
         }
-        self.edit(change, true, made)
+        self.edit(directory.as_ref(), change, true, made)
     }
 
-    /// Whether there is something to add and no `.claude` for it.
-    fn needs_directory(&self, change: &Change) -> bool {
-        self.directory.is_none() && change.add.values().any(|entries| !entries.is_empty())
+    /// Opens `.claude`, None when there is none, and checks that the file in
+    /// it is one to read.
+    fn directory(&self) -> Result<Option<Dir>, Error> {
+        let Some(directory) = open_directory(dirname(&self.path))? else {
+            return Ok(None);
+        };
+        match directory.stat_nofollow(NAME) {
+            Ok(stat) if stat.kind() == FileType::RegularFile => Ok(Some(directory)),
+            Ok(_) => {
+                let why = "not a regular file; the tool does not go through it";
+                Err(Error::new(Kind::NotAFile, &self.path, why))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(directory)),
+            Err(e) => Err(Error::failed(&self.path, e)),
+        }
     }
 
-    fn edit(&self, change: &Change, write: bool, made_directory: bool) -> Result<Changed, Error> {
+    fn edit(
+        &self,
+        directory: Option<&Dir>,
+        change: &Change,
+        write: bool,
+        made_directory: bool,
+    ) -> Result<Changed, Error> {
         let edit = |data: Option<&[u8]>| match merged(data, change) {
             Ok((edit, changed)) => (if write { edit } else { Edit::Keep }, Ok(changed)),
             Err(why) => (Edit::Keep, Err(why)),
         };
-        let changed = match &self.directory {
+        let changed = match directory {
             Some(directory) => directory.edit(NAME, edit),
             None => Ok(edit(None).1),
         };
@@ -436,7 +440,7 @@ mod tests {
         assert_eq!(content(&dir), "{}");
 
         let dir = TestDir::new();
-        let mut settings = Settings::open(dir.path()).unwrap();
+        let settings = Settings::open(dir.path()).unwrap();
         let preview = settings.preview(&change).unwrap();
         assert_eq!((preview.existed, &preview.added), (false, &change.add));
         assert!(preview.made_directory);
@@ -511,10 +515,13 @@ mod tests {
     /// Applies a change after `.claude`, if any, was moved away and `put`
     /// put another there. The one that was moved stays as it was.
     fn apply_after_swap(dir: &TestDir, put: impl Fn(&str)) -> Result<Changed, Error> {
-        let mut settings = Settings::open(dir.path()).unwrap();
+        let settings = Settings::open(dir.path()).unwrap();
         let had = fs::rename(dir.at(".claude"), dir.at("moved")).is_ok();
         put(&dir.at(".claude"));
-        let done = settings.apply(&add(&[(DENY, &["x"])]));
+        let change = add(&[(DENY, &["x"])]);
+        let preview = settings.preview(&change);
+        let done = settings.apply(&change);
+        assert_eq!(preview.ok().as_ref(), done.as_ref().ok());
         if had {
             let moved = fs::read_to_string(dir.at("moved/settings.local.json"));
             assert_eq!(moved.unwrap(), "{}");
