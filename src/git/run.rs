@@ -4,7 +4,7 @@
 //! Every call passes `--no-optional-locks`, so that `git status` and friends
 //! never write the index or hold `index.lock` against the user's own
 //! commands, and turns `core.fsmonitor` off, so that none starts a daemon
-//! that outlives it.
+//! that outlives it. None passes on [`PATHSPEC_MODES`].
 //!
 //! What went wrong is told apart as callers need it: input no program can
 //! be given, Git that did not start, failed once started or ended unseen,
@@ -25,6 +25,15 @@ use crate::rt::{Deadline, Expired};
 
 /// What every call passes before its own arguments.
 const PREFIX: [&str; 4] = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"];
+
+/// What no call inherits: with any of these set, Git reads the paths it is
+/// given in another way, or refuses them, as `check-ignore` does.
+pub(super) const PATHSPEC_MODES: [&str; 4] = [
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
 
 /// Starts Git under one deadline, in one environment.
 #[derive(Debug, Clone, Copy)]
@@ -137,6 +146,8 @@ impl<'c> Git<'c> {
             self.deadline.check()?;
             return Err(Error::Invalid(why));
         }
+        let mut env = env.to_vec();
+        env.retain(|(key, _)| !PATHSPEC_MODES.iter().any(|mode| key == mode));
         let argv: Vec<&OsStr> = PREFIX
             .iter()
             .map(OsStr::new)
@@ -144,7 +155,7 @@ impl<'c> Git<'c> {
             .collect();
         let options = proc::Options {
             cwd: Some(Path::new(cwd)),
-            env: Some(env),
+            env: Some(&env),
             timeout: call.timeout,
         };
         let output = proc::run(self.deadline, &argv, options).map_err(|e| match e {

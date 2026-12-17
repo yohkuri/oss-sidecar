@@ -1,13 +1,16 @@
 //! Open directories and the names in them.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 
 use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat};
 use rustix::io::{Errno, retry_on_intr};
 
 use super::Stat;
+use crate::base::posix_path::utf8;
 
 /// One plain name in a directory: not empty, not `.` or `..`, and without a
 /// slash or a NUL. Python's `state_paths.single_component`.
@@ -90,6 +93,21 @@ impl Dir {
             }
             (opened, _) => Ok(Dir(opened?)),
         }
+    }
+
+    /// The names in this directory, in order. One that is not UTF-8 is an
+    /// error.
+    pub fn names(&self) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in rustix::fs::Dir::read_from(self)? {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if !matches!(name, b"." | b"..") {
+                names.push(utf8(OsStr::from_bytes(name).to_owned())?);
+            }
+        }
+        names.sort_unstable();
+        Ok(names)
     }
 
     /// Opens `name` for reading without following a symlink, and without

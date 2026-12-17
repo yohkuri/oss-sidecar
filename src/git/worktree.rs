@@ -1,5 +1,8 @@
 //! Where a repository's worktrees and shared Git directory are.
 
+use std::fmt;
+use std::path::Path;
+
 use super::run::{Call, Error, Git, decode, stdout_text};
 use crate::fsx::same_path;
 
@@ -9,6 +12,28 @@ pub struct Worktree {
     pub path: String,
     /// The repository has no main worktree; only the first can be.
     pub bare: bool,
+}
+
+/// Why a directory is not usable as the worktree that Git lists there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoWorktree {
+    /// Removed without `git worktree remove`, or on a disk that is away.
+    Missing,
+    NotARoot,
+    OtherRepository,
+    /// Another worktree of the same repository.
+    OtherWorktree,
+}
+
+impl fmt::Display for NoWorktree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NoWorktree::Missing => "its directory is missing",
+            NoWorktree::NotARoot => "the directory is not the root of a worktree",
+            NoWorktree::OtherRepository => "the directory now belongs to another repository",
+            NoWorktree::OtherWorktree => "the directory now belongs to another worktree",
+        })
+    }
 }
 
 impl Git<'_> {
@@ -53,6 +78,47 @@ impl Git<'_> {
         Ok(worktrees)
     }
 
+    /// The Git directory of the worktree at `path`, if that is the root of
+    /// one whose common Git directory is `common`. With `git_dir`, it has to
+    /// be the worktree with that Git directory.
+    pub fn worktree_at(
+        &self,
+        path: &str,
+        common: &str,
+        git_dir: Option<&str>,
+    ) -> Result<Result<String, NoWorktree>, Error> {
+        if !Path::new(path).is_dir() {
+            return Ok(Err(NoWorktree::Missing));
+        }
+        let args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--git-dir",
+        ];
+        let Some(output) = self.find(&args, path)? else {
+            return Ok(Err(NoWorktree::NotARoot));
+        };
+        let text = stdout_text(output.stdout)?;
+        let Ok([top, common_dir, found]) = <[&str; 3]>::try_from(text.lines().collect::<Vec<_>>())
+        else {
+            return Err(Error::Failed(format!(
+                "{path}: a Git path holds a line feed"
+            )));
+        };
+        if !same(top, path)? {
+            return Ok(Err(NoWorktree::NotARoot));
+        }
+        if !same(common_dir, common)? {
+            return Ok(Err(NoWorktree::OtherRepository));
+        }
+        match git_dir {
+            Some(git_dir) if !same(found, git_dir)? => Ok(Err(NoWorktree::OtherWorktree)),
+            _ => Ok(Ok(found.to_owned())),
+        }
+    }
+
     /// The main worktree's root, where `listed` is [`Git::worktrees`] and
     /// `common` is [`Git::common_dir`] of the worktree at `top`. None when
     /// it cannot be known from there.
@@ -68,13 +134,17 @@ impl Git<'_> {
         let Some(main) = listed.first().filter(|main| !main.bare) else {
             return Ok(None);
         };
-        let same = |a: &str, b: &str| same_path(a, b).map_err(|e| Error::Failed(e.to_string()));
         if !same(&main.path, common)? {
             return Ok(Some(main.path.clone()));
         }
         let at_main = same(&self.git_dir(top)?, common)?;
         Ok(at_main.then(|| top.to_owned()))
     }
+}
+
+/// [`same_path`], with its failure as Git's.
+fn same(a: &str, b: &str) -> Result<bool, Error> {
+    same_path(a, b).map_err(|e| Error::Failed(e.to_string()))
 }
 
 #[cfg(test)]
@@ -137,6 +207,36 @@ mod tests {
         assert_eq!(git.common_dir(&top).unwrap(), common);
         let main = git.main_root(&topic, &common, &listed).unwrap();
         assert_eq!(main, Some(top));
+    }
+
+    #[test]
+    fn a_directory_is_a_worktree_only_at_its_root_and_of_the_repository() {
+        let fx = Fixture::repo_with_commit();
+        let top = root(&fx);
+        for name in ["one", "two", "gone", "plain"] {
+            fx.setup(&["worktree", "add", "-q", "--detach", name]);
+        }
+        let common = format!("{top}/.git");
+        let git_dir = |name: &str| format!("{common}/worktrees/{name}");
+        let at = |name: &str, git_dir: Option<&str>| {
+            let path = format!("{top}/{name}");
+            fx.git().worktree_at(&path, &common, git_dir).unwrap()
+        };
+        assert_eq!(at("", Some(&common)), Ok(common.clone()));
+        assert_eq!(at("one", None), Ok(git_dir("one")));
+        assert_eq!(at("one", Some(&git_dir("one"))), Ok(git_dir("one")));
+        assert_eq!(
+            at("one", Some(&git_dir("two"))),
+            Err(NoWorktree::OtherWorktree)
+        );
+        fs::remove_dir_all(format!("{top}/gone")).unwrap();
+        assert_eq!(at("gone", None), Err(NoWorktree::Missing));
+        // Without its .git, the directory is part of the main worktree.
+        fs::remove_file(format!("{top}/plain/.git")).unwrap();
+        assert_eq!(at("plain", None), Err(NoWorktree::NotARoot));
+        assert_eq!(at(".git", None), Err(NoWorktree::NotARoot));
+        fx.setup(&["init", "-q", "other"]);
+        assert_eq!(at("other", None), Err(NoWorktree::OtherRepository));
     }
 
     #[test]

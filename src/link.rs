@@ -138,7 +138,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::base::testdir::{TestDir, executable};
+    use crate::base::testdir::TestDir;
     use crate::git::fixture::Fixture;
 
     /// A fixture with a checkout of github.com/example/foo in `foo`, a
@@ -188,21 +188,6 @@ mod tests {
 
         fn resolve(&self, store: &str) -> Result<Target, Error> {
             self.resolve_from(&self.at(store), "foo")
-        }
-
-        /// Puts the shell script `body` first on PATH as `name`. It finds the
-        /// PATH behind it in REAL_PATH.
-        fn stub(&mut self, name: &str, body: &str) {
-            let bin = self.at("bin");
-            fs::create_dir(&bin).unwrap();
-            executable(
-                &format!("{bin}/{name}"),
-                &format!("#!/bin/sh\n{body}\n"),
-                0o755,
-            );
-            let real = std::env::var("PATH").unwrap();
-            self.fx.set_env("PATH", format!("{bin}:{real}"));
-            self.fx.set_env("REAL_PATH", real);
         }
 
         /// Why the link to `store` is refused.
@@ -296,7 +281,7 @@ mod tests {
     fn an_ssh_host_alias_is_resolved() {
         let mut l = Linked::new();
         l.in_checkout(&["remote", "set-url", "origin", "gh:example/foo.git"]);
-        l.stub("ssh", "echo 'hostname github.com'\necho 'port 22'");
+        l.fx.stub("ssh", "echo 'hostname github.com'\necho 'port 22'");
         l.resolve("foo-local").unwrap();
     }
 
@@ -407,7 +392,7 @@ mod tests {
         let got = l.resolve("foo-local");
         assert!(matches!(got, Err(Error::Git(_))), "{got:?}");
         // Nor is one that is stopped while it gives the remote's URL.
-        l.stub(
+        l.fx.stub(
             "git",
             "case \"$*\" in *get-url*) kill -KILL $$ ;; esac\nPATH=$REAL_PATH exec git \"$@\"",
         );

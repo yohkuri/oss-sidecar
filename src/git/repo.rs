@@ -60,9 +60,7 @@ impl Git<'_> {
     }
 
     /// The files of the worktree at `top`, tracked or neither tracked nor
-    /// ignored, as paths from there that each end in a NUL. No pathspec
-    /// selects them, so the variables that change how Git reads one do not
-    /// matter.
+    /// ignored, as paths from there that each end in a NUL.
     pub fn files(&self, top: &str) -> Result<Vec<u8>, Error> {
         let args = [
             "ls-files",
