@@ -78,11 +78,11 @@ fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
     let mut rest = output;
     // `:<mode> <mode> <id> <id> <status>`, then a path or, for a rename, two
     while let Some(entry) = rest.strip_prefix(b":") {
-        let (about, after) = cut(entry)?;
+        let (about, after) = cut(entry, 0)?;
         let status = about.rsplit(|&b| b == b' ').next()?.first()?;
-        let (mut path, mut after) = cut(after)?;
+        let (mut path, mut after) = cut(after, 0)?;
         if matches!(status, b'R' | b'C') {
-            (path, after) = cut(after)?;
+            (path, after) = cut(after, 0)?;
         }
         if matches!(status, b'A' | b'R' | b'C') {
             added.push((Place::Path(path), path));
@@ -144,9 +144,9 @@ fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
     Some(added)
 }
 
-/// What is before and after the first NUL.
-fn cut(data: &[u8]) -> Option<(&[u8], &[u8])> {
-    let at = data.iter().position(|&b| b == 0)?;
+/// What is before and after the first `end`.
+pub fn cut(data: &[u8], end: u8) -> Option<(&[u8], &[u8])> {
+    let at = data.iter().position(|&b| b == end)?;
     Some((&data[..at], &data[at + 1..]))
 }
 
@@ -177,11 +177,12 @@ impl<'d, 'w> Matches<'d, 'w> {
         self.0.is_empty()
     }
 
-    pub fn problems(&self) -> Vec<Problem> {
+    /// The problems, with `of` before each place.
+    pub fn problems(&self, of: &str) -> Vec<Problem> {
         let problem = |(place, word): &(Place, &Word)| {
             word.found(&match place {
-                Place::Path(path) => format!("{} (path)", String::from_utf8_lossy(path)),
-                Place::Line(file, at) => format!("{}:{at}", String::from_utf8_lossy(file)),
+                Place::Path(path) => format!("{of}{} (path)", String::from_utf8_lossy(path)),
+                Place::Line(file, at) => format!("{of}{}:{at}", String::from_utf8_lossy(file)),
             })
         };
         self.0.iter().map(problem).collect()

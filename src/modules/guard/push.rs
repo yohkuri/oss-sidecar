@@ -3,13 +3,13 @@
 use std::ffi::OsString;
 use std::str;
 
-use super::diff::{self, Matches};
+use super::diff::{self, Matches, cut};
 use super::message;
 use super::policy::{Policy, first_in};
 use super::published::Published;
-use super::{Problem, Repo, Result, Stop, keep_unpublished};
+use super::{Problem, Repo, Result, Stop};
 use crate::base::text;
-use crate::git::{Call, Commit, Git, is_object_id};
+use crate::git::{Call, Git, is_object_id};
 
 const REWRITE_COMMIT: &str = "write the commit again with i18n.commitEncoding unset";
 const REWRITE_TAG: &str = "make the tag again in UTF-8";
@@ -94,33 +94,34 @@ pub fn check(
     let top = &repo.top;
     let push = Push { git, top, policy };
     let mut problems = Vec::new();
-    let mut tips = Vec::new();
+    // The walk fetches nothing: a commit that is missing stops the push.
+    let mut walk = ["--no-lazy-fetch", "rev-list", "--parents"]
+        .map(str::to_owned)
+        .to_vec();
     for update in updates.iter().filter(|update| !update.deletes()) {
         let to = String::from_utf8_lossy(update.remote_ref);
         if let Some(word) = first_in(&policy.words, update.remote_ref) {
             problems.push(word.found(&format!("{to} (destination ref)")));
         }
-        tips.push(push.check_tags(update.local, &to, &mut problems)?);
+        walk.push(push.check_tags(update.local, &to, &mut problems)?);
     }
 
     let published = Published::new(git, top, policy.public.as_ref())?;
-    let mut range: Vec<&str> = tips.iter().map(String::as_str).collect();
-    range.push("--not");
-    range.extend(published.refs.iter().map(String::as_str));
-    let at_destination = match (remote.to_str(), url.to_str()) {
-        (Some(remote), Some(url)) => published.refs_at(git, top, remote, url)?,
-        _ => Vec::new(),
-    };
-    range.extend(at_destination.iter().map(String::as_str));
+    walk.push("--not".to_owned());
+    walk.extend_from_slice(&published.refs);
+    if let (Some(remote), Some(url)) = (remote.to_str(), url.to_str()) {
+        walk.extend(published.refs_at(remote, url));
+    }
     // Only for what comes after it: the destination may hold what is not
     // here, but a tip that is not here must stop the push.
-    range.push("--ignore-missing");
+    walk.push("--ignore-missing".to_owned());
     let theirs = updates.iter().map(|update| update.remote);
-    range.extend(theirs.filter(|id| !is_zero(id)));
+    walk.extend(theirs.filter(|id| !is_zero(id)).map(str::to_owned));
 
-    let commits = git.commits(top, &range)?;
-    for commit in &commits {
-        problems.extend(push.check_commit(commit, &published)?);
+    for line in git.out(&walk, top, Call::CHECKED)?.lines() {
+        let (id, parents) = line.split_once(' ').unwrap_or((line, ""));
+        let parents: Vec<&str> = parents.split_terminator(' ').collect();
+        problems.extend(push.check_commit(id, &parents, &published)?);
     }
     Ok(problems)
 }
@@ -155,10 +156,8 @@ impl Push<'_> {
                     let place = format!("{to} tag {}", &id[..12]);
                     problems.extend(self.check_tag(&place, &tag, REWRITE_TAG)?);
                     let named = tag.header("object").and_then(object_id);
-                    let named = named.ok_or_else(|| {
-                        Stop::new(format!("{to}: cannot read what the tag {id} names"))
-                    })?;
-                    id = named.to_owned();
+                    let unread = || Stop::new(format!("{to}: cannot read what the tag {id} names"));
+                    id = named.ok_or_else(unread)?.to_owned();
                 }
                 _ => {
                     return Err(Stop::new(format!(
@@ -172,31 +171,34 @@ impl Push<'_> {
     /// The problems of a tag's own name, which it keeps under any ref, and
     /// of its message.
     fn check_tag(&self, place: &str, tag: &Object, remedy: &str) -> Result<Vec<Problem>> {
-        let text = message::Text {
-            encoding: tag.encoding(),
-            remedy,
-        };
+        let text = tag.text(remedy);
         let words = &self.policy.words;
         let name = tag.header("tag").unwrap_or_default();
-        let named = text.check_line(&format!("{place} name"), name, words)?;
-        let mut problems: Vec<Problem> = named.into_iter().collect();
+        let mut problems = Vec::new();
+        problems.extend(text.check_line(&format!("{place} name"), name, words)?);
         let place = format!("{place} message");
         problems.extend(text.check(&place, tag.message_lines(), words)?);
         Ok(problems)
     }
 
-    /// The problems of a commit the walk saw: its message, and what it adds
-    /// against its first parent. A merge answers only for what is new
-    /// against those of its other parents that are published too; one that
-    /// only the destination holds is not.
-    fn check_commit(&self, walked: &Commit, published: &Published) -> Result<Vec<Problem>> {
+    /// The problems of the commit `id`, which the walk saw with `parents`:
+    /// its message, and what it adds against its first parent. A merge
+    /// answers only for what is new against those of its other parents that
+    /// are published too; one that only the destination holds is not.
+    fn check_commit(
+        &self,
+        id: &str,
+        parents: &[&str],
+        published: &Published,
+    ) -> Result<Vec<Problem>> {
         let Push { git, top, policy } = *self;
-        let id = walked.id.as_str();
         let data = self.object("commit", id)?;
         let commit = Object::read(&data);
+        // Git runs without grafts and replace refs, so only at the end of a
+        // shallow clone's history does the walk see others than are stored.
         if !commit
             .all("parent")
-            .eq(walked.parents.iter().map(String::as_bytes))
+            .eq(parents.iter().map(|id| id.as_bytes()))
         {
             return Err(Stop::new(format!(
                 "the push reaches the end of the shallow clone's history at {id}, past which the \
@@ -205,10 +207,7 @@ impl Push<'_> {
         }
 
         let short = &id[..12];
-        let text = message::Text {
-            encoding: commit.encoding(),
-            remedy: REWRITE_COMMIT,
-        };
+        let text = commit.text(REWRITE_COMMIT);
         let place = format!("{short} commit message");
         let mut problems = text.check(&place, commit.message_lines(), &policy.words)?;
         // A signed tag that the merge took in, kept whole.
@@ -219,15 +218,11 @@ impl Push<'_> {
 
         let added = diff::of_commit(git, top, None, id)?;
         let mut matches = Matches::find(&added, &policy.words)?;
-        let others = walked.parents.get(1..).unwrap_or_default();
-        keep_unpublished(git, top, &mut matches, published, others, |parent| {
+        let others = parents.get(1..).unwrap_or_default();
+        published.keep_new(&mut matches, others, |parent| {
             diff::of_commit(git, top, Some(parent), id)
         })?;
-        let in_commit = |problem: Problem| Problem {
-            text: format!("{short} {}", problem.text),
-            ..problem
-        };
-        problems.extend(matches.problems().into_iter().map(in_commit));
+        problems.extend(matches.problems(&format!("{short} ")));
         Ok(problems)
     }
 }
@@ -244,20 +239,18 @@ impl<'d> Object<'d> {
         let mut headers: Vec<(&[u8], Vec<u8>)> = Vec::new();
         let mut rest = data;
         while !rest.is_empty() {
-            let end = rest.iter().position(|&b| b == b'\n');
-            let line = &rest[..end.unwrap_or(rest.len())];
-            rest = end.map_or(&[], |end| &rest[end + 1..]);
+            let (line, after) = cut(rest, b'\n').unwrap_or((rest, b""));
+            rest = after;
             if line.is_empty() {
                 break;
             }
             if let (Some(more), Some((_, value))) = (line.strip_prefix(b" "), headers.last_mut()) {
                 value.push(b'\n');
                 value.extend(more);
-                continue;
+            } else {
+                let (name, value) = cut(line, b' ').unwrap_or((line, b""));
+                headers.push((name, value.to_vec()));
             }
-            let space = line.iter().position(|&b| b == b' ').unwrap_or(line.len());
-            let value = line.get(space + 1..).unwrap_or_default();
-            headers.push((&line[..space], value.to_vec()));
         }
         Object {
             headers,
@@ -266,20 +259,23 @@ impl<'d> Object<'d> {
     }
 
     fn all(&self, key: &'static str) -> impl Iterator<Item = &[u8]> {
-        let named = move |(name, _): &&(&[u8], Vec<u8>)| *name == key.as_bytes();
-        self.headers
-            .iter()
-            .filter(named)
-            .map(|(_, value)| value.as_slice())
+        let named = self.headers.iter();
+        let named = named.filter(move |(name, _)| *name == key.as_bytes());
+        named.map(|(_, value)| value.as_slice())
     }
 
     fn header(&self, key: &'static str) -> Option<&[u8]> {
         self.all(key).next()
     }
 
-    fn encoding(&self) -> Option<String> {
-        let name = self.header("encoding")?;
-        Some(String::from_utf8_lossy(name).into_owned())
+    /// How to read its message and its name, with what to do when they
+    /// cannot be read.
+    fn text<'r>(&self, remedy: &'r str) -> message::Text<'r> {
+        let encoding = self.header("encoding");
+        message::Text {
+            encoding: encoding.map(|name| String::from_utf8_lossy(name).into_owned()),
+            remedy,
+        }
     }
 
     fn message_lines(&self) -> impl Iterator<Item = (&'d [u8], usize)> {
@@ -334,7 +330,7 @@ mod tests {
         let tag = Object::read(commit.header("mergetag").unwrap());
         assert_eq!(tag.header("tag"), Some(&b"v1"[..]));
         assert_eq!(tag.message, b"signed");
-        assert_eq!(commit.encoding(), None);
+        assert_eq!(commit.text("").encoding, None);
         assert_eq!(Object::read(b"tree t\n").message, b"");
     }
 }

@@ -168,40 +168,13 @@ fn check_index(git: &Git, repo: &Repo, policy: &Policy, hook: &str) -> Result<Ve
     let added = diff::of_index(git, top, None)?;
     let mut matches = diff::Matches::find(&added, &policy.words)?;
     let heads = merge_heads(repo, hook);
-    if let Some(public) = &policy.public
-        && !matches.is_empty()
-        && !heads.is_empty()
-    {
-        let published = Published::new(git, top, Some(public))?;
-        keep_unpublished(git, top, &mut matches, &published, &heads, |head| {
+    if !matches.is_empty() && !heads.is_empty() {
+        let published = Published::new(git, top, policy.public.as_ref())?;
+        published.keep_new(&mut matches, &heads, |head| {
             diff::of_index(git, top, Some(head))
         })?;
     }
-    Ok(matches.problems())
-}
-
-/// Leaves of a merge's `matches` only what is new against those of the
-/// merged commits `heads` that are published too. `compare` gives the
-/// comparison with one of them.
-fn keep_unpublished(
-    git: &Git,
-    top: &str,
-    matches: &mut diff::Matches,
-    published: &Published,
-    heads: &[String],
-    compare: impl Fn(&str) -> Result<Vec<u8>>,
-) -> Result<()> {
-    for head in heads {
-        // Ask no more than needed: in a partial clone, another comparison
-        // can fetch.
-        if matches.is_empty() {
-            break;
-        }
-        if published.holds(git, top, head)? {
-            matches.keep_added(&compare(head)?)?;
-        }
-    }
-    Ok(())
+    Ok(matches.problems(""))
 }
 
 /// The commits being merged, or the annotated tags that name them.

@@ -9,14 +9,6 @@ use crate::base::text;
 /// The oldest Git the tool works with, as major and minor.
 const MIN_VERSION: (u32, u32) = (2, 45);
 
-/// A commit as a walk of the history sees it.
-pub struct Commit {
-    pub id: String,
-    /// Where the walk goes on from it: none at the end of a shallow clone's
-    /// history, whatever the commit itself names.
-    pub parents: Vec<String>,
-}
-
 /// Whether `text` is a full object id: 40 or 64 lowercase hex digits.
 pub fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
@@ -59,26 +51,6 @@ impl Git<'_> {
             MIN_VERSION.0,
             MIN_VERSION.1
         )))
-    }
-
-    /// The commits that `git rev-list` walks for `range`. The walk fetches
-    /// nothing: a commit that is missing is an error.
-    pub fn commits(&self, cwd: &str, range: &[&str]) -> Result<Vec<Commit>, Error> {
-        let mut env = self.env.to_vec();
-        env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
-        let call = Call {
-            env: Some(&env),
-            ..Call::CHECKED
-        };
-        let walked = self.out(&[&["rev-list", "--parents"], range].concat(), cwd, call)?;
-        let commit = |line: &str| {
-            let mut ids = line.split(' ').map(str::to_owned);
-            Commit {
-                id: ids.next().unwrap_or_default(),
-                parents: ids.collect(),
-            }
-        };
-        Ok(walked.lines().map(commit).collect())
     }
 
     /// The absolute path of the worktree's Git directory.

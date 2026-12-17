@@ -81,7 +81,7 @@ impl Guarded {
         let id = |rev: &str| match rev {
             "0" => "0".repeat(40),
             id if id.len() == 40 => id.to_owned(),
-            rev => self.git(&["rev-parse", rev]),
+            rev => self.id(rev),
         };
         let line = |update: &&str| {
             let [local, to, remote] = update.split(' ').collect::<Vec<_>>()[..] else {
@@ -107,26 +107,25 @@ impl Guarded {
 
     /// Asserts that the push stops because it cannot be checked, as `why`
     /// says.
-    fn push_stops(&self, mut push: Command, why: &str) {
-        let said = self.said(&mut push);
-        assert_eq!(said.len(), 1, "{said:?}");
-        let cannot = "pre-push stopped, since the guard cannot check it: ";
-        let told = said[0].strip_prefix(cannot).expect(&said[0]);
-        assert!(told.contains(why), "{told}");
+    fn push_stops(&self, push: Command, why: &str) {
+        self.cannot_check(push, "pre-push", why);
     }
 
-    /// Commits `file` with `text` and returns the commit and the start of
-    /// its id that the guard gives.
-    fn commit(&self, file: &str, text: &str) -> (String, String) {
+    /// Commits `file` with `text` and returns the commit.
+    fn commit(&self, file: &str, text: &str) -> String {
         self.stage(file, text);
         self.git_commit(&["-m", "change"]);
-        self.head()
+        self.id("HEAD")
     }
 
-    fn head(&self) -> (String, String) {
-        let id = self.git(&["rev-parse", "HEAD"]);
-        let short = id[..12].to_owned();
-        (id, short)
+    fn id(&self, rev: &str) -> String {
+        self.git(&["rev-parse", rev])
+    }
+
+    /// A new bare repository to push to.
+    fn dest(&self) -> String {
+        self.0.git(&["init", "-q", "--bare", "dest.git"]);
+        self.0.at("dest.git")
     }
 
     /// Stores the object `data` and points the ref `name` at it.
@@ -168,10 +167,14 @@ impl Guarded {
     /// Asserts that pre-commit stops because it cannot check, as `why`
     /// says.
     fn stops(&self, why: &str) {
-        let said = self.said(&mut self.guard(&["pre-commit"]));
+        self.cannot_check(self.guard(&["pre-commit"]), "pre-commit", why);
+    }
+
+    fn cannot_check(&self, mut command: Command, hook: &str, why: &str) {
+        let said = self.said(&mut command);
         assert_eq!(said.len(), 1, "{said:?}");
-        let cannot = "pre-commit stopped, since the guard cannot check it: ";
-        let told = said[0].strip_prefix(cannot).expect(&said[0]);
+        let cannot = format!("{hook} stopped, since the guard cannot check it: ");
+        let told = said[0].strip_prefix(&cannot).expect(&said[0]);
         assert!(told.contains(why), "{told}");
     }
 
@@ -219,6 +222,11 @@ impl Guarded {
         assert!(err.contains(why), "{err}");
         assert!(err.contains(&format!("{hook} stopped")), "{err}");
     }
+}
+
+/// The start of a commit's or a tag's id, as the guard gives it.
+fn short(id: &str) -> &str {
+    &id[..12]
 }
 
 /// `said` without its last line, which tells what to do.
@@ -712,15 +720,15 @@ fn every_commit_to_be_pushed_is_checked() {
     let fx = Guarded::new();
     let main = ["HEAD refs/heads/main 0"];
     assert!(fx.found_in_push(ORIGIN, &main).is_empty());
-    let (_, a) = fx.commit("a.txt", "foo-local\n");
+    let a = fx.commit("a.txt", "foo-local\n");
     // What a later commit takes away is in the history all the same.
     fx.git(&["rm", "-q", "a.txt"]);
     fx.git_commit(&["-m", "gone"]);
-    let (_, b) = fx.commit("docs/foo-local.md", "fine\n");
+    let b = fx.commit("docs/foo-local.md", "fine\n");
     let said = fx.said(&mut fx.push(&ORIGIN, &main));
     let want = [
-        &format!("{b} docs/foo-local.md (path): {NAME}"),
-        &format!("{a} a.txt:1: {NAME}"),
+        &format!("{} docs/foo-local.md (path): {NAME}", short(&b)),
+        &format!("{} a.txt:1: {NAME}", short(&a)),
         "pre-push stopped: the push would carry the sidecar's traces into the public \
          repository. For a ref, push to another name; for a commit or a tag, rewrite it, since a \
          later commit that removes them leaves them in the history, or, if the directory name is \
@@ -729,24 +737,23 @@ fn every_commit_to_be_pushed_is_checked() {
     assert_eq!(said, want);
     // A root commit is checked whole.
     fx.git(&["switch", "-q", "--orphan", "fresh"]);
-    let (_, root) = fx.commit("r.txt", "foo-local\n");
+    let root = fx.commit("r.txt", "foo-local\n");
     let found = fx.found_in_push(ORIGIN, &["fresh refs/heads/fresh 0"]);
-    assert_eq!(found, [format!("{root} r.txt:1: {NAME}")]);
+    assert_eq!(found, [format!("{} r.txt:1: {NAME}", short(&root))]);
 }
 
 #[test]
 fn every_ref_of_a_push_is_checked() {
     let fx = Guarded::new();
     fx.git(&["switch", "-q", "-c", "side"]);
-    let (_, side) = fx.commit("a.txt", "foo-local\n");
+    let side = fx.commit("a.txt", "foo-local\n");
     fx.git(&["switch", "-q", "main"]);
     fx.commit("b.txt", "fine\n");
-    let want = [format!("{side} a.txt:1: {NAME}")];
+    let want = [format!("{} a.txt:1: {NAME}", short(&side))];
     let [main, other] = ["main refs/heads/main 0", "side refs/heads/side 0"];
     assert_eq!(fx.found_in_push(ORIGIN, &[main, other]), want);
     assert_eq!(fx.found_in_push(ORIGIN, &[other, main]), want);
-    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
-    let dest = fx.0.at("dest.git");
+    let dest = fx.dest();
     fx.stopped(&["push", "-q", "--all", &dest], "pre-push", &want[0]);
 }
 
@@ -758,10 +765,11 @@ fn a_saved_message_is_checked_whole() {
     let message = format!("subject\n\n# foo-local\n# {cut}\nplans/");
     let verbatim = ["--allow-empty", "--cleanup=verbatim", "-m", &message];
     fx.git_commit(&verbatim);
-    let (_, short) = fx.head();
+    let id = fx.id("HEAD");
+    let id = short(&id);
     let want = [
-        format!("{short} commit message line 3: {NAME}"),
-        format!("{short} commit message line 5: holds the forbidden word 'plans/'"),
+        format!("{id} commit message line 3: {NAME}"),
+        format!("{id} commit message line 5: holds the forbidden word 'plans/'"),
     ];
     assert_eq!(fx.found_in_push(ORIGIN, &["HEAD refs/heads/main 0"]), want);
 }
@@ -769,7 +777,7 @@ fn a_saved_message_is_checked_whole() {
 #[test]
 fn what_is_published_or_at_the_destination_is_skipped() {
     let fx = Guarded::new();
-    let (bad, _) = fx.commit("a.txt", "foo-local\n");
+    let bad = fx.commit("a.txt", "foo-local\n");
     fx.commit("b.txt", "fine\n");
     let found = |to, updates: &[&str]| fx.found_in_push(to, updates).len();
     let new = "HEAD refs/heads/new 0";
@@ -811,27 +819,19 @@ fn what_is_published_or_at_the_destination_is_skipped() {
 #[test]
 fn a_partial_clone_fetches_nothing_for_what_the_destination_holds() {
     let fx = Guarded::new();
-    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
-    fx.git(&["remote", "add", "dest", &fx.0.at("dest.git")]);
-    fx.0.clone("other", None);
-    let other = [&["-C", "other"], &IDENTITY[..]].concat();
-    let commit = ["commit", "-q", "--allow-empty", "-m", "theirs"];
-    fx.0.git(&[&other[..], &commit].concat());
-    fx.0.git(&[
-        "-C",
-        "other",
-        "push",
-        "-q",
-        "../dest.git",
-        "HEAD:refs/heads/main",
-    ]);
-    let theirs = fx.0.git(&["-C", "other", "rev-parse", "HEAD"]);
+    let dest = fx.dest();
+    fx.git(&["remote", "add", "dest", &dest]);
+    fx.git(&["push", "-q", "dest", "main"]);
+    let there = [&["-C", "dest.git"], &IDENTITY[..]].concat();
+    let commit = ["commit-tree", "-m", "theirs", "main^{tree}"];
+    let theirs = fx.0.git(&[&there[..], &commit].concat());
+    fx.0.git(&["-C", "dest.git", "update-ref", "refs/heads/main", &theirs]);
     fx.git(&["config", "core.repositoryFormatVersion", "1"]);
     fx.git(&["config", "extensions.partialClone", "dest"]);
     fx.git(&["config", "remote.dest.promisor", "true"]);
 
     let update = format!("HEAD refs/heads/main {theirs}");
-    let found = fx.found_in_push(["dest", &fx.0.at("dest.git")], &[&update]);
+    let found = fx.found_in_push(["dest", &dest], &[&update]);
     assert!(found.is_empty());
     let mut here = fx.0.isolated(Command::new("git"));
     here.args(["-C", "foo", "cat-file", "-e", &theirs]);
@@ -844,29 +844,16 @@ fn a_partial_clone_fetches_nothing_for_what_the_destination_holds() {
 fn a_pushed_merge_answers_for_what_is_not_published() {
     let fx = Guarded::new();
     fx.branch("up", "up.txt");
-    let up = fx.git(&["rev-parse", "up"])[..12].to_owned();
+    let up = fx.id("up");
     fx.git(&["merge", "-q", "--no-commit", "up"]);
-    let (_, merge) = fx.commit("evil.txt", "foo-local\n");
-    let of_merge = |file| format!("{merge} {file}:1: {NAME}");
-    let evil = of_merge("evil.txt");
-    let found = |update| {
-        let mut found = fx.found_in_push(FORK, &[update]);
-        found.sort();
-        found
-    };
-    let sorted = |mut want: Vec<String>| {
-        want.sort();
-        want
-    };
-    let all = vec![
-        evil.clone(),
-        of_merge("up.txt"),
-        format!("{up} up.txt:1: {NAME}"),
-    ];
-    assert_eq!(found("HEAD refs/heads/main 0"), sorted(all));
+    let merge = fx.commit("evil.txt", "foo-local\n");
+    let added = |id, file| format!("{} {file}:1: {NAME}", short(id));
+    let [evil, taken] = ["evil.txt", "up.txt"].map(|file| added(&merge, file));
+    let found = |update| fx.found_in_push(FORK, &[update]);
+    let all = [evil.clone(), taken.clone(), added(&up, "up.txt")];
+    assert_eq!(found("HEAD refs/heads/main 0"), all);
     // A parent that only the destination holds is not published.
-    let both = vec![evil.clone(), of_merge("up.txt")];
-    assert_eq!(found("HEAD refs/heads/main up"), sorted(both));
+    assert_eq!(found("HEAD refs/heads/main up"), [evil.clone(), taken]);
     fx.git(&["update-ref", "refs/remotes/origin/main", "up"]);
     assert_eq!(found("HEAD refs/heads/main 0"), [evil.as_str()]);
     assert_eq!(found("HEAD refs/heads/main up"), [evil]);
@@ -885,7 +872,7 @@ fn ref_names_and_tags_are_checked_also_for_what_is_published() {
     );
     fx.git(&["tag", "-a", "-m", "release\n\nfrom foo-local", "v1"]);
     fx.git(&["tag", "-a", "-m", "points at v1", "v2", "v1"]);
-    let tag = |name| fx.git(&["rev-parse", name])[..12].to_owned();
+    let tag = |name| short(&fx.id(name)).to_owned();
     // Of a tag that names a tag, the one to make again.
     let message = format!("tag {} message line 3: {NAME}", tag("v1"));
     for name in ["v1", "v2"] {
@@ -910,14 +897,14 @@ fn a_tag_that_a_merge_kept_is_checked() {
     let fx = Guarded::new();
     let commit = fx.git(&["cat-file", "commit", "HEAD"]);
     let (headers, _) = commit.split_once("\n\n").unwrap();
-    let (head, _) = fx.head();
+    let head = fx.id("HEAD");
     fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let data = format!(
         "{headers}\nmergetag object {head}\n type commit\n tag v2\n tagger T <t@x> 0 +0000\n \n \
          signed, from foo-local\n\nmerge\n"
     );
     let id = fx.store_object("commit", "refs/heads/merged", data.as_bytes());
-    let want = format!("{} merged tag message line 1: {NAME}", &id[..12]);
+    let want = format!("{} merged tag message line 1: {NAME}", short(&id));
     assert_eq!(
         fx.found_in_push(ORIGIN, &["merged refs/heads/merged 0"]),
         [want]
@@ -928,10 +915,11 @@ fn a_tag_that_a_merge_kept_is_checked() {
 fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
     let fx = Guarded::new();
     fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let (head, _) = fx.head();
+    let head = fx.id("HEAD");
     let latin = ["-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q"];
     fx.git(&[&latin[..], &["--allow-empty", "-m", "about foo-local"]].concat());
-    let (_, short) = fx.head();
+    let id = fx.id("HEAD");
+    let id = short(&id);
     let tag = format!("object {head}\ntype commit\ntag v1\ntagger T <t@x> 0 +0000\n\n");
     let name = tag.replace("tag v1", "tag X");
     let (start, end) = name.split_once('X').unwrap();
@@ -944,11 +932,11 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
     let tags = [
         (
             "v1 refs/tags/v1 0",
-            format!("v1 tag {} message", &tag[..12]),
+            format!("v1 tag {} message", short(&tag)),
         ),
-        ("v2 refs/tags/v2 0", format!("v2 tag {} name", &name[..12])),
+        ("v2 refs/tags/v2 0", format!("v2 tag {} name", short(&name))),
     ];
-    let want = [format!("{short} commit message line 1: {NAME}")];
+    let want = [format!("{id} commit message line 1: {NAME}")];
     assert_eq!(problems(fx.said(&mut commit())), want);
     for (update, _) in &tags {
         assert!(fx.found_in_push(ORIGIN, &[update]).is_empty());
@@ -958,7 +946,7 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
     fx.git(&["config", "oss-sidecar.allowName", "foo-local"]);
     let cannot = "so 'privé' cannot be looked for in it;";
     let why = format!(
-        "the {short} commit message is not in UTF-8 but in ISO-8859-1, {cannot} write the commit \
+        "the {id} commit message is not in UTF-8 but in ISO-8859-1, {cannot} write the commit \
          again with i18n.commitEncoding unset"
     );
     fx.push_stops(commit(), &why);
@@ -1003,7 +991,7 @@ fn a_ref_that_comes_to_no_commit_stops() {
 fn the_end_of_a_shallow_history_stops() {
     let fx = Guarded::new();
     fx.commit("a.txt", "one\n");
-    let (old, _) = fx.commit("b.txt", "two\n");
+    let old = fx.commit("b.txt", "two\n");
     fx.write(".git/shallow", format!("{old}\n"));
     let why = format!("the shallow clone's history at {old}, past which the guard cannot tell");
     let update = "HEAD refs/heads/main 0";
@@ -1025,7 +1013,7 @@ fn the_end_of_a_shallow_history_stops() {
 #[test]
 fn an_object_that_is_missing_stops_and_names_its_commit() {
     let fx = Guarded::new();
-    let (id, _) = fx.commit("a.txt", "fine\n");
+    let id = fx.commit("a.txt", "fine\n");
     let blob = fx.git(&["rev-parse", "HEAD:a.txt"]);
     let object = format!("foo/.git/objects/{}/{}", &blob[..2], &blob[2..]);
     fs::remove_file(fx.0.at(&object)).unwrap();
@@ -1038,13 +1026,13 @@ fn an_object_that_is_missing_stops_and_names_its_commit() {
 #[test]
 fn neither_grafts_nor_replace_refs_hide_a_commit() {
     let fx = Guarded::new();
-    let (public, _) = fx.head();
-    let (bad, short) = fx.commit("a.txt", "foo-local\n");
+    let public = fx.id("HEAD");
+    let bad = fx.commit("a.txt", "foo-local\n");
     fx.git(&["switch", "-q", "--orphan", "public"]);
-    let (published, _) = fx.commit("p.txt", "public\n");
+    let published = fx.commit("p.txt", "public\n");
     fx.git(&["update-ref", "refs/remotes/origin/main", &published]);
     fx.git(&["switch", "-q", "main"]);
-    let want = [format!("{short} a.txt:1: {NAME}")];
+    let want = [format!("{} a.txt:1: {NAME}", short(&bad))];
     let update = ["main refs/heads/main 0"];
     fx.write(".git/info/grafts", format!("{published} {bad}\n"));
     assert_eq!(fx.found_in_push(FORK, &update), want);
@@ -1057,14 +1045,14 @@ fn neither_grafts_nor_replace_refs_hide_a_commit() {
 fn nothing_hides_what_a_pushed_file_holds() {
     let fx = Guarded::new();
     fx.write(".gitattributes", "* -diff\n");
-    let (_, short) = fx.commit("a.bin", "\0\nfoo-local\n");
+    let id = fx.commit("a.bin", "\0\nfoo-local\n");
     fx.git(&["mv", "a.bin", "b.bin"]);
     fx.git_commit(&["-m", "move"]);
     for (key, value) in [("diff.renames", "false"), ("diff.orderFile", "/none")] {
         fx.git(&["config", key, value]);
     }
     let found = |update| fx.found_in_push(ORIGIN, &[update]);
-    let want = [format!("{short} a.bin:2: {NAME}")];
+    let want = [format!("{} a.bin:2: {NAME}", short(&id))];
     assert_eq!(found("HEAD~1 refs/heads/main HEAD~2"), want);
     // A move adds its new path only.
     assert!(found("HEAD refs/heads/main HEAD~1").is_empty());
@@ -1073,12 +1061,11 @@ fn nothing_hides_what_a_pushed_file_holds() {
 #[test]
 fn a_real_push_is_stopped_before_it_sends_anything() {
     let fx = Guarded::new();
-    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
-    let dest = fx.0.at("dest.git");
+    let dest = fx.dest();
     fx.git(&["remote", "add", "dest", &dest]);
     fx.git_commit(&["--allow-empty", "-m", "about foo-local"]);
-    let (_, short) = fx.head();
-    let why = format!("{short} commit message line 1: {NAME}");
+    let id = fx.id("HEAD");
+    let why = format!("{} commit message line 1: {NAME}", short(&id));
     let push = ["push", "-q", "dest", "HEAD:refs/heads/main"];
     fx.stopped(&push, "pre-push", &why);
     assert_eq!(fx.git(&["ls-remote", "dest"]), "");
@@ -1109,14 +1096,13 @@ fn a_real_push_is_stopped_before_it_sends_anything() {
 fn what_a_hook_hid_from_the_commit_is_found_in_the_push() {
     let fx = Guarded::new();
     fx.branch("up", "up.txt");
-    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
     // Git has written the merge's tree by now.
     let hide = "#!/bin/sh\ngit rm -q --cached up.txt\n";
     executable(&fx.0.at("foo/.git/hooks/pre-merge-commit"), hide, 0o755);
     fx.git(&["merge", "-q", "--no-ff", "--no-edit", "up"]);
-    let (_, merge) = fx.head();
-    let why = format!("{merge} up.txt:1: {NAME}");
-    let dest = fx.0.at("dest.git");
+    let merge = fx.id("HEAD");
+    let why = format!("{} up.txt:1: {NAME}", short(&merge));
+    let dest = fx.dest();
     fx.stopped(
         &["push", "-q", &dest, "HEAD:refs/heads/main"],
         "pre-push",
@@ -1141,16 +1127,9 @@ fn a_pre_push_hook_already_there_gets_the_refs_too() {
         0o755,
     );
     fx.commit("a.txt", "foo-local\n");
-    fx.0.git(&["init", "-q", "--bare", "dest.git"]);
+    let dest = fx.dest();
     let mut push = fx.0.isolated(Command::new("git"));
-    push.args([
-        "-C",
-        "foo",
-        "push",
-        "-q",
-        "../dest.git",
-        "HEAD:refs/heads/main",
-    ]);
+    push.args(["-C", "foo", "push", "-q", &dest, "HEAD:refs/heads/main"]);
     push.env("PATH", format!("{}:/usr/bin:/bin", fx.0.at("bin")));
     let (code, _, err) = told(&mut push);
     assert_eq!(code, Some(1), "{err}");
