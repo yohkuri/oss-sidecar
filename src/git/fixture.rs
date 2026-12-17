@@ -21,7 +21,7 @@ exit 9
 "#;
 
 /// This process's environment without Git's own variables, reading no
-/// config file but the repository's, and finding no repository around
+/// config or ignore file but the repository's, and finding no repository around
 /// the test's directory.
 pub fn env() -> Env {
     let mut env: Env = std::env::vars_os()
@@ -29,6 +29,9 @@ pub fn env() -> Env {
         .collect();
     env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
     env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    // Where the user's ignore file is, whatever the config says.
+    env.retain(|(key, _)| key != "XDG_CONFIG_HOME");
+    env.push(("XDG_CONFIG_HOME".into(), "/nonexistent".into()));
     // A TestDir is directly in it.
     env.push((
         "GIT_CEILING_DIRECTORIES".into(),

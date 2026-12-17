@@ -349,6 +349,12 @@ impl Records {
     }
 }
 
+/// Whether the call that recorded `item` was cut off before it was done, so
+/// that what it was to leave may be there in part, or not at all.
+pub fn is_pending(item: &Entry) -> bool {
+    item.get("state").and_then(Value::as_str) == Some("pending")
+}
+
 /// What tells a directory from another made later in its place, to be kept
 /// in its item.
 pub fn fingerprint(directory: &Stat) -> Entry {

@@ -229,6 +229,17 @@ pub fn expanduser(path: &str, home: Option<&OsStr>) -> io::Result<String> {
     })
 }
 
+/// The user's home directory, with `home` the value of `HOME` in their
+/// environment: that value, or the account's where it is empty or unset.
+/// None when the account has none either.
+pub fn user_home(home: Option<&OsStr>) -> io::Result<Option<String>> {
+    let home = match home.filter(|home| !home.is_empty()) {
+        Some(home) => Some(home.to_owned()),
+        None => account_home(None)?.filter(|home| !home.is_empty()),
+    };
+    home.map(utf8).transpose()
+}
+
 /// The home directory of the named user, or of the real user ID, from the
 /// password database. None when there is no entry or it cannot be read, as
 /// Python's `pwd` raises `KeyError` for both. The buffer grows for as long
@@ -291,6 +302,14 @@ mod tests {
     use super::*;
     use crate::base::testdir::TestDir;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn the_users_home_is_the_accounts_where_home_says_nothing() {
+        let home = |value: &str| user_home(Some(OsStr::new(value))).unwrap();
+        assert_eq!(home("/h").as_deref(), Some("/h"));
+        assert_eq!(home(""), user_home(None).unwrap());
+        assert_ne!(home(""), Some(String::new()));
+    }
 
     #[test]
     fn join_keeps_what_python_keeps() {

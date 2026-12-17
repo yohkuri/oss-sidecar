@@ -9,6 +9,7 @@ pub mod json;
 pub mod posix_path;
 pub mod shlex;
 pub mod text;
+pub mod toml;
 pub mod which;
 
 #[cfg(test)]
