@@ -218,10 +218,8 @@ impl List {
 /// The object in the record at `path`, of a version this one knows; None
 /// when there is no record.
 fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
-    let data = match fs::read(path) {
-        Ok(data) => data,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::new(path, e)),
+    let Some(data) = fsx::read_file(path).map_err(|e| Error::new(path, e))? else {
+        return Ok(None);
     };
     let unknown = || Error::new(path, "not an ownership record");
     let Value::Object(record) = json::loads_text(&data).map_err(|e| Error::new(path, e))? else {
@@ -376,6 +374,7 @@ pub fn fingerprint_matches(directory: &Stat, item: &Entry) -> bool {
 /// The clone's lock, held until it is dropped. What was read before it was
 /// taken may have changed since.
 #[derive(Debug)]
+#[must_use = "the lock is given up as soon as this is dropped"]
 pub struct Lock {
     _file: File,
 }
@@ -463,6 +462,8 @@ pub fn any(common_dir: &str) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use serde_json::json;
 
     use super::*;
@@ -620,6 +621,15 @@ mod tests {
     }
 
     #[test]
+    fn a_record_out_of_reach_is_not_a_missing_one() {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at("oss-sidecar")).unwrap();
+        std::os::unix::fs::symlink(dir.at("gone"), dir.at(RECORD_PATH)).unwrap();
+        assert!(store(dir.path()).is_err());
+        assert!(Records::load(dir.path(), []).is_err());
+    }
+
+    #[test]
     fn a_first_record_is_one_both_versions_read() {
         let dir = TestDir::new();
         let mut record = Record::load(dir.path()).unwrap();
@@ -753,15 +763,26 @@ mod tests {
     #[test]
     fn a_waiting_lock_is_taken_once_free() {
         let dir = TestDir::new();
-        let held = lock(dir.path()).unwrap();
-        thread::scope(|scope| {
-            let bounded = scope.spawn(|| lock_within(dir.path(), Duration::from_secs(60)));
-            let unbounded = scope.spawn(|| lock(dir.path()).map(drop));
-            thread::sleep(Duration::from_millis(50));
-            assert!(!bounded.is_finished() && !unbounded.is_finished());
-            drop(held);
-            assert!(bounded.join().unwrap().unwrap().is_some());
-            unbounded.join().unwrap().unwrap();
-        });
+        let wait = Duration::from_secs(60);
+        let takes: [fn(&str, Duration) -> Lock; 2] = [
+            |dir, _| lock(dir).unwrap(),
+            |dir, wait| lock_within(dir, wait).unwrap().unwrap(),
+        ];
+        for take in takes {
+            let held = lock(dir.path()).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    sender.send(None).unwrap();
+                    sender.send(Some(take(dir.path(), wait))).unwrap();
+                });
+                assert!(receiver.recv().unwrap().is_none());
+                assert!(receiver.recv_timeout(Duration::from_millis(50)).is_err());
+                drop(held);
+                let taken = receiver.recv_timeout(wait).unwrap();
+                let another = lock_within(dir.path(), Duration::ZERO).unwrap();
+                assert!(taken.is_some() && another.is_none());
+            });
+        }
     }
 }

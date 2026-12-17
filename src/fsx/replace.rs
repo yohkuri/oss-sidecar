@@ -1,25 +1,26 @@
 //! Replacing a file by one rename, so that a reader, or a call cut off
 //! midway, sees all of the old content or all of the new.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::IntoRawFd;
 
 use rustix::fs::fchmod;
 
-use super::{Component, Dir, Mode};
-use crate::base::posix_path::{basename, dirname, realpath};
+use super::{Component, Dir, FileType, Mode, path_kind};
+use crate::base::posix_path::{basename, dirname, join};
 
 impl Dir {
     /// Replaces the file `name` with one of `content`, keeping its
-    /// permissions, or makes it with those the umask leaves. A symlink at
-    /// `name` is replaced itself, not what it leads to.
+    /// permissions, or makes it with those the umask leaves. Anything but a
+    /// regular file at `name`, a symlink included, is an error.
     ///
     /// Nothing changes when this fails. It is not flushed to the disk, so a
     /// power failure may still lose the content.
     pub fn replace(&self, name: Component, content: &[u8]) -> io::Result<()> {
         let mode = match self.stat_nofollow(name) {
-            Ok(stat) => Some(stat.mode()),
+            Ok(stat) if stat.kind() == FileType::RegularFile => Some(stat.mode()),
+            Ok(_) => return Err(io::Error::other("not a regular file")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
@@ -60,20 +61,55 @@ fn write(mut file: File, content: &[u8], mode: Option<Mode>) -> io::Result<()> {
     Ok(unsafe { rustix::io::try_close(file.into_raw_fd()) }?)
 }
 
+/// What the file at `path` holds, None when nothing is there. A symlink to a
+/// file that does not exist is an error: what it should lead to may only be
+/// out of reach for now.
+pub fn read_file(path: &str) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) => nothing_at(path, e).map(|()| None),
+    }
+}
+
 /// Replaces the file at `path` as [`Dir::replace`] does, except that a
-/// symlink there stays and the file it leads to is replaced. The file's
-/// directory has to exist.
+/// symlink there stays and the file it leads to is replaced, the one that
+/// [`read_file`] reads. The file's directory has to exist.
 pub fn replace_file(path: &str, content: &[u8]) -> io::Result<()> {
-    let real = realpath(path)?;
+    let resolve = |path: &str| {
+        let real = fs::canonicalize(path)?.into_os_string().into_string();
+        real.map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the path is not UTF-8"))
+    };
+    let real = match resolve(path) {
+        Ok(real) => real,
+        Err(e) => {
+            nothing_at(path, e)?;
+            let parent = dirname(path);
+            let named = |e: io::Error| io::Error::new(e.kind(), format!("{parent}: {e}"));
+            join(&resolve(parent).map_err(named)?, basename(path))
+        }
+    };
     let name = Component::new(basename(&real)).ok_or(io::ErrorKind::IsADirectory)?;
-    let parent = dirname(&real);
-    let dir = Dir::open(parent).map_err(|e| io::Error::new(e.kind(), format!("{parent}: {e}")))?;
-    dir.replace(name, content)
+    Dir::open(dirname(&real))?.replace(name, content)
+}
+
+/// Whether `error`, met at `path`, only says that nothing is there; an error
+/// otherwise.
+fn nothing_at(path: &str, error: io::Error) -> io::Result<()> {
+    if error.kind() != io::ErrorKind::NotFound {
+        return Err(error);
+    }
+    match path_kind(path)? {
+        None => Ok(()),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "a symlink to a file that does not exist",
+        )),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, Permissions};
+    use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
@@ -125,18 +161,48 @@ mod tests {
         assert!(fs::symlink_metadata(dir.at("link")).unwrap().is_symlink());
         assert_eq!(fs::read(dir.at("real/file")).unwrap(), b"new");
         assert_eq!(names(&dir.at("real")), ["file"]);
-        // In an open directory, the symlink itself goes.
-        let open = Dir::open(dir.path()).unwrap();
-        open.replace(Component::of("link"), b"newer").unwrap();
-        assert!(fs::symlink_metadata(dir.at("link")).unwrap().is_file());
-        assert_eq!(fs::read(dir.at("real/file")).unwrap(), b"new");
     }
 
     #[test]
-    fn a_missing_directory_is_named() {
+    fn only_a_regular_file_in_an_open_directory_is_replaced() {
         let dir = TestDir::new();
-        symlink(dir.at("gone/file"), dir.at("link")).unwrap();
-        let error = replace_file(&dir.at("link"), b"new").unwrap_err();
+        fs::write(dir.at("file"), "old").unwrap();
+        symlink("file", dir.at("link")).unwrap();
+        fs::create_dir(dir.at("sub")).unwrap();
+        let open = Dir::open(dir.path()).unwrap();
+        for name in ["link", "sub"] {
+            let error = open.replace(Component::of(name), b"new").unwrap_err();
+            assert_eq!(error.to_string(), "not a regular file");
+        }
+        assert!(fs::symlink_metadata(dir.at("link")).unwrap().is_symlink());
+        assert_eq!(fs::read(dir.at("file")).unwrap(), b"old");
+        assert_eq!(names(dir.path()), ["file", "link", "sub"]);
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_neither_read_nor_written_through() {
+        let dir = TestDir::new();
+        fs::write(dir.at("file"), "theirs").unwrap();
+        // The system does not find the second, though `gone/..` cancels out.
+        for target in ["gone/file", "gone/../file", "missing"] {
+            let link = dir.at("link");
+            symlink(target, &link).unwrap();
+            let read = read_file(&link).unwrap_err();
+            let replaced = replace_file(&link, b"new").unwrap_err();
+            for error in [read, replaced] {
+                assert!(error.to_string().contains("a symlink to"), "{error}");
+            }
+            fs::remove_file(&link).unwrap();
+        }
+        assert_eq!(fs::read(dir.at("file")).unwrap(), b"theirs");
+        assert_eq!(names(dir.path()), ["file"]);
+    }
+
+    #[test]
+    fn a_missing_file_holds_nothing_and_a_missing_directory_is_named() {
+        let dir = TestDir::new();
+        assert_eq!(read_file(&dir.at("gone/file")).unwrap(), None);
+        let error = replace_file(&dir.at("gone/file"), b"new").unwrap_err();
         assert!(error.to_string().contains("/gone: "), "{error}");
     }
 
@@ -150,12 +216,23 @@ mod tests {
         assert_eq!(names(dir.path()), [taken.as_str(), "file"]);
     }
 
+    /// The rename fails for a file that may not be changed, a flag that
+    /// anyone can set only on macOS.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_failed_replacement_changes_nothing() {
         let dir = TestDir::new();
-        fs::create_dir_all(dir.at("name/full")).unwrap();
-        assert!(replace_file(&dir.at("name"), b"new").is_err());
-        assert_eq!(names(dir.path()), ["name"]);
-        assert_eq!(names(&dir.at("name")), ["full"]);
+        let path = dir.at("file");
+        fs::write(&path, "old").unwrap();
+        let flag = |flag: &str| {
+            let mut chflags = std::process::Command::new("/usr/bin/chflags");
+            assert!(chflags.args([flag, &path]).status().unwrap().success());
+        };
+        flag("uchg");
+        let replaced = replace_file(&path, b"new");
+        flag("nouchg");
+        assert!(replaced.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(names(dir.path()), ["file"]);
     }
 }
