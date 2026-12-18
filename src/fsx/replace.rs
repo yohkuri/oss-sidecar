@@ -82,15 +82,23 @@ impl Dir {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        // Closed to others until it has the permissions of the old file.
+        self.prepare(content, mode)?.rename_to(name)
+    }
+
+    /// Writes `content` to a new file in this directory, with `mode`, or the
+    /// permissions the umask leaves, for [`Prepared::rename_to`] to put in
+    /// place. The new file goes when that is not done.
+    pub fn prepare(&self, content: &[u8], mode: Option<Mode>) -> io::Result<Prepared<'_>> {
+        // Closed to others until it has its permissions.
         let first = Mode::from_raw_mode(if mode.is_some() { 0o600 } else { 0o666 });
-        let (temporary, file) = self.temporary(first)?;
-        let temporary = Component::of(&temporary);
-        let replaced = write(file, content, mode).and_then(|()| self.rename(temporary, name));
-        if replaced.is_err() {
-            let _ = self.unlink(temporary);
-        }
-        replaced
+        let (name, file) = self.temporary(first)?;
+        let prepared = Prepared {
+            dir: self,
+            name,
+            placed: false,
+        };
+        write(file, content, mode)?;
+        Ok(prepared)
     }
 
     /// Makes a new file for content on its way to another name. A name that
@@ -103,6 +111,31 @@ impl Dir {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
                 made => return Ok((name, made?)),
             }
+        }
+    }
+}
+
+/// A new file on its way to another name in its directory.
+#[derive(Debug)]
+pub struct Prepared<'d> {
+    dir: &'d Dir,
+    name: String,
+    placed: bool,
+}
+
+impl Prepared<'_> {
+    /// Puts the file in place of `name` by one rename.
+    pub fn rename_to(mut self, name: Component) -> io::Result<()> {
+        self.dir.rename(Component::of(&self.name), name)?;
+        self.placed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Prepared<'_> {
+    fn drop(&mut self) {
+        if !self.placed {
+            let _ = self.dir.unlink(Component::of(&self.name));
         }
     }
 }

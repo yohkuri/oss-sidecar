@@ -260,11 +260,11 @@ These are the user's own instructions for this project, from <config.md path> in
   `codex-config-route-*` scenarios.
 - **Codex gets the first sentence instead** when `config.md` is missing, is not
   a regular file (a symlink is not followed), cannot be read, is over 9,000
-  bytes, is not valid UTF-8 or contains `</INSTRUCTIONS>`, when the checkout's
-  path is not valid UTF-8, and when the whole text would pass 10,000 bytes. A
-  sidecar path that is not valid UTF-8 drops the whole context, for every agent,
-  as before (see [Deadlines and failures](#deadlines-and-failures)), and
-  `doctor` reports that instead. Codex 0.173.0 gives the model only a preview of
+  bytes, is not valid UTF-8 or contains `</INSTRUCTIONS>`, and when the whole
+  text would pass 10,000 bytes. A checkout or sidecar path that is not valid
+  UTF-8 drops the whole context, for every agent (see
+  [Deadlines and failures](#deadlines-and-failures)), and `doctor` reports that
+  instead. Codex 0.173.0 gives the model only a preview of
   a hook's `additionalContext` past 2,500 tokens, counted as UTF-8 bytes divided
   by 4 and rounded up (source). `doctor` reports a `config.md` that Codex gets
   as a path for its own sake; it does not add the other lines, which pass 10,000
@@ -623,7 +623,11 @@ checks that `$SHELL -c true` prints nothing.
   agent kills it there, the agent's own timeout handling applies. Child
   processes share the deadline rather than each getting the full budget. At the
   deadline the dispatcher sends them and their descendants SIGTERM, then SIGKILL
-  after a short grace. Every Git command a hook runs takes
+  after a short grace. It answers then wherever the work is, even in a system
+  call that does not return, and exits at most 1.5 seconds after the deadline,
+  also when the agent does not read what it writes. A save of the session's
+  state that has begun its last step, the rename, is let finish for up to a
+  second. Every Git command a hook runs takes
   `--no-optional-locks`, so `git status` neither writes the index nor holds
   `index.lock` against the agent's own commit (docs), and
   `-c core.fsmonitor=false`, so a sidecar that turns fsmonitor on gets no daemon
@@ -653,8 +657,8 @@ checks that `$SHELL -c true` prints nothing.
   released version keeps the `hook` subcommand, so an executable that is there
   understands the call. Only the dispatcher writes stdout, once, as one JSON
   object in UTF-8; its fields and values count, not its spacing, key order or
-  escapes. Child output never reaches it. A sidecar path that is not valid UTF-8
-  cannot be told to the agent, so the context is dropped for a notice. Once the
+  escapes. Child output never reaches it. A checkout or sidecar path that is not
+  valid UTF-8 cannot be told to the agent, so the context is dropped. Once the
   link is verified, and if time remains, the failure is appended to
   `.state/hook-errors.log` in the sidecar, when `.state/` is ignored and
   untracked there and neither it nor the log is a symlink, and `doctor` reports
@@ -2283,7 +2287,11 @@ sidecar --version                                      print the version
   `auto`, and decodes a message in `i18n.commitEncoding` when that names a text
   encoding. The Python `tr status` lists candidates for `tr promote` while
   another set's record cannot be read, and an unexpected error in the Python
-  version prints a traceback.
+  version prints a traceback. The Python hooks wait until the agent's timeout
+  for a write of their output that does not finish, tell a sidecar path that is
+  not valid UTF-8 with a notice and give Codex the pointer for a checkout path
+  that is not, take a branch that Git could not name for a detached HEAD, and
+  log a failure with the name of its exception.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes

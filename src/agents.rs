@@ -1,10 +1,13 @@
-//! What differs between the agents: Python's `agents`. Only what `setup`
-//! registers so far: each agent's events, the time each event may take,
-//! and the hooks object to merge into the agent's own configuration.
+//! What differs between the agents: Python's `agents`. What `setup`
+//! registers: each agent's events, the time each event may take, and the
+//! hooks object to merge into the agent's own configuration. And what the
+//! hooks read and write: where the workspace is, which session it is, and
+//! the shape of the output. See "Event mapping" in docs/design.md.
 
+use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// The agents whose hooks the tool answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +28,11 @@ const TIMEOUT_MARGIN: u64 = 2;
 /// The name of the entry the Antigravity hooks go under.
 pub const ANTIGRAVITY_ENTRY: &str = "oss-sidecar";
 
+/// What Codex is told at session start, since the hook cannot tell whether
+/// the session was started with the grant.
+pub const CODEX_GRANT: &str = "Writing the sidecar needs a grant. If a write there fails with \
+     `operation not permitted`, say so and suggest restarting through `oss-sidecar codex`.";
+
 impl Agent {
     pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Antigravity];
 
@@ -35,6 +43,120 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::Antigravity => "antigravity",
         }
+    }
+
+    /// The agent of the name `name`.
+    pub fn named(name: &OsStr) -> Option<Agent> {
+        Agent::ALL.into_iter().find(|agent| name == agent.name())
+    }
+
+    /// Where the workspace may be, in order, from the hook's `payload`,
+    /// environment `env` and working directory `cwd`: the first one inside
+    /// a linked worktree counts. Each is a non-empty path, given once.
+    ///
+    /// Claude Code's `cwd` follows the model's `cd`, while
+    /// `CLAUDE_PROJECT_DIR` stays at the project. Codex runs the hook in the
+    /// session's working directory. Antigravity runs it in the directory of
+    /// its hooks.json, so the workspace comes from the payload alone.
+    pub fn workspaces(
+        self,
+        payload: &Map<String, Value>,
+        env: &[(OsString, OsString)],
+        cwd: &str,
+    ) -> Vec<String> {
+        let mut paths: Vec<String> = Vec::new();
+        let mut add = |path: Option<&str>| {
+            if let Some(path) = path.filter(|path| !path.is_empty())
+                && !paths.iter().any(|known| known == path)
+            {
+                paths.push(path.to_owned());
+            }
+        };
+        let text = |key| payload.get(key).and_then(Value::as_str);
+        match self {
+            Agent::Claude => {
+                add(Some(
+                    text("cwd").filter(|given| !given.is_empty()).unwrap_or(cwd),
+                ));
+                let project = env.iter().rfind(|(key, _)| key == "CLAUDE_PROJECT_DIR");
+                add(project.and_then(|(_, value)| value.to_str()));
+            }
+            Agent::Codex => add(Some(cwd)),
+            Agent::Antigravity => {
+                add(text("cwd"));
+                let paths = payload.get("workspacePaths").and_then(Value::as_array);
+                for path in paths.into_iter().flatten() {
+                    add(path.as_str());
+                }
+            }
+        }
+        paths
+    }
+
+    /// The id of the session that the hook's `payload` is about.
+    pub fn session_id(self, payload: &Map<String, Value>) -> Option<&Value> {
+        payload.get(match self {
+            Agent::Claude | Agent::Codex => "session_id",
+            Agent::Antigravity => "conversationId",
+        })
+    }
+
+    /// What the agent is told at session start besides the pointer and the
+    /// note.
+    pub fn grant(self) -> Option<&'static str> {
+        (self == Agent::Codex).then_some(CODEX_GRANT)
+    }
+
+    /// Whether notices at session start reach the user. Nothing at
+    /// Antigravity's does.
+    pub fn start_notices(self) -> bool {
+        self != Agent::Antigravity
+    }
+
+    /// The hook's output for `event`: `context` for the model, `notices`
+    /// for the user, and `block`, the reason for the model to go on, at
+    /// Stop.
+    ///
+    /// Claude Code and Codex take the context as `additionalContext` and
+    /// show `systemMessage` to the user; `decision: block` continues the
+    /// turn. Antigravity takes the context as a `systemMessage` step and
+    /// `decision: continue`, and has no channel for notices at these events,
+    /// so they are left out.
+    pub fn render(
+        self,
+        event: &str,
+        context: Option<&str>,
+        notices: &[String],
+        block: Option<&str>,
+    ) -> Value {
+        let mut out = Map::new();
+        let context = context.filter(|context| !context.is_empty());
+        if let Some(reason) = block.filter(|block| !block.is_empty()) {
+            let decision = match self {
+                Agent::Claude | Agent::Codex => "block",
+                Agent::Antigravity => "continue",
+            };
+            out.insert("decision".into(), decision.into());
+            out.insert("reason".into(), reason.into());
+        }
+        match self {
+            Agent::Claude | Agent::Codex => {
+                if !notices.is_empty() {
+                    out.insert("systemMessage".into(), notices.join("\n").into());
+                }
+                if let Some(context) = context {
+                    let specific = json!({"hookEventName": event, "additionalContext": context});
+                    out.insert("hookSpecificOutput".into(), specific);
+                }
+            }
+            Agent::Antigravity => {
+                if let Some(context) = context {
+                    let step = json!({"systemMessage": {"systemMessage": context}});
+                    out.insert("injectSteps".into(), Value::Array(vec![step]));
+                }
+            }
+        }
+        Value::Object(out)
     }
 
     /// The events the global hook registers, in order.

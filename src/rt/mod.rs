@@ -3,5 +3,6 @@
 
 pub mod deadline;
 pub mod proc;
+pub mod watch;
 
 pub use deadline::{Deadline, Expired};

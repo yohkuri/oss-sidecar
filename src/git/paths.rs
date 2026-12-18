@@ -4,6 +4,23 @@
 use super::run::{Call, Error, Git, decode};
 use crate::base::posix_path::below;
 
+/// The paths in `git status --porcelain -z`, without the sources of
+/// renames and copies.
+pub fn status_paths(data: &[u8]) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut fields = data.split(|&b| b == 0);
+    while let Some(entry) = fields.next() {
+        if entry.len() <= 3 {
+            continue;
+        }
+        paths.push(String::from_utf8_lossy(&entry[3..]).into_owned());
+        if entry[..2].iter().any(|&b| b == b'R' || b == b'C') {
+            fields.next();
+        }
+    }
+    paths
+}
+
 impl Git<'_> {
     /// Those of `paths`, relative to the worktree's root `top`, that the
     /// project has, or has anything below: in the index or at HEAD.
@@ -79,6 +96,13 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    #[test]
+    fn rename_sources_are_left_out() {
+        let data = b"R  new.md\0old.md\0 M a.md\0 R moved.md\0was.md\0?? b c.md\0";
+        assert_eq!(status_paths(data), ["new.md", "a.md", "moved.md", "b c.md"]);
+        assert!(status_paths(b"").is_empty());
+    }
     use crate::git::fixture::Fixture;
     use crate::git::run::PATHSPEC_MODES;
 

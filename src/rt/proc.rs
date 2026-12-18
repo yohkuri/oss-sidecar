@@ -24,12 +24,16 @@
 //! the error is the first that is neither ENOENT nor ENOTDIR, else the
 //! last. The child does that itself, after the fork, so every child is
 //! forked rather than spawned with `posix_spawn`.
+//!
+//! Under a [`Watch`], the child starts through it and is registered there,
+//! and the watchdog stops it at the deadline. The leader is then reaped only
+//! once it is off the register before the deadline, as [`Watch`] says.
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -37,6 +41,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::deadline::{Deadline, Expired};
+use super::watch::Watch;
 
 /// The time between SIGTERM and SIGKILL to a child's group.
 pub const GRACE: Duration = Duration::from_millis(200);
@@ -122,7 +127,12 @@ pub fn run<S: AsRef<OsStr>>(
 ) -> Result<Output, Error> {
     deadline.check()?;
     let own_session = deadline.is_armed() || options.timeout.is_some();
-    let mut child = match spawn(argv, options, own_session) {
+    let watch = deadline.watch();
+    let spawned = match watch {
+        Some(watch) => watch.spawn(|pid| spawn(argv, options, true, Some(pid)), Child::id)?,
+        None => spawn(argv, options, own_session, None),
+    };
+    let mut child = match spawned {
         Ok(child) => child,
         Err(e) => {
             deadline.check()?;
@@ -134,9 +144,13 @@ pub fn run<S: AsRef<OsStr>>(
     // A deadline that passed while the child started ends the first wait.
     let until = options.timeout.map(|timeout| Instant::now() + timeout);
     let limit = earliest(deadline.limit(), until);
-    let finished = communicate(&mut child, limit);
-    if finished.as_ref().is_err_and(|e| !matches!(e, Error::Lost)) {
-        stop(&mut child, own_session);
+    let finished = communicate(&mut child, limit, watch);
+    // An expired watch leaves the child to its watchdog.
+    if finished
+        .as_ref()
+        .is_err_and(|e| !matches!(e, Error::Lost | Error::Expired))
+    {
+        stop(&mut child, own_session, watch);
         // The pipes still open close with it, before the last check.
         drop(child);
     }
@@ -147,11 +161,13 @@ pub fn run<S: AsRef<OsStr>>(
 /// The PATH of a child whose environment has none: Python's `os.defpath`.
 const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 
-/// Starts the child, its own session's leader when `own_session`.
+/// Starts the child, its own session's leader when `own_session`. Given
+/// `pid`, the child writes its id there once it leads its session.
 fn spawn<S: AsRef<OsStr>>(
     argv: &[S],
     options: Options<'_>,
     own_session: bool,
+    pid: Option<RawFd>,
 ) -> io::Result<Child> {
     let Some((program, args)) = argv.split_first() else {
         return Err(io::Error::new(
@@ -160,6 +176,10 @@ fn spawn<S: AsRef<OsStr>>(
         ));
     };
     let exec = Exec::new(program, args, options.env)?;
+    let cwd = options
+        .cwd
+        .map(|cwd| c_string(cwd.as_os_str().as_bytes().to_vec()));
+    let cwd = cwd.transpose()?;
     // Only std's checks and set-up read the command: the closure below
     // execs the program with the arguments `exec` holds.
     let mut command = Command::new(program);
@@ -167,16 +187,25 @@ fn spawn<S: AsRef<OsStr>>(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = options.cwd {
-        command.current_dir(cwd);
-    }
+    // The directory is changed here, after the id is written, rather than by
+    // std before: a directory that is slow to reach would otherwise keep a
+    // started child from the watchdog.
     // SAFETY: std calls the closure after the fork, once it has set up the
-    // pipes and the directory, and before its own execvp, which is never
-    // reached. setsid and the exec calls are async-signal-safe, and the
+    // pipes, and before its own execvp, which is never reached. setsid,
+    // getpid, write, chdir and the exec calls are async-signal-safe, and the
     // closure allocates nothing: everything it reads was built above.
     unsafe {
         command.pre_exec(move || {
             if own_session && libc::setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if let Some(fd) = pid {
+                let id = libc::getpid();
+                libc::write(fd, (&raw const id).cast(), size_of::<libc::pid_t>());
+            }
+            if let Some(cwd) = &cwd
+                && libc::chdir(cwd.as_ptr()) < 0
+            {
                 return Err(io::Error::last_os_error());
             }
             Err(exec.run())
@@ -322,9 +351,13 @@ impl CStrings {
 
 /// The child's output and status, once both pipes end and it exits;
 /// `Timeout` when `limit` comes first.
-fn communicate(child: &mut Child, limit: Option<Instant>) -> Result<Output, Error> {
+fn communicate(
+    child: &mut Child,
+    limit: Option<Instant>,
+    watch: Option<&Watch>,
+) -> Result<Output, Error> {
     let (stdout, stderr) = read_all(child, limit)?;
-    let code = wait(child, limit)?;
+    let code = wait(child, limit, watch)?;
     Ok(Output {
         code,
         stdout,
@@ -370,7 +403,7 @@ fn read_all(child: &mut Child, limit: Option<Instant>) -> Result<(Vec<u8>, Vec<u
     Ok((stdout, stderr))
 }
 
-fn pollfd(fd: Option<i32>) -> libc::pollfd {
+pub(super) fn pollfd(fd: Option<i32>) -> libc::pollfd {
     libc::pollfd {
         fd: fd.unwrap_or(-1),
         events: libc::POLLIN,
@@ -428,24 +461,44 @@ fn drain(pipe: &mut Option<impl Read>, buf: &mut [u8], out: &mut Vec<u8>) -> Res
 /// comes first, as Python's `communicate` checks its timeout after each
 /// wait. A leader found exited only after the limit is left to [`stop`],
 /// which can still reach the descendants it may have left.
-fn wait(child: &mut Child, limit: Option<Instant>) -> Result<i32, Error> {
+fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Result<i32, Error> {
     let Some(limit) = limit else {
-        return reap(child);
+        return reap(child, watch);
     };
     match settled(child.id() as libc::pid_t, limit).map_err(Error::Os)? {
-        Some(Leader::Gone) => Err(Error::Lost),
-        Some(Leader::Exited) if Instant::now() < limit => reap(child),
+        Some(Leader::Gone) => Err(lost(child, watch)),
+        Some(Leader::Exited) if Instant::now() < limit => reap(child, watch),
         _ => Err(Error::Timeout),
     }
 }
 
 /// Waits for the child and reaps it; `Lost` when it was reaped already.
-fn reap(child: &mut Child) -> Result<i32, Error> {
+/// Under a watch, only once it is off the register before the deadline;
+/// `Expired` leaves it to the watchdog.
+fn reap(child: &mut Child, watch: Option<&Watch>) -> Result<i32, Error> {
+    if let Some(watch) = watch {
+        let pid = child.id() as libc::pid_t;
+        if leader(pid, true).map_err(Error::Os)? == Leader::Gone {
+            return Err(lost(child, Some(watch)));
+        }
+        if !watch.release(child.id()) {
+            return Err(Error::Expired);
+        }
+    }
     match child.wait() {
         Ok(status) => Ok(code(status)),
         Err(e) if e.raw_os_error() == Some(libc::ECHILD) => Err(Error::Lost),
         Err(e) => Err(Error::Os(e)),
     }
+}
+
+/// A child reaped elsewhere, whose id may name another process by now, so
+/// it leaves the register.
+fn lost(child: &Child, watch: Option<&Watch>) -> Error {
+    if let Some(watch) = watch {
+        watch.release(child.id());
+    }
+    Error::Lost
 }
 
 /// Asks `probe` with growing pauses between, until it gives a value or
@@ -473,25 +526,26 @@ pub(crate) fn pause_until<T>(
 /// past the limit, which is why [`wait`] checks the time again.
 fn settled(pid: libc::pid_t, limit: Instant) -> io::Result<Option<Leader>> {
     pause_until(limit, || {
-        Ok(Some(leader(pid)?).filter(|state| *state != Leader::Running))
+        Ok(Some(leader(pid, false)?).filter(|state| *state != Leader::Running))
     })
 }
 
 /// Stops a child that has not been reaped, and reaps it if it exits in
 /// time. One in a session of its own is stopped with its group, as Python's
 /// `kill_group`; one that is not, alone, as `subprocess.run` does.
-fn stop(child: &mut Child, own_session: bool) -> Option<ExitStatus> {
+fn stop(child: &mut Child, own_session: bool, watch: Option<&Watch>) -> Option<ExitStatus> {
     #[cfg(test)]
     tests::event(tests::Event::Stopping);
     let unreaped = matches!(
-        leader(child.id() as libc::pid_t),
+        leader(child.id() as libc::pid_t, false),
         Ok(Leader::Running | Leader::Exited)
     );
     // Reaped elsewhere, its id may name another process by now.
     let status = if !unreaped {
+        lost(child, watch);
         None
     } else if own_session {
-        stop_group(child)
+        stop_group(child, watch)
     } else {
         #[cfg(test)]
         tests::event(tests::Event::Signal(libc::SIGKILL));
@@ -507,22 +561,32 @@ fn stop(child: &mut Child, own_session: bool) -> Option<ExitStatus> {
 /// grace, and the leader's status if it exits in time. Nothing more is sent
 /// once the leader is gone without being reaped here, as its id may name
 /// another process by then.
-fn stop_group(child: &mut Child) -> Option<ExitStatus> {
+fn stop_group(child: &mut Child, watch: Option<&Watch>) -> Option<ExitStatus> {
     let group = child.id() as libc::pid_t;
     signal_group(group, libc::SIGTERM);
     if let Ok(Some(Leader::Gone)) = settled(group, Instant::now() + GRACE) {
+        lost(child, watch);
         return None;
     }
     // The group may outlive its leader, so SIGKILL goes to the group either way.
     signal_group(group, libc::SIGKILL);
-    pause_until(Instant::now() + GRACE, || child.try_wait())
-        .ok()
-        .flatten()
+    match settled(group, Instant::now() + GRACE) {
+        Ok(Some(Leader::Exited)) => {}
+        Ok(Some(Leader::Gone)) => {
+            lost(child, watch);
+            return None;
+        }
+        _ => return None,
+    }
+    if watch.is_some_and(|watch| !watch.release(child.id())) {
+        return None;
+    }
+    child.wait().ok()
 }
 
 /// Sends `signal` to the group of a leader not yet reaped, so that the
 /// group's id is still the child's.
-fn signal_group(group: libc::pid_t, signal: libc::c_int) {
+pub(super) fn signal_group(group: libc::pid_t, signal: libc::c_int) {
     #[cfg(test)]
     tests::event(tests::Event::Signal(signal));
     // SAFETY: a plain system call.
@@ -531,7 +595,7 @@ fn signal_group(group: libc::pid_t, signal: libc::c_int) {
 
 /// Where a child stands, seen without reaping it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Leader {
+pub(super) enum Leader {
     Running,
     /// Exited, and left for this process to reap.
     Exited,
@@ -540,11 +604,16 @@ enum Leader {
     Gone,
 }
 
-fn leader(pid: libc::pid_t) -> io::Result<Leader> {
+/// Where the child `pid` stands; with `block`, once it is no longer
+/// running.
+pub(super) fn leader(pid: libc::pid_t, block: bool) -> io::Result<Leader> {
     loop {
         // SAFETY: an all-zero siginfo_t is valid, and waitid only writes it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        let mut options = libc::WEXITED | libc::WNOWAIT;
+        if !block {
+            options |= libc::WNOHANG;
+        }
         // SAFETY: as above; the pointer is to the local siginfo_t.
         if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) } == 0 {
             // Under WNOHANG, a child still running leaves si_pid zero.
@@ -843,21 +912,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_child_inside_a_held_block_outlives_the_deadline() {
-        let deadline = armed(Duration::from_millis(100));
-        let mut completed = false;
-        let held = deadline.held(|| {
-            let script = sh("sleep 0.3; echo done", &[]);
-            let output = run(&deadline, &script, Options::default()).unwrap();
-            assert_eq!(output.stdout, b"done\n");
-            completed = true;
-            Ok::<_, Expired>(())
-        });
-        assert_eq!(held, Err(Expired));
-        assert!(completed);
-    }
-
-    #[test]
     fn the_status_and_both_outputs_are_kept_apart() {
         let unarmed = Deadline::unarmed();
         let output = run(
@@ -1106,7 +1160,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_pid_that_is_no_child_is_gone() {
-        assert_eq!(leader(1).unwrap(), Leader::Gone);
+        assert_eq!(leader(1, false).unwrap(), Leader::Gone);
     }
 
     #[test]
@@ -1122,10 +1176,10 @@ pub(crate) mod tests {
         });
         let mut child = Command::new("true").process_group(0).spawn().unwrap();
         reap(child.id());
-        assert_eq!(stop(&mut child, true), None);
+        assert_eq!(stop(&mut child, true, None), None);
         let mut alone = Command::new("true").spawn().unwrap();
         reap(alone.id());
-        assert_eq!(stop(&mut alone, false), None);
+        assert_eq!(stop(&mut alone, false, None), None);
         assert!(signals.borrow().is_empty(), "{:?}", signals.borrow());
     }
 

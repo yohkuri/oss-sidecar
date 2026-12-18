@@ -4,13 +4,18 @@
 //! Python raises `Expired` in the main thread wherever the work is when a
 //! timer fires. Here the work asks instead: at its own steps through
 //! [`Deadline::check`], and while it waits for a child, which
-//! [`super::proc::run`] bounds by the time left. A [`Deadline::held`] block
-//! defers the deadline as Python's `held` does: nothing inside it expires,
-//! and the check comes when the block ends without an error.
+//! [`super::proc::run`] bounds by the time left. A hook call's deadline also
+//! has a [`Watch`], whose watchdog ends the call at the deadline wherever
+//! the work is, and stops the child it waits for. Python's `held` is left to
+//! the one block that needs it, the last step of a save:
+//! [`Deadline::commit`].
 
-use std::cell::Cell;
 use std::fmt;
+use std::io;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use super::watch::Watch;
 
 /// The call's deadline passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,73 +31,95 @@ impl std::error::Error for Expired {}
 
 /// A call's deadline, or none outside a hook call.
 #[derive(Debug)]
-pub struct Deadline {
-    until: Option<Instant>,
-    /// While above 0, the deadline is deferred.
-    held: Cell<u32>,
+pub struct Deadline(State);
+
+#[derive(Debug)]
+enum State {
+    Unarmed,
+    Armed(Instant),
+    /// A hook call's, whose watchdog ends the call then.
+    Watched(Arc<Watch>),
 }
 
 impl Deadline {
     /// No deadline: nothing expires and children run as long as they take.
     pub const fn unarmed() -> Deadline {
-        Deadline {
-            until: None,
-            held: Cell::new(0),
-        }
+        Deadline(State::Unarmed)
     }
 
     /// The deadline `budget` after `started`, the moment the process
     /// started, as Python counts it from the package's import. `Expired`
     /// when that moment has already come.
     pub fn armed(started: Instant, budget: Duration) -> Result<Deadline, Expired> {
-        let deadline = Deadline {
-            until: Some(started + budget),
-            held: Cell::new(0),
-        };
+        let deadline = Deadline(State::Armed(started + budget));
         deadline.check()?;
         Ok(deadline)
     }
 
-    /// Whether there is a deadline, held or not.
+    /// The deadline of `watch`, whose watchdog ends the call then.
+    pub fn watched(watch: Arc<Watch>) -> Deadline {
+        Deadline(State::Watched(watch))
+    }
+
+    /// Whether there is a deadline.
     pub fn is_armed(&self) -> bool {
-        self.until.is_some()
+        !matches!(self.0, State::Unarmed)
+    }
+
+    fn until(&self) -> Option<Instant> {
+        match &self.0 {
+            State::Unarmed => None,
+            State::Armed(until) => Some(*until),
+            State::Watched(watch) => Some(watch.until()),
+        }
     }
 
     /// The time left, zero once it passed; `None` when unarmed.
     pub fn remaining(&self) -> Option<Duration> {
-        self.until
+        self.until()
             .map(|until| until.saturating_duration_since(Instant::now()))
     }
 
-    /// `Expired` once the deadline has passed, unless a held block defers it.
+    /// `Expired` once the deadline has passed.
     pub fn check(&self) -> Result<(), Expired> {
-        match self.limit() {
-            Some(until) if Instant::now() >= until => Err(Expired),
-            _ => Ok(()),
-        }
+        let expired = match &self.0 {
+            State::Unarmed => false,
+            State::Armed(until) => Instant::now() >= *until,
+            State::Watched(watch) => watch.expired(),
+        };
+        if expired { Err(Expired) } else { Ok(()) }
     }
 
-    /// Runs `f`, a short block that must finish once begun, with the
-    /// deadline deferred; `Expired` when it passed by the time `f` ends
-    /// without an error. An error from `f` goes up as it is, as an exception
-    /// leaves Python's `held` before its pending alarm raises; the next
-    /// check sees the deadline then. Blocks may nest.
-    pub fn held<T, E: From<Expired>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
-        let value = {
-            let _held = Held::new(&self.held);
-            f()
-        }?;
+    /// Runs `commit`, the last step of a save, which must finish once
+    /// begun, unless the deadline has passed. What it gives, an error
+    /// included, stands even if the deadline passes meanwhile: the save was
+    /// made or it was not. One commit per call.
+    pub fn commit<T>(
+        &self,
+        commit: impl FnOnce() -> io::Result<T>,
+    ) -> Result<io::Result<T>, Expired> {
+        if let State::Watched(watch) = &self.0 {
+            return watch.commit(commit);
+        }
         self.check()?;
-        Ok(value)
+        Ok(commit())
     }
 
-    /// When waiting has to stop for the deadline: `None` when unarmed or
-    /// held.
-    pub(crate) fn limit(&self) -> Option<Instant> {
-        if self.held.get() > 0 {
-            return None;
+    /// The watch of a hook call.
+    pub(crate) fn watch(&self) -> Option<&Watch> {
+        match &self.0 {
+            State::Watched(watch) => Some(watch),
+            _ => None,
         }
-        self.until
+    }
+
+    /// When waiting has to stop for the deadline: `None` when unarmed, or
+    /// when the watchdog stops the wait instead.
+    pub(crate) fn limit(&self) -> Option<Instant> {
+        match &self.0 {
+            State::Armed(until) => Some(*until),
+            _ => None,
+        }
     }
 }
 
@@ -105,26 +132,7 @@ impl Deadline {
 
     /// A deadline that has just passed.
     pub(crate) fn passed() -> Deadline {
-        Deadline {
-            until: Some(Instant::now()),
-            held: Cell::new(0),
-        }
-    }
-}
-
-/// One level of a held block, given back when dropped, a panic included.
-struct Held<'a>(&'a Cell<u32>);
-
-impl<'a> Held<'a> {
-    fn new(count: &'a Cell<u32>) -> Held<'a> {
-        count.set(count.get() + 1);
-        Held(count)
-    }
-}
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
+        Deadline(State::Armed(Instant::now()))
     }
 }
 
@@ -172,65 +180,23 @@ mod tests {
     }
 
     #[test]
-    fn a_held_block_defers_the_deadline_to_its_end() {
-        let deadline = Deadline::armed_now(Duration::from_millis(20));
-        let inner = deadline.held(|| {
-            std::thread::sleep(Duration::from_millis(40));
-            assert_eq!(deadline.check(), Ok(()));
-            assert_eq!(deadline.limit(), None);
-            Ok::<_, Expired>(())
-        });
-        assert_eq!(inner, Err(Expired));
-        assert_eq!(deadline.check(), Err(Expired));
+    fn a_commit_begins_only_before_the_deadline_and_its_result_stands() {
         let deadline = Deadline::armed_now(LONG);
-        assert_eq!(deadline.held(|| deadline.check().map(|()| 7)), Ok(7));
+        assert_eq!(deadline.commit(|| Ok(7)).unwrap().unwrap(), 7);
+        let failed = deadline.commit(|| Err::<(), _>(io::Error::other("rename")));
+        assert!(failed.unwrap().is_err());
+        assert_eq!(Deadline::passed().commit(|| Ok(())).unwrap_err(), Expired);
+        assert_eq!(Deadline::unarmed().commit(|| Ok(1)).unwrap().unwrap(), 1);
     }
 
     #[test]
-    fn nothing_expires_inside_nested_held_blocks() {
-        let deadline = Deadline::passed();
-        let mut completed = false;
-        let outer = deadline.held(|| {
-            assert_eq!(deadline.check(), Ok(()));
-            assert_eq!(deadline.held(|| deadline.check()), Ok(()));
-            assert_eq!(deadline.check(), Ok(()));
-            completed = true;
-            Ok::<_, Expired>(())
-        });
-        assert_eq!(outer, Err(Expired));
-        assert!(completed);
-    }
-
-    #[test]
-    fn a_panic_in_a_held_block_gives_the_hold_back() {
-        let deadline = Deadline::passed();
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            deadline.held(|| -> Result<(), Expired> { panic!("inside") })
-        }));
-        assert!(caught.is_err());
-        assert_eq!(deadline.check(), Err(Expired));
-    }
-
-    #[derive(Debug, PartialEq)]
-    enum Failure {
-        Expired,
-        Save,
-    }
-
-    impl From<Expired> for Failure {
-        fn from(_: Expired) -> Failure {
-            Failure::Expired
-        }
-    }
-
-    #[test]
-    fn an_error_in_a_held_block_wins_over_the_deadline() {
-        let deadline = Deadline::passed();
-        assert_eq!(
-            deadline.held(|| Err::<(), _>(Failure::Save)),
-            Err(Failure::Save)
-        );
-        assert_eq!(deadline.held(|| Ok(())), Err(Failure::Expired));
-        assert_eq!(deadline.check(), Err(Expired));
+    fn a_watched_deadline_leaves_waits_to_the_watchdog() {
+        let watch = Arc::new(Watch::new(Instant::now() + LONG));
+        let deadline = Deadline::watched(watch);
+        assert!(deadline.is_armed());
+        assert_eq!(deadline.limit(), None);
+        assert_eq!(deadline.check(), Ok(()));
+        let passed = Deadline::watched(Arc::new(Watch::new(Instant::now())));
+        assert_eq!(passed.check(), Err(Expired));
     }
 }

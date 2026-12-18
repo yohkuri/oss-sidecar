@@ -201,6 +201,17 @@ impl<'c> Git<'c> {
         }
     }
 
+    /// [`Git::find`] with the stdout of what it found as text, without the
+    /// line feeds that end it.
+    pub fn find_text<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        cwd: &str,
+    ) -> Result<Option<String>, Error> {
+        let output = self.find(args, cwd)?;
+        output.map(|output| stdout_text(output.stdout)).transpose()
+    }
+
     /// [`Git::ask`] with the stdout of a yes as text, without the line
     /// feeds that end it.
     pub fn ask_text<S: AsRef<OsStr>>(

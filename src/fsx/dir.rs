@@ -131,6 +131,14 @@ impl Dir {
         self.open_file(name, flags, mode)
     }
 
+    /// Opens `name` to append to it, made with `mode` when missing, without
+    /// following a symlink, and without waiting for a reader when it is a
+    /// FIFO.
+    pub fn open_append(&self, name: Component, mode: Mode) -> io::Result<File> {
+        let flags = OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::NONBLOCK;
+        self.open_file(name, flags, mode)
+    }
+
     /// Makes `name` as a new file with `mode` and opens it for writing. Any
     /// entry already there, a symlink included, is an error.
     pub fn create_excl(&self, name: Component, mode: Mode) -> io::Result<File> {
