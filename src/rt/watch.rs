@@ -311,7 +311,11 @@ impl Watch {
                 groups.extend(pid_written(read.as_raw_fd()));
             }
         }
-        groups.extend(Some(self.child.load(SeqCst)).filter(|pid| *pid > 0));
+        // The child registered meanwhile may be the one the pipe named.
+        let registered = self.child.load(SeqCst);
+        if registered > 0 && !groups.contains(&registered) {
+            groups.push(registered);
+        }
         // No leader here is reaped, so each group's id is still the child's.
         for &group in &groups {
             signal_group(group, libc::SIGTERM);
