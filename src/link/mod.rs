@@ -5,6 +5,7 @@
 //! ([`crate::prelude::STORE_KEY`]). See "Linking" in docs/design.md.
 
 pub mod connect;
+pub mod unlink;
 
 use std::fmt;
 use std::fs;
@@ -14,7 +15,7 @@ use std::path::Path;
 
 use crate::base::posix_path;
 use crate::fsx::contains;
-use crate::git::{self, Git, SSH_TIMEOUT, Worktree};
+use crate::git::{self, Git, NoWorktree, SSH_TIMEOUT, Worktree};
 use crate::manifest::{self, Manifest};
 use crate::public::{self, Check, RepoId};
 
@@ -115,6 +116,22 @@ fn belongs(git: &Git, public: &RepoId, top: &str) -> Result<Check, git::Error> {
     public::check_checkout(git, public, top, resolve_ssh)
 }
 
+/// Where a worktree that Git lists is.
+enum Reach {
+    /// The main worktree of a separate Git directory, whose root is not
+    /// known from another worktree.
+    Unknown,
+    /// Not the worktree at `path`.
+    Away {
+        path: String,
+        why: NoWorktree,
+    },
+    Here {
+        path: String,
+        git_dir: String,
+    },
+}
+
 /// The clone that a worktree belongs to.
 struct Checkout<'t> {
     /// The root of that worktree.
@@ -146,6 +163,37 @@ impl<'t> Checkout<'t> {
             worktrees,
             main,
         })
+    }
+
+    /// Each worktree that Git lists, whether it is the main one, and where
+    /// it is as far as can be told from here.
+    fn reach(&self, git: &Git) -> Result<Vec<(bool, Reach)>, git::Error> {
+        let mut found = Vec::new();
+        for (index, listed) in self.worktrees.iter().enumerate() {
+            let main = index == 0;
+            let path = if main {
+                self.main.as_deref()
+            } else {
+                Some(listed.path.as_str())
+            };
+            let Some(path) = path else {
+                found.push((main, Reach::Unknown));
+                continue;
+            };
+            let common = &self.common_dir;
+            let reach = match git.worktree_at(path, common, main.then_some(common))? {
+                Ok(git_dir) => Reach::Here {
+                    path: path.to_owned(),
+                    git_dir,
+                },
+                Err(why) => Reach::Away {
+                    path: path.to_owned(),
+                    why,
+                },
+            };
+            found.push((main, reach));
+        }
+        Ok(found)
     }
 
     /// Refuses a sidecar that would not stay private at the real path

@@ -63,6 +63,30 @@ impl Git<'_> {
         self.run(&args, cwd, Call::CHECKED).map(drop)
     }
 
+    /// The names of the keys in the repository's own config that the
+    /// regular expression `pattern` matches, each once.
+    pub fn config_names(&self, cwd: &str, pattern: &str) -> Result<Vec<String>, Error> {
+        let args = [
+            "config",
+            "--local",
+            "-z",
+            "--name-only",
+            "--get-regexp",
+            pattern,
+        ];
+        let Some(output) = self.ask(&args, cwd)? else {
+            return Ok(Vec::new());
+        };
+        let mut names: Vec<String> = Vec::new();
+        for name in output.stdout.split(|byte| *byte == 0) {
+            let name = super::decode(name)?;
+            if !name.is_empty() && !names.iter().any(|seen| seen == name) {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
     /// Removes `key`, which is set there, from the repository's own config.
     pub fn config_unset(&self, cwd: &str, key: &str) -> Result<(), Error> {
         let args = ["config", "--local", "--unset-all", key];

@@ -1,11 +1,19 @@
 //! One line per finding, starting with its state: Python's `report.Report`.
 //!
-//! The dry-run states and `print_messages` come with the commands that use
-//! them.
+//! `print_messages` comes with the commands that use it.
 
 use std::fmt;
 
 use crate::base::text::one_line;
+
+/// An action that a dry run only tells of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Removed,
+    Unset,
+    /// An entry taken out of a file.
+    Dropped,
+}
 
 /// The findings of a command, in order, and what they add up to.
 #[derive(Debug, Default)]
@@ -16,6 +24,8 @@ pub struct Report {
     pub attention: bool,
     /// Whether something could not be checked: the command exits 2.
     pub incomplete: bool,
+    /// Whether the actions are only planned, which their states then say.
+    pub dry_run: bool,
 }
 
 impl Report {
@@ -26,6 +36,19 @@ impl Report {
     /// A finding that needs nothing.
     pub fn add(&mut self, state: &'static str, message: impl Into<String>) {
         self.lines.push((state, message.into()));
+    }
+
+    /// What was done, or with `dry_run` what would be.
+    pub fn did(&mut self, action: Action, message: impl Into<String>) {
+        let state = match (action, self.dry_run) {
+            (Action::Removed, false) => "removed",
+            (Action::Removed, true) => "would-remove",
+            (Action::Unset, false) => "unset",
+            (Action::Unset, true) => "would-unset",
+            (Action::Dropped, false) => "dropped",
+            (Action::Dropped, true) => "would-drop",
+        };
+        self.add(state, message);
     }
 
     /// A finding that needs the user.
@@ -63,6 +86,17 @@ mod tests {
         report.add("note", "a\nb\u{2028}c");
         assert_eq!(report.to_string(), "ok    a\nnote  a\\nb\\u2028c\n");
         assert_eq!(Report::new().to_string(), "");
+    }
+
+    #[test]
+    fn a_dry_run_says_what_it_would_do() {
+        let mut report = Report {
+            dry_run: true,
+            ..Report::new()
+        };
+        report.did(Action::Removed, "a");
+        report.add("note", "b");
+        assert_eq!(report.to_string(), "would-remove  a\nnote          b\n");
     }
 
     #[test]

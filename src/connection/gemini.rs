@@ -124,12 +124,15 @@ pub fn write(
 }
 
 /// Removes the symlink at `path` if it still leads to `current`.
-fn remove(path: &str, current: &str) -> io::Result<()> {
-    if fs::read_link(path)?.to_str() != Some(current) {
-        let why = "changed just now; left alone, so try again";
-        return Err(io::Error::other(why));
+pub fn remove(path: &str, current: &str) -> io::Result<()> {
+    match fs::read_link(path) {
+        Ok(target) if target.to_str() == Some(current) => fs::remove_file(path),
+        // No symlink at all.
+        Err(e) if e.kind() != io::ErrorKind::InvalidInput => Err(e),
+        Ok(_) | Err(_) => Err(io::Error::other(
+            "changed just now; left alone, so try again",
+        )),
     }
-    fs::remove_file(path)
 }
 
 #[cfg(test)]

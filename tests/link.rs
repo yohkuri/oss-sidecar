@@ -7,210 +7,12 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::process::Command;
 
-use oss_sidecar::base::json::{self, Value};
 use serde_json::json;
-use support::linked::{IDENTITY, Linked, put, told};
-use support::{mode, names};
-
-const SETTINGS: &str = ".claude/settings.local.json";
-const DENY: &str = "Edit(/.codex/**)";
-
-/// The checkout `foo`, not linked yet, beside its sidecar `foo-local`.
-struct Fresh(Linked);
-
-impl std::ops::Deref for Fresh {
-    type Target = Linked;
-    fn deref(&self) -> &Linked {
-        &self.0
-    }
-}
-
-/// What a run of `link` came to.
-#[derive(Debug)]
-struct Ran {
-    code: Option<i32>,
-    /// The state and message of each finding, without Codex's trust.
-    lines: Vec<(String, String)>,
-    err: String,
-}
-
-impl Ran {
-    fn of(command: &mut Command) -> Ran {
-        let (code, out, err) = told(command);
-        let lines = out.lines().map(|line| {
-            let (state, message) = line.split_once(' ').unwrap();
-            (state.to_owned(), message.trim_start().to_owned())
-        });
-        let lines = lines.filter(|(_, message)| !message.starts_with("codex: "));
-        Ran {
-            code,
-            lines: lines.collect(),
-            err,
-        }
-    }
-
-    fn states(&self) -> Vec<&str> {
-        self.lines.iter().map(|(state, _)| state.as_str()).collect()
-    }
-
-    /// Asserts that a finding of `state` has each of `parts` in its message.
-    fn says(&self, state: &str, parts: &[&str]) {
-        let holds = |(s, message): &(String, String)| {
-            s == state && parts.iter().all(|part| message.contains(part))
-        };
-        assert!(
-            self.lines.iter().any(holds),
-            "no {state} {parts:?} in {self:?}"
-        );
-    }
-}
-
-impl Fresh {
-    fn new() -> Fresh {
-        let fx = Linked::unlinked();
-        put(&fx.at("foo-local/config.md"), "rules\n");
-        put(&fx.at("foo-local/.gitignore"), "/.state/\n");
-        Fresh(fx)
-    }
-
-    fn linked() -> Fresh {
-        let fx = Fresh::new();
-        assert_eq!(fx.link("foo-local", &[]).code, Some(0));
-        fx
-    }
-
-    /// Linked, and then the sidecar moved to `elsewhere`.
-    fn moved() -> Fresh {
-        let fx = Fresh::linked();
-        fx.move_sidecar("elsewhere");
-        fx
-    }
-
-    /// The command line of `link` with `args` in `cwd`.
-    fn link_command(&self, cwd: &str, args: &[&str]) -> Command {
-        self.command(cwd, &[&["link"], args].concat())
-    }
-
-    /// Runs `link` with `args` in `cwd`.
-    fn link(&self, cwd: &str, args: &[&str]) -> Ran {
-        Ran::of(&mut self.link_command(cwd, args))
-    }
-
-    /// Whether the tests run as root, whom permissions do not stop.
-    fn as_root(&self) -> bool {
-        fs::metadata(self.at("foo")).unwrap().uid() == 0
-    }
-
-    fn chmod(&self, path: &str, mode: u32) {
-        fs::set_permissions(self.at(path), fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    /// Runs `link` in `cwd` with a Git that first runs the shell line `first`.
-    fn link_with(&self, cwd: &str, args: &[&str], first: &str) -> Ran {
-        let git = self.git_after("wrapped", first);
-        let ran = Ran::of(self.link_command(cwd, args).env("PATH", &git));
-        fs::remove_dir_all(git).unwrap();
-        ran
-    }
-
-    /// Moves the sidecar to `name`, and returns its new path.
-    fn move_sidecar(&self, name: &str) -> String {
-        fs::rename(self.at("foo-local"), self.at(name)).unwrap();
-        self.at(name)
-    }
-
-    fn read(&self, path: &str) -> String {
-        fs::read_to_string(self.at(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
-    }
-
-    fn exists(&self, path: &str) -> bool {
-        fs::symlink_metadata(self.at(path)).is_ok()
-    }
-
-    fn json(&self, path: &str) -> Value {
-        json::loads_text(self.read(path).as_bytes()).unwrap()
-    }
-
-    fn record(&self) -> Value {
-        self.json("foo/.git/oss-sidecar/owned.json")
-    }
-
-    /// The paths of the items in the main worktree's record.
-    fn recorded(&self) -> Vec<String> {
-        let record = self.record();
-        let paths = record["items"].as_array().unwrap().iter();
-        let mut paths: Vec<_> = paths
-            .map(|item| item["path"].as_str().unwrap().to_owned())
-            .collect();
-        paths.sort();
-        paths
-    }
-
-    fn set_record(&self, record: &Value) {
-        put(
-            &self.at("foo/.git/oss-sidecar/owned.json"),
-            record.to_string(),
-        );
-    }
-
-    /// The tool's own keys in the clone's config.
-    fn config(&self) -> String {
-        let args = ["-C", "foo", "config", "--local", "--list"];
-        let all = self.git(&args);
-        let ours = all.lines().filter(|line| line.starts_with("oss-sidecar."));
-        ours.collect::<Vec<_>>().join("\n")
-    }
-
-    fn excluded(&self) -> Vec<String> {
-        let text = self.read("foo/.git/info/exclude");
-        let lines = text.lines().skip_while(|line| !line.starts_with("# >>>"));
-        let patterns = lines.filter(|line| line.starts_with('/'));
-        patterns.map(str::to_owned).collect()
-    }
-
-    /// The content of the tool's `config.toml` for the sidecar at `store`.
-    fn codex(&self, store: &str) -> String {
-        format!("[sandbox_workspace_write]\nwritable_roots = [\"{store}\"]\n")
-    }
-
-    /// Asserts that the items in `worktree` are the tool's, for `sidecar`,
-    /// and that Git shows nothing.
-    fn connected(&self, worktree: &str, sidecar: &str) {
-        let store = self.at(sidecar);
-        let target = fs::read_link(self.at(&format!("{worktree}/GEMINI.md"))).unwrap();
-        assert_eq!(target.to_str(), Some(format!("{store}/config.md").as_str()));
-        let files = names(&self.at(&format!("{worktree}/.codex")));
-        assert_eq!(files, ["config.toml"]);
-        let config = self.read(&format!("{worktree}/.codex/config.toml"));
-        assert_eq!(config, self.codex(&store));
-        let status = self.git(&["-C", worktree, "status", "--porcelain"]);
-        assert_eq!(status, "");
-    }
-
-    fn settings(&self) -> Value {
-        self.json(&format!("foo/{SETTINGS}"))
-    }
-
-    fn commit(&self, message: &str) {
-        let args = ["-C", "foo", "commit", "-q", "--allow-empty", "-m", message];
-        self.git(&[&IDENTITY[..], &args].concat());
-    }
-
-    fn worktree(&self, name: &str) {
-        let path = format!("../{name}");
-        let args = ["-C", "foo", "worktree", "add", "-q", "--orphan", &path];
-        self.git(&args);
-    }
-}
-
-/// The entry of the record `record` for the settings of the worktree with
-/// the Git directory `git_dir`.
-fn shared<'r>(record: &'r Value, git_dir: &str) -> &'r Value {
-    let id = format!("settings:{git_dir}");
-    let entries = record["shared"].as_array().unwrap();
-    let entry = entries.iter().find(|entry| entry["id"] == id.as_str());
-    entry.unwrap_or_else(|| panic!("no {id} in {record}"))
-}
+use support::fresh::{
+    DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere, shared,
+};
+use support::linked::put;
+use support::mode;
 
 // --- ordinary use -------------------------------------------------------------
 
@@ -289,11 +91,7 @@ fn a_worktree_that_is_not_there_is_passed_over() {
 
 #[test]
 fn the_main_worktree_of_a_separate_git_directory_is_found_from_itself() {
-    let fx = Fresh::new();
-    fs::remove_dir_all(fx.at("foo")).unwrap();
-    fx.git(&["init", "-q", "--separate-git-dir", "meta", "foo"]);
-    let url = "https://github.com/example/foo.git";
-    fx.git(&["-C", "foo", "remote", "add", "origin", url]);
+    let fx = Fresh::separate_git_dir();
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     fx.connected("foo", "foo-local");
@@ -349,8 +147,7 @@ fn the_guard_still_stops_what_could_not_follow_the_sidecar() {
 #[test]
 fn the_guard_knows_a_sidecar_that_a_link_cut_off_was_writing_for() {
     let fx = Fresh::moved();
-    let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
-    assert_eq!(fx.link_with("elsewhere", &["../foo"], &cut).code, None);
+    fx.link_cut_before_settings("elsewhere", &["../foo"]);
     fs::rename(fx.at("elsewhere"), fx.at("third")).unwrap();
     put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
     let ran = fx.link("third", &["../foo"]);
@@ -647,7 +444,9 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     fx.chmod("foo/.git/info", 0o755);
     assert_eq!(ran.code, Some(2));
     assert!(ran.err.contains("info/exclude"), "{}", ran.err);
-    assert!(!fx.exists("foo/.git/oss-sidecar/owned.json"));
+    // Only the sidecar it was writing for, which the next link takes out.
+    let record = json!({"version": 1, "items": [], "earlier": [fx.at("foo-local")], "shared": []});
+    assert_eq!(fx.record(), record);
 
     fs::create_dir(fx.at("foo/.claude")).unwrap();
     fx.chmod("foo/.claude", 0o555);
@@ -771,11 +570,8 @@ fn settings_kept_with_each_worktree_deny_where_the_codex_is_the_tools() {
     let fx = Fresh::new();
     fx.worktree("wt");
     put(&fx.at("wt/.codex/config.toml"), "mine\n");
-    let link = |fx: &Fresh| {
-        // Claude Code does not share those of a checkout that is the home.
-        let mut command = fx.command("foo-local", &["link", "../foo"]);
-        Ran::of(command.env("HOME", fx.at("foo")))
-    };
+    // Claude Code does not share those of a checkout that is the home.
+    let link = |fx: &Fresh| fx.per_worktree("foo-local", &["link", "../foo"]);
     assert_eq!(link(&fx).code, Some(1));
     assert!(fx.settings()["permissions"].get("deny").is_some());
     let theirs = fx.json(&format!("wt/{SETTINGS}"));
@@ -818,6 +614,17 @@ fn what_was_done_before_an_error_is_told() {
 }
 
 #[test]
+fn a_first_link_that_cannot_set_the_link_leaves_nothing() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/.git/config.lock"), "");
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(!fx.exists("foo/.git/oss-sidecar/owned.json"));
+    fs::remove_file(fx.at("foo/.git/config.lock")).unwrap();
+    assert_eq!(fx.run("foo", &["guard", "pre-commit"]).0, Some(0));
+}
+
+#[test]
 fn a_record_that_does_not_read_stops_it_before_it_changes_anything() {
     let fx = Fresh::new();
     fx.worktree("wt");
@@ -830,15 +637,6 @@ fn a_record_that_does_not_read_stops_it_before_it_changes_anything() {
 }
 
 // --- someone else at the same time --------------------------------------------------
-
-/// A shell line that runs `script` once, when Git is asked for the last time
-/// about `path` alone, right before the tool writes there.
-fn before_writing(path: &str, script: &str) -> String {
-    format!(
-        "case \"$*\" in *'check-ignore -- {path}') [ -e \"$0.done\" ] || \
-         {{ : > \"$0.done\"; PATH=/usr/bin:/bin; {script}; }};; esac"
-    )
-}
 
 #[test]
 fn what_someone_makes_right_before_the_write_stays() {
@@ -1005,11 +803,7 @@ fn cut_off(first: usize, step: usize) -> usize {
         fs::rename(fx.at(old), fx.at(new)).unwrap();
         put(&fx.at("foo/leak"), format!("see {}\n", fx.at(old)));
         fx.git(&["-C", "foo", "add", "leak"]);
-        let cut = format!(
-            "n=0; [ -f \"$0.calls\" ] && read -r n < \"$0.calls\"; n=$((n + 1)); \
-             echo $n > \"$0.calls\"; [ $n = {at} ] && kill -9 $PPID && exit"
-        );
-        let ran = fx.link_with(new, &["../foo"], &cut);
+        let ran = fx.link_with(new, &["../foo"], &cut_at(at));
         if ran.code.is_some() {
             assert_eq!(ran.code, Some(0), "{ran:?}");
             return at;
@@ -1039,12 +833,5 @@ fn cut_off(first: usize, step: usize) -> usize {
 
 #[test]
 fn cut_off_anywhere_it_goes_on_and_the_guard_watches_meanwhile() {
-    const THREADS: usize = 6;
-    std::thread::scope(|scope| {
-        let runs: [_; THREADS] =
-            std::array::from_fn(|i| scope.spawn(move || cut_off(i + 1, THREADS)));
-        for run in runs {
-            assert!(run.join().unwrap() > 15);
-        }
-    });
+    cut_off_everywhere(cut_off, 15);
 }

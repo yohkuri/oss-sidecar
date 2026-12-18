@@ -4,7 +4,7 @@
 use std::env;
 use std::path::Path;
 
-use super::{Printed, Result, told, with_git_writing};
+use super::{Printed, Result, with_git_writing, worktree_root};
 use crate::base::posix_path;
 use crate::base::shlex::quote;
 use crate::codex::trust;
@@ -42,13 +42,8 @@ pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
                 note_trust(&worktrees, &mut report);
                 Ok(report.into())
             }
-            Err(why) => {
-                // After what was done until then.
-                let mut printed = Printed::from(report);
-                printed.stderr = told("link", &*why);
-                printed.status = 2;
-                Ok(printed)
-            }
+            // After what was done until then.
+            Err(why) => Ok(Printed::failed("link", report, &*why)),
         }
     })
 }
@@ -59,10 +54,7 @@ fn toplevel(git: &Git, start: &str) -> Result<String> {
     if !Path::new(start).is_dir() {
         return Err(format!("{start} is not a directory").into());
     }
-    match git.toplevel(start)? {
-        Some(top) => Ok(top),
-        None => Err(format!("{start} is not inside a Git working tree").into()),
-    }
+    worktree_root(git, start)
 }
 
 /// The one checkout that a search from the sidecar at `store` finds, or what

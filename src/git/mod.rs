@@ -8,6 +8,7 @@ mod paths;
 mod remote;
 mod repo;
 mod run;
+mod stash;
 mod worktree;
 
 #[cfg(test)]

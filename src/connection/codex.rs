@@ -83,6 +83,11 @@ impl Ours {
         aside.take(&self.dir, name)
     }
 
+    /// Removes `config.toml`.
+    pub fn remove_config(&self) -> io::Result<()> {
+        self.dir.unlink(CONFIG)
+    }
+
     /// Writes `config.toml` where there is none, or one that the tool wrote
     /// before. Any other stays, also one made just now.
     pub fn write(&self) -> io::Result<()> {

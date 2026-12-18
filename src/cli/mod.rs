@@ -1,5 +1,5 @@
-//! The `oss-sidecar` command line: Python's `cli`. Only `link`, `setup`,
-//! `guard`, `where`, `handoff`, `tr status` and `--version` so far.
+//! The `oss-sidecar` command line: Python's `cli`. Only `link`, `unlink`,
+//! `setup`, `guard`, `where`, `handoff`, `tr status` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -13,6 +13,7 @@ mod link;
 mod roots;
 pub mod setup;
 mod tr;
+mod unlink;
 
 use std::env;
 use std::ffi::OsString;
@@ -91,6 +92,14 @@ fn command() -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Let the guard pass the sidecar's directory name in this clone"),
         );
+    let unlink = Command::new("unlink")
+        .about("Remove the clone's link and the items the tool owns; the sidecar stays")
+        .arg(
+            Arg::new("dry-run")
+                .long("dry-run")
+                .action(ArgAction::SetTrue)
+                .help("Print what it would do, and change nothing"),
+        );
     let roots = Command::new("where")
         .about("Print the sidecar's or the checkout's root, for scripts in the sidecar")
         .subcommand_required(true)
@@ -129,6 +138,7 @@ fn command() -> Command {
                 .help("Print version"),
         )
         .subcommand(link)
+        .subcommand(unlink)
         .subcommand(setup)
         .subcommand(guard)
         .subcommand(roots)
@@ -168,6 +178,7 @@ fn run(args: Vec<OsString>) -> u8 {
             let checkout = link.get_one::<String>("checkout").map(String::as_str);
             finish("link", link::run(checkout, link.get_flag("allow-name")))
         }
+        Some(("unlink", unlink)) => finish("unlink", unlink::run(unlink.get_flag("dry-run"))),
         Some(("setup", setup)) => {
             let target = setup.get_one::<String>("target").expect("required");
             let target = Agent::ALL
@@ -244,6 +255,12 @@ fn run_with_git<T>(
     command(&git, &posix_path::abspath(".")?)
 }
 
+/// The root of the working tree that holds `cwd`.
+fn worktree_root(git: &Git, cwd: &str) -> Result<String> {
+    let top = git.toplevel(cwd)?;
+    top.ok_or_else(|| format!("{cwd} is not inside a Git working tree").into())
+}
+
 /// The table `[name]` of a manifest, `table`, which must be there and valid
 /// for a command about the `kept` of the sidecar. Another module's invalid
 /// table does not matter here.
@@ -266,6 +283,18 @@ struct Printed {
     stdout: String,
     stderr: String,
     status: u8,
+}
+
+impl Printed {
+    /// What `command` printed when `why` stopped it after the findings in
+    /// `report`.
+    fn failed(command: &str, report: Report, why: &dyn std::error::Error) -> Printed {
+        Printed {
+            stderr: told(command, why),
+            status: 2,
+            ..Printed::from(report)
+        }
+    }
 }
 
 impl From<Report> for Printed {

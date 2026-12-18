@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use super::{Checkout, belongs, sidecar};
+use super::{Checkout, Reach, belongs, sidecar};
 use crate::base::posix_path::{basename, join, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
-use crate::connection::settings::{self, Owned, Settings};
+use crate::connection::settings::{self, Changed, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, Standings, standing, standings};
 use crate::connection::{self, codex, exclude, gemini};
 use crate::fsx::{FileType, contains, path_kind};
@@ -18,7 +18,7 @@ use crate::git::{Git, NoWorktree};
 use crate::ownership::{self, Entry, Records, entry, text};
 use crate::prelude::STORE_KEY;
 use crate::public::PROVISIONAL_KEY;
-use crate::report::Report;
+use crate::report::{Action, Report};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -101,14 +101,18 @@ pub fn link(
     let mut records = Records::load(&checkout.common_dir, git_dirs)?;
 
     let store = target.store.as_str();
-    let previous = records.common().store().filter(|old| *old != store);
-    let previous = previous.map(str::to_owned);
-    if previous.is_some() {
-        records.change_common(|record| record.plan_store(store))?;
-    }
+    let old = records.common().store();
+    let previous = old.filter(|old| *old != store).map(str::to_owned);
     if linked.as_deref() != Some(store) {
         git.config_set(top, STORE_KEY, store)?;
         report.add("set", format!("{STORE_KEY} = {store}"));
+    }
+    // Also on the first link: one cut off midway may leave items that an
+    // unlink cannot take, and that still name this sidecar after a link to
+    // another. After the link, which makes the guard stop until a link is
+    // done, so that a link that could not set it leaves nothing.
+    if old != Some(store) {
+        records.change_common(|record| record.plan_store(store))?;
     }
     if bind {
         let public = public.to_string();
@@ -180,31 +184,24 @@ fn existing<'l>(linked: &'l str, top: &str) -> Result<&'l str> {
 /// The worktrees of the clone whose directory is there and is that worktree.
 fn reachable(git: &Git, checkout: &Checkout, report: &mut Report) -> Result<Vec<Worktree>> {
     let mut found = Vec::new();
-    for (index, listed) in checkout.worktrees.iter().enumerate() {
-        let main = index == 0;
-        let path = if main {
-            checkout.main.as_deref()
-        } else {
-            Some(listed.path.as_str())
-        };
-        let Some(path) = path else {
-            let why = "the main worktree, with the settings of Claude Code: a separate Git \
-                       directory does not tell where it is, so run the command there";
-            report.problem("skipped", why);
-            continue;
-        };
-        let common = &checkout.common_dir;
-        match git.worktree_at(path, common, main.then_some(common))? {
-            Ok(git_dir) => found.push(Worktree {
-                standings: standings(git, path)?,
-                top: path.to_owned(),
+    for (main, reach) in checkout.reach(git)? {
+        match reach {
+            Reach::Unknown => {
+                let why = "the main worktree, with the settings of Claude Code: a separate Git \
+                           directory does not tell where it is, so run the command there";
+                report.problem("skipped", why);
+            }
+            Reach::Away {
+                path,
+                why: NoWorktree::Missing,
+            } => report.add("skipped", format!("{path}: {}", NoWorktree::Missing)),
+            Reach::Away { path, why } => report.problem("skipped", format!("{path}: {why}")),
+            Reach::Here { path, git_dir } => found.push(Worktree {
+                standings: standings(git, &path)?,
+                top: path,
                 git_dir,
                 main,
             }),
-            Err(why) if why == NoWorktree::Missing => {
-                report.add("skipped", format!("{path}: {why}"));
-            }
-            Err(why) => report.problem("skipped", format!("{path}: {why}")),
         }
     }
     Ok(found)
@@ -257,20 +254,14 @@ impl Connection<'_> {
     /// gone so are dropped, since `git worktree remove` deletes both: one
     /// made again under the same name is not taken for the removed one.
     fn follow_settings(&mut self, worktrees: &[Worktree]) -> Result<()> {
-        let gone = |path: Option<&str>| {
-            path.is_some_and(|path| path_kind(path).is_ok_and(|kind| kind.is_none()))
-        };
         let entries = self.records.common().shared();
-        let entries =
-            entries.filter(|entry| gone(text(entry, "git_dir")) && gone(text(entry, "file")));
-        let entries: Vec<Entry> = entries.cloned().collect();
-        for mut entry in entries {
+        let entries = entries.filter_map(|entry| Some((settings_gone(entry)?, entry.clone())));
+        let entries: Vec<(Gone, Entry)> = entries.collect();
+        for (gone, mut entry) in entries {
             let before = text(&entry, "id").unwrap_or_default().to_owned();
-            let (parent, _) = split(text(&entry, "git_dir").unwrap_or_default());
             let git_dir = self.common_dir.to_owned();
             let id = settings_id(&git_dir);
-            let moved = basename(parent) != "worktrees"
-                && self.records.common().shared_entry(&id).is_none();
+            let moved = gone == Gone::Moved && self.records.common().shared_entry(&id).is_none();
             if let Some(tree) = worktrees.iter().find(|tree| tree.git_dir == git_dir) {
                 let file = join(&tree.top, settings::PATH);
                 entry.insert("file".to_owned(), file.into());
@@ -307,9 +298,7 @@ impl Connection<'_> {
         let file = exclude::path(self.common_dir);
         let recorded = self.records.common().shared_entry("exclude").cloned();
         let with = |added: &[&str]| {
-            let recorded = recorded.as_ref().and_then(|entry| entry.get("patterns"));
-            let recorded = recorded.and_then(|list| list.as_array());
-            let recorded = recorded.into_iter().flatten().filter_map(|v| v.as_str());
+            let recorded = recorded.iter().flat_map(exclude::recorded);
             let patterns: BTreeSet<&str> = recorded.chain(added.iter().copied()).collect();
             let patterns: Vec<&str> = patterns.into_iter().collect();
             entry([
@@ -597,17 +586,7 @@ impl Connection<'_> {
                 Ok(changed) => changed,
             };
         }
-        for (lists, state, way) in [
-            (&changed.removed, "dropped", "from"),
-            (&changed.added, "added", "to"),
-        ] {
-            for (list, entries) in lists {
-                for entry in entries {
-                    self.report
-                        .add(state, format!("{list} {entry} {way} {path}"));
-                }
-            }
-        }
+        report_settings(self.report, &changed, path);
         if changed.is_empty() {
             self.report.add("ok", path);
         }
@@ -620,17 +599,66 @@ impl Connection<'_> {
     }
 
     fn settings_failed(&mut self, e: &settings::Error) -> Result<()> {
-        let state = match e.kind {
-            settings::Kind::LinkedDirectory | settings::Kind::NotAFile => "skipped",
-            settings::Kind::NotADirectory => "foreign",
-            settings::Kind::Invalid | settings::Kind::Failed => "error",
-        };
-        if e.kind == settings::Kind::Failed {
-            self.report.unchecked(state, e.to_string());
-        } else {
-            self.report.problem(state, e.to_string());
-        }
+        settings_failed(self.report, e);
         Ok(())
+    }
+}
+
+/// Reports the entries that `changed` took out of and put into the settings
+/// at `path`.
+pub(super) fn report_settings(report: &mut Report, changed: &Changed, path: &str) {
+    for (list, entries) in &changed.removed {
+        for entry in entries {
+            report.did(Action::Dropped, format!("{list} {entry} from {path}"));
+        }
+    }
+    for (list, entries) in &changed.added {
+        for entry in entries {
+            report.add("added", format!("{list} {entry} to {path}"));
+        }
+    }
+}
+
+/// What became of the worktree whose settings the record's entry `entry`
+/// is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Gone {
+    /// A linked worktree, which `git worktree remove` takes with its Git
+    /// directory.
+    Removed,
+    /// The main worktree, which moved with its Git directory.
+    Moved,
+}
+
+/// What became of the worktree whose settings `entry` is of, once its Git
+/// directory and its file are both gone; None while either is there.
+pub(super) fn settings_gone(entry: &Entry) -> Option<Gone> {
+    let gone = |path: Option<&str>| {
+        path.is_some_and(|path| path_kind(path).is_ok_and(|kind| kind.is_none()))
+    };
+    let git_dir = text(entry, "git_dir");
+    if !gone(git_dir) || !gone(text(entry, "file")) {
+        return None;
+    }
+    let (parent, _) = split(git_dir.unwrap_or_default());
+    Some(if basename(parent) == "worktrees" {
+        Gone::Removed
+    } else {
+        Gone::Moved
+    })
+}
+
+/// Reports settings that were not read or not written.
+pub(super) fn settings_failed(report: &mut Report, e: &settings::Error) {
+    let state = match e.kind {
+        settings::Kind::LinkedDirectory | settings::Kind::NotAFile => "skipped",
+        settings::Kind::NotADirectory => "foreign",
+        settings::Kind::Invalid | settings::Kind::Failed => "error",
+    };
+    if e.kind == settings::Kind::Failed {
+        report.unchecked(state, e.to_string());
+    } else {
+        report.problem(state, e.to_string());
     }
 }
 

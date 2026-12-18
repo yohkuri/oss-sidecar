@@ -137,16 +137,74 @@ impl Owned {
     /// The record `recorded` of the settings of the worktree with the Git
     /// directory `git_dir`, or a new one.
     pub fn new(recorded: Option<&Entry>, git_dir: &str) -> Owned {
-        let entry = recorded.cloned().unwrap_or_else(|| {
-            entry([
-                ("kind", "settings".into()),
-                ("git_dir", git_dir.into()),
-                ("rel", PATH.into()),
-            ])
-        });
-        let added = entry.get("added").cloned().unwrap_or_default();
-        let added = serde_json::from_value(added).unwrap_or_default();
-        Owned { entry, added }
+        recorded.map_or_else(
+            || Owned {
+                entry: entry([
+                    ("kind", "settings".into()),
+                    ("git_dir", git_dir.into()),
+                    ("rel", PATH.into()),
+                ]),
+                added: Entries::new(),
+            },
+            Owned::of,
+        )
+    }
+
+    /// What the record `recorded` says.
+    pub fn of(recorded: &Entry) -> Owned {
+        let added = recorded.get("added").cloned().unwrap_or_default();
+        Owned {
+            entry: recorded.clone(),
+            added: serde_json::from_value(added).unwrap_or_default(),
+        }
+    }
+
+    /// The change that takes the tool's entries out of the file, but with
+    /// `deny` the rule against editing `.codex/`.
+    pub fn release(&self, deny: bool) -> Change {
+        let mut remove = self.added.clone();
+        if deny && let Some(denied) = remove.get_mut(DENY) {
+            denied.retain(|rule| rule != CODEX_DENY);
+        }
+        Change {
+            remove,
+            delete_if_empty: self.made("created_file") && self.left(deny).is_empty(),
+            ..Change::default()
+        }
+    }
+
+    /// The record once the file was changed by [`Owned::release`] with
+    /// `deny`, as `changed` says, or None when nothing of the tool's is left
+    /// there.
+    pub fn released(&self, deny: bool, changed: &Changed) -> Option<Entry> {
+        let left = self.left(deny);
+        if left.is_empty() || !changed.existed {
+            return None;
+        }
+        let mut entry = self.entry.clone();
+        let left = serde_json::to_value(left).expect("lists of strings");
+        entry.insert("added".to_owned(), left);
+        Some(entry)
+    }
+
+    /// Whether the tool made `.claude` for the file.
+    pub fn made_directory(&self) -> bool {
+        self.made("created_dir")
+    }
+
+    fn made(&self, key: &str) -> bool {
+        self.entry.get(key).and_then(Value::as_bool) == Some(true)
+    }
+
+    /// The tool's entries that [`Owned::release`] with `deny` leaves.
+    fn left(&self, deny: bool) -> Entries {
+        let denied = self.added.get(DENY).into_iter().flatten();
+        let owns = denied.into_iter().any(|rule| rule == CODEX_DENY);
+        let mut left = Entries::new();
+        if deny && owns {
+            left.insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
+        }
+        left
     }
 
     /// The change that puts the sidecar at `store` into the settings, and
@@ -236,6 +294,26 @@ impl Settings {
     /// The path of the file.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// Removes `.claude` where it is empty, as once the file that the tool
+    /// made there is gone, and returns whether it did.
+    pub fn remove_empty_directory(&self) -> io::Result<bool> {
+        let path = dirname(&self.path);
+        match fs::remove_dir(path) {
+            Ok(()) => Ok(true),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::DirectoryNotEmpty
+                        | io::ErrorKind::NotFound
+                        | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
+        }
     }
 
     /// What [`Settings::apply`] would do. The entries it would add are those
@@ -559,6 +637,12 @@ mod tests {
         assert!(names(&dir.at(".claude")).is_empty());
         // Nor is a missing file one that was deleted.
         assert_eq!(apply(&dir, &undo).unwrap(), Changed::default());
+        let settings = Settings::open(dir.path()).unwrap();
+        fs::write(dir.at(".claude/other"), "").unwrap();
+        assert!(!settings.remove_empty_directory().unwrap());
+        fs::remove_file(dir.at(".claude/other")).unwrap();
+        assert!(settings.remove_empty_directory().unwrap());
+        assert!(!settings.remove_empty_directory().unwrap());
     }
 
     #[test]
