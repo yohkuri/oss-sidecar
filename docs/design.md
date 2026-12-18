@@ -2257,7 +2257,9 @@ sidecar --version                                      print the version
   nor its guard knows the sidecars linked before. The Python `unlink` keeps the
   block's markers while lines of others are left in it, forgets the
   `info/exclude` entry while the markers stay, and names the exclude file where
-  the checkout was when it was linked.
+  the checkout was when it was linked. The Python repair in hooks leaves a
+  `config.toml` that is not a file for `link`, where the Rust one moves it
+  aside like a changed file.
 - **Layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes

@@ -1,0 +1,416 @@
+//! What hooks repair in a linked worktree.
+//!
+//! At session start, a hook makes the worktree's `GEMINI.md` and `.codex/`
+//! where the record does not list them and the path is free, and restores
+//! `config.toml` in a `.codex/` that the record shows the tool made. After a
+//! tool call and at Stop it only restores that, since Claude Code does not
+//! keep its tools out of `.codex/`. Anything more is left for `link`. See
+//! "Worktree self-repair", "Ownership" and "Keeping `.codex/` the tool's
+//! own" in docs/design.md.
+
+use std::error::Error;
+use std::time::Duration;
+
+use crate::NAME;
+use crate::base::posix_path::{isabs, join, realpath};
+use crate::connection::aside::Aside;
+use crate::connection::codex::{self, Config, Ours};
+use crate::connection::gemini;
+use crate::connection::settings::{self, CODEX_DENY, Change, DENY, Settings};
+use crate::connection::standing::{Standing, Standings, standings};
+use crate::git::{self, Git};
+use crate::link::Linked;
+use crate::manifest;
+use crate::ownership::{self, Entry, Record, Records, is_pending};
+use crate::prelude::STORE_KEY;
+
+/// How long a hook waits for `link` or another hook to finish.
+pub const LOCK_WAIT: Duration = Duration::from_secs(1);
+/// What a hook keeps of its deadline for the rest of the call.
+pub const LOCK_MARGIN: Duration = Duration::from_secs(1);
+
+/// When a hook repairs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Also makes what is missing and looks for the deny.
+    SessionStart,
+    /// After a tool call or at Stop: only restores `config.toml` in the
+    /// tool's `.codex/`.
+    AfterTool,
+}
+
+/// What a repair did and left, in lines for the user, without the prefix
+/// that hooks put before each.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// What it changed.
+    pub done: Vec<String>,
+    /// What it leaves for `link` or `doctor`.
+    pub problems: Vec<String>,
+    /// What only a session start looks for, and tells each time.
+    pub start_problems: Vec<String>,
+}
+
+/// Repairs the worktree at `top` toward the sidecar that `linked` verified,
+/// and says what was done and what is left. `home` is the user's home
+/// directory.
+///
+/// None when it did not look: for a newer manifest, a link or record that
+/// does not hold under the lock, or a lock that stays taken. A later call
+/// tries again then, so what was told before still holds.
+pub fn run(git: &Git, home: &str, linked: &Linked, top: &str, when: When) -> Option<Found> {
+    if linked.target.manifest.newer() {
+        return None;
+    }
+    let mut repair = Repair {
+        git,
+        home,
+        linked,
+        store: &linked.target.store,
+        top,
+        found: Found::default(),
+    };
+    if when == When::SessionStart && repair.settled() {
+        // Both items are as the tool made them: no lock and no Git.
+        repair.check_deny();
+        return Some(repair.found);
+    }
+    let wait = match git.deadline().remaining() {
+        None => LOCK_WAIT,
+        Some(left) => left.checked_sub(LOCK_MARGIN)?.min(LOCK_WAIT),
+    };
+    let repaired = match ownership::lock_within(&linked.common_dir, wait) {
+        Ok(None) => return None,
+        Ok(Some(_lock)) => repair.locked(when),
+        Err(e) => Err(e.into()),
+    };
+    match repaired {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(e) => {
+            // What was done is still told; the rest waits for `link`.
+            let why =
+                format!("the hook could not finish repairing {top} ({e}); run `{NAME} doctor`.");
+            repair.found.problems.push(why);
+        }
+    }
+    Some(repair.found)
+}
+
+/// Whether the worktree's `.codex/` holds anything but what the tool last
+/// wrote there or, given the sidecar `store` that the link names, what it
+/// would write for that one. False where the record lists no `.codex/`.
+/// Starts no Git: Claude Code's hooks ask it after every tool call.
+pub fn codex_drifted(top: &str, store: Option<&str>) -> bool {
+    let Some(git_dir) = git::git_dir_from_marker(top) else {
+        return false;
+    };
+    let Ok(record) = Record::load(&git_dir) else {
+        return false;
+    };
+    record
+        .item(codex::NAME)
+        .is_some_and(|item| codex::drifted(top, item, store))
+}
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+struct Repair<'r> {
+    git: &'r Git<'r>,
+    home: &'r str,
+    linked: &'r Linked,
+    store: &'r str,
+    top: &'r str,
+    found: Found,
+}
+
+/// Whether Claude Code is kept from editing the tool's `.codex/`.
+enum Deny {
+    /// It is not known which settings Claude Code reads here.
+    Unknown,
+    /// The settings at this path lack the rule, or cannot be read.
+    Lacking(String),
+    Held,
+}
+
+impl Repair<'_> {
+    /// Whether the record lists both items, done, and each is still what
+    /// the tool made for this sidecar. Read without Git.
+    fn settled(&self) -> bool {
+        let Some(git_dir) = git::git_dir_from_marker(self.top) else {
+            return false;
+        };
+        let Ok(records) = Records::load(&self.linked.common_dir, [git_dir.as_str()]) else {
+            return false;
+        };
+        let record = records.worktree(&git_dir);
+        let gemini = record.item(gemini::PATH);
+        let gemini_done = gemini.is_some_and(|item| !is_pending(item))
+            && matches!(
+                gemini::inspect(self.top, gemini, self.store),
+                Ok(gemini::State::Ours)
+            );
+        let codex = record.item(codex::NAME);
+        gemini_done && codex.is_some_and(|item| !codex::drifted(self.top, item, Some(self.store)))
+    }
+
+    /// Reads the link and the records again under the lock, and repairs.
+    /// False when they do not hold: an unlink or a relink may have just
+    /// finished, and the worktree may have become another's.
+    fn locked(&mut self, when: When) -> Result<bool> {
+        let common_dir = &self.linked.common_dir;
+        let Ok(git_dir) = self.git.worktree_at(self.top, common_dir, None)? else {
+            return Ok(false);
+        };
+        let linked = self.git.config_get(self.top, STORE_KEY)?;
+        let holds = linked.is_some_and(|linked| {
+            isabs(&linked) && realpath(&linked).is_ok_and(|real| real == self.store)
+        });
+        if !holds {
+            return Ok(false);
+        }
+        // Repairs follow only the sidecar that `link` verified; `doctor`
+        // says why a record does not read.
+        let Ok(mut records) = Records::load(common_dir, [git_dir.as_str()]) else {
+            return Ok(false);
+        };
+        if records.common().store() != Some(self.store) {
+            return Ok(false);
+        }
+        if !manifest::load(self.store).is_ok_and(|manifest| !manifest.newer()) {
+            return Ok(false);
+        }
+        let standings = standings(self.git, self.top)?;
+        if when == When::SessionStart {
+            self.gemini(&git_dir, &standings, &mut records)?;
+        }
+        self.codex(&git_dir, &standings, &mut records, when)?;
+        Ok(true)
+    }
+
+    fn gemini(
+        &mut self,
+        git_dir: &str,
+        standings: &Standings,
+        records: &mut Records,
+    ) -> Result<()> {
+        if standings.gemini != Standing::Ignored {
+            return Ok(()); // `link` and `doctor` report it
+        }
+        let path = join(self.top, gemini::PATH);
+        let item = records.worktree(git_dir).item(gemini::PATH);
+        let recorded = item.is_some();
+        let problem = match gemini::inspect(self.top, item, self.store)? {
+            gemini::State::Absent if recorded => gone(&path),
+            gemini::State::Absent => {
+                gemini::write(self.top, git_dir, self.store, None, records)?;
+                let target = gemini::target(self.store);
+                let done = format!(
+                    "created {path} -> {target}; Antigravity reads it from its next session."
+                );
+                self.found.done.push(done);
+                return Ok(());
+            }
+            gemini::State::Stale { current } => {
+                format!(
+                    "{path} points at {current}, not at this sidecar; `{NAME} link` replaces it."
+                )
+            }
+            gemini::State::Foreign if recorded => {
+                format!(
+                    "{path} was changed after the tool made it, and is left alone; run `{NAME} doctor`."
+                )
+            }
+            gemini::State::Foreign | gemini::State::Ours | gemini::State::Used => return Ok(()),
+        };
+        self.found.start_problems.push(problem);
+        Ok(())
+    }
+
+    fn codex(
+        &mut self,
+        git_dir: &str,
+        standings: &Standings,
+        records: &mut Records,
+        when: When,
+    ) -> Result<()> {
+        let path = join(self.top, codex::PATH);
+        let not_a_directory = || {
+            format!(
+                "{path} is not a directory the tool made, and Codex loads what it leads to; left alone."
+            )
+        };
+        match standings.codex {
+            Standing::Ignored => {}
+            Standing::Blocked => {
+                self.found.problems.push(not_a_directory());
+                return Ok(());
+            }
+            // Tracked or shown: `link` and `doctor` report it.
+            Standing::Tracked | Standing::Shown => return Ok(()),
+        }
+        let item = records.worktree(git_dir).item(codex::NAME).cloned();
+        let ours = match codex::inspect(self.top, item.as_ref(), self.store, None)? {
+            codex::State::Absent if item.is_some() => {
+                self.found.problems.push(gone(&path));
+                return Ok(());
+            }
+            codex::State::Absent => {
+                if when == When::SessionStart {
+                    self.new_codex(git_dir, &path, records)?;
+                }
+                return Ok(());
+            }
+            codex::State::NotADirectory => {
+                self.found.problems.push(not_a_directory());
+                return Ok(());
+            }
+            codex::State::Foreign => {
+                let whose = if item.is_some() {
+                    "is no longer the directory the tool made"
+                } else {
+                    "holds content the tool did not write"
+                };
+                let problem =
+                    format!("{path} {whose}, and Codex loads it; left alone. Run `{NAME} doctor`.");
+                self.found.problems.push(problem);
+                return Ok(());
+            }
+            codex::State::Used => return Ok(()), // `link` takes it up
+            codex::State::Ours(ours) => ours,
+        };
+        if item.as_ref().is_some_and(is_pending)
+            && let Some(why) = self.no_deny()
+        {
+            // A `link` cut off before it finished: its config.toml may never
+            // have taken effect.
+            let problem = format!(
+                "{path} was left unfinished, and is not completed, since {why}; run `{NAME} link`."
+            );
+            self.found.problems.push(problem);
+            return Ok(());
+        }
+        for name in ours.extra()? {
+            let problem =
+                format!("{path}{name} was not written by the tool; `{NAME} link` moves it aside.");
+            self.found.problems.push(problem);
+        }
+        self.restore(git_dir, &path, &ours, item.as_ref(), records)?;
+        if when == When::SessionStart {
+            self.check_deny();
+        }
+        Ok(())
+    }
+
+    fn new_codex(&mut self, git_dir: &str, path: &str, records: &mut Records) -> Result<()> {
+        match self.no_deny() {
+            None => {
+                codex::create(self.top, git_dir, self.store, records)?;
+                let config = join(self.top, codex::CONFIG_PATH);
+                let done = format!("created {config}; Codex reads it from its next session.");
+                self.found.done.push(done);
+            }
+            Some(why) => {
+                let problem = format!("{path} was not created, since {why}; run `{NAME} link`.");
+                self.found.start_problems.push(problem);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the tool's `config.toml` again where it is missing, stale or
+    /// changed, and moves a changed one into the sidecar first.
+    fn restore(
+        &mut self,
+        git_dir: &str,
+        path: &str,
+        ours: &Ours,
+        item: Option<&Entry>,
+        records: &mut Records,
+    ) -> Result<()> {
+        let config = join(path, codex::CONFIG.as_str());
+        match ours.config()? {
+            Config::Current => {
+                // A call cut off before it recorded so, or a record of before.
+                let done = ours.done()?;
+                if item != Some(&done) {
+                    records
+                        .change_worktree(git_dir, |record| record.put_item(codex::NAME, done))?;
+                }
+                return Ok(());
+            }
+            Config::Changed => {
+                let aside = Aside::open(self.git, self.store, &self.linked.common_dir, git_dir);
+                match aside.and_then(|aside| ours.move_aside(codex::CONFIG.as_str(), &aside)) {
+                    Err(e) => {
+                        let problem = format!(
+                            "{config} is not what the tool wrote, and cannot be moved aside: {e}."
+                        );
+                        self.found.problems.push(problem);
+                        return Ok(());
+                    }
+                    Ok(to) => {
+                        // Told before it is recorded, which may fail.
+                        let done =
+                            format!("moved {config}, which the tool did not write, to {to}.");
+                        self.found.done.push(done);
+                        records.change_common(|record| record.add_moved(&to))?;
+                    }
+                }
+            }
+            Config::Missing | Config::Stale => {}
+        }
+        ours.write()?;
+        let done = ours.done()?;
+        records.change_worktree(git_dir, |record| record.put_item(codex::NAME, done))?;
+        self.found.done.push(format!("restored {config}."));
+        Ok(())
+    }
+
+    fn deny(&self) -> Deny {
+        let Some(main) = self.linked.main.as_deref() else {
+            return Deny::Unknown;
+        };
+        if settings::per_worktree(main, self.home).unwrap_or(true) {
+            return Deny::Unknown;
+        }
+        let settings = match Settings::open(main) {
+            Err(_) => return Deny::Lacking(join(main, settings::PATH)),
+            Ok(settings) => settings,
+        };
+        let mut change = Change::default();
+        change
+            .add
+            .insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
+        match settings.preview(&change) {
+            Ok(changed) if changed.added.is_empty() => Deny::Held,
+            Ok(_) | Err(_) => Deny::Lacking(settings.path().to_owned()),
+        }
+    }
+
+    /// Why the hook may not make the tool's `.codex/` take effect here, or
+    /// None.
+    fn no_deny(&self) -> Option<String> {
+        match self.deny() {
+            Deny::Unknown => Some(
+                "the hook cannot tell which settings.local.json Claude Code reads here".to_owned(),
+            ),
+            Deny::Lacking(settings) => Some(format!("{settings} lacks {CODEX_DENY}")),
+            Deny::Held => None,
+        }
+    }
+
+    fn check_deny(&mut self) {
+        if let Deny::Lacking(settings) = self.deny() {
+            let codex = join(self.top, codex::PATH);
+            let problem = format!(
+                "{settings} lacks {CODEX_DENY} for the tool's {codex}; `{NAME} link` adds it."
+            );
+            self.found.start_problems.push(problem);
+        }
+    }
+}
+
+fn gone(path: &str) -> String {
+    format!("{path}, which the tool made, is gone; `{NAME} link` makes it again.")
+}

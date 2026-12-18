@@ -74,7 +74,7 @@ impl Record {
     }
 
     /// The record in `git_dir`, empty when there is none.
-    fn load(git_dir: &str) -> Result<Record, Error> {
+    pub(crate) fn load(git_dir: &str) -> Result<Record, Error> {
         let path = join(git_dir, RECORD_PATH);
         let Some(data) = read(&path)? else {
             return Ok(Record::empty());

@@ -79,6 +79,21 @@ pub fn broken(why: &str) -> String {
 /// does not say where the main worktree is ([`Git::main_root`]), so a
 /// sidecar inside that one is refused only from there.
 pub fn resolve(git: &Git, home: &str, linked: &str, top: &str) -> Result<Target, Error> {
+    resolve_linked(git, home, linked, top).map(|linked| linked.target)
+}
+
+/// A link that [`resolve`] found to hold, with what it learnt of the clone
+/// on the way.
+#[derive(Debug)]
+pub struct Linked {
+    pub target: Target,
+    pub common_dir: String,
+    /// The main worktree's root, when it is known from here.
+    pub main: Option<String>,
+}
+
+/// Checks the link as [`resolve`] does.
+pub fn resolve_linked(git: &Git, home: &str, linked: &str, top: &str) -> Result<Linked, Error> {
     let target = sidecar(linked)?;
     let checkout = Checkout::find(git, top)?;
     let check = belongs(git, &target.manifest.public, top)?;
@@ -86,7 +101,11 @@ pub fn resolve(git: &Git, home: &str, linked: &str, top: &str) -> Result<Target,
         return Err(Error::Refused(format!("{top}: {}", check.reason)));
     }
     checkout.allows(&target.store, home)?;
-    Ok(target)
+    Ok(Linked {
+        target,
+        common_dir: checkout.common_dir,
+        main: checkout.main,
+    })
 }
 
 /// The sidecar that `linked` leads to, whatever checkout it is for.
