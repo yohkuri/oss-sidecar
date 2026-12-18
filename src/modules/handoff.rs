@@ -15,6 +15,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::str;
 
+use serde_json::{Map, Value, json};
+
 use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, dirname, join};
 use crate::base::text::{self, repr};
@@ -282,6 +284,49 @@ pub fn verdict(
             compare(Some(&header), full_ref, head)
         }
     })
+}
+
+// --- What sessions record --------------------------------------------------
+
+/// The SHA-256 of the note's bytes, or None when it is missing or no
+/// regular file.
+pub fn digest(path: &str) -> Option<String> {
+    let data = read_regular(path, u64::MAX).ok()??;
+    Some(sha256(&data))
+}
+
+/// The branch and HEAD that a session's state says it started from.
+pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
+    let start = state.get("start")?.as_array()?;
+    (start.len() == 2).then_some(start.as_slice())
+}
+
+/// Records in a session's state the version of the note at `path` that it
+/// saw.
+pub fn remember_version(state: &mut Map<String, Value>, path: &str) {
+    let seen = state
+        .entry("seen")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !seen.is_object() {
+        *seen = Value::Object(Map::new());
+    }
+    if let Value::Object(seen) = seen {
+        seen.insert(path.to_owned(), digest(path).into());
+    }
+}
+
+/// Records the branch `full_ref` and the note `path` a session was told of,
+/// and, when its freshness was `checked`, the note's version.
+pub fn remember_note(
+    state: &mut Map<String, Value>,
+    full_ref: Option<&str>,
+    path: Option<&str>,
+    checked: bool,
+) {
+    state.insert("told".into(), json!({"branch": full_ref, "note": path}));
+    if let Some(path) = path.filter(|_| checked) {
+        remember_version(state, path);
+    }
 }
 
 // --- `handoff check` ---------------------------------------------------------
