@@ -64,29 +64,30 @@ impl Agent {
         env: &[(OsString, OsString)],
         cwd: &str,
     ) -> Vec<String> {
-        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
-        let candidates: Vec<Option<String>> = match self {
-            Agent::Claude => {
-                let project = env.iter().rfind(|(key, _)| key == "CLAUDE_PROJECT_DIR");
-                let project = project
-                    .and_then(|(_, value)| value.to_str())
-                    .map(str::to_owned);
-                let given = text(payload.get("cwd")).filter(|given| !given.is_empty());
-                vec![Some(given.unwrap_or_else(|| cwd.to_owned())), project]
-            }
-            Agent::Codex => vec![Some(cwd.to_owned())],
-            Agent::Antigravity => {
-                let paths = payload.get("workspacePaths").and_then(Value::as_array);
-                let paths = paths.into_iter().flatten().map(|path| text(Some(path)));
-                std::iter::once(text(payload.get("cwd")))
-                    .chain(paths)
-                    .collect()
+        let mut paths: Vec<String> = Vec::new();
+        let mut add = |path: Option<&str>| {
+            if let Some(path) = path.filter(|path| !path.is_empty())
+                && !paths.iter().any(|known| known == path)
+            {
+                paths.push(path.to_owned());
             }
         };
-        let mut paths: Vec<String> = Vec::new();
-        for path in candidates.into_iter().flatten() {
-            if !path.is_empty() && !paths.contains(&path) {
-                paths.push(path);
+        let text = |key| payload.get(key).and_then(Value::as_str);
+        match self {
+            Agent::Claude => {
+                add(Some(
+                    text("cwd").filter(|given| !given.is_empty()).unwrap_or(cwd),
+                ));
+                let project = env.iter().rfind(|(key, _)| key == "CLAUDE_PROJECT_DIR");
+                add(project.and_then(|(_, value)| value.to_str()));
+            }
+            Agent::Codex => add(Some(cwd)),
+            Agent::Antigravity => {
+                add(text("cwd"));
+                let paths = payload.get("workspacePaths").and_then(Value::as_array);
+                for path in paths.into_iter().flatten() {
+                    add(path.as_str());
+                }
             }
         }
         paths
@@ -130,13 +131,16 @@ impl Agent {
     ) -> Value {
         let mut out = Map::new();
         let context = context.filter(|context| !context.is_empty());
-        let block = block.filter(|block| !block.is_empty());
+        if let Some(reason) = block.filter(|block| !block.is_empty()) {
+            let decision = match self {
+                Agent::Claude | Agent::Codex => "block",
+                Agent::Antigravity => "continue",
+            };
+            out.insert("decision".into(), decision.into());
+            out.insert("reason".into(), reason.into());
+        }
         match self {
             Agent::Claude | Agent::Codex => {
-                if let Some(block) = block {
-                    out.insert("decision".into(), "block".into());
-                    out.insert("reason".into(), block.into());
-                }
                 if !notices.is_empty() {
                     out.insert("systemMessage".into(), notices.join("\n").into());
                 }
@@ -146,13 +150,9 @@ impl Agent {
                 }
             }
             Agent::Antigravity => {
-                if let Some(block) = block {
-                    out.insert("decision".into(), "continue".into());
-                    out.insert("reason".into(), block.into());
-                }
                 if let Some(context) = context {
                     let step = json!({"systemMessage": {"systemMessage": context}});
-                    out.insert("injectSteps".into(), json!([step]));
+                    out.insert("injectSteps".into(), Value::Array(vec![step]));
                 }
             }
         }

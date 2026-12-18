@@ -304,15 +304,29 @@ pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
 /// Records in a session's state the version of the note at `path` that it
 /// saw.
 pub fn remember_version(state: &mut Map<String, Value>, path: &str) {
-    let seen = state
-        .entry("seen")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !seen.is_object() {
-        *seen = Value::Object(Map::new());
+    let mut seen = match state.remove("seen") {
+        Some(Value::Object(seen)) => seen,
+        _ => Map::new(),
+    };
+    seen.insert(path.to_owned(), digest(path).into());
+    state.insert("seen".into(), Value::Object(seen));
+}
+
+/// Records in a session's state the branch `full_ref` and HEAD it started
+/// from, unless it has them; `head` reads HEAD, as [`head_snapshot`] gives
+/// it.
+pub fn remember_start(
+    state: &mut Map<String, Value>,
+    full_ref: Option<&str>,
+    head: impl FnOnce() -> Result<Option<String>, Expired>,
+) -> Result<(), Expired> {
+    if start_point(state).is_some() {
+        return Ok(());
     }
-    if let Value::Object(seen) = seen {
-        seen.insert(path.to_owned(), digest(path).into());
+    if let Some(head) = head()? {
+        state.insert("start".into(), json!([full_ref, head]));
     }
+    Ok(())
 }
 
 /// Records the branch `full_ref` and the note `path` a session was told of,

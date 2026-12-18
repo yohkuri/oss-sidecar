@@ -30,12 +30,11 @@ use crate::agents::{self, Agent};
 use crate::base::json::loads_payload;
 use crate::base::posix_path;
 use crate::base::text::one_line;
-use crate::connection::standing::{Standing, standing};
 use crate::fsx::{self, Component, Dir, FileType, Mode};
 use crate::git::Git;
 use crate::prelude::REPO_ENV;
 use crate::rt::Deadline;
-use crate::rt::watch::Watch;
+use crate::rt::watch::{self, Watch};
 use session::STATE;
 
 /// What starts each notice for the user.
@@ -61,11 +60,11 @@ pub(crate) struct Call<'w> {
     pub notices: Vec<String>,
     /// From here on, running out of time still returns the context.
     pub prepared: bool,
-    watch: Option<&'w Watch>,
+    watch: &'w Watch,
 }
 
 impl Call<'_> {
-    fn new<'w>(agent: Agent, event: &str, watch: Option<&'w Watch>) -> Call<'w> {
+    fn new<'w>(agent: Agent, event: &str, watch: &'w Watch) -> Call<'w> {
         Call {
             agent,
             event: event.to_owned(),
@@ -96,17 +95,13 @@ impl Call<'_> {
 
     /// Makes what the call has found so far the output at the deadline.
     pub fn publish(&self) {
-        if let Some(watch) = self.watch {
-            watch.publish(self.output(Some(OUT_OF_TIME)));
-        }
+        self.watch.publish(self.output(Some(OUT_OF_TIME)));
     }
 
     /// Makes what the call has found the output at the deadline once its
     /// state is saved.
     pub fn publish_saved(&self) {
-        if let Some(watch) = self.watch {
-            watch.publish_saved(self.output(None));
-        }
+        self.watch.publish_saved(self.output(None));
     }
 }
 
@@ -135,7 +130,7 @@ pub fn main(started: Instant, args: &[OsString]) -> ! {
         watch.finish(b"{}\n");
     }
     let deadline = Deadline::watched(Arc::clone(&watch));
-    let mut call = Call::new(agent, event, Some(&watch));
+    let mut call = Call::new(agent, event, &watch);
     let env = environment();
     let git = Git::new(&deadline, &env);
     let ran = panic::catch_unwind(AssertUnwindSafe(|| dispatch(&mut call, &git, &env)));
@@ -146,9 +141,7 @@ pub fn main(started: Instant, args: &[OsString]) -> ! {
     };
     if failure.is_some() && deadline.check().is_err() {
         // The watchdog answers.
-        loop {
-            std::thread::park();
-        }
+        watch::park();
     }
     if let (Some(failure), Some(store)) = (&failure, &call.store) {
         let _ = log(&git, store, agent, event, failure);
@@ -213,7 +206,7 @@ fn read_payload() -> Result<Map<String, Value>> {
 /// land anywhere else, such as in the checkout.
 fn log(git: &Git, store: &str, agent: Agent, event: &str, failure: &str) -> Result<()> {
     git.deadline().check()?;
-    if standing(git, store, &[".state/"])? != Standing::Ignored {
+    if !session::state_usable(git, store)? {
         return Ok(());
     }
     let dir = Dir::open_under(
@@ -289,7 +282,8 @@ mod tests {
 
     #[test]
     fn a_failure_is_told_only_where_a_link_was_found() {
-        let mut call = Call::new(Agent::Claude, "SessionStart", None);
+        let watch = Watch::new(Instant::now());
+        let mut call = Call::new(Agent::Claude, "SessionStart", &watch);
         call.context.push("ready".into());
         assert_eq!(call.output(Some("boom")), b"{}\n");
         call.linked = true;

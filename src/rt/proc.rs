@@ -403,7 +403,7 @@ fn read_all(child: &mut Child, limit: Option<Instant>) -> Result<(Vec<u8>, Vec<u
     Ok((stdout, stderr))
 }
 
-fn pollfd(fd: Option<i32>) -> libc::pollfd {
+pub(super) fn pollfd(fd: Option<i32>) -> libc::pollfd {
     libc::pollfd {
         fd: fd.unwrap_or(-1),
         events: libc::POLLIN,
@@ -466,7 +466,7 @@ fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Res
         return reap(child, watch);
     };
     match settled(child.id() as libc::pid_t, limit).map_err(Error::Os)? {
-        Some(Leader::Gone) => lost(child, watch),
+        Some(Leader::Gone) => Err(lost(child, watch)),
         Some(Leader::Exited) if Instant::now() < limit => reap(child, watch),
         _ => Err(Error::Timeout),
     }
@@ -479,7 +479,7 @@ fn reap(child: &mut Child, watch: Option<&Watch>) -> Result<i32, Error> {
     if let Some(watch) = watch {
         let pid = child.id() as libc::pid_t;
         if leader(pid, true).map_err(Error::Os)? == Leader::Gone {
-            return lost(child, watch.into());
+            return Err(lost(child, Some(watch)));
         }
         if !watch.release(child.id()) {
             return Err(Error::Expired);
@@ -494,11 +494,11 @@ fn reap(child: &mut Child, watch: Option<&Watch>) -> Result<i32, Error> {
 
 /// A child reaped elsewhere, whose id may name another process by now, so
 /// it leaves the register.
-fn lost(child: &Child, watch: Option<&Watch>) -> Result<i32, Error> {
+fn lost(child: &Child, watch: Option<&Watch>) -> Error {
     if let Some(watch) = watch {
         watch.release(child.id());
     }
-    Err(Error::Lost)
+    Error::Lost
 }
 
 /// Asks `probe` with growing pauses between, until it gives a value or
@@ -542,7 +542,7 @@ fn stop(child: &mut Child, own_session: bool, watch: Option<&Watch>) -> Option<E
     );
     // Reaped elsewhere, its id may name another process by now.
     let status = if !unreaped {
-        let _ = lost(child, watch);
+        lost(child, watch);
         None
     } else if own_session {
         stop_group(child, watch)
@@ -565,7 +565,7 @@ fn stop_group(child: &mut Child, watch: Option<&Watch>) -> Option<ExitStatus> {
     let group = child.id() as libc::pid_t;
     signal_group(group, libc::SIGTERM);
     if let Ok(Some(Leader::Gone)) = settled(group, Instant::now() + GRACE) {
-        let _ = lost(child, watch);
+        lost(child, watch);
         return None;
     }
     // The group may outlive its leader, so SIGKILL goes to the group either way.
@@ -573,7 +573,7 @@ fn stop_group(child: &mut Child, watch: Option<&Watch>) -> Option<ExitStatus> {
     match settled(group, Instant::now() + GRACE) {
         Ok(Some(Leader::Exited)) => {}
         Ok(Some(Leader::Gone)) => {
-            let _ = lost(child, watch);
+            lost(child, watch);
             return None;
         }
         _ => return None,
@@ -586,7 +586,7 @@ fn stop_group(child: &mut Child, watch: Option<&Watch>) -> Option<ExitStatus> {
 
 /// Sends `signal` to the group of a leader not yet reaped, so that the
 /// group's id is still the child's.
-fn signal_group(group: libc::pid_t, signal: libc::c_int) {
+pub(super) fn signal_group(group: libc::pid_t, signal: libc::c_int) {
     #[cfg(test)]
     tests::event(tests::Event::Signal(signal));
     // SAFETY: a plain system call.
@@ -595,7 +595,7 @@ fn signal_group(group: libc::pid_t, signal: libc::c_int) {
 
 /// Where a child stands, seen without reaping it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Leader {
+pub(super) enum Leader {
     Running,
     /// Exited, and left for this process to reap.
     Exited,
@@ -606,7 +606,7 @@ enum Leader {
 
 /// Where the child `pid` stands; with `block`, once it is no longer
 /// running.
-fn leader(pid: libc::pid_t, block: bool) -> io::Result<Leader> {
+pub(super) fn leader(pid: libc::pid_t, block: bool) -> io::Result<Leader> {
     loop {
         // SAFETY: an all-zero siginfo_t is valid, and waitid only writes it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };

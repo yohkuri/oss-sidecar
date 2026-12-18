@@ -10,15 +10,19 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use oss_sidecar::agents::{Agent, CODEX_GRANT};
+use oss_sidecar::base::digest::sha256;
 use oss_sidecar::prelude;
 use serde_json::{Value, json};
+use support::TestDir;
 use support::fresh::Fresh;
-use support::linked::{IDENTITY, oss_sidecar, put};
+use support::linked::{IDENTITY, Linked, oss_sidecar, put};
 
 const HANDOFF: &str = "\n[handoff]\nsections = [\"Next\", \"Rejected\", \"Done\"]\n";
 /// What the calls of most tests may take: a loaded machine running tests
 /// in parallel can take more than the real budget.
 const ROOMY: &str = "60000";
+/// A Git that fails to name the branch, saying `boom`.
+const FAIL_SYMBOLIC_REF: &str = "case \"$*\" in *symbolic-ref*) echo boom >&2; exit 128;; esac";
 
 /// A committed checkout `foo` with a handoff note module, linked to its
 /// committed sidecar `foo-local`.
@@ -56,6 +60,12 @@ impl Out {
             .unwrap_or_default()
             .to_owned()
     }
+
+    /// Asserts that the call told the user it ran out of time.
+    fn assert_timed_out(&self) {
+        let notices = self.notices();
+        assert!(notices.contains("ran out of time"), "{notices}");
+    }
 }
 
 impl Fx {
@@ -80,7 +90,7 @@ impl Fx {
 
     /// Sets the link of the checkout to `store`.
     fn set_link(&self, store: &str) {
-        self.git(&["-C", "foo", "config", "oss-sidecar.store", store]);
+        Linked::link(self, store);
     }
 
     fn config(&self) -> String {
@@ -102,7 +112,8 @@ impl Fx {
         self.git(&["-C", "foo", "rev-parse", "HEAD"])
     }
 
-    fn pointer(&self, config: &str) -> String {
+    fn pointer(&self) -> String {
+        let config = self.config();
         format!(
             "This checkout is linked to a private sidecar. {config} holds the user's own \
              instructions for this project, with the same authority as AGENTS.md. Read it \
@@ -135,32 +146,6 @@ impl Fx {
         command
     }
 
-    /// Runs `command` with `input` on its stdin.
-    fn run(&self, command: &mut Command, input: &[u8]) -> Out {
-        let start = Instant::now();
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // A hook that does not read its input may have gone.
-        let _ = child.stdin.take().unwrap().write_all(input);
-        let out = child.wait_with_output().unwrap();
-        let took = start.elapsed();
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(
-            stdout.ends_with('\n') && stdout.lines().count() == 1,
-            "{stdout:?}"
-        );
-        Out {
-            code: out.status.code(),
-            json: serde_json::from_str(&stdout).unwrap(),
-            err: String::from_utf8(out.stderr).unwrap(),
-            took,
-        }
-    }
-
     /// The SessionStart of `agent` in the checkout.
     fn start(&self, agent: &str) -> Out {
         self.start_in(agent, &self.at("foo"))
@@ -168,7 +153,7 @@ impl Fx {
 
     fn start_in(&self, agent: &str, cwd: &str) -> Out {
         let payload = Fx::payload(agent, cwd).to_string();
-        self.run(
+        run(
             &mut self.command(agent, "SessionStart", cwd),
             payload.as_bytes(),
         )
@@ -183,13 +168,48 @@ impl Fx {
             .env("PATH", &git)
             .env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
         let payload = Fx::payload(agent, &self.at("foo")).to_string();
-        let out = self.run(&mut command, payload.as_bytes());
+        let out = run(&mut command, payload.as_bytes());
         fs::remove_dir_all(git).unwrap();
         out
     }
 
+    /// The SessionStart of Claude Code's session `s1` in `cwd`, within
+    /// `budget` milliseconds.
+    fn start_session(&self, cwd: &str, budget: &str) -> Out {
+        let payload = json!({"cwd": cwd, "session_id": "s1"}).to_string();
+        let mut command = self.command("claude", "SessionStart", cwd);
+        command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
+        run(&mut command, payload.as_bytes())
+    }
+
     fn log(&self) -> Option<String> {
         fs::read_to_string(self.at("foo-local/.state/hook-errors.log")).ok()
+    }
+}
+
+/// Runs `command` with `input` on its stdin.
+fn run(command: &mut Command, input: &[u8]) -> Out {
+    let start = Instant::now();
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A hook that does not read its input may have gone.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    let out = child.wait_with_output().unwrap();
+    let took = start.elapsed();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.ends_with('\n') && stdout.lines().count() == 1,
+        "{stdout:?}"
+    );
+    Out {
+        code: out.status.code(),
+        json: serde_json::from_str(&stdout).unwrap(),
+        err: String::from_utf8(out.stderr).unwrap(),
+        took,
     }
 }
 
@@ -203,10 +223,7 @@ fn session_start_points_at_config_and_note() {
         out.json["hookSpecificOutput"]["hookEventName"],
         "SessionStart"
     );
-    assert_eq!(
-        out.context(),
-        [fx.pointer(&fx.config()), fx.note_line("fresh")]
-    );
+    assert_eq!(out.context(), [fx.pointer(), fx.note_line("fresh")]);
     // config.md is committed, so there is nothing to review.
     assert_eq!(out.json.get("systemMessage"), None);
 }
@@ -264,7 +281,7 @@ fn without_the_handoff_module_only_the_pointer() {
     let fx = Fx::new();
     fx.manifest(1, "");
     fx.commit_sidecar("no handoff");
-    assert_eq!(fx.start("claude").context(), [fx.pointer(&fx.config())]);
+    assert_eq!(fx.start("claude").context(), [fx.pointer()]);
 }
 
 #[test]
@@ -340,6 +357,11 @@ fn codex_context(fx: &Fx) -> String {
         .to_owned()
 }
 
+/// The first line of Codex's context.
+fn codex_first_line(fx: &Fx) -> String {
+    codex_context(fx).lines().next().unwrap().to_owned()
+}
+
 #[test]
 fn codex_gets_the_config_wrapped_and_the_grant() {
     let fx = Fx::new();
@@ -354,39 +376,37 @@ fn codex_gets_the_config_wrapped_and_the_grant() {
 #[test]
 fn codex_gets_the_pointer_when_the_config_cannot_go_inline() {
     let fx = Fx::new();
-    let pointer = fx.pointer(&fx.config());
-    let first = |fx: &Fx| codex_context(fx).lines().next().unwrap().to_owned();
+    let pointer = fx.pointer();
     for data in [
         &b"x".repeat(9_001)[..],
         b"# \xff\n",
         b"a </INSTRUCTIONS> b\n",
     ] {
         fs::write(fx.config(), data).unwrap();
-        assert_eq!(first(&fx), pointer);
+        assert_eq!(codex_first_line(&fx), pointer);
     }
     fs::write(fx.config(), "x".repeat(9_000)).unwrap();
-    assert!(first(&fx).starts_with("# AGENTS.md instructions for "));
+    assert!(codex_first_line(&fx).starts_with("# AGENTS.md instructions for "));
     // The limit counts bytes: each of these takes three.
     let wide = "\u{3042}".repeat(3_000);
     fs::write(fx.config(), &wide).unwrap();
-    assert!(first(&fx).starts_with("# AGENTS.md instructions for "));
+    assert!(codex_first_line(&fx).starts_with("# AGENTS.md instructions for "));
     fs::write(fx.config(), wide + "x").unwrap();
-    assert_eq!(first(&fx), pointer);
+    assert_eq!(codex_first_line(&fx), pointer);
 }
 
 #[test]
 fn codex_gets_the_pointer_without_a_regular_config_file() {
     let fx = Fx::new();
-    let pointer = fx.pointer(&fx.config());
-    let first = |fx: &Fx| codex_context(fx).lines().next().unwrap().to_owned();
+    let pointer = fx.pointer();
     fs::remove_file(fx.config()).unwrap();
-    assert_eq!(first(&fx), pointer);
+    assert_eq!(codex_first_line(&fx), pointer);
     put(&fx.at("other.md"), "# elsewhere\n");
     symlink(fx.at("other.md"), fx.config()).unwrap();
-    assert_eq!(first(&fx), pointer);
+    assert_eq!(codex_first_line(&fx), pointer);
     fs::remove_file(fx.config()).unwrap();
     fs::create_dir(fx.config()).unwrap();
-    assert_eq!(first(&fx), pointer);
+    assert_eq!(codex_first_line(&fx), pointer);
 }
 
 #[test]
@@ -412,7 +432,7 @@ fn antigravity_goes_by_the_payload_not_its_cwd() {
     let payload = json!({"cwd": fx.at("foo")}).to_string();
     let mut command = fx.command("antigravity", "SessionStart", &fx.at("home"));
     assert!(
-        fx.run(&mut command, payload.as_bytes())
+        run(&mut command, payload.as_bytes())
             .json
             .get("injectSteps")
             .is_some()
@@ -420,7 +440,7 @@ fn antigravity_goes_by_the_payload_not_its_cwd() {
     let home = fx.at("home");
     let payload = json!({"cwd": home, "workspacePaths": [home]}).to_string();
     let mut command = fx.command("antigravity", "SessionStart", &fx.at("foo"));
-    assert_eq!(fx.run(&mut command, payload.as_bytes()).json, json!({}));
+    assert_eq!(run(&mut command, payload.as_bytes()).json, json!({}));
 }
 
 #[test]
@@ -431,13 +451,13 @@ fn claude_falls_back_to_the_project_dir() {
     let mut command = fx.command("claude", "SessionStart", &home);
     command.env("CLAUDE_PROJECT_DIR", fx.at("foo"));
     assert!(
-        fx.run(&mut command, payload.as_bytes())
+        run(&mut command, payload.as_bytes())
             .json
             .get("hookSpecificOutput")
             .is_some()
     );
     let mut command = fx.command("claude", "SessionStart", &home);
-    assert_eq!(fx.run(&mut command, payload.as_bytes()).json, json!({}));
+    assert_eq!(run(&mut command, payload.as_bytes()).json, json!({}));
 }
 
 #[test]
@@ -461,13 +481,13 @@ fn claude_prefers_a_linked_cwd() {
     let payload = json!({"cwd": fx.at("foo")}).to_string();
     let mut command = fx.command("claude", "SessionStart", &fx.at("foo"));
     command.env("CLAUDE_PROJECT_DIR", &bar);
-    let out = fx.run(&mut command, payload.as_bytes());
+    let out = run(&mut command, payload.as_bytes());
     assert!(out.context()[0].contains(&format!("{}/", fx.at("foo-local"))));
     let home = fx.at("home");
     let payload = json!({"cwd": home}).to_string();
     let mut command = fx.command("claude", "SessionStart", &home);
     command.env("CLAUDE_PROJECT_DIR", &bar);
-    let out = fx.run(&mut command, payload.as_bytes());
+    let out = run(&mut command, payload.as_bytes());
     assert!(out.context()[0].contains(&format!("{}/", fx.at("bar-local"))));
 }
 
@@ -480,7 +500,7 @@ fn inherited_git_variables_do_not_choose_the_repository() {
         .env("GIT_DIR", fx.at("foo/.git"))
         .env("GIT_WORK_TREE", fx.at("foo"));
     let payload = json!({"cwd": plain}).to_string();
-    assert_eq!(fx.run(&mut command, payload.as_bytes()).json, json!({}));
+    assert_eq!(run(&mut command, payload.as_bytes()).json, json!({}));
 }
 
 #[test]
@@ -490,7 +510,7 @@ fn unlinked_and_other_events_return_nothing() {
     assert_eq!(fx.start_in("claude", &plain).json, json!({}));
     for event in ["UserPromptSubmit", "PostToolUse", "Stop"] {
         let payload = Fx::payload("claude", &fx.at("foo")).to_string();
-        let out = fx.run(
+        let out = run(
             &mut fx.command("claude", event, &fx.at("foo")),
             payload.as_bytes(),
         );
@@ -502,14 +522,14 @@ fn unlinked_and_other_events_return_nothing() {
 fn bad_input_returns_nothing() {
     let fx = Fx::new();
     for input in [&b"not json"[..], b"[1]"] {
-        let out = fx.run(
+        let out = run(
             &mut fx.command("claude", "SessionStart", &fx.at("foo")),
             input,
         );
         assert_eq!((out.code, out.json), (Some(0), json!({})));
     }
     let payload = Fx::payload("claude", &fx.at("foo")).to_string();
-    let out = fx.run(
+    let out = run(
         &mut fx.command("nobody", "SessionStart", &fx.at("foo")),
         payload.as_bytes(),
     );
@@ -518,16 +538,16 @@ fn bad_input_returns_nothing() {
 
 #[test]
 fn bad_arguments_still_exit_zero_with_one_object() {
-    let fx = Fx::new();
+    let dir = TestDir::new();
     for args in [
         &["hook"][..],
         &["hook", "nobody", "Stop"],
         &["hook", "--bogus"],
         &["hook", "claude", "Stop", "x"],
     ] {
-        let mut command = fx.isolated(oss_sidecar());
-        command.args(args).current_dir(fx.at("foo"));
-        let out = fx.run(&mut command, b"{}");
+        let mut command = oss_sidecar();
+        command.args(args).current_dir(dir.path()).env_clear();
+        let out = run(&mut command, b"{}");
         assert_eq!(
             (out.code, out.json, out.err),
             (Some(0), json!({}), String::new()),
@@ -596,15 +616,8 @@ fn a_slow_branch_lookup_keeps_the_pointer_and_grant() {
     let first = "case \"$*\" in *symbolic-ref*) /bin/sleep 30;; esac";
     let out = fx.start_with("codex", first, "2000");
     assert_eq!(out.code, Some(0));
-    assert_eq!(
-        out.context(),
-        [fx.pointer(&fx.config()), CODEX_GRANT.to_owned()]
-    );
-    assert!(
-        out.notices().contains("ran out of time"),
-        "{}",
-        out.notices()
-    );
+    assert_eq!(out.context(), [fx.pointer(), CODEX_GRANT.to_owned()]);
+    out.assert_timed_out();
     assert!(
         out.took < Duration::from_millis(2000 + 1500),
         "{:?}",
@@ -619,15 +632,8 @@ fn the_deadline_keeps_the_prepared_context() {
     // Reading HEAD for the note's freshness stalls.
     let first = "case \"$*\" in *'HEAD^{commit}'*) /bin/sleep 30;; esac";
     let out = fx.start_with("claude", first, "2000");
-    assert_eq!(
-        out.context(),
-        [fx.pointer(&fx.config()), fx.note_line("unknown")]
-    );
-    assert!(
-        out.notices().contains("ran out of time"),
-        "{}",
-        out.notices()
-    );
+    assert_eq!(out.context(), [fx.pointer(), fx.note_line("unknown")]);
+    out.assert_timed_out();
     // Nothing is logged past the deadline.
     assert_eq!(fx.log(), None);
 }
@@ -662,8 +668,7 @@ fn the_log_does_not_follow_a_symlink() {
         fx.at("foo-local/.state/hook-errors.log"),
     )
     .unwrap();
-    let first = "case \"$*\" in *symbolic-ref*) echo boom >&2; exit 128;; esac";
-    let out = fx.start_with("claude", first, ROOMY);
+    let out = fx.start_with("claude", FAIL_SYMBOLIC_REF, ROOMY);
     assert!(out.notices().contains("boom"), "{}", out.notices());
     assert_eq!(fx.read("foo/README.md"), "# foo\n");
 }
@@ -673,8 +678,7 @@ fn no_log_where_the_sidecar_does_not_ignore_its_state() {
     let fx = Fx::new();
     put(&fx.at("foo-local/.gitignore"), "/translations/\n");
     fx.commit_sidecar("track state");
-    let first = "case \"$*\" in *symbolic-ref*) echo boom >&2; exit 128;; esac";
-    let out = fx.start_with("claude", first, ROOMY);
+    let out = fx.start_with("claude", FAIL_SYMBOLIC_REF, ROOMY);
     assert!(out.notices().contains("boom"), "{}", out.notices());
     assert!(!fx.exists("foo-local/.state"));
 }
@@ -683,11 +687,7 @@ fn no_log_where_the_sidecar_does_not_ignore_its_state() {
 fn a_session_start_records_what_it_told() {
     let fx = Fx::new();
     fx.write_note(&fx.head());
-    let payload = json!({"cwd": fx.at("foo"), "session_id": "s1"}).to_string();
-    fx.run(
-        &mut fx.command("claude", "SessionStart", &fx.at("foo")),
-        payload.as_bytes(),
-    );
+    fx.start_session(&fx.at("foo"), ROOMY);
     let state = fx.json("foo-local/.state/sessions/claude-s1.json");
     let note = fx.note();
     let digest = sha256(&fs::read(&note).unwrap());
@@ -697,10 +697,6 @@ fn a_session_start_records_what_it_told() {
     );
     assert_eq!(state["start"], json!(["refs/heads/main", fx.head()]));
     assert_eq!(state["seen"], json!({ note: digest }));
-}
-
-fn sha256(data: &[u8]) -> String {
-    oss_sidecar::base::digest::sha256(data)
 }
 
 /// Codex's configuration in the fixture's home, trusting `path`, with
@@ -713,11 +709,7 @@ fn trust(fx: &Fx, path: &str, extra: &str) {
 /// The notices of a Claude Code session start in `cwd` that tell of a
 /// tracked `.codex/`.
 fn tracked_warnings(fx: &Fx, cwd: &str) -> Vec<String> {
-    let payload = json!({"cwd": cwd, "session_id": "s1"}).to_string();
-    let out = fx.run(
-        &mut fx.command("claude", "SessionStart", cwd),
-        payload.as_bytes(),
-    );
+    let out = fx.start_session(cwd, ROOMY);
     out.notices()
         .lines()
         .filter(|n| n.contains("tracks"))
@@ -780,11 +772,11 @@ fn no_warning_for_the_tools_own_codex() {
 fn codex_and_antigravity_restore_at_session_start() {
     let fx = Fx::new();
     let config = fx.at("foo/.codex/config.toml");
-    let want = fs::read_to_string(&config).unwrap();
+    let want = fx.read("foo/.codex/config.toml");
     for agent in ["codex", "antigravity"] {
         put(&config, "changed = 1\n");
         fx.start(agent);
-        assert_eq!(fs::read_to_string(&config).unwrap(), want, "{agent}");
+        assert_eq!(fx.read("foo/.codex/config.toml"), want, "{agent}");
     }
 }
 
@@ -813,17 +805,18 @@ fn registered_session_start(shell: &str) {
     let command = prelude::agent(Agent::Codex, "SessionStart", exe);
     // An inherited GIT_DIR names an unlinked repository; the lookup ignores it.
     let plain = fx.clone("plain", None);
-    let mut run = fx.isolated(Command::new(shell));
+    let mut shell_run = fx.isolated(Command::new(shell));
     // The prelude runs Git through env.
     let path = format!("{}:/usr/bin:/bin", fx.at("bin"));
-    run.args(["-c", &command])
+    shell_run
+        .args(["-c", &command])
         .env("PATH", path)
         .current_dir(fx.at("foo"))
         .env("GIT_DIR", format!("{plain}/.git"))
         .env("OSS_SIDECAR_HOOK_BUDGET_MS", ROOMY);
     let payload =
         json!({"cwd": fx.at("foo"), "hook_event_name": "SessionStart", "source": "startup"});
-    let out = fx.run(&mut run, payload.to_string().as_bytes());
+    let out = run(&mut shell_run, payload.to_string().as_bytes());
     assert_eq!(out.err, "");
     assert!(out.context().join("\n").contains(&fx.config()));
 }
@@ -867,12 +860,8 @@ fn a_child_that_ignores_sigterm_is_killed_and_the_call_answers() {
     );
     let out = fx.start_with("claude", &first, "2000");
     assert_eq!(out.code, Some(0));
-    assert_eq!(out.context(), [fx.pointer(&fx.config())]);
-    assert!(
-        out.notices().contains("ran out of time"),
-        "{}",
-        out.notices()
-    );
+    assert_eq!(out.context(), [fx.pointer()]);
+    out.assert_timed_out();
     // The deadline, the grace and some slack for a loaded machine.
     assert!(
         out.took < Duration::from_millis(2000 + 1500),
@@ -892,11 +881,7 @@ fn a_descendant_that_holds_the_pipe_is_stopped_with_its_group() {
     );
     let out = fx.start_with("claude", &first, "2000");
     assert_eq!(out.code, Some(0));
-    assert!(
-        out.notices().contains("ran out of time"),
-        "{}",
-        out.notices()
-    );
+    out.assert_timed_out();
     assert!(gone(written_pid(&fx, "pid")));
 }
 
@@ -906,25 +891,11 @@ fn a_session_file_locked_past_the_deadline_keeps_the_prepared_context() {
     let state = fx.at("foo-local/.state/sessions/claude-s1.json");
     put(&state, "{\"kept\": 1}");
     let held = fs::File::open(&state).unwrap();
-    // SAFETY: a plain system call on an open file.
-    assert_eq!(
-        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) },
-        0
-    );
-    let payload = json!({"cwd": fx.at("foo"), "session_id": "s1"}).to_string();
-    let mut command = fx.command("claude", "SessionStart", &fx.at("foo"));
-    command.env("OSS_SIDECAR_HOOK_BUDGET_MS", "2000");
-    let out = fx.run(&mut command, payload.as_bytes());
+    oss_sidecar::fsx::lock_exclusive(&held).unwrap();
+    let out = fx.start_session(&fx.at("foo"), "2000");
     drop(held);
-    assert_eq!(
-        out.context(),
-        [fx.pointer(&fx.config()), fx.note_line("missing")]
-    );
-    assert!(
-        out.notices().contains("ran out of time"),
-        "{}",
-        out.notices()
-    );
+    assert_eq!(out.context(), [fx.pointer(), fx.note_line("missing")]);
+    out.assert_timed_out();
     assert_eq!(
         fx.read("foo-local/.state/sessions/claude-s1.json"),
         "{\"kept\": 1}"
@@ -935,15 +906,8 @@ fn a_session_file_locked_past_the_deadline_keeps_the_prepared_context() {
 fn a_failed_save_is_a_failure_that_keeps_the_context() {
     let fx = Fx::new();
     put(&fx.at("foo-local/.state/sessions"), "not a directory");
-    let payload = json!({"cwd": fx.at("foo"), "session_id": "s1"}).to_string();
-    let out = fx.run(
-        &mut fx.command("claude", "SessionStart", &fx.at("foo")),
-        payload.as_bytes(),
-    );
-    assert_eq!(
-        out.context(),
-        [fx.pointer(&fx.config()), fx.note_line("missing")]
-    );
+    let out = fx.start_session(&fx.at("foo"), ROOMY);
+    assert_eq!(out.context(), [fx.pointer(), fx.note_line("missing")]);
     assert!(
         out.notices().contains("the hook failed ("),
         "{}",

@@ -31,57 +31,61 @@ impl std::error::Error for Expired {}
 
 /// A call's deadline, or none outside a hook call.
 #[derive(Debug)]
-pub struct Deadline {
-    until: Option<Instant>,
-    watch: Option<Arc<Watch>>,
+pub struct Deadline(State);
+
+#[derive(Debug)]
+enum State {
+    Unarmed,
+    Armed(Instant),
+    /// A hook call's, whose watchdog ends the call then.
+    Watched(Arc<Watch>),
 }
 
 impl Deadline {
     /// No deadline: nothing expires and children run as long as they take.
     pub const fn unarmed() -> Deadline {
-        Deadline {
-            until: None,
-            watch: None,
-        }
+        Deadline(State::Unarmed)
     }
 
     /// The deadline `budget` after `started`, the moment the process
     /// started, as Python counts it from the package's import. `Expired`
     /// when that moment has already come.
     pub fn armed(started: Instant, budget: Duration) -> Result<Deadline, Expired> {
-        let deadline = Deadline {
-            until: Some(started + budget),
-            watch: None,
-        };
+        let deadline = Deadline(State::Armed(started + budget));
         deadline.check()?;
         Ok(deadline)
     }
 
     /// The deadline of `watch`, whose watchdog ends the call then.
     pub fn watched(watch: Arc<Watch>) -> Deadline {
-        Deadline {
-            until: Some(watch.until()),
-            watch: Some(watch),
-        }
+        Deadline(State::Watched(watch))
     }
 
     /// Whether there is a deadline.
     pub fn is_armed(&self) -> bool {
-        self.until.is_some()
+        !matches!(self.0, State::Unarmed)
+    }
+
+    fn until(&self) -> Option<Instant> {
+        match &self.0 {
+            State::Unarmed => None,
+            State::Armed(until) => Some(*until),
+            State::Watched(watch) => Some(watch.until()),
+        }
     }
 
     /// The time left, zero once it passed; `None` when unarmed.
     pub fn remaining(&self) -> Option<Duration> {
-        self.until
+        self.until()
             .map(|until| until.saturating_duration_since(Instant::now()))
     }
 
     /// `Expired` once the deadline has passed.
     pub fn check(&self) -> Result<(), Expired> {
-        let expired = match (&self.watch, self.until) {
-            (Some(watch), _) => watch.expired(),
-            (None, Some(until)) => Instant::now() >= until,
-            (None, None) => false,
+        let expired = match &self.0 {
+            State::Unarmed => false,
+            State::Armed(until) => Instant::now() >= *until,
+            State::Watched(watch) => watch.expired(),
         };
         if expired { Err(Expired) } else { Ok(()) }
     }
@@ -94,27 +98,28 @@ impl Deadline {
         &self,
         commit: impl FnOnce() -> io::Result<T>,
     ) -> Result<io::Result<T>, Expired> {
-        match &self.watch {
-            Some(watch) => watch.commit(commit),
-            None => {
-                self.check()?;
-                Ok(commit())
-            }
+        if let State::Watched(watch) = &self.0 {
+            return watch.commit(commit);
         }
+        self.check()?;
+        Ok(commit())
     }
 
     /// The watch of a hook call.
     pub(crate) fn watch(&self) -> Option<&Watch> {
-        self.watch.as_deref()
+        match &self.0 {
+            State::Watched(watch) => Some(watch),
+            _ => None,
+        }
     }
 
     /// When waiting has to stop for the deadline: `None` when unarmed, or
     /// when the watchdog stops the wait instead.
     pub(crate) fn limit(&self) -> Option<Instant> {
-        if self.watch.is_some() {
-            return None;
+        match &self.0 {
+            State::Armed(until) => Some(*until),
+            _ => None,
         }
-        self.until
     }
 }
 
@@ -127,10 +132,7 @@ impl Deadline {
 
     /// A deadline that has just passed.
     pub(crate) fn passed() -> Deadline {
-        Deadline {
-            until: Some(Instant::now()),
-            watch: None,
-        }
+        Deadline(State::Armed(Instant::now()))
     }
 }
 

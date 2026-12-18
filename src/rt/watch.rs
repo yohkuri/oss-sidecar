@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use super::deadline::Expired;
-use super::proc::GRACE;
+use super::proc::{GRACE, Leader, leader, pollfd, signal_group};
 
 /// How long the watchdog waits for a child being started to be registered,
 /// before it reads the child's id from the pipe.
@@ -52,11 +52,6 @@ const COMMITTING: u8 = 1;
 const COMMITTED: u8 = 2;
 const EXPIRED: u8 = 3;
 
-// Who writes the output.
-const FREE: u8 = 0;
-const WORK: u8 = 1;
-const WATCHDOG: u8 = 2;
-
 /// The SIGINT handler's way to wake the watchdog: the write end of its
 /// pipe, or -1.
 static WAKE: AtomicI32 = AtomicI32::new(-1);
@@ -66,16 +61,16 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 #[derive(Debug)]
 pub struct Watch {
     until: Instant,
-    hard: Instant,
     /// The deadline came, or a SIGINT: the work starts no child and reaps
     /// none from then on.
     expired: AtomicBool,
     phase: AtomicU8,
-    output: AtomicU8,
+    /// Whether the work or the watchdog has claimed stdout.
+    output: AtomicBool,
     /// The output for the deadline before a commit.
-    fallback: Mutex<Arc<[u8]>>,
+    fallback: Mutex<Arc<Vec<u8>>>,
     /// The output for the deadline after a commit, if it differs.
-    saved: Mutex<Option<Arc<[u8]>>>,
+    saved: Mutex<Option<Arc<Vec<u8>>>>,
     /// Held while a child starts and is registered.
     spawn: Mutex<()>,
     /// The registered child, 0 for none.
@@ -90,11 +85,10 @@ impl Watch {
     pub fn new(until: Instant) -> Watch {
         Watch {
             until,
-            hard: until + HARD_AFTER,
             expired: AtomicBool::new(false),
             phase: AtomicU8::new(WORKING),
-            output: AtomicU8::new(FREE),
-            fallback: Mutex::new(Arc::from(&b"{}\n"[..])),
+            output: AtomicBool::new(false),
+            fallback: Mutex::new(Arc::new(b"{}\n".to_vec())),
             saved: Mutex::new(None),
             spawn: Mutex::new(()),
             child: AtomicI32::new(0),
@@ -120,7 +114,7 @@ impl Watch {
             }
         }
         // The hard limit holds whatever the watchdog is doing.
-        let hard = self.hard;
+        let hard = self.hard();
         std::thread::Builder::new()
             .name("hard limit".into())
             .spawn(move || {
@@ -145,10 +139,15 @@ impl Watch {
         self.until
     }
 
+    /// When the process exits, whatever it is doing.
+    fn hard(&self) -> Instant {
+        self.until + HARD_AFTER
+    }
+
     /// Makes `output` what the watchdog writes at the deadline, unless a
     /// commit ended.
     pub fn publish(&self, output: Vec<u8>) {
-        let output = Arc::from(output);
+        let output = Arc::new(output);
         let old = std::mem::replace(&mut *lock(&self.fallback), output);
         drop(old);
     }
@@ -156,7 +155,8 @@ impl Watch {
     /// Makes `output` what the watchdog writes at the deadline once a
     /// commit has ended.
     pub fn publish_saved(&self, output: Vec<u8>) {
-        let old = lock(&self.saved).replace(Arc::from(output));
+        let output = Arc::new(output);
+        let old = lock(&self.saved).replace(output);
         drop(old);
     }
 
@@ -184,15 +184,16 @@ impl Watch {
     /// Writes `output` to stdout and exits 0, unless the watchdog has
     /// claimed the output; then waits for it to end the process.
     pub fn finish(&self, output: &[u8]) -> ! {
-        if self
-            .output
-            .compare_exchange(FREE, WORK, SeqCst, SeqCst)
-            .is_ok()
-        {
-            write_all(libc::STDOUT_FILENO, output);
-            std::process::exit(0);
+        self.claim_output_or_park();
+        write_all(libc::STDOUT_FILENO, output);
+        std::process::exit(0)
+    }
+
+    /// Claims stdout, or waits for whoever did to end the process.
+    fn claim_output_or_park(&self) {
+        if self.output.swap(true, SeqCst) {
+            park();
         }
-        park()
     }
 
     /// Starts a child with `spawn`, which gets the write end of a pipe for
@@ -211,8 +212,7 @@ impl Watch {
             Ok(ends) => ends,
             Err(e) => return Ok(Err(e)),
         };
-        let read = read.into_raw_fd();
-        self.pending.store(read, SeqCst);
+        self.pending.store(read.into_raw_fd(), SeqCst);
         let spawned = spawn(write.as_raw_fd());
         drop(write);
         if let Ok(child) = &spawned {
@@ -239,6 +239,7 @@ impl Watch {
     }
 
     fn watch(&self, wake: OwnedFd) {
+        let mut buf = [0u8; 64];
         loop {
             if INTERRUPTED.load(SeqCst) {
                 self.interrupt();
@@ -247,7 +248,10 @@ impl Watch {
             if left.is_zero() {
                 self.expire();
             }
-            wait_readable(wake.as_raw_fd(), left);
+            if readable(wake.as_raw_fd(), millis(left)) {
+                // SAFETY: the buffer outlives the call; the pipe has data.
+                unsafe { libc::read(wake.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            }
         }
     }
 
@@ -258,7 +262,7 @@ impl Watch {
             .compare_exchange(WORKING, EXPIRED, SeqCst, SeqCst)
             .is_err()
         {
-            let end = (Instant::now() + HELD_WAIT).min(self.hard);
+            let end = (Instant::now() + HELD_WAIT).min(self.hard());
             while self.phase.load(SeqCst) == COMMITTING && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -266,14 +270,9 @@ impl Watch {
                 .phase
                 .compare_exchange(WORKING, EXPIRED, SeqCst, SeqCst);
         }
-        if self
-            .output
-            .compare_exchange(FREE, WATCHDOG, SeqCst, SeqCst)
-            .is_err()
-        {
-            // The work is writing; it gets until the hard limit.
-            park();
-        }
+        // Once the work is writing, it finishes before the hard limit or
+        // is cut off there.
+        self.claim_output_or_park();
         self.stop_child();
         let saved = (self.phase.load(SeqCst) == COMMITTED)
             .then(|| lock(&self.saved).clone())
@@ -285,14 +284,8 @@ impl Watch {
     }
 
     fn interrupt(&self) -> ! {
-        if self
-            .output
-            .compare_exchange(FREE, WATCHDOG, SeqCst, SeqCst)
-            .is_err()
-        {
-            // The work is writing, and exits once it has.
-            park();
-        }
+        // Once the work is writing, it finishes and exits.
+        self.claim_output_or_park();
         self.expired.store(true, SeqCst);
         self.stop_child();
         // SAFETY: plain system calls; SIGINT's default action ends the
@@ -319,18 +312,18 @@ impl Watch {
             }
         }
         groups.extend(Some(self.child.load(SeqCst)).filter(|pid| *pid > 0));
+        // No leader here is reaped, so each group's id is still the child's.
         for &group in &groups {
-            // SAFETY: a plain system call; the leader is not reaped, so the
-            // group's id is still the child's.
-            unsafe { libc::killpg(group, libc::SIGTERM) };
+            signal_group(group, libc::SIGTERM);
         }
+        let running = |pid| matches!(leader(pid, false), Ok(Leader::Running));
         let end = Instant::now() + GRACE;
-        while !groups.iter().all(|&pid| exited(pid)) && Instant::now() < end {
+        while groups.iter().any(|&pid| running(pid)) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(2));
         }
+        // The group may outlive its leader.
         for &group in &groups {
-            // SAFETY: as above; the group may outlive its leader.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+            signal_group(group, libc::SIGKILL);
         }
         std::mem::forget(spawning);
     }
@@ -355,69 +348,31 @@ fn sigint_ignored() -> bool {
 
 /// A pipe whose ends are closed on exec.
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds = [0; 2];
-    // SAFETY: pipe writes two descriptors into the array.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: both are open, and owned from here.
-    let ends = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    for fd in fds {
-        // SAFETY: a plain system call on an open descriptor.
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(ends)
+    let (read, write) = io::pipe()?;
+    Ok((read.into(), write.into()))
 }
 
-/// Waits until `fd` can be read or `limit` passes, and empties it.
-fn wait_readable(fd: RawFd, limit: Duration) {
-    let millis = i32::try_from(limit.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX);
-    let mut entry = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
+/// `limit` in whole milliseconds, rounded up, for `poll`.
+fn millis(limit: Duration) -> i32 {
+    i32::try_from(limit.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
+}
+
+/// Whether `fd` can be read within `millis`.
+fn readable(fd: RawFd, millis: i32) -> bool {
+    let mut entry = pollfd(Some(fd));
     // SAFETY: one entry, which outlives the call.
-    if unsafe { libc::poll(&mut entry, 1, millis) } > 0 {
-        let mut buf = [0u8; 64];
-        // SAFETY: the buffer outlives the call; the pipe has data.
-        unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-    }
+    unsafe { libc::poll(&mut entry, 1, millis) > 0 }
 }
 
 /// The id a child wrote to the pipe `fd`, if it did.
 fn pid_written(fd: RawFd) -> Option<i32> {
-    let mut entry = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let mut pid: i32 = 0;
-    // SAFETY: plain system calls into locals that outlive them.
-    let read = unsafe {
-        libc::poll(&mut entry, 1, 0) == 1
-            && libc::read(fd, (&raw mut pid).cast(), size_of::<i32>()) == size_of::<i32>() as isize
-    };
-    (read && pid > 0).then_some(pid)
-}
-
-/// Whether the child `pid` has exited, without reaping it.
-fn exited(pid: i32) -> bool {
-    // SAFETY: an all-zero siginfo_t is valid, and waitid only writes it.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
-    loop {
-        // SAFETY: as above.
-        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) } == 0 {
-            // SAFETY: waitid filled in the fields of a child's state.
-            return unsafe { info.si_pid() } != 0;
-        }
-        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return true;
-        }
+    if !readable(fd, 0) {
+        return None;
     }
+    let mut pid: i32 = 0;
+    // SAFETY: the local outlives the call, which writes at most its size.
+    let read = unsafe { libc::read(fd, (&raw mut pid).cast(), size_of::<i32>()) };
+    (read == size_of::<i32>() as isize && pid > 0).then_some(pid)
 }
 
 /// Writes all of `data` to `fd`, giving up at the first error, such as a
@@ -462,8 +417,8 @@ fn exit_now(status: i32) -> ! {
     unsafe { libc::_exit(status) }
 }
 
-/// Waits for the watchdog to end the process.
-fn park() -> ! {
+/// Waits for another thread to end the process.
+pub(crate) fn park() -> ! {
     loop {
         std::thread::park();
     }

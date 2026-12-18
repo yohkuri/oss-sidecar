@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::{Call, PREFIX, Result};
 use crate::NAME;
-use crate::git::{Git, decode};
+use crate::git::Git;
 use crate::link::{self, Linked};
 use crate::prelude::STORE_KEY;
 
@@ -19,10 +19,9 @@ pub(super) fn find_link(git: &Git, candidates: &[String]) -> Result<Option<(Stri
         // Outside a repository, or with a config Git cannot read, there is
         // no link to go by.
         let args = ["config", "--local", "--get", STORE_KEY];
-        let Some(output) = git.find(&args, directory)? else {
+        let Some(linked) = git.find_text(&args, directory)? else {
             continue;
         };
-        let linked = decode(&output.stdout)?.trim_end_matches('\n').to_owned();
         if let Some(top) = git.toplevel(directory)? {
             return Ok(Some((top, linked)));
         }

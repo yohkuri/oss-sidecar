@@ -17,11 +17,15 @@ use serde_json::{Map, Value};
 
 use crate::agents::Agent;
 use crate::base::json::loads_payload;
+use crate::connection::standing::{Standing, standing};
 use crate::fsx::{self, Component, Dir, FileType, Mode, lock_exclusive};
+use crate::git::{self, Git};
 use crate::rt::Deadline;
 
-/// The sidecar's directory of what is private to this machine.
-pub const STATE: &str = ".state";
+/// The sidecar's directory of what is private to this machine, as Git is
+/// asked about it, and as its name.
+const STATE_DIR: &str = ".state/";
+pub const STATE: &str = STATE_DIR.split_at(STATE_DIR.len() - 1).0;
 const SESSIONS: &str = "sessions";
 /// A larger file is not this tool's, and starts over.
 pub const MAX_BYTES: usize = 1 << 20;
@@ -31,6 +35,13 @@ const CREATE_TRIES: usize = 100;
 
 /// What a session's file holds.
 pub type State = Map<String, Value>;
+
+/// Whether hooks may write in the `.state/` of the sidecar `store`: the
+/// sidecar ignores it, does not track it, and has a directory there if
+/// anything.
+pub fn state_usable(git: &Git, store: &str) -> Result<bool, git::Error> {
+    Ok(standing(git, store, &[STATE_DIR])? == Standing::Ignored)
+}
 
 /// The name of the state file of `agent`'s session `session_id`, or None
 /// for an id that is no plain name.
@@ -71,6 +82,15 @@ pub fn fresh_notices(
         state.insert(key.to_owned(), Value::Object(by_worktree));
     }
     fresh
+}
+
+/// Whether the state file `name` in the sidecar `store` remembers notices
+/// under `key` for the worktree `worktree`, as [`fresh_notices`] keeps them.
+pub fn remembered(store: &str, name: &str, key: &str, worktree: &str) -> bool {
+    let state = peek(store, name);
+    let told = state.as_ref().and_then(|state| state.get(key));
+    told.and_then(Value::as_object)
+        .is_some_and(|told| told.contains_key(worktree))
 }
 
 /// Changes the state file `name` in the sidecar `store` with `change`, and
@@ -214,10 +234,15 @@ mod tests {
         }
 
         fn names(&self) -> Vec<String> {
-            let names = fs::read_dir(self.sessions()).unwrap();
-            names
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .collect()
+            crate::base::testdir::names(&self.sessions())
+        }
+
+        /// Saves `{"x": 1}`.
+        fn save_x(&self) {
+            self.update(|state| {
+                state.insert("x".into(), 1.into());
+            })
+            .unwrap();
         }
     }
 
@@ -260,10 +285,7 @@ mod tests {
     #[test]
     fn an_unchanged_state_is_not_written() {
         let fx = Fx::new();
-        fx.update(|state| {
-            state.insert("x".into(), 1.into());
-        })
-        .unwrap();
+        fx.save_x();
         let before = fs::metadata(fx.path()).unwrap().ino();
         fx.update(|_| {}).unwrap();
         assert_eq!(fs::metadata(fx.path()).unwrap().ino(), before);
@@ -272,10 +294,7 @@ mod tests {
     #[test]
     fn an_oversized_update_keeps_the_previous_state() {
         let fx = Fx::new();
-        fx.update(|state| {
-            state.insert("x".into(), 1.into());
-        })
-        .unwrap();
+        fx.save_x();
         let failed = fx.update(|state| {
             state.insert("x".into(), "x".repeat(MAX_BYTES).into());
         });
