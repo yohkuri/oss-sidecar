@@ -146,6 +146,15 @@ impl Deny {
             Deny::Held => None,
         }
     }
+
+    /// The command to run next: `link` adds a missing rule, but settings
+    /// that do not read need to be put right first.
+    fn next(&self) -> &'static str {
+        match self {
+            Deny::Unreadable(_) => "doctor",
+            Deny::Unknown | Deny::Lacking(_) | Deny::Held => "link",
+        }
+    }
 }
 
 impl<'r> Repair<'r> {
@@ -300,11 +309,15 @@ impl<'r> Repair<'r> {
             self.found.problems.push(problem);
         }
         let deny = (pending || when == When::SessionStart).then(|| self.deny());
-        if pending && let Some(why) = deny.as_ref().and_then(Deny::why_not) {
+        if pending
+            && let Some(deny) = &deny
+            && let Some(why) = deny.why_not()
+        {
             // A `link` cut off before it finished: its config.toml may never
             // have taken effect.
+            let next = deny.next();
             let problem = format!(
-                "{path} was left unfinished, and is not completed, since {why}; run `{NAME} link`."
+                "{path} was left unfinished, and is not completed, since {why}; run `{NAME} {next}`."
             );
             self.found.problems.push(problem);
             return Ok(());
@@ -319,7 +332,8 @@ impl<'r> Repair<'r> {
     }
 
     fn new_codex(&mut self, git_dir: &str, path: &str, records: &mut Records) -> Result<()> {
-        match self.deny().why_not() {
+        let deny = self.deny();
+        match deny.why_not() {
             None => {
                 codex::create(self.top, git_dir, self.store(), records)?;
                 let config = join(self.top, codex::CONFIG_PATH);
@@ -327,7 +341,8 @@ impl<'r> Repair<'r> {
                 self.found.done.push(done);
             }
             Some(why) => {
-                let problem = format!("{path} was not created, since {why}; run `{NAME} link`.");
+                let next = deny.next();
+                let problem = format!("{path} was not created, since {why}; run `{NAME} {next}`.");
                 self.found.start_problems.push(problem);
             }
         }
@@ -350,14 +365,15 @@ impl<'r> Repair<'r> {
             match aside.and_then(|aside| ours.move_aside(codex::CONFIG.as_str(), &aside)) {
                 Err(e) => {
                     let problem = format!(
-                        "{config} is not what the tool wrote, and cannot be moved aside: {e}."
+                        "{config} is not what the tool writes, and cannot be moved aside: {e}."
                     );
                     self.found.problems.push(problem);
                     return Ok(());
                 }
                 Ok(to) => {
                     // Told before it is recorded, which may fail.
-                    let done = format!("moved {config}, which the tool did not write, to {to}.");
+                    let done =
+                        format!("moved {config}, which is not what the tool writes, to {to}.");
                     self.found.done.push(done);
                     records.change_common(|record| record.add_moved(&to))?;
                 }

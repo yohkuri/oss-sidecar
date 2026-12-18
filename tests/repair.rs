@@ -247,6 +247,20 @@ fn nothing_is_repaired_once_the_worktree_is_gone() {
 }
 
 #[test]
+fn no_codex_is_made_where_settings_do_not_read() {
+    let fx = new_worktree();
+    put(&fx.at(&format!("foo/{SETTINGS}")), "{");
+    let found = repair(&fx, "wt", When::SessionStart);
+    let told = lines(&fx, &found.start_problems);
+    assert_eq!(told.len(), 1, "{found:?}");
+    let told = &told[0];
+    assert!(told.starts_with("/wt/.codex/ was not created, since the hook cannot read the settings (/foo/.claude/settings.local.json: "), "{told}");
+    // `link` would make it before it found the settings unreadable.
+    assert!(told.ends_with("; run `oss-sidecar doctor`."), "{told}");
+    assert!(!fx.exists("wt/.codex"));
+}
+
+#[test]
 fn settings_that_do_not_read_are_told_with_where_to_look() {
     let fx = repaired();
     put(&fx.at(&format!("foo/{SETTINGS}")), "{");
@@ -286,7 +300,7 @@ fn a_changed_config_is_moved_aside_and_restored_after_a_tool() {
     let done = lines(&fx, &found.done);
     assert_eq!(done.len(), 2, "{found:?}");
     let moved = done[0]
-        .strip_prefix("moved /wt/.codex/config.toml, which the tool did not write, to ")
+        .strip_prefix("moved /wt/.codex/config.toml, which is not what the tool writes, to ")
         .unwrap();
     let moved = moved.strip_suffix('.').unwrap();
     assert_eq!(fx.read(moved.trim_start_matches('/')), "model = \"x\"\n");
@@ -337,7 +351,7 @@ fn a_changed_config_stays_where_the_sidecar_does_not_ignore_its_state() {
     assert_eq!(
         lines(&fx, &found.problems),
         [
-            "/wt/.codex/config.toml is not what the tool wrote, and cannot be moved aside: the sidecar /foo-local does not ignore /.state/; add that to its .gitignore."
+            "/wt/.codex/config.toml is not what the tool writes, and cannot be moved aside: the sidecar /foo-local does not ignore /.state/; add that to its .gitignore."
         ]
     );
     assert_eq!(fx.read("wt/.codex/config.toml"), "model = \"x\"\n");
