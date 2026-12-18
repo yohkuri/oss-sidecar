@@ -13,6 +13,7 @@ pub mod codex;
 pub mod connection;
 pub mod fsx;
 pub mod git;
+pub mod hook;
 pub mod link;
 pub mod locate;
 pub mod manifest;

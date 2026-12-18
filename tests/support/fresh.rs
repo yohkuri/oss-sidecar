@@ -215,6 +215,12 @@ impl Fresh {
     }
 }
 
+/// The item at `path` in the record `record`.
+pub fn item<'r>(record: &'r Value, path: &str) -> &'r Value {
+    let items = record["items"].as_array().unwrap();
+    items.iter().find(|item| item["path"] == path).unwrap()
+}
+
 /// The entry of the record `record` for the settings of the worktree with
 /// the Git directory `git_dir`.
 pub fn shared<'r>(record: &'r Value, git_dir: &str) -> &'r Value {

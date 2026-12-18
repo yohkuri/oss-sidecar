@@ -445,7 +445,7 @@ impl Connection<'_> {
             Err(e) => Err(e.into()),
             Ok(true) => {
                 self.report.add("ok", path.as_str());
-                self.codex_done(tree, &ours)
+                ours.record_done(&tree.git_dir, &mut self.records)
             }
             Ok(false) if !self.may_still_write(&path, tree, standing::CODEX)? => return Ok(false),
             Ok(false) => self.restore_codex(tree, &path, &ours),
@@ -503,18 +503,7 @@ impl Connection<'_> {
                 self.report.add(state, join(path, name));
             }
         }
-        self.codex_done(tree, ours)
-    }
-
-    fn codex_done(
-        &mut self,
-        tree: &Worktree,
-        ours: &codex::Ours,
-    ) -> std::result::Result<(), connection::Error> {
-        let done = ours.done()?;
-        self.records
-            .change_worktree(&tree.git_dir, |record| record.put_item(codex::NAME, done))?;
-        Ok(())
+        ours.record_done(&tree.git_dir, &mut self.records)
     }
 
     /// Moves `name` out of the tool's `.codex/` at `path` into the sidecar,

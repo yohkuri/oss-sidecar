@@ -132,6 +132,11 @@ impl<'c> Git<'c> {
         Git { deadline, env }
     }
 
+    /// The deadline that its commands end by.
+    pub fn deadline(&self) -> &'c Deadline {
+        self.deadline
+    }
+
     /// Runs Git in `cwd`. A checked call fails when Git exits with a
     /// failure; an unchecked one leaves the exit status to the caller. A
     /// passed deadline is reported before anything else.

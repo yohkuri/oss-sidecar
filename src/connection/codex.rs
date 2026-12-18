@@ -12,7 +12,9 @@ use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind};
-use crate::ownership::{Entry, Records, entry, fingerprint, fingerprint_matches, is_pending, text};
+use crate::ownership::{
+    Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
+};
 
 /// The directory in the worktree, as Git is asked about it.
 pub const PATH: &str = ".codex/";
@@ -102,6 +104,14 @@ impl Ours {
             .map_err(not_made)
     }
 
+    /// Records the directory as the tool's, with the `config.toml` that it
+    /// writes there now, in the record of the worktree with `git_dir`.
+    pub fn record_done(&self, git_dir: &str, records: &mut Records) -> Result<(), Error> {
+        let done = self.done()?;
+        records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
+        Ok(())
+    }
+
     /// What the record says of the directory, with the `config.toml` that
     /// the tool writes there now.
     pub fn done(&self) -> io::Result<Entry> {
@@ -121,11 +131,13 @@ impl Ours {
 ///
 /// The record says what is about to be made first, and which directory it is
 /// as soon as it is there, so that a call cut off midway leaves nothing that
-/// is not known as the tool's, a part of the file included.
+/// is not known as the tool's, a part of the file included. It stays pending
+/// until the file is there, so that a hook completes it only where Claude
+/// Code may not edit it (see "Worktree self-repair" in docs/design.md).
 pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> Result<(), Error> {
     let path = join(top, NAME);
     let pending = entry([("kind", "codex".into()), ("state", "pending".into())]);
-    records.change_worktree(git_dir, |record| record.put_item(NAME, pending))?;
+    records.change_worktree(git_dir, |record| record.put_item(NAME, pending.clone()))?;
     if let Err(e) = fs::create_dir(&path) {
         records.change_worktree(git_dir, |record| record.drop_item(NAME))?;
         return Err(not_made(e).into());
@@ -135,10 +147,11 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
         want: config(store),
         earlier: Vec::new(),
     };
-    let done = made.done()?;
-    records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
+    let mut found = fingerprint(&fstat(&made.dir)?);
+    found.extend(pending);
+    records.change_worktree(git_dir, |record| record.put_item(NAME, found))?;
     made.write()?;
-    Ok(())
+    made.record_done(git_dir, records)
 }
 
 /// The tool's `config.toml` for the sidecar at `store`. The Python version
@@ -181,7 +194,9 @@ pub fn inspect(
         |content: &str| matches!(&alone, Found::File(data) if data == content.as_bytes());
     let ours = match item {
         None => false,
-        Some(item) if is_pending(item) => {
+        // Cut off before it recorded which directory it is: whatever that
+        // call may have left. Once it has, the directory says.
+        Some(item) if is_pending(item) && !has_fingerprint(item) => {
             names.is_empty() || holds_only(&want) || previous.as_deref().is_some_and(holds_only)
         }
         Some(item) => fingerprint_matches(&fstat(&dir)?, item),
@@ -197,6 +212,29 @@ pub fn inspect(
     let mut earlier: Vec<String> = recorded.map(str::to_owned).into_iter().collect();
     earlier.extend(previous.map(|previous| sha256(previous.as_bytes())));
     Ok(State::Ours(Ours { dir, want, earlier }))
+}
+
+/// Whether the tool's `.codex/` in the worktree at `top`, which `item`
+/// records, holds anything but what the tool last wrote there, or, given the
+/// sidecar `store` that the link names, what it would write for that one.
+/// Starts no Git, so that it can be asked after every tool call.
+pub fn drifted(top: &str, item: &Entry, store: Option<&str>) -> bool {
+    let recorded = text(item, "sha256");
+    if store.is_some_and(|store| recorded != Some(&sha256(config(store).as_bytes()))) {
+        return true; // written for another sidecar, as by a relink cut off
+    }
+    if is_pending(item) {
+        return true;
+    }
+    let held = || -> io::Result<bool> {
+        let dir = Dir::open(&join(top, NAME))?;
+        if !fingerprint_matches(&fstat(&dir)?, item) || dir.names()? != [CONFIG.as_str()] {
+            return Ok(false);
+        }
+        let found = dir.read(CONFIG)?;
+        Ok(matches!(found, Found::File(data) if Some(sha256(&data).as_str()) == recorded))
+    };
+    !held().unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -221,8 +259,13 @@ mod tests {
     }
 
     /// The record of the `.codex/` that is there now, as holding `content`.
+    /// What the record says of which directory `.codex` in `dir` is.
+    fn directory_fingerprint(dir: &TestDir) -> Entry {
+        fingerprint(&fstat(&Dir::open(&dir.at(NAME)).unwrap()).unwrap())
+    }
+
     fn done(dir: &TestDir, content: &str) -> Entry {
-        let mut item = fingerprint(&fstat(&Dir::open(&dir.at(NAME)).unwrap()).unwrap());
+        let mut item = directory_fingerprint(dir);
         item.insert("state".to_owned(), "done".into());
         item.insert("sha256".to_owned(), sha256(content.as_bytes()).into());
         item
@@ -408,5 +451,25 @@ mod tests {
             let found = look(&dir, Some(&pending()), Some(OLD));
             assert!(matches!(found, State::Foreign), "{extra:?}");
         }
+    }
+
+    #[test]
+    fn a_pending_record_of_the_directory_takes_a_file_written_in_part() {
+        let part = holding(Some("[sandbox_wo"));
+        assert!(matches!(
+            look(&part, Some(&pending()), None),
+            State::Foreign
+        ));
+        let mut item = directory_fingerprint(&part);
+        item.extend(pending());
+        let found = ours(&part, &item, None);
+        assert_eq!(found.config().unwrap(), Config::Changed);
+        // Another directory in its place is not the tool's, empty or not.
+        assert!(matches!(
+            look(&holding(None), Some(&item), None),
+            State::Foreign
+        ));
+        let same = holding(Some(&config(STORE)));
+        assert!(matches!(look(&same, Some(&item), None), State::Used));
     }
 }

@@ -74,7 +74,7 @@ impl Record {
     }
 
     /// The record in `git_dir`, empty when there is none.
-    fn load(git_dir: &str) -> Result<Record, Error> {
+    pub(crate) fn load(git_dir: &str) -> Result<Record, Error> {
         let path = join(git_dir, RECORD_PATH);
         let Some(data) = read(&path)? else {
             return Ok(Record::empty());
@@ -470,6 +470,11 @@ pub fn fingerprint(directory: &Stat) -> Entry {
         fingerprint.insert("birth".to_owned(), birth.into());
     }
     fingerprint
+}
+
+/// Whether `item` says which directory it was recorded for.
+pub fn has_fingerprint(item: &Entry) -> bool {
+    item.contains_key("ino")
 }
 
 /// Whether `item` was recorded for this very directory.

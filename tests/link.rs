@@ -781,6 +781,14 @@ fn a_config_written_in_part_is_made_again() {
     let ran = Ran::of(fx.isolated(command).current_dir(fx.at("foo-local")));
     assert_eq!(ran.code, Some(2), "{ran:?}");
     ran.says("error", &[".codex/", "Permission denied"]);
+    // Pending until the file is there, but known by the directory.
+    let record = fx.record();
+    let codex = support::fresh::item(&record, ".codex").as_object().unwrap();
+    assert_eq!(codex["state"], "pending");
+    assert!(
+        codex.contains_key("ino") && !codex.contains_key("sha256"),
+        "{codex:?}"
+    );
     // The directory is the tool's, and so is the rule that guards it.
     assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
     fx.chmod(&format!("foo/{SETTINGS}"), 0o644);

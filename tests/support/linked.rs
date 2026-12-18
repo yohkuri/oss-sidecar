@@ -67,12 +67,20 @@ impl Linked {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CODEX_HOME")
             .current_dir(&self.root)
-            .env("PATH", self.at("bin"))
-            .env("HOME", self.at("home"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", &self.root);
+            .envs(self.env(&self.at("bin")));
         command
+    }
+
+    /// What the commands of the tests set in their environment, with Git
+    /// from the directory `path`.
+    pub fn env(&self, path: &str) -> [(&'static str, String); 5] {
+        [
+            ("PATH", path.to_owned()),
+            ("HOME", self.at("home")),
+            ("GIT_CONFIG_GLOBAL", "/dev/null".to_owned()),
+            ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
+            ("GIT_CEILING_DIRECTORIES", self.root.clone()),
+        ]
     }
 
     /// What Git prints, without the line feed at its end.
