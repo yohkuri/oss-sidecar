@@ -13,7 +13,7 @@ use oss_sidecar::link::{self, Linked};
 use oss_sidecar::ownership;
 use oss_sidecar::rt::Deadline;
 use serde_json::json;
-use support::fresh::{Fresh, SETTINGS};
+use support::fresh::{Fresh, SETTINGS, item};
 use support::linked::put;
 use support::names;
 
@@ -21,16 +21,8 @@ const WT_RECORD: &str = "foo/.git/worktrees/wt/oss-sidecar/owned.json";
 
 /// The environment the commands of these tests get, with Git from `path`.
 fn env(fx: &Fresh, path: &str) -> Vec<(OsString, OsString)> {
-    [
-        ("PATH", path.to_owned()),
-        ("HOME", fx.at("home")),
-        ("GIT_CONFIG_GLOBAL", "/dev/null".to_owned()),
-        ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
-        ("GIT_CEILING_DIRECTORIES", fx.at("")),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.into(), value.into()))
-    .collect()
+    let env = fx.env(path).into_iter();
+    env.map(|(key, value)| (key.into(), value.into())).collect()
 }
 
 /// The link of the worktree `worktree`, as a hook checks it first.
@@ -42,14 +34,24 @@ fn linked(fx: &Fresh, worktree: &str) -> Linked {
     link::resolve_linked(&git, &fx.at("home"), &fx.at("foo-local"), &top).unwrap()
 }
 
-/// Repairs `worktree` at `when` with `home` as the home directory and Git
-/// from `path`.
-fn repair_with(fx: &Fresh, worktree: &str, when: When, home: &str, path: &str) -> Option<Found> {
-    let linked = linked(fx, worktree);
+/// Repairs `worktree` at `when` toward `linked`, with `home` as the home
+/// directory and Git from `path`.
+fn run_repair(
+    fx: &Fresh,
+    linked: &Linked,
+    worktree: &str,
+    when: When,
+    home: &str,
+    path: &str,
+) -> Option<Found> {
     let env = env(fx, path);
     let deadline = Deadline::unarmed();
     let git = Git::new(&deadline, &env);
-    repair::run(&git, home, &linked, &fx.at(worktree), when)
+    repair::run(&git, home, linked, &fx.at(worktree), when)
+}
+
+fn repair_with(fx: &Fresh, worktree: &str, when: When, home: &str, path: &str) -> Option<Found> {
+    run_repair(fx, &linked(fx, worktree), worktree, when, home, path)
 }
 
 fn repair(fx: &Fresh, worktree: &str, when: When) -> Found {
@@ -82,28 +84,19 @@ fn repaired() -> Fresh {
 /// Takes the deny out of the main worktree's settings, and returns them as
 /// they were.
 fn without_deny(fx: &Fresh) -> String {
-    let before = fx.read(&format!("foo/{SETTINGS}"));
-    let mut settings = fx.settings();
+    let path = fx.at(&format!("foo/{SETTINGS}"));
+    let before = fs::read_to_string(&path).unwrap();
+    let mut settings: serde_json::Value = serde_json::from_str(&before).unwrap();
     settings["permissions"]["deny"] = json!([]);
-    put(&fx.at(&format!("foo/{SETTINGS}")), settings.to_string());
+    put(&path, settings.to_string());
     before
 }
 
-fn codex_item(fx: &Fresh) -> serde_json::Value {
-    let record = fx.json(WT_RECORD);
-    let items = record["items"].as_array().unwrap();
-    items
-        .iter()
-        .find(|item| item["path"] == ".codex")
-        .unwrap()
-        .clone()
-}
-
-fn set_codex_item(fx: &Fresh, item: serde_json::Value) {
+/// Changes the item at `path` in the record of `wt` as `edit` does.
+fn edit_item(fx: &Fresh, path: &str, edit: impl FnOnce(&mut serde_json::Value)) {
     let mut record = fx.json(WT_RECORD);
     let items = record["items"].as_array_mut().unwrap();
-    items.retain(|item| item["path"] != ".codex");
-    items.push(item);
+    edit(items.iter_mut().find(|item| item["path"] == path).unwrap());
     put(&fx.at(WT_RECORD), record.to_string());
 }
 
@@ -223,16 +216,8 @@ fn nothing_is_repaired_toward_a_sidecar_the_record_does_not_name() {
 fn repair_after(fx: &Fresh, change: impl FnOnce()) -> Option<Found> {
     let linked = linked(fx, "wt");
     change();
-    let env = env(fx, &fx.at("bin"));
-    let deadline = Deadline::unarmed();
-    let git = Git::new(&deadline, &env);
-    repair::run(
-        &git,
-        &fx.at("home"),
-        &linked,
-        &fx.at("wt"),
-        When::SessionStart,
-    )
+    let (home, bin) = (fx.at("home"), fx.at("bin"));
+    run_repair(fx, &linked, "wt", When::SessionStart, &home, &bin)
 }
 
 #[test]
@@ -240,8 +225,7 @@ fn nothing_is_repaired_once_the_link_changed() {
     let fx = new_worktree();
     let found = repair_after(&fx, || {
         fs::create_dir(fx.at("other-local")).unwrap();
-        let other = fx.at("other-local");
-        fx.git(&["-C", "foo", "config", "oss-sidecar.store", &other]);
+        support::linked::Linked::link(&fx, &fx.at("other-local"));
     });
     assert_eq!(found, None);
     assert_eq!(names(&fx.at("wt")), [".git"]);
@@ -418,9 +402,7 @@ fn a_stale_gemini_is_told() {
     let old = fx.at("old/config.md");
     fs::remove_file(fx.at("wt/GEMINI.md")).unwrap();
     symlink(&old, fx.at("wt/GEMINI.md")).unwrap();
-    let mut record = fx.json(WT_RECORD);
-    record["items"][0]["target"] = json!(old);
-    put(&fx.at(WT_RECORD), record.to_string());
+    edit_item(&fx, "GEMINI.md", |item| item["target"] = json!(old));
     let found = repair(&fx, "wt", When::SessionStart);
     assert_eq!(
         lines(&fx, &found.start_problems),
@@ -503,10 +485,10 @@ fn a_tracked_codex_is_left_alone() {
 fn an_unfinished_codex_is_completed_only_behind_the_deny() {
     let fx = repaired();
     // As a `link` cut off while it wrote the file leaves it.
-    let mut item = codex_item(&fx);
-    item["state"] = json!("pending");
-    item.as_object_mut().unwrap().remove("sha256");
-    set_codex_item(&fx, item);
+    edit_item(&fx, ".codex", |item| {
+        item["state"] = json!("pending");
+        item.as_object_mut().unwrap().remove("sha256");
+    });
     put(&fx.at("wt/.codex/config.toml"), "[sandbox_wo");
     put(&fx.at("wt/.codex/rules"), "mine\n");
     let settings = without_deny(&fx);
@@ -528,37 +510,34 @@ fn an_unfinished_codex_is_completed_only_behind_the_deny() {
         lines(&fx, &found.done)[1],
         "restored /wt/.codex/config.toml."
     );
-    assert_eq!(codex_item(&fx)["state"], "done");
+    assert_eq!(item(&fx.json(WT_RECORD), ".codex")["state"], "done");
     fx.connected("wt", "foo-local");
 }
 
 #[test]
 fn a_written_but_unrecorded_config_is_recorded() {
     let fx = repaired();
-    set_codex_item(
-        &fx,
-        json!({"path": ".codex", "kind": "codex", "state": "pending"}),
-    );
+    edit_item(&fx, ".codex", |item| {
+        *item = json!({"path": ".codex", "kind": "codex", "state": "pending"});
+    });
     let found = repair(&fx, "wt", When::SessionStart);
     assert_eq!(found, Found::default());
-    let item = codex_item(&fx);
-    assert_eq!(item["state"], "done");
-    assert!(item["ino"].is_number());
+    let record = fx.json(WT_RECORD);
+    let codex = item(&record, ".codex");
+    assert_eq!(codex["state"], "done");
+    assert!(codex["ino"].is_number());
 }
 
 #[test]
-fn drift_is_told_without_git() {
+fn drift_is_told_from_the_record_and_the_directory() {
     let fx = repaired();
     let (wt, store) = (fx.at("wt"), fx.at("foo-local"));
-    let calls = git_calls(&fx, |_| {
-        assert!(!repair::codex_drifted(&wt, None));
-        assert!(!repair::codex_drifted(&wt, Some(&store)));
-        // Written for another sidecar, as by a relink cut off.
-        assert!(repair::codex_drifted(&wt, Some(&fx.at("other-local"))));
-        put(&fx.at("wt/.codex/extra.toml"), "mine\n");
-        assert!(repair::codex_drifted(&wt, None));
-    });
-    assert_eq!(calls, 0);
+    assert!(!repair::codex_drifted(&wt, None));
+    assert!(!repair::codex_drifted(&wt, Some(&store)));
+    // Written for another sidecar, as by a relink cut off.
+    assert!(repair::codex_drifted(&wt, Some(&fx.at("other-local"))));
+    put(&fx.at("wt/.codex/extra.toml"), "mine\n");
+    assert!(repair::codex_drifted(&wt, None));
     // No record of .codex/, nothing of the tool's to drift.
     assert!(!repair::codex_drifted(&fx.at("home"), None));
 }

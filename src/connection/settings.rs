@@ -100,6 +100,12 @@ pub struct Change {
 }
 
 impl Change {
+    /// Adds the rule against editing the tool's `.codex/`.
+    fn deny_codex(&mut self) {
+        self.add
+            .insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
+    }
+
     fn adds(&self) -> bool {
         self.add.values().any(|entries| !entries.is_empty())
     }
@@ -219,9 +225,7 @@ impl Owned {
             .add
             .insert(DIRECTORIES.to_owned(), vec![store.to_owned()]);
         if deny {
-            change
-                .add
-                .insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
+            change.deny_codex();
         }
         change
     }
@@ -314,6 +318,14 @@ impl Settings {
             }
             Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
         }
+    }
+
+    /// Whether the file holds the rule against editing the tool's
+    /// `.codex/`.
+    pub fn has_codex_deny(&self) -> Result<bool, Error> {
+        let mut change = Change::default();
+        change.deny_codex();
+        Ok(self.preview(&change)?.added.is_empty())
     }
 
     /// What [`Settings::apply`] would do. The entries it would add are those

@@ -783,12 +783,7 @@ fn a_config_written_in_part_is_made_again() {
     ran.says("error", &[".codex/", "Permission denied"]);
     // Pending until the file is there, but known by the directory.
     let record = fx.record();
-    let codex = record["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["path"] == ".codex");
-    let codex = codex.unwrap().as_object().unwrap();
+    let codex = support::fresh::item(&record, ".codex").as_object().unwrap();
     assert_eq!(codex["state"], "pending");
     assert!(
         codex.contains_key("ino") && !codex.contains_key("sha256"),

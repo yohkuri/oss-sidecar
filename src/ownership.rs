@@ -472,6 +472,11 @@ pub fn fingerprint(directory: &Stat) -> Entry {
     fingerprint
 }
 
+/// Whether `item` says which directory it was recorded for.
+pub fn has_fingerprint(item: &Entry) -> bool {
+    item.contains_key("ino")
+}
+
 /// Whether `item` was recorded for this very directory.
 pub fn fingerprint_matches(directory: &Stat, item: &Entry) -> bool {
     fingerprint(directory)

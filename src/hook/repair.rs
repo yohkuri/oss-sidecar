@@ -12,14 +12,14 @@ use std::error::Error;
 use std::time::Duration;
 
 use crate::NAME;
-use crate::base::posix_path::{isabs, join, realpath};
+use crate::base::posix_path::join;
 use crate::connection::aside::Aside;
 use crate::connection::codex::{self, Config, Ours};
 use crate::connection::gemini;
-use crate::connection::settings::{self, CODEX_DENY, Change, DENY, Settings};
+use crate::connection::settings::{self, CODEX_DENY, Settings};
 use crate::connection::standing::{Standing, Standings, standings};
 use crate::git::{self, Git};
-use crate::link::Linked;
+use crate::link::{self, Linked};
 use crate::manifest;
 use crate::ownership::{self, Record, Records, is_pending};
 use crate::prelude::STORE_KEY;
@@ -66,7 +66,6 @@ pub fn run(git: &Git, home: &str, linked: &Linked, top: &str, when: When) -> Opt
         git,
         home,
         linked,
-        store: &linked.target.store,
         top,
         found: Found::default(),
     };
@@ -120,7 +119,6 @@ struct Repair<'r> {
     git: &'r Git<'r>,
     home: &'r str,
     linked: &'r Linked,
-    store: &'r str,
     top: &'r str,
     found: Found,
 }
@@ -150,7 +148,11 @@ impl Deny {
     }
 }
 
-impl Repair<'_> {
+impl<'r> Repair<'r> {
+    fn store(&self) -> &'r str {
+        &self.linked.target.store
+    }
+
     /// Whether the record lists both items, done, and each is still what
     /// the tool made for this sidecar. Read without Git.
     fn settled(&self) -> bool {
@@ -164,11 +166,11 @@ impl Repair<'_> {
         let gemini = record.item(gemini::PATH);
         let gemini_done = gemini.is_some_and(|item| !is_pending(item))
             && matches!(
-                gemini::inspect(self.top, gemini, self.store),
+                gemini::inspect(self.top, gemini, self.store()),
                 Ok(gemini::State::Ours)
             );
         let codex = record.item(codex::NAME);
-        gemini_done && codex.is_some_and(|item| !codex::drifted(self.top, item, Some(self.store)))
+        gemini_done && codex.is_some_and(|item| !codex::drifted(self.top, item, Some(self.store())))
     }
 
     /// Reads the link and the records again under the lock, and repairs.
@@ -181,7 +183,7 @@ impl Repair<'_> {
         };
         let linked = self.git.config_get(self.top, STORE_KEY)?;
         let holds = linked.is_some_and(|linked| {
-            isabs(&linked) && realpath(&linked).is_ok_and(|real| real == self.store)
+            link::resolve_store(&linked).is_ok_and(|real| real == self.store())
         });
         if !holds {
             return Ok(false);
@@ -191,10 +193,10 @@ impl Repair<'_> {
         let Ok(mut records) = Records::load(common_dir, [git_dir.as_str()]) else {
             return Ok(false);
         };
-        if records.common().store() != Some(self.store) {
+        if records.common().store() != Some(self.store()) {
             return Ok(false);
         }
-        if !manifest::load(self.store).is_ok_and(|manifest| !manifest.newer()) {
+        if !manifest::load(self.store()).is_ok_and(|manifest| !manifest.newer()) {
             return Ok(false);
         }
         let standings = standings(self.git, self.top)?;
@@ -217,11 +219,11 @@ impl Repair<'_> {
         let path = join(self.top, gemini::PATH);
         let item = records.worktree(git_dir).item(gemini::PATH);
         let recorded = item.is_some();
-        let problem = match gemini::inspect(self.top, item, self.store)? {
+        let problem = match gemini::inspect(self.top, item, self.store())? {
             gemini::State::Absent if recorded => gone(&path),
             gemini::State::Absent => {
-                gemini::write(self.top, git_dir, self.store, None, records)?;
-                let target = gemini::target(self.store);
+                gemini::write(self.top, git_dir, self.store(), None, records)?;
+                let target = gemini::target(self.store());
                 let done = format!(
                     "created {path} -> {target}; Antigravity reads it from its next session."
                 );
@@ -252,23 +254,15 @@ impl Repair<'_> {
         when: When,
     ) -> Result<()> {
         let path = join(self.top, codex::PATH);
-        let not_a_directory = || {
-            format!(
-                "{path} is not a directory the tool made, and Codex loads what it leads to; left alone."
-            )
-        };
-        match standings.codex {
-            Standing::Ignored => {}
-            Standing::Blocked => {
-                self.found.problems.push(not_a_directory());
-                return Ok(());
-            }
-            // Tracked or shown: `link` and `doctor` report it.
-            Standing::Tracked | Standing::Shown => return Ok(()),
-        }
         let item = records.worktree(git_dir).item(codex::NAME);
         let (recorded, pending) = (item.is_some(), item.is_some_and(is_pending));
-        let ours = match codex::inspect(self.top, item, self.store, None)? {
+        let state = match standings.codex {
+            Standing::Ignored => codex::inspect(self.top, item, self.store(), None)?,
+            Standing::Blocked => codex::State::NotADirectory,
+            // Tracked or shown: `link` and `doctor` report it.
+            Standing::Tracked | Standing::Shown => return Ok(()),
+        };
+        let ours = match state {
             codex::State::Absent if recorded => {
                 self.found.problems.push(gone(&path));
                 return Ok(());
@@ -280,7 +274,10 @@ impl Repair<'_> {
                 return Ok(());
             }
             codex::State::NotADirectory => {
-                self.found.problems.push(not_a_directory());
+                let problem = format!(
+                    "{path} is not a directory the tool made, and Codex loads what it leads to; left alone."
+                );
+                self.found.problems.push(problem);
                 return Ok(());
             }
             codex::State::Foreign => {
@@ -324,7 +321,7 @@ impl Repair<'_> {
     fn new_codex(&mut self, git_dir: &str, path: &str, records: &mut Records) -> Result<()> {
         match self.deny().why_not() {
             None => {
-                codex::create(self.top, git_dir, self.store, records)?;
+                codex::create(self.top, git_dir, self.store(), records)?;
                 let config = join(self.top, codex::CONFIG_PATH);
                 let done = format!("created {config}; Codex reads it from its next session.");
                 self.found.done.push(done);
@@ -347,38 +344,32 @@ impl Repair<'_> {
         records: &mut Records,
     ) -> Result<()> {
         let config = join(path, codex::CONFIG.as_str());
-        let write = match ours.config()? {
-            // Recorded again, as after a call cut off before it recorded so.
-            Config::Current => false,
-            Config::Missing | Config::Stale => true,
-            Config::Changed => {
-                let aside = Aside::open(self.git, self.store, &self.linked.common_dir, git_dir);
-                match aside.and_then(|aside| ours.move_aside(codex::CONFIG.as_str(), &aside)) {
-                    Err(e) => {
-                        let problem = format!(
-                            "{config} is not what the tool wrote, and cannot be moved aside: {e}."
-                        );
-                        self.found.problems.push(problem);
-                        return Ok(());
-                    }
-                    Ok(to) => {
-                        // Told before it is recorded, which may fail.
-                        let done =
-                            format!("moved {config}, which the tool did not write, to {to}.");
-                        self.found.done.push(done);
-                        records.change_common(|record| record.add_moved(&to))?;
-                    }
+        let state = ours.config()?;
+        if state == Config::Changed {
+            let aside = Aside::open(self.git, self.store(), &self.linked.common_dir, git_dir);
+            match aside.and_then(|aside| ours.move_aside(codex::CONFIG.as_str(), &aside)) {
+                Err(e) => {
+                    let problem = format!(
+                        "{config} is not what the tool wrote, and cannot be moved aside: {e}."
+                    );
+                    self.found.problems.push(problem);
+                    return Ok(());
                 }
-                true
+                Ok(to) => {
+                    // Told before it is recorded, which may fail.
+                    let done = format!("moved {config}, which the tool did not write, to {to}.");
+                    self.found.done.push(done);
+                    records.change_common(|record| record.add_moved(&to))?;
+                }
             }
-        };
-        if write {
+        }
+        if state != Config::Current {
             ours.write()?;
             self.found.done.push(format!("restored {config}."));
         }
-        // A record as it was is not written again.
-        let done = ours.done()?;
-        records.change_worktree(git_dir, |record| record.put_item(codex::NAME, done))?;
+        // Also where it is current, as after a call cut off before it
+        // recorded so; a record as it was is not written again.
+        ours.record_done(git_dir, records)?;
         Ok(())
     }
 
@@ -393,13 +384,9 @@ impl Repair<'_> {
             Err(e) => return Deny::Unreadable(e.to_string()),
             Ok(settings) => settings,
         };
-        let mut change = Change::default();
-        change
-            .add
-            .insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
-        match settings.preview(&change) {
-            Ok(changed) if changed.added.is_empty() => Deny::Held,
-            Ok(_) => Deny::Lacking(settings.path().to_owned()),
+        match settings.has_codex_deny() {
+            Ok(true) => Deny::Held,
+            Ok(false) => Deny::Lacking(settings.path().to_owned()),
             Err(e) => Deny::Unreadable(e.to_string()),
         }
     }

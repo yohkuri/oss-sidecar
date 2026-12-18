@@ -10,12 +10,10 @@ use crate::base::posix_path::{join, realpath};
 /// marker or it cannot be read.
 pub fn git_dir_from_marker(top: &str) -> Option<String> {
     let dot = join(top, ".git");
-    let data = match fs::metadata(&dot) {
-        Ok(found) if found.is_dir() => return Some(dot),
-        Ok(_) => fs::read(&dot).ok()?,
-        Err(_) => return None,
-    };
-    let text = std::str::from_utf8(&data).ok()?;
+    if fs::metadata(&dot).ok()?.is_dir() {
+        return Some(dot);
+    }
+    let text = fs::read_to_string(&dot).ok()?;
     let target = text
         .trim_end_matches(['\r', '\n'])
         .strip_prefix("gitdir: ")?;

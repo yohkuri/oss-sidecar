@@ -110,12 +110,7 @@ pub fn resolve_linked(git: &Git, home: &str, linked: &str, top: &str) -> Result<
 
 /// The sidecar that `linked` leads to, whatever checkout it is for.
 fn sidecar(linked: &str) -> Result<Target, Error> {
-    // Else it would name another place from each working directory.
-    if !posix_path::isabs(linked) {
-        let why = format!("the link {linked} is not an absolute path");
-        return Err(Error::Refused(why));
-    }
-    let store = posix_path::realpath(linked).map_err(|e| unreadable(linked, e))?;
+    let store = resolve_store(linked)?;
     let manifest = manifest::load(&store)?;
     // realpath passes over what is not there, so `gone/../sidecar` gets here.
     if !Path::new(linked).is_dir() {
@@ -123,6 +118,16 @@ fn sidecar(linked: &str) -> Result<Target, Error> {
         return Err(Error::Refused(why));
     }
     Ok(Target { store, manifest })
+}
+
+/// The real path of the sidecar that the link `linked` names.
+pub fn resolve_store(linked: &str) -> Result<String, Error> {
+    // Else it would name another place from each working directory.
+    if !posix_path::isabs(linked) {
+        let why = format!("the link {linked} is not an absolute path");
+        return Err(Error::Refused(why));
+    }
+    posix_path::realpath(linked).map_err(|e| unreadable(linked, e))
 }
 
 fn unreadable(store: &str, e: io::Error) -> Error {

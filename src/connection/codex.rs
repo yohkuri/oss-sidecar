@@ -12,7 +12,9 @@ use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind};
-use crate::ownership::{Entry, Records, entry, fingerprint, fingerprint_matches, is_pending, text};
+use crate::ownership::{
+    Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
+};
 
 /// The directory in the worktree, as Git is asked about it.
 pub const PATH: &str = ".codex/";
@@ -102,6 +104,14 @@ impl Ours {
             .map_err(not_made)
     }
 
+    /// Records the directory as the tool's, with the `config.toml` that it
+    /// writes there now, in the record of the worktree with `git_dir`.
+    pub fn record_done(&self, git_dir: &str, records: &mut Records) -> Result<(), Error> {
+        let done = self.done()?;
+        records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
+        Ok(())
+    }
+
     /// What the record says of the directory, with the `config.toml` that
     /// the tool writes there now.
     pub fn done(&self) -> io::Result<Entry> {
@@ -141,9 +151,7 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
     found.extend(pending);
     records.change_worktree(git_dir, |record| record.put_item(NAME, found))?;
     made.write()?;
-    let done = made.done()?;
-    records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
-    Ok(())
+    made.record_done(git_dir, records)
 }
 
 /// The tool's `config.toml` for the sidecar at `store`. The Python version
@@ -188,7 +196,7 @@ pub fn inspect(
         None => false,
         // Cut off before it recorded which directory it is: whatever that
         // call may have left. Once it has, the directory says.
-        Some(item) if is_pending(item) && !item.contains_key("ino") => {
+        Some(item) if is_pending(item) && !has_fingerprint(item) => {
             names.is_empty() || holds_only(&want) || previous.as_deref().is_some_and(holds_only)
         }
         Some(item) => fingerprint_matches(&fstat(&dir)?, item),
@@ -251,8 +259,13 @@ mod tests {
     }
 
     /// The record of the `.codex/` that is there now, as holding `content`.
+    /// What the record says of which directory `.codex` in `dir` is.
+    fn directory_fingerprint(dir: &TestDir) -> Entry {
+        fingerprint(&fstat(&Dir::open(&dir.at(NAME)).unwrap()).unwrap())
+    }
+
     fn done(dir: &TestDir, content: &str) -> Entry {
-        let mut item = fingerprint(&fstat(&Dir::open(&dir.at(NAME)).unwrap()).unwrap());
+        let mut item = directory_fingerprint(dir);
         item.insert("state".to_owned(), "done".into());
         item.insert("sha256".to_owned(), sha256(content.as_bytes()).into());
         item
@@ -447,7 +460,7 @@ mod tests {
             look(&part, Some(&pending()), None),
             State::Foreign
         ));
-        let mut item = fingerprint(&fstat(&Dir::open(&part.at(".codex")).unwrap()).unwrap());
+        let mut item = directory_fingerprint(&part);
         item.extend(pending());
         let found = ours(&part, &item, None);
         assert_eq!(found.config().unwrap(), Config::Changed);
