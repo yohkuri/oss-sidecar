@@ -100,6 +100,14 @@ impl Call<'_> {
             watch.publish(self.output(Some(OUT_OF_TIME)));
         }
     }
+
+    /// Makes what the call has found the output at the deadline once its
+    /// state is saved.
+    pub fn publish_saved(&self) {
+        if let Some(watch) = self.watch {
+            watch.publish_saved(self.output(None));
+        }
+    }
 }
 
 /// One JSON object on a line.

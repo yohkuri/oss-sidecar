@@ -131,6 +131,7 @@ fn fill(
         });
         call.context.insert(note_at, line);
         told = Some(Told { full_ref, note });
+        call.publish();
     }
     if let Some(at) = pointer_at.filter(|_| call.agent == Agent::Codex) {
         inline_config(&mut call.context, at, top, &config);
@@ -181,6 +182,7 @@ fn fill(
     // .codex/ is intact.
     let mut tracked = tracked_warning(git, top, env)?;
     call.notices.extend(tracked.iter().flatten().cloned());
+    call.publish();
     if tracked.as_ref().is_some_and(|t| !t.is_empty()) && !call.agent.start_notices() {
         // Not told, so not remembered as told.
         tracked = None;
@@ -218,6 +220,8 @@ fn fill(
         problems: problems.as_deref(),
         tracked: tracked.as_deref(),
     };
+    // Once saved, the call is done; a deadline then is no failure.
+    call.publish_saved();
     session::update(git.deadline(), store, &name, |state| {
         start.record(git, top, state)
     })

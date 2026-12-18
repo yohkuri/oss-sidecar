@@ -176,6 +176,10 @@ fn spawn<S: AsRef<OsStr>>(
         ));
     };
     let exec = Exec::new(program, args, options.env)?;
+    let cwd = options
+        .cwd
+        .map(|cwd| c_string(cwd.as_os_str().as_bytes().to_vec()));
+    let cwd = cwd.transpose()?;
     // Only std's checks and set-up read the command: the closure below
     // execs the program with the arguments `exec` holds.
     let mut command = Command::new(program);
@@ -183,14 +187,13 @@ fn spawn<S: AsRef<OsStr>>(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = options.cwd {
-        command.current_dir(cwd);
-    }
+    // The directory is changed here, after the id is written, rather than by
+    // std before: a directory that is slow to reach would otherwise keep a
+    // started child from the watchdog.
     // SAFETY: std calls the closure after the fork, once it has set up the
-    // pipes and the directory, and before its own execvp, which is never
-    // reached. setsid, getpid, write and the exec calls are
-    // async-signal-safe, and the closure allocates nothing: everything it
-    // reads was built above.
+    // pipes, and before its own execvp, which is never reached. setsid,
+    // getpid, write, chdir and the exec calls are async-signal-safe, and the
+    // closure allocates nothing: everything it reads was built above.
     unsafe {
         command.pre_exec(move || {
             if own_session && libc::setsid() < 0 {
@@ -199,6 +202,11 @@ fn spawn<S: AsRef<OsStr>>(
             if let Some(fd) = pid {
                 let id = libc::getpid();
                 libc::write(fd, (&raw const id).cast(), size_of::<libc::pid_t>());
+            }
+            if let Some(cwd) = &cwd
+                && libc::chdir(cwd.as_ptr()) < 0
+            {
+                return Err(io::Error::last_os_error());
             }
             Err(exec.run())
         });

@@ -658,7 +658,7 @@ checks that `$SHELL -c true` prints nothing.
   understands the call. Only the dispatcher writes stdout, once, as one JSON
   object in UTF-8; its fields and values count, not its spacing, key order or
   escapes. Child output never reaches it. A checkout or sidecar path that is not
-  valid UTF-8 cannot be told to the agent, so the call answers `{}`. Once the
+  valid UTF-8 cannot be told to the agent, so the context is dropped. Once the
   link is verified, and if time remains, the failure is appended to
   `.state/hook-errors.log` in the sidecar, when `.state/` is ignored and
   untracked there and neither it nor the log is a symlink, and `doctor` reports

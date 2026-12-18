@@ -5,17 +5,18 @@
 //! The work checks the deadline at its own steps and leaves the rest to the
 //! watchdog, which at the deadline stops the child that runs, writes the
 //! output last published and exits 0. Which of the two writes the output is
-//! settled once, by whichever claims it first; past [`HARD_AFTER`] the
-//! watchdog exits 0 whatever the work does, such as a write to a reader
-//! that stopped reading.
+//! settled once, by whichever claims it first. Past [`HARD_AFTER`] a thread
+//! of its own exits 0 whatever the two are doing, such as a write to a
+//! reader that stopped reading.
 //!
 //! Children start one at a time, each the leader of a session of its own,
 //! and a child that has started is registered here before it is waited for.
-//! At the deadline only the watchdog signals and reaps it: the work reaps a
-//! child only after taking it off the register, and only if the deadline has
-//! not come by then, so that no signal goes to an id that another process
-//! may have by then. A child between fork and exec, whose id the work does
-//! not know yet, writes it to a pipe that the watchdog reads.
+//! At the deadline only the watchdog signals it, and nothing reaps it: the
+//! work reaps a child only after taking it off the register, and only if the
+//! deadline has not come by then, so that no signal goes to an id that
+//! another process may have by then. A child being started, whose id the
+//! work does not know yet, writes it to a pipe that the watchdog reads,
+//! first thing after it leads a session of its own.
 //!
 //! The last step of a save, the rename and what it makes ready, is a commit
 //! that the deadline does not cut: once begun, the watchdog waits up to
@@ -23,8 +24,9 @@
 //! that ended. The deadline wins over a commit that has not begun.
 //!
 //! The work's SIGINT is the watchdog's too: it stops the child and ends the
-//! process as SIGINT does, with nothing written. A SIGINT that this process
-//! started out ignoring stays ignored.
+//! process as SIGINT does, with nothing written, unless the work is writing
+//! its output, which it then finishes. A SIGINT that this process started out
+//! ignoring stays ignored.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -103,10 +105,11 @@ impl Watch {
     /// Starts the watchdog of the call, and lets it take over SIGINT.
     pub fn start(self: &Arc<Watch>) -> io::Result<()> {
         let (read, write) = pipe()?;
+        // Open for as long as the process lives, so that the watchdog's
+        // wait does not end at its end.
+        let write = write.into_raw_fd();
         if !sigint_ignored() {
-            WAKE.store(write.as_raw_fd(), SeqCst);
-            // The handler writes to it for as long as the process lives.
-            std::mem::forget(write);
+            WAKE.store(write, SeqCst);
             // SAFETY: the handler only stores to an atomic and writes to a
             // pipe, both async-signal-safe.
             unsafe {
@@ -116,6 +119,16 @@ impl Watch {
                 );
             }
         }
+        // The hard limit holds whatever the watchdog is doing.
+        let hard = self.hard;
+        std::thread::Builder::new()
+            .name("hard limit".into())
+            .spawn(move || {
+                while Instant::now() < hard {
+                    std::thread::sleep(hard.saturating_duration_since(Instant::now()));
+                }
+                exit_now(0)
+            })?;
         let watch = Arc::clone(self);
         std::thread::Builder::new()
             .name("watchdog".into())
@@ -218,19 +231,11 @@ impl Watch {
 
     /// Takes the child `pid`, which has exited, off the register; whether
     /// the work may reap it, which it may not once the deadline has come.
-    /// Once the deadline has come, the child stays registered, so that the
-    /// watchdog stops what is left of its group.
+    /// Descendants that outlive it with the pipes closed are not stopped, as
+    /// Python does not stop them either.
     pub(crate) fn release(&self, pid: u32) -> bool {
-        let pid = pid as i32;
-        if self.expired.load(SeqCst) {
-            return false;
-        }
-        let _ = self.child.compare_exchange(pid, 0, SeqCst, SeqCst);
-        if self.expired.load(SeqCst) {
-            let _ = self.child.compare_exchange(0, pid, SeqCst, SeqCst);
-            return false;
-        }
-        true
+        let _ = self.child.compare_exchange(pid as i32, 0, SeqCst, SeqCst);
+        !self.expired.load(SeqCst)
     }
 
     fn watch(&self, wake: OwnedFd) {
@@ -253,7 +258,7 @@ impl Watch {
             .compare_exchange(WORKING, EXPIRED, SeqCst, SeqCst)
             .is_err()
         {
-            let end = Instant::now() + HELD_WAIT;
+            let end = (Instant::now() + HELD_WAIT).min(self.hard);
             while self.phase.load(SeqCst) == COMMITTING && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -267,29 +272,27 @@ impl Watch {
             .is_err()
         {
             // The work is writing; it gets until the hard limit.
-            std::thread::sleep(self.hard.saturating_duration_since(Instant::now()));
-            exit_now(0);
+            park();
         }
         self.stop_child();
         let saved = (self.phase.load(SeqCst) == COMMITTED)
             .then(|| lock(&self.saved).clone())
             .flatten();
         let output = saved.unwrap_or_else(|| lock(&self.fallback).clone());
-        // A reader that does not read would hold the write; the hard limit
-        // ends it.
-        let (done, wait) = std::sync::mpsc::channel();
-        let written = std::thread::Builder::new().spawn(move || {
-            write_all(libc::STDOUT_FILENO, &output);
-            let _ = done.send(());
-        });
-        if written.is_ok() {
-            let _ = wait.recv_timeout(self.hard.saturating_duration_since(Instant::now()));
-        }
+        // A reader that does not read holds the write until the hard limit.
+        write_all(libc::STDOUT_FILENO, &output);
         exit_now(0)
     }
 
     fn interrupt(&self) -> ! {
-        let _ = self.output.compare_exchange(FREE, WATCHDOG, SeqCst, SeqCst);
+        if self
+            .output
+            .compare_exchange(FREE, WATCHDOG, SeqCst, SeqCst)
+            .is_err()
+        {
+            // The work is writing, and exits once it has.
+            park();
+        }
         self.expired.store(true, SeqCst);
         self.stop_child();
         // SAFETY: plain system calls; SIGINT's default action ends the
@@ -513,7 +516,6 @@ mod tests {
         watch.spawn(|_| Ok(42u32), |pid| *pid).unwrap().unwrap();
         watch.expired.store(true, SeqCst);
         assert!(!watch.release(42));
-        assert_eq!(watch.child.load(SeqCst), 42);
         let started = watch.spawn(|_| Ok(43u32), |pid| *pid);
         assert_eq!(started.unwrap_err(), Expired);
     }
