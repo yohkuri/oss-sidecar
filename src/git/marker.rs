@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use crate::base::posix_path::{join, realpath};
+use crate::base::posix_path::{dirname, join, realpath};
 
 /// The Git directory that the `.git` of the worktree at `top` names: the
 /// directory itself, or where a `gitdir:` file leads. None when there is no
@@ -19,6 +19,22 @@ pub fn git_dir_from_marker(top: &str) -> Option<String> {
         .strip_prefix("gitdir: ")?;
     // As Git does: relative to the worktree, symlinks resolved before `..`.
     realpath(&join(top, target)).ok()
+}
+
+/// The nearest of `directory` and its parents that holds a `.git` marker
+/// of any kind, as Git looks for one, without starting it.
+pub fn nearest_dot_git(directory: &str) -> Option<String> {
+    let mut directory = directory;
+    loop {
+        if fs::symlink_metadata(join(directory, ".git")).is_ok() {
+            return Some(directory.to_owned());
+        }
+        let parent = dirname(directory);
+        if parent == directory {
+            return None;
+        }
+        directory = parent;
+    }
 }
 
 #[cfg(test)]

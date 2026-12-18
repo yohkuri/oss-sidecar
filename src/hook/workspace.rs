@@ -1,12 +1,30 @@
 //! The linked worktree a hook call is about, Python's `hook_workspace`.
 
+use std::ffi::OsString;
 use std::path::Path;
 
 use super::{Call, PREFIX, Result};
 use crate::NAME;
-use crate::git::Git;
+use crate::base::posix_path::{self, join};
+use crate::codex::trust::{self, Level};
+use crate::connection::codex;
+use crate::git::{self, Git};
 use crate::link::{self, Linked};
 use crate::prelude::STORE_KEY;
+use crate::rt::Expired;
+
+/// The session state's key for the tracked `.codex/` last warned of, by
+/// worktree.
+pub(super) const TRACKED_TOLD: &str = "codex-tracked";
+
+/// The user's home directory, as `HOME` in `env` gives it.
+pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
+    let home = env.iter().rfind(|(key, _)| key == "HOME");
+    Ok(posix_path::expanduser(
+        "~",
+        home.map(|(_, value)| value.as_os_str()),
+    )?)
+}
 
 /// The first of `candidates` inside a worktree whose clone has a link of
 /// its own: the worktree's root and the link. The link is read first, so
@@ -50,5 +68,37 @@ pub(super) fn verify(
             ));
             Ok(None)
         }
+    }
+}
+
+/// The warning, if any, for a current branch that tracks `.codex/` in a
+/// checkout Codex trusts; None when it could not be told, so that what was
+/// told before stands. Starts Git only where Codex trusts the checkout.
+pub(super) fn tracked_warning(
+    git: &Git,
+    top: &str,
+    env: &[(OsString, OsString)],
+) -> Result<Option<Vec<String>>> {
+    let config = match trust::load(env) {
+        Ok(Some(config)) => config,
+        Ok(None) => return Ok(Some(Vec::new())),
+        // Which .codex/ Codex loads is not known; doctor says why.
+        Err(_) => return Ok(None),
+    };
+    let Some(decision) = config.decide(top).filter(|d| d.level == Level::Trusted) else {
+        return Ok(Some(Vec::new()));
+    };
+    match git.tracked_among(top, &[codex::NAME]) {
+        Ok(tracked) if tracked.is_empty() => Ok(Some(Vec::new())),
+        Ok(_) => {
+            let (path, key) = (join(top, codex::NAME), decision.key);
+            Ok(Some(vec![format!(
+                "{PREFIX}the current branch tracks {path}/, and Codex trusts {key}, so Codex \
+                 sessions load it; the tool never overwrites it. Review it before starting Codex."
+            )]))
+        }
+        Err(git::Error::Expired) => Err(Expired.into()),
+        // Doctor says what Git could not.
+        Err(_) => Ok(None),
     }
 }

@@ -113,6 +113,84 @@ impl Agent {
         self != Agent::Antigravity
     }
 
+    /// The paths a tool call wrote, as `payload` gives them: Claude Code's
+    /// file tools, Codex's `apply_patch`, where relative paths are relative
+    /// to the session's working directory, and Antigravity's file tools.
+    /// None for a call that failed, where the agent says so.
+    pub fn written(self, payload: &Map<String, Value>) -> Vec<String> {
+        let text = |value: Option<&Value>| {
+            value
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        match self {
+            Agent::Claude => {
+                let tool = payload.get("tool_name").and_then(Value::as_str);
+                if !tool.is_some_and(|tool| CLAUDE_WRITE_TOOLS.contains(&tool)) {
+                    return Vec::new();
+                }
+                let args = payload.get("tool_input").and_then(Value::as_object);
+                text(args.and_then(|args| args.get("file_path")))
+                    .into_iter()
+                    .collect()
+            }
+            Agent::Codex => {
+                if payload.get("tool_name").and_then(Value::as_str) != Some("apply_patch") {
+                    return Vec::new();
+                }
+                let args = payload.get("tool_input").and_then(Value::as_object);
+                let patch = args.and_then(|args| args.get("command")?.as_str());
+                let response = payload.get("tool_response").and_then(Value::as_str);
+                match patch {
+                    Some(patch) if !response.is_some_and(patch_failed) => patch_paths(patch),
+                    _ => Vec::new(),
+                }
+            }
+            Agent::Antigravity => {
+                if payload.get("error").is_some_and(truthy) {
+                    return Vec::new();
+                }
+                let call = payload.get("toolCall").and_then(Value::as_object);
+                let tool = call.and_then(|call| call.get("name")?.as_str());
+                if !tool.is_some_and(|tool| ANTIGRAVITY_WRITE_TOOLS.contains(&tool)) {
+                    return Vec::new();
+                }
+                let args = call.and_then(|call| call.get("args")?.as_object());
+                text(args.and_then(|args| args.get("Path")))
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+
+    /// Whether the call for `event` starts a turn: Antigravity's
+    /// PreInvocation with `invocationNum` 0, or the others' UserPromptSubmit.
+    pub fn turn_start(self, event: &str, payload: &Map<String, Value>) -> bool {
+        match self {
+            Agent::Claude | Agent::Codex => event == "UserPromptSubmit",
+            Agent::Antigravity => {
+                let num = payload.get("invocationNum").and_then(Value::as_i64);
+                event == "PreInvocation" && num == Some(0)
+            }
+        }
+    }
+
+    /// Whether context returned after a tool call reaches the model within
+    /// the turn. Antigravity's does not, so its notices wait for the next
+    /// PreInvocation.
+    pub fn write_notice_now(self) -> bool {
+        self != Agent::Antigravity
+    }
+
+    /// Whether the call for `event` compares the tool's `.codex/` and
+    /// restores its `config.toml`: Claude Code's after a tool call and at
+    /// Stop, since it does not keep its tools out of `.codex/`. Codex keeps
+    /// `.codex/` read-only, and Antigravity's is restored at session start.
+    pub fn watches_codex(self, event: &str) -> bool {
+        self == Agent::Claude && matches!(event, "PostToolUse" | "Stop")
+    }
+
     /// The hook's output for `event`: `context` for the model, `notices`
     /// for the user, and `block`, the reason for the model to go on, at
     /// Stop.
@@ -208,6 +286,52 @@ impl Agent {
     }
 }
 
+/// Claude Code's file tools whose paths count.
+const CLAUDE_WRITE_TOOLS: [&str; 2] = ["Write", "Edit"];
+/// Antigravity's: `edit_file` names its file `Path` too.
+const ANTIGRAVITY_WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
+/// The file lines of an `apply_patch` patch.
+const PATCH_HEADERS: [&str; 4] = ["Add File", "Update File", "Delete File", "Move to"];
+
+/// The paths that the file lines of the patch `patch` name, trimmed as
+/// Codex trims them.
+fn patch_paths(patch: &str) -> Vec<String> {
+    patch
+        .split('\n')
+        .filter_map(|line| {
+            let rest = line.strip_prefix("*** ")?;
+            let header = PATCH_HEADERS.iter().find(|h| rest.starts_with(*h))?;
+            let path = rest[header.len()..].strip_prefix(": ")?.trim();
+            (!path.is_empty()).then(|| path.to_owned())
+        })
+        .collect()
+}
+
+/// Whether Codex's `tool_response` says the patch failed: it starts with
+/// `Exit code: ` and a code other than 0.
+fn patch_failed(response: &str) -> bool {
+    let Some(rest) = response.strip_prefix("Exit code: ") else {
+        return false;
+    };
+    let code = &rest[..rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len())];
+    !code.is_empty() && code != "0"
+}
+
+/// Whether `value` counts as true, as Python takes it: anything but null,
+/// false, zero and what is empty.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
 /// The time a call for `event` may take.
 pub fn budget(event: &str) -> Duration {
     match event {
@@ -240,6 +364,43 @@ mod tests {
         assert_eq!(timeout("PreInvocation"), 4);
         assert_eq!(timeout_after(Duration::from_millis(4200)), 7);
         assert_eq!(timeout_after(Duration::from_nanos(4_000_000_001)), 7);
+    }
+
+    #[test]
+    fn codex_patch_paths_are_trimmed_and_a_failed_patch_wrote_nothing() {
+        let patch = "*** Begin Patch\n*** Add File: a.md  \n+x\n*** Delete File: b.md\n\
+                     *** Update File: c.md\n*** Move to: d.md\r\n@@\n-x\n+y\n*** Add File:   \n\
+                     *** End Patch";
+        let call = |fields: Value| {
+            let mut payload = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            Agent::Codex.written(payload.as_object().unwrap())
+        };
+        let all = ["a.md", "b.md", "c.md", "d.md"];
+        assert_eq!(call(json!({})), all);
+        let applied = "Exit code: 0\nOutput:\nSuccess.";
+        assert_eq!(call(json!({"tool_response": applied})), all);
+        let failed = "Exit code: 1\nOutput:\nfailed to find context";
+        assert!(call(json!({"tool_response": failed})).is_empty());
+        assert!(call(json!({"tool_name": "Bash"})).is_empty());
+    }
+
+    #[test]
+    fn a_turn_starts_at_the_first_invocation_only() {
+        let at = |num: Value| {
+            let payload = json!({"invocationNum": num});
+            Agent::Antigravity.turn_start("PreInvocation", payload.as_object().unwrap())
+        };
+        assert!(at(json!(0)));
+        for other in [json!(1), json!(false), json!(0.0), json!("0"), Value::Null] {
+            assert!(!at(other.clone()), "{other}");
+        }
+        let empty = Map::new();
+        assert!(Agent::Claude.turn_start("UserPromptSubmit", &empty));
+        assert!(!Agent::Claude.turn_start("PreInvocation", &empty));
     }
 
     #[test]

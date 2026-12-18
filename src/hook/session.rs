@@ -12,14 +12,17 @@
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 
 use crate::agents::Agent;
 use crate::base::json::loads_payload;
+use crate::base::posix_path;
 use crate::connection::standing::{Standing, standing};
 use crate::fsx::{self, Component, Dir, FileType, Mode, lock_exclusive};
 use crate::git::{self, Git};
+use crate::prelude::STORE_KEY;
 use crate::rt::Deadline;
 
 /// The sidecar's directory of what is private to this machine, as Git is
@@ -35,6 +38,10 @@ const CREATE_TRIES: usize = 100;
 
 /// What a session's file holds.
 pub type State = Map<String, Value>;
+
+/// The key of the notices held for the session's next call, which for
+/// Antigravity may come within the turn.
+pub const NEXT_CALL: &str = "soon";
 
 /// Whether hooks may write in the `.state/` of the sidecar `store`: the
 /// sidecar ignores it, does not track it, and has a directory there if
@@ -141,6 +148,40 @@ pub fn peek(store: &str, name: &str) -> Option<State> {
         return None;
     }
     read(&file).ok()
+}
+
+/// Whether the sidecar that the first of `candidates` with a link of its
+/// own names holds notices for the next call of `agent`'s session
+/// `session_id`. Reads the link and the state file only, before anything
+/// is checked: Antigravity calls this before every model call.
+pub fn held_for_next_call(
+    git: &Git,
+    agent: Agent,
+    candidates: &[String],
+    session_id: Option<&Value>,
+) -> Result<bool, git::Error> {
+    let Some(name) = file_name(agent, session_id) else {
+        return Ok(false);
+    };
+    for directory in candidates {
+        if !Path::new(directory).is_dir() {
+            continue;
+        }
+        let args = ["config", "--local", "--get", STORE_KEY];
+        let Some(linked) = git.find_text(&args, directory)? else {
+            continue;
+        };
+        if !posix_path::isabs(&linked) {
+            return Ok(false);
+        }
+        let Ok(store) = posix_path::realpath(&linked) else {
+            return Ok(false);
+        };
+        let held = peek(&store, &name);
+        let held = held.as_ref().and_then(|state| state.get(NEXT_CALL));
+        return Ok(held.is_some_and(|held| held.as_array().is_some_and(|h| !h.is_empty())));
+    }
+    Ok(false)
 }
 
 /// Opens and locks the file `name`. A writer may have replaced it while

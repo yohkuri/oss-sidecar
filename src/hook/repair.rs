@@ -12,7 +12,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use crate::NAME;
-use crate::base::posix_path::join;
+use crate::base::posix_path::{self, join};
 use crate::connection::aside::Aside;
 use crate::connection::codex::{self, Config, Ours};
 use crate::connection::gemini;
@@ -28,6 +28,9 @@ use crate::prelude::STORE_KEY;
 pub const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// What a hook keeps of its deadline for the rest of the call.
 pub const LOCK_MARGIN: Duration = Duration::from_secs(1);
+
+/// The session state's key for the problems last told, by worktree.
+pub const TOLD: &str = "repair";
 
 /// When a hook repairs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +114,29 @@ pub fn codex_drifted(top: &str, store: Option<&str>) -> bool {
     record
         .item(codex::NAME)
         .is_some_and(|item| codex::drifted(top, item, store))
+}
+
+/// Whether the tool's `.codex/` drifted, as [`codex_drifted`] tells it,
+/// in the worktree around any of `candidates`, found by looking for `.git`
+/// upward along the physical path, as Git does. Starts no Git: it comes
+/// before anything else after a tool call that wrote no file.
+pub fn drift_near(candidates: &[String]) -> bool {
+    let mut seen = Vec::new();
+    for directory in candidates.iter().filter(|c| posix_path::isabs(c)) {
+        let Some(top) = posix_path::realpath(directory)
+            .ok()
+            .and_then(|real| git::nearest_dot_git(&real))
+        else {
+            continue;
+        };
+        if !seen.contains(&top) {
+            if codex_drifted(&top, None) {
+                return true;
+            }
+            seen.push(top);
+        }
+    }
+    false
 }
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

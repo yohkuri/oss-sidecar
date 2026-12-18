@@ -18,7 +18,7 @@ use std::str;
 use serde_json::{Map, Value, json};
 
 use crate::base::digest::sha256;
-use crate::base::posix_path::{basename, dirname, join};
+use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::text::{self, repr};
 use crate::fsx::{self, FileType};
 use crate::git::{self, Git, is_object_id};
@@ -287,6 +287,23 @@ pub fn verdict(
 }
 
 // --- What sessions record --------------------------------------------------
+
+/// Those of the real paths `paths` that are Markdown notes directly in the
+/// handoff directory of the sidecar `store`, once each.
+pub fn written_notes(paths: &[String], store: &str) -> io::Result<Vec<String>> {
+    let directory = realpath(&join(store, DIR))?;
+    let mut notes: Vec<String> = Vec::new();
+    for real in paths {
+        if !real.ends_with(".md") || notes.contains(real) {
+            continue;
+        }
+        let parent = dirname(real);
+        if parent == directory || fsx::same_path(parent, &directory)? {
+            notes.push(real.clone());
+        }
+    }
+    Ok(notes)
+}
 
 /// The SHA-256 of the note's bytes, or None when it is missing or no
 /// regular file.

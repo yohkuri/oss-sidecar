@@ -15,7 +15,7 @@ mod worktree;
 #[cfg(test)]
 pub(crate) mod fixture;
 
-pub use marker::git_dir_from_marker;
+pub use marker::{git_dir_from_marker, nearest_dot_git};
 pub use paths::status_paths;
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
 pub use repo::is_object_id;

@@ -2290,7 +2290,8 @@ sidecar --version                                      print the version
   version prints a traceback. The Python hooks wait until the agent's timeout
   for a write of their output that does not finish, tell a sidecar path that is
   not valid UTF-8 with a notice and give Codex the pointer for a checkout path
-  that is not, take a branch that Git could not name for a detached HEAD, and
+  that is not, write such a path in a notice with escapes where the Rust hooks
+  write U+FFFD, take a branch that Git could not name for a detached HEAD, and
   log a failure with the name of its exception.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against

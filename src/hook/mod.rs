@@ -2,15 +2,15 @@
 //! Python's `hook`.
 //!
 //! The call always exits 0 and writes stdout once, with one JSON object. On
-//! an error or at the deadline it writes `{}`, or at SessionStart the
-//! context prepared so far, and, where a link exists, one notice for the
-//! user that names `oss-sidecar doctor`. Nothing about a failure reaches the
+//! an error or at the deadline it writes `{}`, or what the call prepared
+//! so far, and, where a link exists, one notice for the user that names
+//! `oss-sidecar doctor`. Nothing about a failure reaches the
 //! model. The watchdog of [`Watch`] ends the call at its deadline. See
 //! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
 //!
-//! So far a call answers SessionStart; the other events get `{}`, with no
-//! session state read or written.
+//! The translations module is not followed by these hooks yet.
 
+mod events;
 pub mod repair;
 pub mod session;
 mod session_start;
@@ -175,11 +175,15 @@ fn environment() -> Vec<(OsString, OsString)> {
 
 fn dispatch(call: &mut Call, git: &Git, env: &[(OsString, OsString)]) -> Result<()> {
     let payload = read_payload()?;
-    if call.event != "SessionStart" {
+    if !call.agent.events().contains(&call.event.as_str()) {
         return Ok(());
     }
     let cwd = posix_path::abspath(".")?;
-    session_start::run(call, &payload, git, env, &cwd)
+    if call.event == "SessionStart" {
+        session_start::run(call, &payload, git, env, &cwd)
+    } else {
+        events::run(call, &payload, git, env, &cwd)
+    }
 }
 
 /// The payload on stdin: a JSON object, or nothing at all.
