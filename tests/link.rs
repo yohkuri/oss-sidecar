@@ -8,7 +8,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::process::Command;
 
 use serde_json::json;
-use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing, shared};
+use support::fresh::{
+    DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere, shared,
+};
 use support::linked::put;
 use support::mode;
 
@@ -89,11 +91,7 @@ fn a_worktree_that_is_not_there_is_passed_over() {
 
 #[test]
 fn the_main_worktree_of_a_separate_git_directory_is_found_from_itself() {
-    let fx = Fresh::new();
-    fs::remove_dir_all(fx.at("foo")).unwrap();
-    fx.git(&["init", "-q", "--separate-git-dir", "meta", "foo"]);
-    let url = "https://github.com/example/foo.git";
-    fx.git(&["-C", "foo", "remote", "add", "origin", url]);
+    let fx = Fresh::separate_git_dir();
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     fx.connected("foo", "foo-local");
@@ -149,8 +147,7 @@ fn the_guard_still_stops_what_could_not_follow_the_sidecar() {
 #[test]
 fn the_guard_knows_a_sidecar_that_a_link_cut_off_was_writing_for() {
     let fx = Fresh::moved();
-    let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
-    assert_eq!(fx.link_with("elsewhere", &["../foo"], &cut).code, None);
+    fx.link_cut_before_settings("elsewhere", &["../foo"]);
     fs::rename(fx.at("elsewhere"), fx.at("third")).unwrap();
     put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
     let ran = fx.link("third", &["../foo"]);
@@ -573,11 +570,8 @@ fn settings_kept_with_each_worktree_deny_where_the_codex_is_the_tools() {
     let fx = Fresh::new();
     fx.worktree("wt");
     put(&fx.at("wt/.codex/config.toml"), "mine\n");
-    let link = |fx: &Fresh| {
-        // Claude Code does not share those of a checkout that is the home.
-        let mut command = fx.command("foo-local", &["link", "../foo"]);
-        Ran::of(command.env("HOME", fx.at("foo")))
-    };
+    // Claude Code does not share those of a checkout that is the home.
+    let link = |fx: &Fresh| fx.per_worktree("foo-local", &["link", "../foo"]);
     assert_eq!(link(&fx).code, Some(1));
     assert!(fx.settings()["permissions"].get("deny").is_some());
     let theirs = fx.json(&format!("wt/{SETTINGS}"));
@@ -798,11 +792,7 @@ fn cut_off(first: usize, step: usize) -> usize {
         fs::rename(fx.at(old), fx.at(new)).unwrap();
         put(&fx.at("foo/leak"), format!("see {}\n", fx.at(old)));
         fx.git(&["-C", "foo", "add", "leak"]);
-        let cut = format!(
-            "n=0; [ -f \"$0.calls\" ] && read -r n < \"$0.calls\"; n=$((n + 1)); \
-             echo $n > \"$0.calls\"; [ $n = {at} ] && kill -9 $PPID && exit"
-        );
-        let ran = fx.link_with(new, &["../foo"], &cut);
+        let ran = fx.link_with(new, &["../foo"], &cut_at(at));
         if ran.code.is_some() {
             assert_eq!(ran.code, Some(0), "{ran:?}");
             return at;
@@ -832,12 +822,5 @@ fn cut_off(first: usize, step: usize) -> usize {
 
 #[test]
 fn cut_off_anywhere_it_goes_on_and_the_guard_watches_meanwhile() {
-    const THREADS: usize = 6;
-    std::thread::scope(|scope| {
-        let runs: [_; THREADS] =
-            std::array::from_fn(|i| scope.spawn(move || cut_off(i + 1, THREADS)));
-        for run in runs {
-            assert!(run.join().unwrap() > 15);
-        }
-    });
+    cut_off_everywhere(cut_off, 15);
 }

@@ -232,3 +232,60 @@ pub fn before_writing(path: &str, script: &str) -> String {
          {{ : > \"$0.done\"; PATH=/usr/bin:/bin; {script}; }};; esac"
     )
 }
+
+impl Fresh {
+    /// The checkout made again with its Git directory apart, in `meta`.
+    pub fn separate_git_dir() -> Fresh {
+        let fx = Fresh::new();
+        fs::remove_dir_all(fx.at("foo")).unwrap();
+        fx.git(&["init", "-q", "--separate-git-dir", "meta", "foo"]);
+        let url = "https://github.com/example/foo.git";
+        fx.git(&["-C", "foo", "remote", "add", "origin", url]);
+        fx
+    }
+
+    /// With a worktree `wt`, linked where Claude Code keeps the settings
+    /// with each worktree.
+    pub fn linked_per_worktree() -> Fresh {
+        let fx = Fresh::new();
+        fx.worktree("wt");
+        let ran = fx.per_worktree("foo-local", &["link", "../foo"]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        fx
+    }
+
+    /// Runs `args` in `cwd` where Claude Code keeps the settings with each
+    /// worktree, as it does for a checkout that is the home directory.
+    pub fn per_worktree(&self, cwd: &str, args: &[&str]) -> Ran {
+        Ran::of(self.command(cwd, args).env("HOME", self.at("foo")))
+    }
+
+    /// Runs `link` with `args` in `cwd`, cut off right before it writes the
+    /// settings.
+    pub fn link_cut_before_settings(&self, cwd: &str, args: &[&str]) {
+        let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
+        assert_eq!(self.link_with(cwd, args, &cut).code, None);
+    }
+}
+
+/// A shell line that kills what runs Git at its `at`-th call.
+pub fn cut_at(at: usize) -> String {
+    format!(
+        "n=0; [ -f \"$0.calls\" ] && read -r n < \"$0.calls\"; n=$((n + 1)); \
+         echo $n > \"$0.calls\"; [ $n = {at} ] && kill -9 $PPID && exit"
+    )
+}
+
+/// Runs `cut_off(first, step)` in each of six threads, from the next call to
+/// Git and then at every sixth, and asserts that each went on past `calls`
+/// calls.
+pub fn cut_off_everywhere(cut_off: fn(usize, usize) -> usize, calls: usize) {
+    const THREADS: usize = 6;
+    std::thread::scope(|scope| {
+        let runs: [_; THREADS] =
+            std::array::from_fn(|i| scope.spawn(move || cut_off(i + 1, THREADS)));
+        for run in runs {
+            assert!(run.join().unwrap() > calls);
+        }
+    });
+}

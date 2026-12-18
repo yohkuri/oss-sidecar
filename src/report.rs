@@ -6,6 +6,15 @@ use std::fmt;
 
 use crate::base::text::one_line;
 
+/// An action that a dry run only tells of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Removed,
+    Unset,
+    /// An entry taken out of a file.
+    Dropped,
+}
+
 /// The findings of a command, in order, and what they add up to.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -26,13 +35,20 @@ impl Report {
 
     /// A finding that needs nothing.
     pub fn add(&mut self, state: &'static str, message: impl Into<String>) {
-        let state = match (self.dry_run, state) {
-            (true, "removed") => "would-remove",
-            (true, "unset") => "would-unset",
-            (true, "dropped") => "would-drop",
-            _ => state,
-        };
         self.lines.push((state, message.into()));
+    }
+
+    /// What was done, or with `dry_run` what would be.
+    pub fn did(&mut self, action: Action, message: impl Into<String>) {
+        let state = match (action, self.dry_run) {
+            (Action::Removed, false) => "removed",
+            (Action::Removed, true) => "would-remove",
+            (Action::Unset, false) => "unset",
+            (Action::Unset, true) => "would-unset",
+            (Action::Dropped, false) => "dropped",
+            (Action::Dropped, true) => "would-drop",
+        };
+        self.add(state, message);
     }
 
     /// A finding that needs the user.
@@ -78,7 +94,7 @@ mod tests {
             dry_run: true,
             ..Report::new()
         };
-        report.add("removed", "a");
+        report.did(Action::Removed, "a");
         report.add("note", "b");
         assert_eq!(report.to_string(), "would-remove  a\nnote          b\n");
     }

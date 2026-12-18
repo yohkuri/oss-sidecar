@@ -4,10 +4,10 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 use serde_json::json;
-use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing};
+use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere};
 use support::linked::put;
 
 const BEGIN: &str = "# >>> oss-sidecar: connection files >>>";
@@ -15,12 +15,6 @@ const BEGIN: &str = "# >>> oss-sidecar: connection files >>>";
 impl Fresh {
     fn has_record(&self) -> bool {
         self.exists("foo/.git/oss-sidecar/owned.json")
-    }
-
-    /// Runs `args` in `cwd` where Claude Code keeps the settings with each
-    /// worktree, as it does for a checkout that is the home directory.
-    fn per_worktree(&self, cwd: &str, args: &[&str]) -> Ran {
-        Ran::of(self.command(cwd, args).env("HOME", self.at("foo")))
     }
 
     /// Asserts that nothing the tool makes is in `worktree`.
@@ -43,12 +37,9 @@ impl Fresh {
     }
 }
 
-/// The messages of the findings whose state is one of `states`.
-fn messages<'r>(ran: &'r Ran, states: &[&str]) -> Vec<&'r str> {
-    let lines = ran
-        .lines
-        .iter()
-        .filter(|(state, _)| states.contains(&state.as_str()));
+/// The messages of the findings whose state is `wanted`, in order.
+fn messages(ran: &Ran, wanted: impl Fn(&str) -> bool) -> Vec<&str> {
+    let lines = ran.lines.iter().filter(|(state, _)| wanted(state));
     let mut messages: Vec<&str> = lines.map(|(_, message)| message.as_str()).collect();
     messages.sort_unstable();
     messages
@@ -143,14 +134,10 @@ fn a_dry_run_tells_what_unlink_does_and_changes_nothing() {
     assert!(fx.exists("foo/GEMINI.md"));
 
     let done = fx.unlink("foo", &[]);
-    let mut would: Vec<&str> = planned
-        .lines
-        .iter()
-        .filter(|(state, _)| state.starts_with("would-"))
-        .map(|(_, message)| message.as_str())
-        .collect();
-    would.sort_unstable();
-    let mut did = messages(&done, &["unset", "removed", "dropped"]);
+    let would = messages(&planned, |state| state.starts_with("would-"));
+    let mut did = messages(&done, |state| {
+        matches!(state, "unset" | "removed" | "dropped")
+    });
     // Whether `.claude` is left empty is not foretold.
     did.retain(|message| !message.ends_with("/.claude/"));
     assert_eq!(would, did);
@@ -158,12 +145,7 @@ fn a_dry_run_tells_what_unlink_does_and_changes_nothing() {
 
 #[test]
 fn a_worktree_removed_with_git_holds_nothing_open() {
-    let fx = Fresh::new();
-    fx.worktree("wt");
-    assert_eq!(
-        fx.per_worktree("foo-local", &["link", "../foo"]).code,
-        Some(0)
-    );
+    let fx = Fresh::linked_per_worktree();
     assert!(fx.exists(&format!("wt/{SETTINGS}")));
     fx.git(&["-C", "foo", "worktree", "remove", "--force", "../wt"]);
     let planned = fx.per_worktree("foo", &["unlink", "--dry-run"]);
@@ -175,12 +157,7 @@ fn a_worktree_removed_with_git_holds_nothing_open() {
 
 #[test]
 fn the_settings_of_a_worktree_that_moved_are_found() {
-    let fx = Fresh::new();
-    fx.worktree("wt");
-    assert_eq!(
-        fx.per_worktree("foo-local", &["link", "../foo"]).code,
-        Some(0)
-    );
+    let fx = Fresh::linked_per_worktree();
     fx.git(&["-C", "foo", "worktree", "move", "../wt", "../moved"]);
     let ran = fx.per_worktree("foo", &["unlink"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
@@ -245,7 +222,8 @@ fn files_of_others_in_the_codex_keep_it_but_not_the_grant() {
         exclude.contains(&format!("{BEGIN}\n/notes/\n")),
         "{exclude}"
     );
-    let entries = fx.record()["shared"].as_array().unwrap().clone();
+    let record = fx.record();
+    let entries = record["shared"].as_array().unwrap();
     assert!(entries.iter().any(|entry| entry["id"] == "exclude"));
 
     fs::remove_file(fx.at("foo/.codex/extra")).unwrap();
@@ -362,12 +340,7 @@ fn settings_entries_that_were_there_before_stay() {
 
 #[test]
 fn each_worktrees_deny_stays_with_its_own_codex() {
-    let fx = Fresh::new();
-    fx.worktree("wt");
-    assert_eq!(
-        fx.per_worktree("foo-local", &["link", "../foo"]).code,
-        Some(0)
-    );
+    let fx = Fresh::linked_per_worktree();
     put(&fx.at("foo/.codex/config.toml"), "changed = 1\n");
     assert_eq!(fx.per_worktree("foo", &["unlink"]).code, Some(1));
     fx.clean("wt");
@@ -392,10 +365,11 @@ fn settings_that_the_project_tracks_now_are_not_touched() {
 fn git_is_asked_right_before_each_removal() {
     let fx = Fresh::linked();
     // Staged while unlink is busy with another item.
-    let foo = fx.at("foo");
-    let stage = format!("git -C '{foo}' add -f {SETTINGS}");
-    let first = before_writing("GEMINI.md", &stage).replace("PATH=/usr/bin:/bin; ", "");
-    let first = first.replace("git -C", &format!("'{}' -C", fx.at("bin/git")));
+    let (git, foo) = (fx.at("bin/git"), fx.at("foo"));
+    let first = before_writing(
+        "GEMINI.md",
+        &format!("'{git}' -C '{foo}' add -f {SETTINGS}"),
+    );
     let before = fx.settings();
     let ran = fx.unlink_with("foo", &first);
     assert_eq!(ran.code, Some(1), "{ran:?}");
@@ -438,10 +412,9 @@ fn a_pattern_that_could_not_be_taken_out_is_not_told_as_dropped() {
     if fx.as_root() {
         return;
     }
-    let info = fx.at("foo/.git/info");
-    fs::set_permissions(&info, fs::Permissions::from_mode(0o555)).unwrap();
+    fx.chmod("foo/.git/info", 0o555);
     let ran = fx.unlink("foo", &[]);
-    fs::set_permissions(&info, fs::Permissions::from_mode(0o755)).unwrap();
+    fx.chmod("foo/.git/info", 0o755);
     assert_eq!(ran.code, Some(2), "{ran:?}");
     let told = |(state, message): &(String, String)| {
         state == "dropped" && message.contains("info/exclude")
@@ -563,11 +536,7 @@ fn a_worktree_out_of_reach_keeps_its_items_and_the_guard() {
 
 #[test]
 fn the_main_worktree_of_a_separate_git_directory_is_unlinked_from_itself() {
-    let fx = Fresh::new();
-    fs::remove_dir_all(fx.at("foo")).unwrap();
-    fx.git(&["init", "-q", "--separate-git-dir", "meta", "foo"]);
-    let url = "https://github.com/example/foo.git";
-    fx.git(&["-C", "foo", "remote", "add", "origin", url]);
+    let fx = Fresh::separate_git_dir();
     assert_eq!(fx.link("foo-local", &[]).code, Some(0));
     fx.worktree("wt");
     fx.link("wt", &[]);
@@ -591,8 +560,7 @@ fn the_main_worktree_of_a_separate_git_directory_is_unlinked_from_itself() {
 #[test]
 fn a_sidecar_that_a_first_link_was_cut_off_writing_for_stays_known() {
     let fx = Fresh::new();
-    let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
-    assert_eq!(fx.link_with("foo-local", &[], &cut).code, None);
+    fx.link_cut_before_settings("foo-local", &[]);
     assert!(fx.exists("foo/GEMINI.md"));
     assert_eq!(fx.record()["earlier"], json!([fx.at("foo-local")]));
     // An unlink that cannot take what Git now shows.
@@ -620,8 +588,7 @@ fn the_earlier_sidecar_stays_while_another_worktree_keeps_an_item() {
     let ignore = "/GEMINI.md\n/.codex/\n/.claude/settings.local.json\n";
     put(&fx.at("foo/.gitignore"), ignore);
     put(&fx.at("wt/.gitignore"), ignore);
-    let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
-    assert_eq!(fx.link_with("foo-local", &[], &cut).code, None);
+    fx.link_cut_before_settings("foo-local", &[]);
     put(&fx.at("wt/.gitignore"), format!("{ignore}!/GEMINI.md\n"));
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
@@ -646,11 +613,7 @@ fn cut_off(first: usize, step: usize) -> usize {
     loop {
         assert_eq!(fx.link("foo-local", &[]).code, Some(0));
         fx.leak(&store);
-        let cut = format!(
-            "n=0; [ -f \"$0.calls\" ] && read -r n < \"$0.calls\"; n=$((n + 1)); \
-             echo $n > \"$0.calls\"; [ $n = {at} ] && kill -9 $PPID && exit"
-        );
-        let ran = fx.unlink_with("foo", &cut);
+        let ran = fx.unlink_with("foo", &cut_at(at));
         if ran.code.is_some() {
             assert_eq!(ran.code, Some(0), "{ran:?}");
             return at;
@@ -674,14 +637,7 @@ fn cut_off(first: usize, step: usize) -> usize {
 
 #[test]
 fn cut_off_anywhere_it_goes_on_and_the_guard_watches_meanwhile() {
-    const THREADS: usize = 6;
-    std::thread::scope(|scope| {
-        let runs: [_; THREADS] =
-            std::array::from_fn(|i| scope.spawn(move || cut_off(i + 1, THREADS)));
-        for run in runs {
-            assert!(run.join().unwrap() > 10);
-        }
-    });
+    cut_off_everywhere(cut_off, 10);
 }
 
 #[test]

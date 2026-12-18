@@ -9,6 +9,7 @@ use std::io;
 
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Edit};
+use crate::ownership::Entry;
 
 const BEGIN: &str = "# >>> oss-sidecar: connection files >>>";
 const END: &str = "# <<< oss-sidecar <<<";
@@ -51,23 +52,69 @@ pub fn add<'p>(common_dir: &str, patterns: &[&'p str]) -> io::Result<Vec<&'p str
     })
 }
 
-/// Takes `patterns` out of the block and returns those that were there. A
-/// block left without a line goes, marks and all.
-pub fn remove<'p>(
+/// What [`remove`] takes out of the block, and the lines it leaves there,
+/// which are the user's once the marks are gone.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Removed<'p> {
+    pub patterns: Vec<&'p str>,
+    /// One that is not UTF-8 is left out.
+    pub left: Vec<String>,
+}
+
+/// Takes `patterns` out of the block. A block left without a line goes,
+/// marks and all.
+pub fn remove<'p>(common_dir: &str, patterns: &[&'p str], marks: Marks) -> io::Result<Removed<'p>> {
+    removal(common_dir, patterns, marks, true)
+}
+
+/// What [`remove`] would do, with nothing written.
+pub fn preview_remove<'p>(
     common_dir: &str,
     patterns: &[&'p str],
     marks: Marks,
-) -> io::Result<Vec<&'p str>> {
+) -> io::Result<Removed<'p>> {
+    removal(common_dir, patterns, marks, false)
+}
+
+fn removal<'p>(
+    common_dir: &str,
+    patterns: &[&'p str],
+    marks: Marks,
+    write: bool,
+) -> io::Result<Removed<'p>> {
     let path = path(common_dir);
     let info = fsx::path_kind(dirname(&path)).map_err(|e| named(&path, e))?;
     if info.is_none() {
-        return Ok(Vec::new());
+        return Ok(Removed::default());
     }
-    edit(&path, |file| {
+    let change = |file: File| {
         let mut removed = patterns.to_vec();
         removed.retain(|pattern| file.holds(pattern));
-        (file.without(&removed, marks), removed)
-    })
+        let (content, left) = file.without(&removed, marks);
+        (
+            content,
+            Removed {
+                patterns: removed,
+                left,
+            },
+        )
+    };
+    if write {
+        return edit(&path, change);
+    }
+    let data = fsx::read_file(&path).map_err(|e| named(&path, e))?;
+    Ok(change(File::parse(&data.unwrap_or_default())).1)
+}
+
+/// The patterns that the common record's exclude entry `entry` lists.
+pub fn recorded(entry: &Entry) -> impl Iterator<Item = &str> {
+    let patterns = entry
+        .get("patterns")
+        .and_then(|patterns| patterns.as_array());
+    patterns
+        .into_iter()
+        .flatten()
+        .filter_map(|pattern| pattern.as_str())
 }
 
 /// Edits the file at `path`, to hold the content that `change` gives. A
@@ -155,14 +202,17 @@ impl<'a> File<'a> {
         self.content(added.as_bytes())
     }
 
-    /// The content without `patterns` in the block.
-    fn without(mut self, patterns: &[&str], marks: Marks) -> Vec<u8> {
+    /// The content without `patterns` in the block, and the lines left in
+    /// it.
+    fn without(mut self, patterns: &[&str], marks: Marks) -> (Vec<u8>, Vec<String>) {
         self.block
             .retain(|line| !patterns.iter().any(|ours| bare(line) == ours.as_bytes()));
         if marks == Marks::Drop || self.block.is_empty() {
             (self.begin, self.end) = (None, None);
         }
-        self.content(&[])
+        let left = self.block.iter().map(|line| bare(line));
+        let left = left.filter_map(|line| Some(std::str::from_utf8(line).ok()?.to_owned()));
+        (self.content(&[]), left.collect())
     }
 
     /// All the lines, and `added` at the end of the block.
@@ -224,17 +274,26 @@ mod tests {
         // What is there already is not added, so not the tool's to remove.
         assert_eq!(add(dir.path(), &["mine", "/x"]).unwrap(), ["/x"]);
         let ours = ["/GEMINI.md", "/.codex/", "/x", "/gone"];
+        // A preview tells the same, and writes nothing.
+        let before = content(&dir);
+        let previewed = preview_remove(dir.path(), &ours, Marks::Keep).unwrap();
+        assert_eq!(content(&dir), before);
         let removed = remove(dir.path(), &ours, Marks::Keep).unwrap();
-        assert_eq!(removed, ours[..3]);
+        assert_eq!(removed, previewed);
+        assert_eq!(
+            (removed.patterns, removed.left),
+            (ours[..3].to_vec(), vec!["mine".to_owned()])
+        );
         assert_eq!(content(&dir), marked("*.log\n[\nmine\n]\n/tail\n"));
         // A pattern outside the block is the user's.
         assert!(
             remove(dir.path(), &["*.log"], Marks::Keep)
                 .unwrap()
+                .patterns
                 .is_empty()
         );
         assert_eq!(
-            remove(dir.path(), &["mine"], Marks::Keep).unwrap(),
+            remove(dir.path(), &["mine"], Marks::Keep).unwrap().patterns,
             ["mine"]
         );
         assert_eq!(content(&dir), b"*.log\n/tail\n");
@@ -244,13 +303,20 @@ mod tests {
     fn without_the_marks_the_lines_left_are_the_users() {
         let dir = git_dir(&marked("*.log\n[\n/GEMINI.md\n/.codex/\n]\n/tail\n"));
         assert_eq!(
-            remove(dir.path(), &["/.codex/"], Marks::Drop).unwrap(),
+            remove(dir.path(), &["/.codex/"], Marks::Drop)
+                .unwrap()
+                .patterns,
             ["/.codex/"]
         );
         assert_eq!(content(&dir), b"*.log\n/GEMINI.md\n/tail\n");
         assert!(read(dir.path()).unwrap().is_empty());
         // Again, there is no block to take them off.
-        assert!(remove(dir.path(), &OURS, Marks::Drop).unwrap().is_empty());
+        assert!(
+            remove(dir.path(), &OURS, Marks::Drop)
+                .unwrap()
+                .patterns
+                .is_empty()
+        );
         assert_eq!(content(&dir), b"*.log\n/GEMINI.md\n/tail\n");
     }
 
@@ -311,13 +377,23 @@ mod tests {
     fn nothing_to_do_writes_nothing() {
         let dir = TestDir::new();
         assert!(read(dir.path()).unwrap().is_empty());
-        assert!(remove(dir.path(), &OURS, Marks::Drop).unwrap().is_empty());
+        assert!(
+            remove(dir.path(), &OURS, Marks::Drop)
+                .unwrap()
+                .patterns
+                .is_empty()
+        );
         assert!(!fs::exists(dir.at("info")).unwrap());
         // Git makes no info/ from an empty template.
         assert_eq!(add(dir.path(), &OURS).unwrap(), OURS);
         let before = fs::metadata(dir.at("info/exclude")).unwrap();
         assert!(add(dir.path(), &OURS).unwrap().is_empty());
-        assert!(remove(dir.path(), &["/x"], Marks::Keep).unwrap().is_empty());
+        assert!(
+            remove(dir.path(), &["/x"], Marks::Keep)
+                .unwrap()
+                .patterns
+                .is_empty()
+        );
         let after = fs::metadata(dir.at("info/exclude")).unwrap();
         assert_eq!(before.ino(), after.ino());
     }

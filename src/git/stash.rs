@@ -13,41 +13,29 @@ impl Git<'_> {
     /// worktree and its index, and among the untracked and ignored files it
     /// keeps, in order.
     pub fn stash_paths(&self, cwd: &str, stash: &str) -> Result<Vec<String>, Error> {
-        let (base, index, untracked) = (
-            format!("{stash}^1"),
-            format!("{stash}^2"),
-            format!("{stash}^3"),
-        );
-        let diff =
-            |to: &str| ["diff", "--no-renames", "--name-only", "-z", &base, to].map(str::to_owned);
-        let commands = [
-            diff(stash).to_vec(),
-            diff(&index).to_vec(),
-            // Only `stash -u` and `-a` make the third parent.
-            ["ls-tree", "-r", "-z", "--name-only", &untracked]
-                .map(str::to_owned)
-                .to_vec(),
-        ];
+        let (base, index) = (format!("{stash}^1"), format!("{stash}^2"));
         let mut paths = Vec::new();
-        for (index, args) in commands.into_iter().enumerate() {
-            let output = if index < 2 {
-                self.run(&args, cwd, Call::CHECKED)?
-            } else {
-                let Some(output) = self.find(&args, cwd)? else {
-                    continue;
-                };
-                output
-            };
-            for path in decode(&output.stdout)?.split('\0') {
-                if !path.is_empty() {
-                    paths.push(path.to_owned());
-                }
-            }
+        for to in [stash, &index] {
+            let args = ["diff", "--no-renames", "--name-only", "-z", &base, to];
+            names(&mut paths, &self.run(&args, cwd, Call::CHECKED)?.stdout)?;
+        }
+        // Only `stash -u` and `-a` make the third parent.
+        let untracked = format!("{stash}^3");
+        let args = ["ls-tree", "-r", "-z", "--name-only", &untracked];
+        if let Some(output) = self.find(&args, cwd)? {
+            names(&mut paths, &output.stdout)?;
         }
         paths.sort();
         paths.dedup();
         Ok(paths)
     }
+}
+
+/// Adds the NUL-separated names in `output` to `paths`.
+fn names(paths: &mut Vec<String>, output: &[u8]) -> Result<(), Error> {
+    let found = decode(output)?.split('\0').filter(|path| !path.is_empty());
+    paths.extend(found.map(str::to_owned));
+    Ok(())
 }
 
 #[cfg(test)]

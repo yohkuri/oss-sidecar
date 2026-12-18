@@ -14,7 +14,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::base::json::{self, Map, Value};
@@ -123,10 +122,12 @@ impl Record {
     /// Whether nothing of the tool's is left, nor a sidecar that what is
     /// left in another worktree may name.
     pub fn is_empty(&self) -> bool {
-        self.items().next().is_none()
-            && self.shared().next().is_none()
-            && self.store().is_none()
-            && self.list(EARLIER).is_empty()
+        !self.has_entries() && self.store().is_none() && self.list(EARLIER).is_empty()
+    }
+
+    /// Whether the record lists an item or an entry in a shared file.
+    fn has_entries(&self) -> bool {
+        self.items().next().is_some() || self.shared().next().is_some()
     }
 
     /// The real path of the sidecar that the last `link` verified.
@@ -425,9 +426,8 @@ impl Records {
     /// may name them, so the guard looks for their paths. Only `unlink`
     /// loads the records of every worktree, as this needs.
     pub fn close(&mut self) -> Result<(), Error> {
-        let open =
-            |record: &Record| record.items().next().is_some() || record.shared().next().is_some();
-        if open(&self.common) || self.worktrees.values().flatten().any(open) {
+        let mut worktrees = self.worktrees.values().flatten();
+        if self.common.has_entries() || worktrees.any(Record::has_entries) {
             return Ok(());
         }
         self.change_common(Record::close)
@@ -555,27 +555,38 @@ pub fn stores(common_dir: &str) -> Result<Option<Stores>, Error> {
     }
 }
 
+/// The Git directories of a clone that may hold a record: the common one,
+/// `common_dir`, then that of each linked worktree in order, also one whose
+/// worktree is gone.
+pub fn git_dirs(common_dir: &str) -> io::Result<Vec<String>> {
+    let mut git_dirs = vec![common_dir.to_owned()];
+    let base = join(common_dir, "worktrees");
+    let entries = match fs::read_dir(&base) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(git_dirs),
+        entries => entries.map_err(|e| io::Error::new(e.kind(), format!("{base}: {e}")))?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        // Not one beside them, such as a .DS_Store.
+        if entry.file_type()?.is_dir()
+            && let Some(name) = entry.file_name().to_str()
+        {
+            git_dirs.push(join(&base, name));
+        }
+    }
+    git_dirs[1..].sort();
+    Ok(git_dirs)
+}
+
 /// Whether any worktree of the clone has a record, also one that cannot be
 /// read.
 pub fn any(common_dir: &str) -> io::Result<bool> {
-    // Not `exists`, which is false for a symlink that leads nowhere.
-    let recorded = |git_dir: &Path| match fs::symlink_metadata(git_dir.join(RECORD_PATH)) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        // Beside the worktrees' directories, as a .DS_Store is.
-        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(false),
-        Err(e) => Err(e),
-    };
-    if recorded(Path::new(common_dir))? {
-        return Ok(true);
-    }
-    let worktrees = match fs::read_dir(join(common_dir, "worktrees")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        worktrees => worktrees?,
-    };
-    for worktree in worktrees {
-        if recorded(&worktree?.path())? {
-            return Ok(true);
+    for git_dir in git_dirs(common_dir)? {
+        // Not `exists`, which is false for a symlink that leads nowhere.
+        match fs::symlink_metadata(join(&git_dir, RECORD_PATH)) {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(false)

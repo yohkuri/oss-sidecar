@@ -255,6 +255,12 @@ fn run_with_git<T>(
     command(&git, &posix_path::abspath(".")?)
 }
 
+/// The root of the working tree that holds `cwd`.
+fn worktree_root(git: &Git, cwd: &str) -> Result<String> {
+    let top = git.toplevel(cwd)?;
+    top.ok_or_else(|| format!("{cwd} is not inside a Git working tree").into())
+}
+
 /// The table `[name]` of a manifest, `table`, which must be there and valid
 /// for a command about the `kept` of the sidecar. Another module's invalid
 /// table does not matter here.
@@ -277,6 +283,18 @@ struct Printed {
     stdout: String,
     stderr: String,
     status: u8,
+}
+
+impl Printed {
+    /// What `command` printed when `why` stopped it after the findings in
+    /// `report`.
+    fn failed(command: &str, report: Report, why: &dyn std::error::Error) -> Printed {
+        Printed {
+            stderr: told(command, why),
+            status: 2,
+            ..Printed::from(report)
+        }
+    }
 }
 
 impl From<Report> for Printed {
