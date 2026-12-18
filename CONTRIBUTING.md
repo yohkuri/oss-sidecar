@@ -8,17 +8,19 @@ This guide is for working on oss-sidecar itself. To use the tool, see the
 
 - Python 3.14 or later and Git, as in the README's
   [Requirements](README.md#requirements). With Git older than 2.54, the tests
-  of config-based hooks are skipped. The tool and its tests need nothing else:
-  the project has no runtime dependencies.
+  of config-based hooks are skipped. The Python version and its tests need
+  nothing else: it has no runtime dependencies.
 - [uv](https://docs.astral.sh/uv/) for the checks. `scripts/check` installs the
   versions of ruff and ty that `uv.lock` pins.
 - Node 22 or later, for the Markdown check, which runs markdownlint-cli2
   through `npx`.
 - [rustup](https://rustup.rs/), for the Rust implementation that is replacing
   the Python one. `rust-toolchain.toml` pins the toolchain, with rustfmt and
-  clippy; `rustup toolchain install` installs it. Until the Rust version is
-  accepted, the Python one in `src/oss_sidecar` stays the reference, and the
-  Rust sources share `src/` with it.
+  clippy; `rustup toolchain install` installs it. The Python version in
+  `src/oss_sidecar` is still the one shipped, but not the reference for the
+  Rust one, and the Rust sources share `src/` with it. See
+  [Implementation](docs/design.md#implementation) for what the port keeps and
+  how its tests and reviews weigh compatibility.
 
 To try a command from your checkout without installing it:
 
@@ -33,7 +35,7 @@ it only when you mean those hooks to run your version.
 ## Tests
 
 ```sh
-python3 tests/run.py               # the whole suite, in parallel
+python3 tests/run.py               # the whole Python suite, in parallel
 python3 tests/run.py test_remote   # one module, class or test
 python3 tests/run.py -v -j 4       # each test's result, with 4 workers
 python3 tests/run.py -j 1          # the suite as loaded, in one process
@@ -50,12 +52,12 @@ The Rust tests run with Cargo:
 cargo test --locked
 ```
 
-A test that runs Git, the CLI or `gh` should derive from `RepoTestCase` in
-`tests/helpers.py`. It gives each test a throwaway directory, `HOME` and global
-Git config, so your own Git and agent configuration stays out, and puts a stub
-`gh` first on `PATH`; `FakeGh` answers the calls a test expects, so the test
-needs no network or login. A test that derives from `unittest.TestCase` gets
-none of this.
+A Python test that runs Git, the CLI or `gh` should derive from `RepoTestCase`
+in `tests/helpers.py`. It gives each test a throwaway directory, `HOME` and
+global Git config, so your own Git and agent configuration stays out, and puts a
+stub `gh` first on `PATH`; `FakeGh` answers the calls a test expects, so the
+test needs no network or login. A test that derives from `unittest.TestCase`
+gets none of this.
 
 ## Checks
 
