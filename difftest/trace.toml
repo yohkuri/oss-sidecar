@@ -671,7 +671,7 @@
 "test_items.GeminiTest.test_used" = "rust:oss-sidecar/lib/oss_sidecar::connection::gemini::tests::a_symlink_is_the_tools_when_the_record_names_its_target"
 "test_link.LinkTest.test_a_claude_dir_swapped_after_the_check_is_not_written" = "rust:oss-sidecar/lib/oss_sidecar::connection::settings::tests::a_claude_directory_swapped_after_it_was_opened_is_not_followed"
 "test_link.LinkTest.test_a_dangling_symlinked_exclude_is_a_clear_error" = "rust:oss-sidecar/test/link::what_was_done_before_an_error_is_told"
-"test_link.LinkTest.test_a_failure_after_writing_settings_still_lets_unlink_clean_up" = "rust:oss-sidecar/test/unlink::it_takes_away_what_link_made_in_every_worktree"
+"test_link.LinkTest.test_a_failure_after_writing_settings_still_lets_unlink_clean_up" = "n/a:Rust records the entries before it writes them, so a failure after the write leaves them recorded"
 "test_link.LinkTest.test_a_link_already_pointing_at_the_new_sidecar_is_not_held_by_an_old_record" = "rust:oss-sidecar/test/unlink::what_is_as_the_tool_makes_it_but_was_not_made_by_it_stays"
 "test_link.LinkTest.test_a_pending_record_does_not_take_foreign_items" = "rust:oss-sidecar/test/link::a_pending_record_takes_nothing_of_others"
 "test_link.LinkTest.test_a_removed_worktree_does_not_hold_unlink_open" = "rust:oss-sidecar/test/unlink::a_worktree_removed_with_git_holds_nothing_open"

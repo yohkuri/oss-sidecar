@@ -447,7 +447,9 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     fx.chmod("foo/.git/info", 0o755);
     assert_eq!(ran.code, Some(2));
     assert!(ran.err.contains("info/exclude"), "{}", ran.err);
-    assert!(!fx.exists("foo/.git/oss-sidecar/owned.json"));
+    // Only the sidecar it was writing for, which the next link takes out.
+    let record = json!({"version": 1, "items": [], "earlier": [fx.at("foo-local")], "shared": []});
+    assert_eq!(fx.record(), record);
 
     fs::create_dir(fx.at("foo/.claude")).unwrap();
     fx.chmod("foo/.claude", 0o555);

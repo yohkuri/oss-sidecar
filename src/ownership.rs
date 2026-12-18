@@ -120,9 +120,13 @@ impl Record {
         Ok(())
     }
 
-    /// Whether nothing of the tool's is left.
+    /// Whether nothing of the tool's is left, nor a sidecar that what is
+    /// left in another worktree may name.
     pub fn is_empty(&self) -> bool {
-        self.items().next().is_none() && self.shared().next().is_none() && self.store().is_none()
+        self.items().next().is_none()
+            && self.shared().next().is_none()
+            && self.store().is_none()
+            && self.list(EARLIER).is_empty()
     }
 
     /// The real path of the sidecar that the last `link` verified.
@@ -417,18 +421,16 @@ impl Records {
     }
 
     /// Forgets the sidecars, the earlier ones and what was moved into them,
-    /// once no record lists anything of the tool's, and returns whether it
-    /// did. Until then what is left may name them, so the guard looks for
-    /// their paths. Only `unlink` loads the records of every worktree, as
-    /// this needs.
-    pub fn close(&mut self) -> Result<bool, Error> {
+    /// once no record lists anything of the tool's. Until then what is left
+    /// may name them, so the guard looks for their paths. Only `unlink`
+    /// loads the records of every worktree, as this needs.
+    pub fn close(&mut self) -> Result<(), Error> {
         let open =
             |record: &Record| record.items().next().is_some() || record.shared().next().is_some();
         if open(&self.common) || self.worktrees.values().flatten().any(open) {
-            return Ok(false);
+            return Ok(());
         }
-        self.change_common(Record::close)?;
-        Ok(true)
+        self.change_common(Record::close)
     }
 
     /// The record of the worktree with this Git directory, one of those
@@ -763,6 +765,7 @@ mod tests {
         assert!(keeps(|record| record.put_item("a", Entry::new())));
         assert!(keeps(|record| record.put_shared("a", Entry::new())));
         assert!(keeps(|record| record.set_store("/s")));
+        assert!(keeps(|record| record.plan_store("/s")));
         // What was moved aside is the user's, not the tool's.
         assert!(!keeps(|record| record.add_moved("/s/x")));
     }
@@ -894,21 +897,24 @@ mod tests {
         records
             .change_common(|record| record.plan_store("/b"))
             .unwrap();
-        let empty = |record: &mut Record| {
-            record.drop_item(".codex");
-            record.drop_shared("exclude");
-        };
-        records.change_common(empty).unwrap();
         records
             .change_worktree(&linked, |record| record.put_item("a", Entry::new()))
             .unwrap();
-        // What a worktree keeps may name them still.
-        assert!(!records.close().unwrap());
-        assert_eq!(stores(common.path()).unwrap().unwrap().earlier, ["/b"]);
+        // As after a first link cut off: no store, and nothing else but the
+        // sidecar that the worktree's item may name.
+        let empty = |record: &mut Record| {
+            record.drop_item(".codex");
+            record.drop_shared("exclude");
+            record.0.shift_remove("store");
+        };
+        records.change_common(empty).unwrap();
+        records.close().unwrap();
+        let read = || Record::load(common.path()).unwrap();
+        assert_eq!(read().list(EARLIER), ["/b"]);
         records
             .change_worktree(&linked, |record| record.drop_item("a"))
             .unwrap();
-        assert!(records.close().unwrap());
+        records.close().unwrap();
         assert!(!fs::exists(common.at(RECORD_PATH)).unwrap());
     }
 

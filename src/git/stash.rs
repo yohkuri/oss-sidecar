@@ -29,9 +29,14 @@ impl Git<'_> {
                 .to_vec(),
         ];
         let mut paths = Vec::new();
-        for args in commands {
-            let Some(output) = self.find(&args, cwd)? else {
-                continue;
+        for (index, args) in commands.into_iter().enumerate() {
+            let output = if index < 2 {
+                self.run(&args, cwd, Call::CHECKED)?
+            } else {
+                let Some(output) = self.find(&args, cwd)? else {
+                    continue;
+                };
+                output
             };
             for path in decode(&output.stdout)?.split('\0') {
                 if !path.is_empty() {

@@ -4,7 +4,7 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use serde_json::json;
 use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing};
@@ -405,6 +405,55 @@ fn git_is_asked_right_before_each_removal() {
 }
 
 #[test]
+fn a_file_put_in_place_of_the_symlink_meanwhile_stays() {
+    let fx = Fresh::linked();
+    let swap = format!("rm '{0}'; echo mine > '{0}'", fx.at("foo/GEMINI.md"));
+    let ran = fx.unlink_with("foo", &before_writing("GEMINI.md", &swap));
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &["GEMINI.md", "changed just now"]);
+    assert_eq!(fx.read("foo/GEMINI.md"), "mine\n");
+}
+
+#[test]
+fn settings_that_cannot_be_looked_at_keep_their_pattern() {
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return; // Root looks at them all the same.
+    }
+    fx.chmod("foo/.claude", 0o000);
+    let ran = fx.unlink("foo", &[]);
+    fx.chmod("foo/.claude", 0o755);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert_eq!(fx.excluded(), ["/.claude/settings.local.json"]);
+    assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.clean("foo");
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn a_pattern_that_could_not_be_taken_out_is_not_told_as_dropped() {
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return;
+    }
+    let info = fx.at("foo/.git/info");
+    fs::set_permissions(&info, fs::Permissions::from_mode(0o555)).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    fs::set_permissions(&info, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    let told = |(state, message): &(String, String)| {
+        state == "dropped" && message.contains("info/exclude")
+    };
+    assert!(!ran.lines.iter().any(told), "{ran:?}");
+    assert!(fx.read("foo/.git/info/exclude").contains("/GEMINI.md"));
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(!fx.read("foo/.git/info/exclude").contains("oss-sidecar"));
+}
+
+#[test]
 fn a_symlinked_claude_directory_is_not_gone_through() {
     let fx = Fresh::linked();
     fs::rename(fx.at("foo/.claude"), fx.at("elsewhere")).unwrap();
@@ -561,6 +610,28 @@ fn a_sidecar_that_a_first_link_was_cut_off_writing_for_stays_known() {
         err.contains(&format!("the sidecar's earlier path '{old}'")),
         "{err}"
     );
+}
+
+#[test]
+fn the_earlier_sidecar_stays_while_another_worktree_keeps_an_item() {
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    // Nothing needs a pattern, so the common record has no entry of its own.
+    let ignore = "/GEMINI.md\n/.codex/\n/.claude/settings.local.json\n";
+    put(&fx.at("foo/.gitignore"), ignore);
+    put(&fx.at("wt/.gitignore"), ignore);
+    let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
+    assert_eq!(fx.link_with("foo-local", &[], &cut).code, None);
+    put(&fx.at("wt/.gitignore"), format!("{ignore}!/GEMINI.md\n"));
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    fx.clean("foo");
+    let old = fx.at("foo-local");
+    assert_eq!(fx.record()["earlier"], json!([old]));
+    fx.move_sidecar("elsewhere");
+    fx.link("elsewhere", &["../foo"]);
+    fx.leak(&old);
+    assert_eq!(fx.guard(), Some(1));
 }
 
 /// Cuts unlink off at every call to Git that is `first` or every `step`-th

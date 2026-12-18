@@ -73,7 +73,6 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             report,
             kept: BTreeMap::new(),
             gone: BTreeSet::new(),
-            settings_open: false,
             main_known: checkout.main.is_some(),
         };
         unlinking.items()?;
@@ -178,13 +177,11 @@ struct Unlinking<'a> {
     trees: Vec<Tree>,
     records: Records,
     report: &'a mut Report,
-    /// The items left, as [`PATHS`] has them, by the Git directory of their
-    /// worktree.
+    /// The items left, and the settings that keep entries of the tool's,
+    /// as [`PATHS`] has them, by the Git directory of their worktree.
     kept: BTreeMap<String, BTreeSet<&'static str>>,
     /// What is gone, or would be.
     gone: BTreeSet<String>,
-    /// Whether an entry of the tool's stays in a settings file.
-    settings_open: bool,
     /// Whether the main worktree's root is known from here.
     main_known: bool,
 }
@@ -295,21 +292,23 @@ impl Unlinking<'_> {
     /// whether it is gone.
     fn gemini(&mut self, top: &str, item: &Entry, store: &str) -> Result<bool> {
         let path = join(top, gemini::PATH);
-        match gemini::inspect(top, Some(item), store) {
+        let current = match gemini::inspect(top, Some(item), store) {
             Err(e) => return Ok(self.failed(&path, &e)),
             Ok(gemini::State::Absent) => return Ok(true),
-            Ok(gemini::State::Ours | gemini::State::Stale { .. }) => {}
+            Ok(gemini::State::Ours) => gemini::target(store),
+            Ok(gemini::State::Stale { current }) => current,
             Ok(gemini::State::Used | gemini::State::Foreign) => {
                 let why = "no longer the tool's; left alone";
                 self.report.problem("changed", format!("{path}: {why}"));
                 return Ok(false);
             }
-        }
+        };
         if !self.may_remove(&path, top, standing::GEMINI) {
             return Ok(false);
         }
+        // What is there after Git was asked may be another's.
         if !self.report.dry_run
-            && let Err(e) = fs::remove_file(&path)
+            && let Err(e) = gemini::remove(&path, &current)
         {
             return Ok(self.failed(&path, &e));
         }
@@ -383,12 +382,13 @@ impl Unlinking<'_> {
         for entry in entries {
             let id = text(&entry, "id").unwrap_or_default().to_owned();
             let file = text(&entry, "file").unwrap_or(settings::PATH).to_owned();
-            let left = match self.place(&entry) {
-                Place::Removed => None,
+            let recorded = text(&entry, "git_dir").unwrap_or_default().to_owned();
+            let (left, git_dir) = match self.place(&entry) {
+                Place::Removed => (None, recorded),
                 Place::Unknown => {
                     let why = "its worktree cannot be reached; the record keeps the entries";
                     self.report.problem("kept", format!("{file}: {why}"));
-                    Some(entry)
+                    (Some(entry), recorded)
                 }
                 Place::In(index) => {
                     let Tree { top, git_dir } = &self.trees[index];
@@ -399,10 +399,12 @@ impl Unlinking<'_> {
                     } else {
                         self.kept.values().any(codex_kept)
                     };
-                    self.clean_settings(&top, entry, deny)?
+                    (self.clean_settings(&top, entry, deny)?, git_dir)
                 }
             };
-            self.settings_open |= left.is_some();
+            if left.is_some() {
+                self.keep(&git_dir, settings::PATH);
+            }
             if !self.report.dry_run {
                 self.records.change_common(|record| match left {
                     Some(left) => record.put_shared(&id, left),
@@ -548,11 +550,28 @@ impl Unlinking<'_> {
             }
             Ok(block) => block,
         };
-        let open = !self.kept.is_empty() || self.settings_open;
-        for pattern in &ours {
-            if block.contains(pattern) {
-                self.report.add("dropped", format!("{pattern} from {file}"));
+        let open = !self.kept.is_empty();
+        let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
+        let dropped = if self.report.dry_run {
+            let mut dropped = ours.clone();
+            dropped.retain(|pattern| block.iter().any(|line| line == pattern));
+            dropped
+        } else {
+            let marks = if open {
+                exclude::Marks::Keep
+            } else {
+                exclude::Marks::Drop
+            };
+            match exclude::remove(self.common_dir, &ours, marks) {
+                Err(e) => {
+                    self.report.unchecked("error", e.to_string());
+                    return Ok(());
+                }
+                Ok(dropped) => dropped,
             }
+        };
+        for pattern in dropped {
+            self.report.add("dropped", format!("{pattern} from {file}"));
         }
         if !open {
             for pattern in remaining.iter().filter(|pattern| block.contains(pattern)) {
@@ -562,16 +581,6 @@ impl Unlinking<'_> {
             }
         }
         if self.report.dry_run {
-            return Ok(());
-        }
-        let marks = if open {
-            exclude::Marks::Keep
-        } else {
-            exclude::Marks::Drop
-        };
-        let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
-        if let Err(e) = exclude::remove(self.common_dir, &ours, marks) {
-            self.report.unchecked("error", e.to_string());
             return Ok(());
         }
         // While the marks stay, so does the entry, by which a later unlink
@@ -595,11 +604,20 @@ impl Unlinking<'_> {
     /// tool's.
     fn left_behind(&mut self, index: usize, still: &mut BTreeSet<&'static str>) {
         let tree = &self.trees[index];
-        let there = |path: &&str| {
+        let mut present: Vec<&'static str> = Vec::new();
+        for path in PATHS {
             let at = join(&tree.top, path);
-            !self.gone.contains(&at) && path_kind(&at).is_ok_and(|kind| kind.is_some())
-        };
-        let present: Vec<&'static str> = PATHS.into_iter().filter(there).collect();
+            match path_kind(&at) {
+                Ok(None) => {}
+                Ok(Some(_)) if self.gone.contains(&at) => {}
+                Ok(Some(_)) => present.push(path),
+                Err(e) => {
+                    // What cannot be looked at may still need hiding.
+                    self.report.unchecked("error", format!("{at}: {e}"));
+                    still.insert(path);
+                }
+            }
+        }
         let tracked = match self.git.tracked_among(&tree.top, &present) {
             Ok(tracked) => tracked,
             Err(e) => {
