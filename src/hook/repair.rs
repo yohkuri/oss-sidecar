@@ -21,7 +21,7 @@ use crate::connection::standing::{Standing, Standings, standings};
 use crate::git::{self, Git};
 use crate::link::Linked;
 use crate::manifest;
-use crate::ownership::{self, Entry, Record, Records, is_pending};
+use crate::ownership::{self, Record, Records, is_pending};
 use crate::prelude::STORE_KEY;
 
 /// How long a hook waits for `link` or another hook to finish.
@@ -72,7 +72,8 @@ pub fn run(git: &Git, home: &str, linked: &Linked, top: &str, when: When) -> Opt
     };
     if when == When::SessionStart && repair.settled() {
         // Both items are as the tool made them: no lock and no Git.
-        repair.check_deny();
+        let deny = repair.deny();
+        repair.tell(&deny);
         return Some(repair.found);
     }
     let wait = match git.deadline().remaining() {
@@ -128,9 +129,25 @@ struct Repair<'r> {
 enum Deny {
     /// It is not known which settings Claude Code reads here.
     Unknown,
-    /// The settings at this path lack the rule, or cannot be read.
+    /// The settings at this path lack the rule.
     Lacking(String),
+    /// The settings cannot be read, for this reason.
+    Unreadable(String),
     Held,
+}
+
+impl Deny {
+    /// Why the hook may not make the tool's `.codex/` take effect, or None.
+    fn why_not(&self) -> Option<String> {
+        match self {
+            Deny::Unknown => Some(
+                "the hook cannot tell which settings.local.json Claude Code reads here".to_owned(),
+            ),
+            Deny::Lacking(settings) => Some(format!("{settings} lacks {CODEX_DENY}")),
+            Deny::Unreadable(why) => Some(format!("the hook cannot read the settings ({why})")),
+            Deny::Held => None,
+        }
+    }
 }
 
 impl Repair<'_> {
@@ -249,9 +266,10 @@ impl Repair<'_> {
             // Tracked or shown: `link` and `doctor` report it.
             Standing::Tracked | Standing::Shown => return Ok(()),
         }
-        let item = records.worktree(git_dir).item(codex::NAME).cloned();
-        let ours = match codex::inspect(self.top, item.as_ref(), self.store, None)? {
-            codex::State::Absent if item.is_some() => {
+        let item = records.worktree(git_dir).item(codex::NAME);
+        let (recorded, pending) = (item.is_some(), item.is_some_and(is_pending));
+        let ours = match codex::inspect(self.top, item, self.store, None)? {
+            codex::State::Absent if recorded => {
                 self.found.problems.push(gone(&path));
                 return Ok(());
             }
@@ -266,7 +284,7 @@ impl Repair<'_> {
                 return Ok(());
             }
             codex::State::Foreign => {
-                let whose = if item.is_some() {
+                let whose = if recorded {
                     "is no longer the directory the tool made"
                 } else {
                     "holds content the tool did not write"
@@ -279,9 +297,13 @@ impl Repair<'_> {
             codex::State::Used => return Ok(()), // `link` takes it up
             codex::State::Ours(ours) => ours,
         };
-        if item.as_ref().is_some_and(is_pending)
-            && let Some(why) = self.no_deny()
-        {
+        for name in ours.extra()? {
+            let problem =
+                format!("{path}{name} was not written by the tool; `{NAME} link` moves it aside.");
+            self.found.problems.push(problem);
+        }
+        let deny = (pending || when == When::SessionStart).then(|| self.deny());
+        if pending && let Some(why) = deny.as_ref().and_then(Deny::why_not) {
             // A `link` cut off before it finished: its config.toml may never
             // have taken effect.
             let problem = format!(
@@ -290,20 +312,17 @@ impl Repair<'_> {
             self.found.problems.push(problem);
             return Ok(());
         }
-        for name in ours.extra()? {
-            let problem =
-                format!("{path}{name} was not written by the tool; `{NAME} link` moves it aside.");
-            self.found.problems.push(problem);
-        }
-        self.restore(git_dir, &path, &ours, item.as_ref(), records)?;
-        if when == When::SessionStart {
-            self.check_deny();
+        self.restore(git_dir, &path, &ours, records)?;
+        if when == When::SessionStart
+            && let Some(deny) = &deny
+        {
+            self.tell(deny);
         }
         Ok(())
     }
 
     fn new_codex(&mut self, git_dir: &str, path: &str, records: &mut Records) -> Result<()> {
-        match self.no_deny() {
+        match self.deny().why_not() {
             None => {
                 codex::create(self.top, git_dir, self.store, records)?;
                 let config = join(self.top, codex::CONFIG_PATH);
@@ -325,20 +344,13 @@ impl Repair<'_> {
         git_dir: &str,
         path: &str,
         ours: &Ours,
-        item: Option<&Entry>,
         records: &mut Records,
     ) -> Result<()> {
         let config = join(path, codex::CONFIG.as_str());
-        match ours.config()? {
-            Config::Current => {
-                // A call cut off before it recorded so, or a record of before.
-                let done = ours.done()?;
-                if item != Some(&done) {
-                    records
-                        .change_worktree(git_dir, |record| record.put_item(codex::NAME, done))?;
-                }
-                return Ok(());
-            }
+        let write = match ours.config()? {
+            // Recorded again, as after a call cut off before it recorded so.
+            Config::Current => false,
+            Config::Missing | Config::Stale => true,
             Config::Changed => {
                 let aside = Aside::open(self.git, self.store, &self.linked.common_dir, git_dir);
                 match aside.and_then(|aside| ours.move_aside(codex::CONFIG.as_str(), &aside)) {
@@ -357,13 +369,16 @@ impl Repair<'_> {
                         records.change_common(|record| record.add_moved(&to))?;
                     }
                 }
+                true
             }
-            Config::Missing | Config::Stale => {}
+        };
+        if write {
+            ours.write()?;
+            self.found.done.push(format!("restored {config}."));
         }
-        ours.write()?;
+        // A record as it was is not written again.
         let done = ours.done()?;
         records.change_worktree(git_dir, |record| record.put_item(codex::NAME, done))?;
-        self.found.done.push(format!("restored {config}."));
         Ok(())
     }
 
@@ -375,7 +390,7 @@ impl Repair<'_> {
             return Deny::Unknown;
         }
         let settings = match Settings::open(main) {
-            Err(_) => return Deny::Lacking(join(main, settings::PATH)),
+            Err(e) => return Deny::Unreadable(e.to_string()),
             Ok(settings) => settings,
         };
         let mut change = Change::default();
@@ -384,30 +399,27 @@ impl Repair<'_> {
             .insert(DENY.to_owned(), vec![CODEX_DENY.to_owned()]);
         match settings.preview(&change) {
             Ok(changed) if changed.added.is_empty() => Deny::Held,
-            Ok(_) | Err(_) => Deny::Lacking(settings.path().to_owned()),
+            Ok(_) => Deny::Lacking(settings.path().to_owned()),
+            Err(e) => Deny::Unreadable(e.to_string()),
         }
     }
 
-    /// Why the hook may not make the tool's `.codex/` take effect here, or
-    /// None.
-    fn no_deny(&self) -> Option<String> {
-        match self.deny() {
-            Deny::Unknown => Some(
-                "the hook cannot tell which settings.local.json Claude Code reads here".to_owned(),
+    /// Tells at session start what speaks against the deny where the tool
+    /// owns `.codex/`.
+    fn tell(&mut self, deny: &Deny) {
+        let codex = join(self.top, codex::PATH);
+        let problem = match deny {
+            Deny::Lacking(settings) => {
+                format!(
+                    "{settings} lacks {CODEX_DENY} for the tool's {codex}; `{NAME} link` adds it."
+                )
+            }
+            Deny::Unreadable(why) => format!(
+                "the hook cannot read the settings ({why}) to see that Claude Code may not edit the tool's {codex}; run `{NAME} doctor`."
             ),
-            Deny::Lacking(settings) => Some(format!("{settings} lacks {CODEX_DENY}")),
-            Deny::Held => None,
-        }
-    }
-
-    fn check_deny(&mut self) {
-        if let Deny::Lacking(settings) = self.deny() {
-            let codex = join(self.top, codex::PATH);
-            let problem = format!(
-                "{settings} lacks {CODEX_DENY} for the tool's {codex}; `{NAME} link` adds it."
-            );
-            self.found.start_problems.push(problem);
-        }
+            Deny::Unknown | Deny::Held => return,
+        };
+        self.found.start_problems.push(problem);
     }
 }
 

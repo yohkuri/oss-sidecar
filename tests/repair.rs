@@ -218,30 +218,68 @@ fn nothing_is_repaired_toward_a_sidecar_the_record_does_not_name() {
     assert_eq!(names(&fx.at("wt")), [".git"]);
 }
 
-#[test]
-fn nothing_is_repaired_once_the_link_changed() {
-    let fx = new_worktree();
-    let linked = linked(&fx, "wt");
-    fs::create_dir(fx.at("other-local")).unwrap();
-    fx.git(&[
-        "-C",
-        "foo",
-        "config",
-        "oss-sidecar.store",
-        &fx.at("other-local"),
-    ]);
-    let env = env(&fx, &fx.at("bin"));
+/// Repairs `wt` with the link checked before `change` runs, as when
+/// something happens between the check and the lock.
+fn repair_after(fx: &Fresh, change: impl FnOnce()) -> Option<Found> {
+    let linked = linked(fx, "wt");
+    change();
+    let env = env(fx, &fx.at("bin"));
     let deadline = Deadline::unarmed();
     let git = Git::new(&deadline, &env);
-    let found = repair::run(
+    repair::run(
         &git,
         &fx.at("home"),
         &linked,
         &fx.at("wt"),
         When::SessionStart,
-    );
+    )
+}
+
+#[test]
+fn nothing_is_repaired_once_the_link_changed() {
+    let fx = new_worktree();
+    let found = repair_after(&fx, || {
+        fs::create_dir(fx.at("other-local")).unwrap();
+        let other = fx.at("other-local");
+        fx.git(&["-C", "foo", "config", "oss-sidecar.store", &other]);
+    });
     assert_eq!(found, None);
     assert_eq!(names(&fx.at("wt")), [".git"]);
+}
+
+#[test]
+fn nothing_is_repaired_once_the_manifest_is_newer() {
+    let fx = new_worktree();
+    assert_eq!(repair_after(&fx, || fx.manifest(2, "")), None);
+    assert_eq!(names(&fx.at("wt")), [".git"]);
+}
+
+#[test]
+fn nothing_is_repaired_once_the_worktree_is_gone() {
+    let fx = new_worktree();
+    let found = repair_after(&fx, || fs::remove_dir_all(fx.at("wt")).unwrap());
+    assert_eq!(found, None);
+    assert!(!fx.exists("wt"));
+}
+
+#[test]
+fn settings_that_do_not_read_are_told_with_where_to_look() {
+    let fx = repaired();
+    put(&fx.at(&format!("foo/{SETTINGS}")), "{");
+    let found = repair(&fx, "wt", When::SessionStart);
+    let told = lines(&fx, &found.start_problems);
+    assert_eq!(told.len(), 1, "{found:?}");
+    assert!(
+        told[0]
+            .starts_with("the hook cannot read the settings (/foo/.claude/settings.local.json: "),
+        "{told:?}"
+    );
+    assert!(
+        told[0].ends_with(
+            "to see that Claude Code may not edit the tool's /wt/.codex/; run `oss-sidecar doctor`."
+        ),
+        "{told:?}"
+    );
 }
 
 #[test]
@@ -467,19 +505,23 @@ fn an_unfinished_codex_is_completed_only_behind_the_deny() {
     // As a `link` cut off while it wrote the file leaves it.
     let mut item = codex_item(&fx);
     item["state"] = json!("pending");
+    item.as_object_mut().unwrap().remove("sha256");
     set_codex_item(&fx, item);
     put(&fx.at("wt/.codex/config.toml"), "[sandbox_wo");
+    put(&fx.at("wt/.codex/rules"), "mine\n");
     let settings = without_deny(&fx);
     for when in [When::SessionStart, When::AfterTool] {
         let found = repair(&fx, "wt", when);
         assert_eq!(
             lines(&fx, &found.problems),
             [
-                "/wt/.codex/ was left unfinished, and is not completed, since /foo/.claude/settings.local.json lacks Edit(/.codex/**); run `oss-sidecar link`."
+                "/wt/.codex/rules was not written by the tool; `oss-sidecar link` moves it aside.",
+                "/wt/.codex/ was left unfinished, and is not completed, since /foo/.claude/settings.local.json lacks Edit(/.codex/**); run `oss-sidecar link`.",
             ]
         );
         assert_eq!(fx.read("wt/.codex/config.toml"), "[sandbox_wo");
     }
+    fs::remove_file(fx.at("wt/.codex/rules")).unwrap();
     put(&fx.at(&format!("foo/{SETTINGS}")), settings);
     let found = repair(&fx, "wt", When::AfterTool);
     assert_eq!(

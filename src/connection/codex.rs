@@ -127,7 +127,7 @@ impl Ours {
 pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> Result<(), Error> {
     let path = join(top, NAME);
     let pending = entry([("kind", "codex".into()), ("state", "pending".into())]);
-    records.change_worktree(git_dir, |record| record.put_item(NAME, pending))?;
+    records.change_worktree(git_dir, |record| record.put_item(NAME, pending.clone()))?;
     if let Err(e) = fs::create_dir(&path) {
         records.change_worktree(git_dir, |record| record.drop_item(NAME))?;
         return Err(not_made(e).into());
@@ -137,12 +137,9 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
         want: config(store),
         earlier: Vec::new(),
     };
-    let mut pending = fingerprint(&fstat(&made.dir)?);
-    pending.extend(entry([
-        ("kind", "codex".into()),
-        ("state", "pending".into()),
-    ]));
-    records.change_worktree(git_dir, |record| record.put_item(NAME, pending))?;
+    let mut found = fingerprint(&fstat(&made.dir)?);
+    found.extend(pending);
+    records.change_worktree(git_dir, |record| record.put_item(NAME, found))?;
     made.write()?;
     let done = made.done()?;
     records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
@@ -189,12 +186,10 @@ pub fn inspect(
         |content: &str| matches!(&alone, Found::File(data) if data == content.as_bytes());
     let ours = match item {
         None => false,
-        // Which directory it is, once a cut-off call recorded so.
-        Some(item) if is_pending(item) => {
-            fingerprint_matches(&fstat(&dir)?, item)
-                || names.is_empty()
-                || holds_only(&want)
-                || previous.as_deref().is_some_and(holds_only)
+        // Cut off before it recorded which directory it is: whatever that
+        // call may have left. Once it has, the directory says.
+        Some(item) if is_pending(item) && !item.contains_key("ino") => {
+            names.is_empty() || holds_only(&want) || previous.as_deref().is_some_and(holds_only)
         }
         Some(item) => fingerprint_matches(&fstat(&dir)?, item),
     };
@@ -456,5 +451,12 @@ mod tests {
         item.extend(pending());
         let found = ours(&part, &item, None);
         assert_eq!(found.config().unwrap(), Config::Changed);
+        // Another directory in its place is not the tool's, empty or not.
+        assert!(matches!(
+            look(&holding(None), Some(&item), None),
+            State::Foreign
+        ));
+        let same = holding(Some(&config(STORE)));
+        assert!(matches!(look(&same, Some(&item), None), State::Used));
     }
 }
