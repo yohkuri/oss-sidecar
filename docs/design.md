@@ -596,7 +596,8 @@ prelude, a few lines of POSIX sh inside the registered command, decides first.
 It runs `git config --local --get oss-sidecar.store` in its working directory
 and, in Claude Code, also in `CLAUDE_PROJECT_DIR`, since the working directory
 follows the model's `cd` (see [Event mapping](#event-mapping)); when neither has
-a link, it exits 0 without starting Python. `--local` keeps a value from global
+a link, it exits 0 without starting the tool. `--local` keeps a value from
+global
 config, the environment or `git -c` from being taken as a link. The prelude runs
 its lookups without the variables `git rev-parse --local-env-vars` lists, such
 as `GIT_DIR`, and the tool clears them for its own Git commands, so that an
@@ -616,8 +617,8 @@ checks that `$SHELL -c true` prints nothing.
 ### Deadlines and failures
 
 - **One deadline per call.** It counts on a monotonic clock from the moment the
-  tool's Python starts, and covers its imports, finding the workspace, the link
-  lookup and all later work. Before that, only the agent's timeout bounds the
+  tool starts, and covers its start-up, finding the workspace, the link lookup
+  and all later work. Before that, only the agent's timeout bounds the
   prelude, so it runs at most two `git config` lookups and nothing else; if the
   agent kills it there, the agent's own timeout handling applies. Child
   processes share the deadline rather than each getting the full budget. At the
@@ -636,7 +637,7 @@ checks that `$SHELL -c true` prints nothing.
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
   1.5.18). `sidecar setup` sets it 2 seconds above the budget, rounded up, for
-  hangs the dispatcher cannot catch, such as Python failing to start. The
+  hangs the dispatcher cannot catch, such as the tool failing to start. The
   prelude starts the tool with `exec`, so that timeout reaches the tool and not
   only the shell. Codex hashes the timeout into the hook's identity, so changing
   it later means reviewing the hook again (source).
@@ -649,11 +650,12 @@ checks that `$SHELL -c true` prints nothing.
   and plain text on stdout from a SessionStart hook reaches the model in Claude
   Code and Codex (docs, source). So the prelude exits 0 when the executable is
   missing, and `setup` refuses a path that is not an executable file. Every
-  version keeps the `hook` subcommand, so an executable that is there
-  understands the call. Only the dispatcher writes stdout, once, as ASCII JSON;
-  child output never reaches it. A sidecar path that is not valid UTF-8 cannot
-  be told to the agent, so the context is dropped for a notice. Once the link is
-  verified, and if time remains, the failure is appended to
+  released version keeps the `hook` subcommand, so an executable that is there
+  understands the call. Only the dispatcher writes stdout, once, as one JSON
+  object in UTF-8; its fields and values count, not its spacing, key order or
+  escapes. Child output never reaches it. A sidecar path that is not valid UTF-8
+  cannot be told to the agent, so the context is dropped for a notice. Once the
+  link is verified, and if time remains, the failure is appended to
   `.state/hook-errors.log` in the sidecar, when `.state/` is ignored and
   untracked there and neither it nor the log is a symlink, and `doctor` reports
   it.
@@ -940,8 +942,8 @@ other keys, another root, `rules/`, a symlink, or any other file.
   root and load the `.codex/` there (codex-cli 0.173.0, measured). The wrapper
   reads the file of every profile given, at either level, though Codex uses only
   one (source). It refuses while it cannot read `config.toml` or one of those
-  files, including TOML that Codex accepts and Python's `tomllib` does not, such
-  as an inline table over several lines (measured). It leaves to Codex a name
+  files; the Python version cannot read some TOML that Codex accepts, such as an
+  inline table over several lines (measured). It leaves to Codex a name
   Codex refuses and a file that does not exist, which Codex ignores (measured).
   It does not read `/etc/codex/config.toml` or managed settings. It also refuses
   where `CODEX_HOME` names no directory or Codex finds no home, since Codex
@@ -1480,9 +1482,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
 
 ### translations
 
-- **Basis**: list the public `.md` files with
-  `git ls-files --cached --others --exclude-standard -- '*.md'`, so documents
-  not yet added count too; skip symlinks without reading them; honor
+- **Basis**: list the public `.md` files among those that
+  `git ls-files --cached --others --exclude-standard` lists, so documents not
+  yet added count too; skip symlinks without reading them; honor
   `.untranslated`; and compare structure, meaning the sequence of ATX heading
   levels and the fenced blocks byte for byte. Setext headings are not read,
   since their `---` underline reads like a thematic break, and lines are read
@@ -1667,11 +1669,12 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
 - **`tr status`** lists each public document as matching, with the set the
   translation comes from; missing; stale, when translations exist only for other
   source versions; modified, when a translation changed after its record;
-  excluded by `.untranslated`; or unplaceable, with the reason. It also lists
-  the candidates for `tr promote`. The `tr` commands run in a linked checkout,
-  since the worktree's branch picks the set and its files are the sources.
-  `doctor` reports how many documents of the worktree it runs in are missing,
-  stale, modified or unplaceable.
+  excluded by `.untranslated`; or unplaceable, with the reason. What it cannot
+  read it reports as unreadable. It lists the candidates for `tr promote` only
+  when it read every record and translation it looked at. The `tr` commands run
+  in a linked checkout, since the worktree's branch picks the set and its files
+  are the sources. `doctor` reports how many documents of the worktree it runs
+  in are missing, stale, modified or unplaceable.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 
@@ -1731,19 +1734,17 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   easy to miss, and agents rarely read it.
 - **`pre-commit` and `pre-merge-commit`.** Staged added lines, the paths of
   added, copied and renamed files, and symlink targets. Renames are detected, so
-  a file moved as it is adds no line; a copy's lines count as added. Only a file
-  with a NUL byte among its first 8000 bytes counts as binary, as Git itself
-  decides without attributes: no `.gitattributes` applies, and a file or
-  symlink the diff still takes for binary, through `info/attributes`, the
-  system attributes, `diff.default.binary` or `core.bigFileThreshold`, is read
-  again as text, with its rename's source when it has one. While merging commits
+  a file moved as it is adds no line; a copy's lines count as added. Every file
+  is read as text, binary ones included, whatever attributes or
+  `core.bigFileThreshold` say, so a short word can match a binary file by
+  chance. While merging commits
   that a remote-tracking ref of a remote matching `public` already holds, a path
   or a line counts only if it is new against them as well: what they added is
-  out already. A remote's remote-tracking refs are where its fetch refspecs
-  store what they fetch, read as a refspec reads them: a `*` also matches `/`,
-  and a name without one matches only itself. Only refs under `refs/remotes/`
-  count, whatever a refspec stores elsewhere, as `+refs/tags/*:refs/tags/*` or a
-  mirror does: people and their commands make refs elsewhere themselves. A
+  out already. A remote's remote-tracking refs are the refs under
+  `refs/remotes/<remote>/`, except those of another remote whose name starts
+  with `<remote>/`. What a fetch refspec stores elsewhere, as
+  `+refs/tags/*:refs/tags/*` or a mirror does, does not count: people and their
+  commands make refs there themselves, and counting less only checks more. A
   remote matches `public` here when its fetch URL does. A push through a remote
   also updates its remote-tracking refs wherever its push URL points, as when
   `origin` fetches from the project and pushes to a fork. The guard checked that
@@ -1760,26 +1761,26 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   named in an inherited environment exempts no commit. A branch that is only
   local counts in full. A submodule's path is checked, not its history.
   `git commit --amend` compares the index with the commit being amended, not
-  with its parent, so what that commit added is left to `pre-push`. Also, that
-  no staged entry matches an item in the worktree's ownership record by mode and
-  content; a project's own tracked `GEMINI.md` is not blocked by its name. It
+  with its parent, so what that commit added is left to `pre-push`. A copy of a
+  connection item is found by the sidecar path it holds; a project's own
+  tracked `GEMINI.md` is not blocked by its name. It
   reads the index Git passes in `GIT_INDEX_FILE`: in `git commit -a` that is a
   temporary index, and without it the staged change was invisible (measured:
   `git-guard-edges`). Hooks never clear Git's environment.
-- **`commit-msg`.** The message, with its comment lines checked for the
-  sidecar's path only. Git passes the file before removing them, and they name
-  the branch and the staged files (measured: `git-hooks`), which may hold the
-  name or a forbidden word. With `-m`, or with `--cleanup=verbatim` or
-  `whitespace`, they stay in the commit (docs), so the path, which those
-  comments hardly ever hold, is still looked for there, and the name and
-  forbidden words are left to `pre-push`. The comment string is
-  `core.commentString` or `core.commentChar`, `#` by default, whichever is set
-  last; under `auto`, Git picks one per commit, which the hook cannot know, so
-  no line counts as a comment. The cut line `commit --verbose`
+- **`commit-msg`.** The message without its comment lines. Git passes the
+  file before removing them, and they name the branch and the staged files
+  (measured: `git-hooks`), which may hold the name or a forbidden word. With
+  `-m`, or with `--cleanup=verbatim` or `whitespace`, they stay in the commit
+  (docs), and are left to `pre-push`. The comment string is
+  `core.commentString` or `core.commentChar`, whichever is set last, and `#` by
+  default and under `auto`, where Git picks another one only when a line of the
+  message starts with `#`; what this passes over and Git keeps is left to
+  `pre-push` too. The cut line `commit --verbose`
   writes, the whole line and nothing more, ends the message, so the diff below
   it is not read; a cut line typed by hand without `--verbose` hides the lines
-  below it, which Git keeps. The message is decoded as UTF-8, in which `-m`
-  passes it, and in `i18n.commitEncoding` when that names a text encoding. The
+  below it, which Git keeps. Words are looked for as their UTF-8 bytes, so a
+  word that is not ASCII is found only in UTF-8, and a message in another
+  encoding, or not valid UTF-8, then stops the commit. The
   index is checked again, since a `pre-commit` hook that runs after the guard's
   may have staged more; a `commit-msg` hook that changes the message after the
   guard's is out of reach. `pre-push` checks saved messages in full.
@@ -1822,7 +1823,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     no public ref, the walk went through all 65 commits of the project's
     history and stopped on a word the built-in manifest forbids, which this
     project's own files and messages mention.
-  - A long unpublished history is slow to walk. On a clone of git/git's
+  - **The Python guard on long histories.** A long unpublished history is slow
+    to walk. On a clone of git/git's
     `master`, with the hook run directly against a local repository (Git 2.54,
     measured by hand), 3,800 commits above a public ref took 200 seconds with no
     commit-graph. The hook took 29 minutes over 41,289 commits above a public
@@ -1840,7 +1842,7 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     commits were made in the clone, the whole history of 83,252 commits, with no
     public ref, took about an hour, and a branch of 6 commits above the public
     ref, 3 of them merges of `master`, took under 2 seconds.
-  - The guard now asks which merge parents are published with at most one
+  - The Python guard asks which merge parents are published with at most one
     `git rev-list` after the walk. A parent the walk reached is not published,
     since the walk stops at what is; one it did not reach is held by something
     the walk stops at, which may be a destination ref rather than a public one,
@@ -1867,13 +1869,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     entry added or changed, `--numstat`, took 16 minutes. Since the tool had
     created `.codex/` in that worktree, the guard also checked the type and size
     of the blobs of the regular files each commit added or changed and read the
-    small ones, to find copies of its items, which took 10 minutes together. It
-    now does this for each batch of up to 256 commits at once, 1,024 blobs at a
-    time. Run once more with the batches but before that limit, the hook took 17
-    minutes with 83,013 Git processes, nearly all of it in the diffs. Apart from
-    the hook, four commands started 300 times each through macOS's
-    `/usr/bin/git`, which looks up the developer tools' Git, took 3.6 to 4.7 ms
-    longer on average than when started as that Git directly.
+    small ones, to find copies of its items, which took 10 minutes together. The
+    Python guard does this for each batch of up to 256 commits at once, 1,024
+    blobs at a time. Run once more with the batches but before that limit, the
+    hook took 17 minutes with 83,013 Git processes, nearly all of it in the
+    diffs. Apart from the hook, four commands started 300 times each through
+    macOS's `/usr/bin/git`, which looks up the developer tools' Git, took 3.6 to
+    4.7 ms longer on average than when started as that Git directly.
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -1881,14 +1883,17 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     a ref that does not resolve to a commit stop the push. A push that only
     deletes refs passes before anything else is checked.
 - **Out of scope.** `git push --no-verify`; text written on GitHub, such as pull
-  request bodies, comments and squash-merge messages; binary contents and Git
-  LFS objects; submodule history; before Git 2.54, a repository with its own
-  `core.hooksPath`; and clients that bundle a Git older than 2.54, which ignores
-  config-based hooks. No server-side check is assumed, since the public
-  repository is often someone else's project.
+  request bodies, comments and squash-merge messages; Git LFS objects; submodule
+  history; before Git 2.54, a repository with its own `core.hooksPath`; and
+  clients that bundle a Git older than 2.54, which ignores config-based hooks.
+  No server-side check is assumed, since the public repository is often someone
+  else's project.
 - Nothing is placed in the public repository.
 
 ## CLI
+
+The commands below use the installed name `sidecar`; the Rust build is named
+`oss-sidecar`.
 
 ```text
 sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]
@@ -1967,9 +1972,9 @@ sidecar --version                                      print the version
 - **Output.** Every command exits 0 when nothing needs attention, 1 when
   something does, and 2 when it could not do its work, for example on a link
   that fails its check; 2 wins when both apply, and every finding is still
-  printed. An unexpected error also exits 2, after its traceback, and so does a
-  command whose stdout or stderr has lost its reader, as under `| head`; Python
-  alone would exit 1 and 120 respectively. An interrupted command exits 130.
+  printed. An unexpected error also exits 2, and so does a command whose stdout
+  or stderr has lost its reader, as under `| head`. An interrupted command
+  exits 130.
   `doctor`, `tr status`, `handoff check` and `handoff lint` print one line per
   finding, starting with its state. `--dry-run` prints the actions without
   taking them. `guard` exits 1 to stop the Git command, `hook` always exits 0,
@@ -2241,13 +2246,22 @@ sidecar --version                                      print the version
 
 ## Implementation
 
-- **Language**: Python 3.14 or later, with the standard library only, to keep
-  hook startup light; this also avoids the startup cost of `uv run`. Installed
-  with `uv tool install` as `~/.local/bin/sidecar`. The hooks' prelude is shell,
-  so an unlinked repository never starts Python.
-- **The Rust version**, which is replacing the Python one (see
-  [CONTRIBUTING.md](../CONTRIBUTING.md#setup)), keeps the contract here. Until
-  then, the Python `link` differs from it in these ways: it also lets the
+- **Language**: the shipped version is Python 3.14 or later, with the
+  standard library only, to keep hook startup light; this also avoids the
+  startup cost of `uv run`. Installed with `uv tool install` as
+  `~/.local/bin/sidecar`. The hooks' prelude is shell, so in Claude Code and
+  Codex an unlinked repository never starts the tool.
+- **The Rust version** is replacing the Python one (see
+  [CONTRIBUTING.md](../CONTRIBUTING.md#setup)). What matters in it is its own
+  ease of use and the simplicity of its design and implementation. Full
+  compatibility with the Python version and extreme inputs are not goals, and
+  its tests and reviews follow the same priority. It keeps the decisions that
+  fail safe; what agents, scripts and you can observe, such as outputs, what
+  messages tell you and exit codes; and the files both versions read and write,
+  such as `owned.json`, session state, hook logs and translation records, so
+  that either version can follow the other during the switch. Where the two
+  differ, this document describes the Rust version.
+- **Differences in the shipped version.** The Python `link` also lets the
   sidecar's name pass by itself when the files tracked at `HEAD` hold it, asks
   for the checkout when the search does not settle it and there is a terminal,
   copies what it moves aside when `.state/` is on another file system, puts the
@@ -2259,8 +2273,18 @@ sidecar --version                                      print the version
   `info/exclude` entry while the markers stay, and names the exclude file where
   the checkout was when it was linked. The Python repair in hooks leaves a
   `config.toml` that is not a file for `link`, where the Rust one moves it
-  aside like a changed file.
-- **Layout**, under `src/oss_sidecar/`:
+  aside like a changed file. The Python guard skips the contents of a file with
+  a NUL byte among its first 8000 bytes, and reads again as text a file the diff
+  takes for binary only through attributes or `core.bigFileThreshold`. It finds
+  a remote's remote-tracking refs through its fetch refspecs, under
+  `refs/remotes/` only. It also stops a staged entry that matches an item in the
+  worktree's ownership record by mode and content, checks comment lines of a
+  commit message for the sidecar's path, takes no line for a comment under
+  `auto`, and decodes a message in `i18n.commitEncoding` when that names a text
+  encoding. The Python `tr status` lists candidates for `tr promote` while
+  another set's record cannot be read, and an unexpected error in the Python
+  version prints a traceback.
+- **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes
   - `link.py`, `unlink.py` and `connection.py`: git config, connection files,

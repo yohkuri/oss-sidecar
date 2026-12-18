@@ -3,8 +3,10 @@
 Each row names a proposed Rust test. All are pending. When a test lands,
 replace its name with the Cargo target and full test path used by
 `trace.toml`. That ledger tracks Python tests separately. A row here gives
-no coverage credit. File names under `src/oss_sidecar` identify additional
-limits from the Python implementation. Check both sides of each boundary.
+no coverage credit. The rows predate some decisions about the port: where one
+differs from [Implementation](../docs/design.md#implementation) or the rest of
+the design, the design wins, and a limit found only in a Python source file is
+not a requirement. Check both sides of each boundary.
 
 ## Repository and manifest
 
