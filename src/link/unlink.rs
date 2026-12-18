@@ -520,7 +520,7 @@ impl Unlinking<'_> {
         }
         // While the marks stay, so does the entry, by which a later unlink
         // takes them off.
-        if !open || removed.left.is_empty() {
+        if !removed.marked {
             self.records
                 .change_common(|record| record.drop_shared("exclude"))?;
             return Ok(());
@@ -543,6 +543,8 @@ impl Unlinking<'_> {
             let at = join(&tree.top, path);
             match path_kind(&at) {
                 Ok(None) => {}
+                // Nothing can be below what is no directory.
+                Err(e) if e.kind() == io::ErrorKind::NotADirectory => {}
                 Ok(Some(_)) if self.gone.contains(&at) => {}
                 Ok(Some(_)) => present.push(path),
                 Err(e) => {

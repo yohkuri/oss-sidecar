@@ -103,15 +103,16 @@ pub fn link(
     let store = target.store.as_str();
     let old = records.common().store();
     let previous = old.filter(|old| *old != store).map(str::to_owned);
-    // Also on the first link: one cut off midway may leave items that an
-    // unlink cannot take, and that still name this sidecar after a link to
-    // another.
-    if old != Some(store) {
-        records.change_common(|record| record.plan_store(store))?;
-    }
     if linked.as_deref() != Some(store) {
         git.config_set(top, STORE_KEY, store)?;
         report.add("set", format!("{STORE_KEY} = {store}"));
+    }
+    // Also on the first link: one cut off midway may leave items that an
+    // unlink cannot take, and that still name this sidecar after a link to
+    // another. After the link, which makes the guard stop until a link is
+    // done, so that a link that could not set it leaves nothing.
+    if old != Some(store) {
+        records.change_common(|record| record.plan_store(store))?;
     }
     if bind {
         let public = public.to_string();

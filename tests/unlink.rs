@@ -427,6 +427,17 @@ fn a_pattern_that_could_not_be_taken_out_is_not_told_as_dropped() {
 }
 
 #[test]
+fn a_claude_that_is_a_file_is_told_once() {
+    let fx = Fresh::linked();
+    fs::remove_dir_all(fx.at("foo/.claude")).unwrap();
+    put(&fx.at("foo/.claude"), "x");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("foreign", &[".claude", "not a directory"]);
+    assert!(!ran.states().contains(&"error"), "{ran:?}");
+}
+
+#[test]
 fn a_symlinked_claude_directory_is_not_gone_through() {
     let fx = Fresh::linked();
     fs::rename(fx.at("foo/.claude"), fx.at("elsewhere")).unwrap();
@@ -596,9 +607,12 @@ fn the_earlier_sidecar_stays_while_another_worktree_keeps_an_item() {
     let old = fx.at("foo-local");
     assert_eq!(fx.record()["earlier"], json!([old]));
     fx.move_sidecar("elsewhere");
-    fx.link("elsewhere", &["../foo"]);
+    assert_eq!(fx.link("elsewhere", &["../foo"]).code, Some(1));
     fx.leak(&old);
-    assert_eq!(fx.guard(), Some(1));
+    let (code, _, err) = fx.run("foo", &["guard", "pre-commit"]);
+    assert_eq!(code, Some(1), "{err}");
+    let why = format!("the sidecar's earlier path '{old}'");
+    assert!(err.contains(&why), "{err}");
 }
 
 /// Cuts unlink off at every call to Git that is `first` or every `step`-th

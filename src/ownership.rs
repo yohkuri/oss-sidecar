@@ -566,13 +566,20 @@ pub fn git_dirs(common_dir: &str) -> io::Result<Vec<String>> {
         entries => entries.map_err(|e| io::Error::new(e.kind(), format!("{base}: {e}")))?,
     };
     for entry in entries {
-        let entry = entry?;
-        // Not one beside them, such as a .DS_Store.
-        if entry.file_type()?.is_dir()
-            && let Some(name) = entry.file_name().to_str()
-        {
-            git_dirs.push(join(&base, name));
+        let path = entry?.path();
+        // Not one beside them, such as a .DS_Store, nor a symlink that leads
+        // nowhere.
+        match fs::metadata(&path) {
+            Ok(found) if found.is_dir() => {}
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Ok(_) | Err(_) => continue,
         }
+        // One whose name is not UTF-8 would go unseen.
+        let Some(path) = path.to_str() else {
+            let why = format!("{base}: a worktree whose name is not UTF-8");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        };
+        git_dirs.push(path.to_owned());
     }
     git_dirs[1..].sort();
     Ok(git_dirs)
@@ -897,6 +904,25 @@ mod tests {
         assert!(again.common().shared_entry("settings:x").is_some());
         assert_eq!(again.worktree(&linked).items().count(), 1);
         assert!(again.common().item("a").is_none());
+    }
+
+    #[test]
+    fn a_record_under_a_symlinked_git_directory_is_found() {
+        let common = TestDir::new();
+        let elsewhere = TestDir::new();
+        fs::create_dir_all(common.at("worktrees")).unwrap();
+        fs::create_dir_all(elsewhere.at("oss-sidecar")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), common.at("worktrees/one")).unwrap();
+        std::os::unix::fs::symlink("nowhere", common.at("worktrees/gone")).unwrap();
+        fs::write(common.at("worktrees/.DS_Store"), "").unwrap();
+        let found = git_dirs(common.path()).unwrap();
+        assert_eq!(
+            found,
+            [common.path().to_owned(), common.at("worktrees/one")]
+        );
+        assert!(!any(common.path()).unwrap());
+        fs::write(elsewhere.at(RECORD_PATH), "{}").unwrap();
+        assert!(any(common.path()).unwrap());
     }
 
     #[test]

@@ -614,6 +614,17 @@ fn what_was_done_before_an_error_is_told() {
 }
 
 #[test]
+fn a_first_link_that_cannot_set_the_link_leaves_nothing() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/.git/config.lock"), "");
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(!fx.exists("foo/.git/oss-sidecar/owned.json"));
+    fs::remove_file(fx.at("foo/.git/config.lock")).unwrap();
+    assert_eq!(fx.run("foo", &["guard", "pre-commit"]).0, Some(0));
+}
+
+#[test]
 fn a_record_that_does_not_read_stops_it_before_it_changes_anything() {
     let fx = Fresh::new();
     fx.worktree("wt");
