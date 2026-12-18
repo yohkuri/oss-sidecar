@@ -176,6 +176,8 @@ pub(super) fn run(
         call.notices.truncate(given.0);
         call.context.truncate(given.1);
         call.prepared = false;
+        // Also at a deadline that comes while the failure is logged.
+        call.publish();
     }
     saved
 }

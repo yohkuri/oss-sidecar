@@ -296,7 +296,7 @@
 "test_events.ShellWriteTest.test_without_a_base_nothing" = "pending"
 "test_events.StateTest.test_a_deadline_after_the_save_still_gives_the_notices" = "n/a:no test can stop the Rust hook between its rename and its output; rt::watch tests the commit phase"
 "test_events.StateTest.test_a_deadline_after_the_work_is_no_failure" = "n/a:no test can stop the Rust hook between its rename and its output; rt::watch tests the commit phase"
-"test_events.StateTest.test_a_deadline_during_the_save_repeats_rather_than_loses" = "rust:oss-sidecar/test/events::a_deadline_before_the_save_loses_nothing_held"
+"test_events.StateTest.test_a_deadline_during_the_save_repeats_rather_than_loses" = "n/a:no test can stop the Rust hook between its rename and its output; rt::watch tests the commit phase"
 "test_events.StateTest.test_a_save_error_keeps_held_notices_for_the_next_call" = "rust:oss-sidecar/test/events::a_failed_save_keeps_held_notices_for_the_next_call"
 "test_events.StateTest.test_a_tool_call_without_a_write_runs_no_git" = "rust:oss-sidecar/test/events::a_tool_call_without_a_write_or_drift_runs_no_git"
 "test_events.StateTest.test_an_invocation_with_nothing_held_loads_no_events_module" = "rust:oss-sidecar/test/events::a_model_call_with_nothing_held_reads_only_the_link"

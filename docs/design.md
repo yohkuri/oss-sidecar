@@ -646,9 +646,10 @@ checks that `$SHELL -c true` prints nothing.
   only the shell. Codex hashes the timeout into the hook's identity, so changing
   it later means reviewing the hook again (source).
 - **Failure means no decision and no context.** On an error or at the deadline,
-  the dispatcher exits 0 and prints `{}`, or SessionStart's prepared context
-  (below). When a link exists but fails its check, or a call fails, the output
-  also carries one line for you through the agent's notice channel, naming
+  the dispatcher exits 0 and prints `{}`, or the context prepared so far, such
+  as SessionStart's or the notices held for the call (below). When a link exists
+  but fails its check, or a call fails, the output also carries one line for
+  you through the agent's notice channel, naming
   `sidecar doctor`; nothing reaches the model. An exit code alone is not
   neutral: exit 2 turns a Codex Stop hook's stderr into a continuation prompt,
   and plain text on stdout from a SessionStart hook reaches the model in Claude
