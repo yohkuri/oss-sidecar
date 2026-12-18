@@ -388,11 +388,12 @@ These are the user's own instructions for this project, from <config.md path> in
   is not there, keeps the previous path beyond that. So the common record also
   lists the sidecars linked before, and the guard looks for their paths until
   `unlink` closes the record. A sidecar that a `link` writes for is listed so
-  as well until that `link` ends, in case it is cut off and the sidecar moves
-  again. When the main checkout moved with its Git directory, the record of its
-  `settings.local.json` follows; that of a linked worktree with a file of its
-  own does not, since a worktree made again under the same name could not be
-  told from it. `unlink` removes owned items only (see
+  as well until that `link` ends, also on the first `link`, in case it is cut
+  off and the clone is linked to another sidecar before an `unlink` could take
+  what it left. When the main checkout moved with its Git directory, the
+  record of its `settings.local.json` follows; that of a linked worktree with a
+  file of its own does not, since a worktree made again under the same name
+  could not be told from it. `unlink` removes owned items only (see
   [Unlinking](#unlinking)).
 
 ### `settings.local.json`
@@ -460,9 +461,12 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
-     and are still ignored and untracked are removed. Symlinks are compared by
-     reading their target, without following it. An owned `.codex/` is removed
-     only once it is empty.
+     are removed, once Git, asked again right before each, still ignores them
+     and the project does not track them. Symlinks are compared by reading their
+     target, without following it. The tool's `config.toml` leaves an owned
+     `.codex/` also when others put files beside it, so that new Codex sessions
+     lose the grant; the directory is removed only once it is empty, and until
+     then keeps its entry and its deny.
   3. The tool's entries leave each `settings.local.json` it edited, once per
      file. A file the tool created is deleted if nothing else is left in it. The
      deny for `.codex/` stays while that `.codex/` remains.
@@ -471,7 +475,9 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      file counts as nothing left behind, since no pattern hides it. Lines
      someone else added inside the block stay. When nothing of the tool's is
      left open, `unlink` removes the block's markers and keeps the remaining
-     lines, which from then on are yours and still hide those files.
+     lines, which from then on are yours and still hide those files. Until
+     then the markers stay, and so does the entry by which a later `unlink`
+     removes them.
   5. A record entry is closed only when its item is gone or was confirmed
      absent, with two exceptions: the `info/exclude` entry closes when its block
      is handed over as in step 4, and a settings entry of a linked worktree
@@ -479,8 +485,11 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      `git worktree remove` leaves them. A worktree whose directory is missing,
      which Git lists as `prunable`, or as `locked` if someone locked it
      (measured: `git-worktree` saw both labels), an item whose fingerprint
-     changed, and any error keep their entries, are reported, and make `unlink`
-     exit non-zero.
+     changed, and any error keep their entries, with the deny and the patterns
+     that guard and hide what they list. They are reported, and make `unlink`
+     exit 1, or 2 after an error. For a worktree that is gone for good,
+     `git worktree prune` deletes its Git directory and its record, after which
+     `unlink` closes the rest.
 - **What stays.** The sidecar and everything in it, including foreign `.codex/`
   content moved into `.state/`, whose paths `unlink` prints; items the tool does
   not own, which it lists; the public `.gitignore`; Claude Code's saved allow
@@ -2245,7 +2254,10 @@ sidecar --version                                      print the version
   new path into the common record before it writes the items, keeps recorded
   what it could not write, does not follow a checkout that moved, and runs Git
   with the variables that select another repository. Neither the Python `link`
-  nor its guard knows the sidecars linked before.
+  nor its guard knows the sidecars linked before. The Python `unlink` keeps the
+  block's markers while lines of others are left in it, forgets the
+  `info/exclude` entry while the markers stay, and names the exclude file where
+  the checkout was when it was linked.
 - **Layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes

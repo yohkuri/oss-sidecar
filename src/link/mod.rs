@@ -5,6 +5,7 @@
 //! ([`crate::prelude::STORE_KEY`]). See "Linking" in docs/design.md.
 
 pub mod connect;
+pub mod unlink;
 
 use std::fmt;
 use std::fs;

@@ -103,7 +103,10 @@ pub fn link(
     let store = target.store.as_str();
     let previous = records.common().store().filter(|old| *old != store);
     let previous = previous.map(str::to_owned);
-    if previous.is_some() {
+    // Also on the first link: one cut off midway may leave items that an
+    // unlink cannot take, and that still name this sidecar after a link to
+    // another.
+    if records.common().store() != Some(store) {
         records.change_common(|record| record.plan_store(store))?;
     }
     if linked.as_deref() != Some(store) {
@@ -620,17 +623,22 @@ impl Connection<'_> {
     }
 
     fn settings_failed(&mut self, e: &settings::Error) -> Result<()> {
-        let state = match e.kind {
-            settings::Kind::LinkedDirectory | settings::Kind::NotAFile => "skipped",
-            settings::Kind::NotADirectory => "foreign",
-            settings::Kind::Invalid | settings::Kind::Failed => "error",
-        };
-        if e.kind == settings::Kind::Failed {
-            self.report.unchecked(state, e.to_string());
-        } else {
-            self.report.problem(state, e.to_string());
-        }
+        settings_failed(self.report, e);
         Ok(())
+    }
+}
+
+/// Reports settings that were not read or not written.
+pub(super) fn settings_failed(report: &mut Report, e: &settings::Error) {
+    let state = match e.kind {
+        settings::Kind::LinkedDirectory | settings::Kind::NotAFile => "skipped",
+        settings::Kind::NotADirectory => "foreign",
+        settings::Kind::Invalid | settings::Kind::Failed => "error",
+    };
+    if e.kind == settings::Kind::Failed {
+        report.unchecked(state, e.to_string());
+    } else {
+        report.problem(state, e.to_string());
     }
 }
 

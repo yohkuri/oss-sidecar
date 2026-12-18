@@ -155,7 +155,7 @@ impl Record {
     }
 
     /// Forgets the sidecar, the earlier ones, and what was moved into them.
-    pub fn close(&mut self) {
+    fn close(&mut self) {
         self.0.shift_remove("store");
         self.0.shift_remove(EARLIER);
         self.0.shift_remove("moved");
@@ -409,6 +409,26 @@ impl Records {
             })?;
         }
         Ok(written)
+    }
+
+    /// The Git directories whose records were loaded, in order.
+    pub fn git_dirs(&self) -> impl Iterator<Item = &str> {
+        self.worktrees.keys().map(String::as_str)
+    }
+
+    /// Forgets the sidecars, the earlier ones and what was moved into them,
+    /// once no record lists anything of the tool's, and returns whether it
+    /// did. Until then what is left may name them, so the guard looks for
+    /// their paths. Only `unlink` loads the records of every worktree, as
+    /// this needs.
+    pub fn close(&mut self) -> Result<bool, Error> {
+        let open =
+            |record: &Record| record.items().next().is_some() || record.shared().next().is_some();
+        if open(&self.common) || self.worktrees.values().flatten().any(open) {
+            return Ok(false);
+        }
+        self.change_common(Record::close)?;
+        Ok(true)
     }
 
     /// The record of the worktree with this Git directory, one of those
@@ -863,6 +883,33 @@ mod tests {
         assert!(again.common().shared_entry("settings:x").is_some());
         assert_eq!(again.worktree(&linked).items().count(), 1);
         assert!(again.common().item("a").is_none());
+    }
+
+    #[test]
+    fn the_sidecars_are_forgotten_once_no_record_lists_anything() {
+        let common = git_dir(PYTHON);
+        let linked = common.at("worktrees/one");
+        fs::create_dir_all(&linked).unwrap();
+        let mut records = Records::load(common.path(), [linked.as_str()]).unwrap();
+        records
+            .change_common(|record| record.plan_store("/b"))
+            .unwrap();
+        let empty = |record: &mut Record| {
+            record.drop_item(".codex");
+            record.drop_shared("exclude");
+        };
+        records.change_common(empty).unwrap();
+        records
+            .change_worktree(&linked, |record| record.put_item("a", Entry::new()))
+            .unwrap();
+        // What a worktree keeps may name them still.
+        assert!(!records.close().unwrap());
+        assert_eq!(stores(common.path()).unwrap().unwrap().earlier, ["/b"]);
+        records
+            .change_worktree(&linked, |record| record.drop_item("a"))
+            .unwrap();
+        assert!(records.close().unwrap());
+        assert!(!fs::exists(common.at(RECORD_PATH)).unwrap());
     }
 
     #[test]

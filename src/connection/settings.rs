@@ -238,6 +238,26 @@ impl Settings {
         &self.path
     }
 
+    /// Removes `.claude` where it is empty, as once the file that the tool
+    /// made there is gone, and returns whether it did.
+    pub fn remove_empty_directory(&self) -> io::Result<bool> {
+        let path = dirname(&self.path);
+        match fs::remove_dir(path) {
+            Ok(()) => Ok(true),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::DirectoryNotEmpty
+                        | io::ErrorKind::NotFound
+                        | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
+        }
+    }
+
     /// What [`Settings::apply`] would do. The entries it would add are those
     /// that are missing.
     pub fn preview(&self, change: &Change) -> Result<Changed, Error> {
@@ -559,6 +579,12 @@ mod tests {
         assert!(names(&dir.at(".claude")).is_empty());
         // Nor is a missing file one that was deleted.
         assert_eq!(apply(&dir, &undo).unwrap(), Changed::default());
+        let settings = Settings::open(dir.path()).unwrap();
+        fs::write(dir.at(".claude/other"), "").unwrap();
+        assert!(!settings.remove_empty_directory().unwrap());
+        fs::remove_file(dir.at(".claude/other")).unwrap();
+        assert!(settings.remove_empty_directory().unwrap());
+        assert!(!settings.remove_empty_directory().unwrap());
     }
 
     #[test]
