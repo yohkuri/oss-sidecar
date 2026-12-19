@@ -305,7 +305,7 @@
 "test_events.StateTest.test_link_that_fails_its_check_gives_a_notice" = "rust:oss-sidecar/test/events::a_link_that_fails_its_check_gives_a_notice"
 "test_events.StateTest.test_no_session_id_keeps_no_state" = "rust:oss-sidecar/test/events::no_session_id_keeps_no_state"
 "test_events.StateTest.test_no_state_where_state_is_not_ignored" = "rust:oss-sidecar/test/events::no_state_where_the_sidecar_does_not_ignore_it"
-"test_events.StateTest.test_session_start_records_what_it_told" = "rust:oss-sidecar/test/events::a_session_start_records_what_it_told_and_the_next_prompt_adds_nothing"
+"test_events.StateTest.test_session_start_records_what_it_told" = ["rust:oss-sidecar/test/hook::a_session_start_records_what_it_told", "rust:oss-sidecar/test/events::the_prompt_after_a_session_start_adds_nothing"]
 "test_events.StopTest.test_a_missing_note_needs_no_head" = "rust:oss-sidecar/test/events::a_missing_note_needs_no_head"
 "test_events.StopTest.test_a_note_that_is_no_file_leaves_other_notices" = "rust:oss-sidecar/test/events::a_note_that_is_no_file_leaves_other_notices"
 "test_events.StopTest.test_a_session_started_detached" = "rust:oss-sidecar/test/events::a_session_started_detached"

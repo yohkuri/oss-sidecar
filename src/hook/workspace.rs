@@ -31,13 +31,7 @@ pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
 /// that an unlinked directory costs one Git command.
 pub(super) fn find_link(git: &Git, candidates: &[String]) -> Result<Option<(String, String)>> {
     for directory in candidates {
-        if !Path::new(directory).is_dir() {
-            continue;
-        }
-        // Outside a repository, or with a config Git cannot read, there is
-        // no link to go by.
-        let args = ["config", "--local", "--get", STORE_KEY];
-        let Some(linked) = git.find_text(&args, directory)? else {
+        let Some(linked) = link_in(git, directory)? else {
             continue;
         };
         if let Some(top) = git.toplevel(directory)? {
@@ -45,6 +39,29 @@ pub(super) fn find_link(git: &Git, candidates: &[String]) -> Result<Option<(Stri
         }
     }
     Ok(None)
+}
+
+/// The link of the first of `candidates` whose clone has one of its own,
+/// unchecked.
+pub(super) fn first_link(git: &Git, candidates: &[String]) -> Result<Option<String>> {
+    for directory in candidates {
+        if let Some(linked) = link_in(git, directory)? {
+            return Ok(Some(linked));
+        }
+    }
+    Ok(None)
+}
+
+/// The link of the clone that the directory `directory` is in, if it has
+/// one of its own.
+fn link_in(git: &Git, directory: &str) -> Result<Option<String>> {
+    if !Path::new(directory).is_dir() {
+        return Ok(None);
+    }
+    // Outside a repository, or with a config Git cannot read, there is no
+    // link to go by.
+    let args = ["config", "--local", "--get", STORE_KEY];
+    Ok(git.find_text(&args, directory)?)
 }
 
 /// The link `linked` of the worktree `top`, checked; None, with a notice,

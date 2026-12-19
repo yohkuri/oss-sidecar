@@ -506,12 +506,7 @@ fn a_session_start_records_what_it_told() {
 /// The notices of a Claude Code session start in `cwd` that tell of a
 /// tracked `.codex/`.
 fn tracked_warnings(fx: &Fx, cwd: &str) -> Vec<String> {
-    let out = fx.start_session(cwd, ROOMY);
-    out.notices()
-        .lines()
-        .filter(|n| n.contains("tracks"))
-        .map(str::to_owned)
-        .collect()
+    fx.start_session(cwd, ROOMY).tracked_warnings()
 }
 
 #[test]

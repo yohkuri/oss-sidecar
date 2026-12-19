@@ -18,12 +18,12 @@ use serde_json::{Map, Value, json};
 use super::repair::{self, When};
 use super::session::{self, NEXT_CALL, State};
 use super::session_start::Told;
-use super::workspace::{TRACKED_TOLD, find_link, home, tracked_warning, verify};
-use super::{Call, PREFIX, Result};
+use super::workspace::{TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify};
+use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::digest::sha256;
-use crate::base::posix_path::{isabs, join, realpath};
+use crate::base::posix_path::{isabs, realpath};
 use crate::fsx;
 use crate::git::{Call as GitCall, Git, status_paths};
 use crate::manifest::Handoff;
@@ -50,30 +50,32 @@ pub(super) fn run(
     cwd: &str,
 ) -> Result<()> {
     let agent = call.agent;
-    let event = call.event.clone();
-    let candidates = agent.workspaces(payload, env, cwd);
-    let post_tool = event == "PostToolUse";
-    let watch = agent.watches_codex(&event);
+    let post_tool = call.event == "PostToolUse";
+    let stop = call.event == "Stop";
+    let watch = agent.watches_codex(&call.event);
     let written = if post_tool {
         agent.written(payload)
     } else {
         Vec::new()
     };
-    if post_tool && written.is_empty() && !(watch && repair::drift_near(&candidates)) {
-        return Ok(());
-    }
-    let turn_start = agent.turn_start(&event, payload);
-    let session_id = agent.session_id(payload);
-    if event == "PreInvocation"
-        && !turn_start
-        && !session::held_for_next_call(git, agent, &candidates, session_id)?
-    {
+    if post_tool && written.is_empty() && !watch {
         return Ok(());
     }
     // Every notice here depends on the session's state.
-    let Some(name) = session::file_name(agent, session_id) else {
+    let Some(name) = session::file_name(agent, agent.session_id(payload)) else {
         return Ok(());
     };
+    let candidates = agent.workspaces(payload, env, cwd);
+    if post_tool && written.is_empty() && !repair::drift_near(&candidates) {
+        return Ok(());
+    }
+    let turn_start = agent.turn_start(&call.event, payload);
+    if call.event == "PreInvocation" && !turn_start {
+        let held = first_link(git, &candidates)?;
+        if !held.is_some_and(|linked| session::held_for_next_call(&linked, &name)) {
+            return Ok(());
+        }
+    }
     let Some((top, linked)) = find_link(git, &candidates)? else {
         return Ok(());
     };
@@ -85,46 +87,31 @@ pub(super) fn run(
         let store = isabs(&linked).then(|| realpath(&linked)).transpose()?;
         repair::codex_drifted(&top, store.as_deref())
     };
-    let mut notes = Vec::new();
-    if post_tool {
-        if !written.is_empty() {
-            let base = candidates.first().map_or(cwd, String::as_str);
-            let mut paths: Vec<String> = Vec::new();
-            for path in &written {
-                let real = realpath(&join(base, path))?;
-                if !paths.contains(&real) {
-                    paths.push(real);
-                }
-            }
-            notes = handoff::written_notes(&paths, &linked)?;
-        }
-        if !drifted && notes.is_empty() {
-            // Neither a note written nor a repair: no link check.
-            return Ok(());
-        }
+    let base = candidates.first().map_or(cwd, String::as_str);
+    let mut notes = handoff::written_notes(base, &written, &linked)?;
+    if post_tool && !drifted && notes.is_empty() {
+        // Neither a note written nor a repair: no link check.
+        return Ok(());
     }
     let home = home(env)?;
     let Some(linked) = verify(call, git, &home, &linked, &top)? else {
         return Ok(());
     };
     // An empty list clears earlier problems once the watched .codex/ settled.
-    let mut problems = watch.then(Vec::new);
-    if drifted {
+    let problems = if drifted {
         let found = repair::run(git, &home, &linked, &top, When::AfterTool);
         git.deadline().check()?;
-        let prefixed = |lines: &[String]| -> Vec<String> {
-            lines.iter().map(|line| format!("{PREFIX}{line}")).collect()
-        };
-        problems = found.as_ref().map(|found| prefixed(&found.problems));
-        if let Some(found) = &found {
+        found.map(|found| {
             // What was restored stays told, whatever follows.
             call.notices.extend(prefixed(&found.done));
             call.publish();
-        }
-    }
+            prefixed(&found.problems).collect::<Vec<_>>()
+        })
+    } else {
+        watch.then(Vec::new)
+    };
     let store = linked.target.store.as_str();
-    let checked = matches!(linked.target.manifest.handoff, Handoff::On(_));
-    if !checked {
+    if !matches!(linked.target.manifest.handoff, Handoff::On(_)) {
         notes.clear();
     }
     if post_tool && notes.is_empty() && (!drifted || problems.is_none()) {
@@ -133,7 +120,7 @@ pub(super) fn run(
         return Ok(());
     }
     // A branch switched within the turn shows here, whatever repair saw.
-    let tracked = if event == "Stop" {
+    let tracked = if stop {
         tracked_warning(git, &top, env)?
     } else {
         None
@@ -150,34 +137,28 @@ pub(super) fn run(
         top: &top,
         handoff: &linked.target.manifest.handoff,
     };
-    let given = (call.notices.len(), call.context.len());
+    let mut given = None;
     let saved = session::update(git.deadline(), store, &name, |state| {
-        let (context, mut notices) = match event.as_str() {
-            "PostToolUse" => at.after_write(state, call.agent, &notes)?,
-            "Stop" => (Vec::new(), at.stop(state, tracked.as_deref())?),
-            _ => (at.next_context(state, turn_start)?, Vec::new()),
+        let (context, mut notices) = if post_tool {
+            at.after_write(state, agent, &notes)?
+        } else if stop {
+            (Vec::new(), at.stop(state, tracked.as_deref())?)
+        } else {
+            (at.next_context(state, turn_start)?, Vec::new())
         };
         if let Some(problems) = &problems {
             // Problems a repair leaves are told when they change. Stop looks
             // every turn, so one that cleared is told again later.
             notices.extend(session::fresh_notices(state, repair::TOLD, &top, problems));
         }
-        call.notices.extend(notices);
-        call.context.extend(context);
-        call.prepared = true;
-        // Given before the state is saved: a deadline before the save gives
-        // them now and may give them again, but never loses them.
-        call.publish();
-        call.publish_saved();
+        given = Some(call.give_saved(context, notices));
         Ok(())
     });
-    if saved.is_err() {
-        // The state keeps what was held: give nothing of it now.
-        call.notices.truncate(given.0);
-        call.context.truncate(given.1);
-        call.prepared = false;
+    if saved.is_err()
+        && let Some(given) = given
+    {
         // Also at a deadline that comes while the failure is logged.
-        call.publish();
+        call.take_back(given);
     }
     saved
 }
@@ -215,35 +196,34 @@ impl Event<'_> {
     }
 
     fn wrote_notes(&self, state: &mut State, notes: &[String]) -> Result<Vec<String>> {
-        let full_ref = handoff::current_branch(self.git, self.top)?;
-        let current = full_ref
-            .as_ref()
-            .map(|full_ref| handoff::note_path(self.store, full_ref));
+        let told = Told::current(self.git, self.store, self.top)?;
         let mut messages = Vec::new();
         let mut wrote_current = false;
         for path in notes {
-            // Also when spelled differently, as through a symlinked directory.
-            let same = current.as_ref().is_some_and(|current| {
-                path == current || fsx::same_path(path, current).unwrap_or(false)
-            });
-            if same {
-                wrote_current = true;
-                continue;
-            }
-            messages.push(match (&full_ref, &current) {
-                (Some(full_ref), Some(current)) => format!(
-                    "{PREFIX}{path} is the handoff note of another branch, not of {}, the branch \
-                     here; this branch's note is {current}.",
-                    handoff::branch_name(full_ref)
-                ),
-                _ => format!(
+            messages.push(match &told {
+                Told::Branch { full_ref, note } => {
+                    // Also when spelled differently, as through a symlinked
+                    // directory.
+                    if path == note || fsx::same_path(path, note).unwrap_or(false) {
+                        wrote_current = true;
+                        continue;
+                    }
+                    format!(
+                        "{PREFIX}{path} is the handoff note of another branch, not of {}, the \
+                         branch here; this branch's note is {note}.",
+                        handoff::branch_name(full_ref)
+                    )
+                }
+                Told::Detached => format!(
                     "{PREFIX}{path} is a handoff note, but HEAD is detached here, so no branch's \
                      note applies."
                 ),
             });
         }
-        if let Some(current) = current.filter(|_| wrote_current) {
-            handoff::remember_version(state, &current);
+        if let Told::Branch { note, .. } = &told
+            && wrote_current
+        {
+            handoff::remember_version(state, note);
         }
         Ok(messages)
     }
@@ -268,30 +248,31 @@ impl Event<'_> {
     /// that is missing or stale, once for each branch, HEAD and verdict;
     /// and a note that changed since the session last read or wrote it.
     fn handoff_at_stop(&self, state: &mut State) -> Result<Vec<String>> {
-        let Some(full_ref) = handoff::current_branch(self.git, self.top)? else {
+        let Told::Branch {
+            full_ref,
+            note: path,
+        } = Told::current(self.git, self.store, self.top)?
+        else {
             // The next turn's context says HEAD is detached.
             return Ok(Vec::new());
         };
-        let path = handoff::note_path(self.store, &full_ref);
         let mut messages = Vec::new();
         let head = handoff::head_snapshot(self.git, self.top)?;
-        match handoff::start_point(state).map(<[Value]>::to_vec) {
-            None => {
-                if let Some(head) = &head {
-                    state.insert("start".into(), json!([full_ref, head]));
-                }
-            }
-            Some(start) => {
-                let moved = start[0] != full_ref.as_str()
-                    || head.as_ref().is_some_and(|head| start[1] != head.as_str());
-                if moved {
-                    let found = handoff::verdict(&path, &full_ref, || Ok(head.clone()))?;
+        let moved = handoff::start_point(state).map(|start| {
+            start[0] != full_ref.as_str()
+                || head.as_ref().is_some_and(|head| start[1] != head.as_str())
+        });
+        match moved {
+            None => handoff::remember_start(state, Some(&full_ref), || Ok(head))?,
+            Some(false) => {}
+            Some(true) => {
+                let found = handoff::verdict(&path, &full_ref, || Ok(head.clone()))?;
+                if matches!(found, Verdict::Missing | Verdict::Stale) {
                     let key = json!([full_ref, head, found.as_str()]);
-                    let telling = matches!(found, Verdict::Missing | Verdict::Stale);
-                    if telling && state.get("noticed") != Some(&key) {
+                    if state.get("noticed") != Some(&key) {
                         messages.push(format!(
-                            "{PREFIX}the branch or HEAD changed in this session, and the handoff \
-                             note for {} is {}: {path}.",
+                            "{PREFIX}the branch or HEAD changed in this session, and the \
+                             handoff note for {} is {}: {path}.",
                             handoff::branch_name(&full_ref),
                             found.as_str()
                         ));
@@ -300,17 +281,11 @@ impl Event<'_> {
                 }
             }
         }
-        if let Some(Value::Object(seen)) = state.get_mut("seen")
-            && let Some(known) = seen.get_mut(&path)
-        {
-            let version = Value::from(handoff::digest(&path));
-            if *known != version {
-                *known = version;
-                messages.push(format!(
-                    "{PREFIX}the handoff note {path} changed since this session last read or \
-                     wrote it; re-read it before rewriting it."
-                ));
-            }
+        if handoff::update_seen_version(state, &path) {
+            messages.push(format!(
+                "{PREFIX}the handoff note {path} changed since this session last read or wrote \
+                 it; re-read it before rewriting it."
+            ));
         }
         Ok(messages)
     }
@@ -332,8 +307,7 @@ impl Event<'_> {
                 self.store
             )]);
         }
-        let paths = status_paths(&output.stdout);
-        if paths.is_empty() {
+        if output.stdout.is_empty() {
             state.remove("uncommitted");
             return Ok(Vec::new());
         }
@@ -342,11 +316,13 @@ impl Event<'_> {
             return Ok(Vec::new());
         }
         state.insert("uncommitted".into(), version.into());
-        let more = match paths.len().checked_sub(SHOWN) {
-            Some(more) if more > 0 => format!(" and {more} more"),
-            _ => String::new(),
+        let paths = status_paths(&output.stdout);
+        let shown = paths.len().min(SHOWN);
+        let more = match paths.len() - shown {
+            0 => String::new(),
+            more => format!(" and {more} more"),
         };
-        let shown = paths[..paths.len().min(SHOWN)].join(", ");
+        let shown = paths[..shown].join(", ");
         Ok(vec![format!(
             "{PREFIX}the sidecar {} has uncommitted changes: {shown}{more}.",
             self.store
@@ -367,7 +343,7 @@ impl Event<'_> {
         }
         let told = Told::current(self.git, self.store, self.top)?;
         let (full_ref, note) = told.parts();
-        if state.get("told") == Some(&json!({"branch": full_ref, "note": note})) {
+        if handoff::was_told(state, full_ref, note) {
             return Ok(context);
         }
         let checked = matches!(self.handoff, Handoff::On(_));
@@ -405,7 +381,10 @@ fn take(state: &mut State, key: &str) -> Vec<String> {
     match state.remove(key) {
         Some(Value::Array(held)) => held
             .into_iter()
-            .filter_map(|m| m.as_str().map(str::to_owned))
+            .filter_map(|m| match m {
+                Value::String(m) => Some(m),
+                _ => None,
+            })
             .collect(),
         _ => Vec::new(),
     }

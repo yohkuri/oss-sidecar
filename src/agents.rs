@@ -117,13 +117,12 @@ impl Agent {
     /// file tools, Codex's `apply_patch`, where relative paths are relative
     /// to the session's working directory, and Antigravity's file tools.
     /// None for a call that failed, where the agent says so.
-    pub fn written(self, payload: &Map<String, Value>) -> Vec<String> {
-        let text = |value: Option<&Value>| {
+    pub fn written(self, payload: &Map<String, Value>) -> Vec<&str> {
+        fn text(value: Option<&Value>) -> Option<&str> {
             value
                 .and_then(Value::as_str)
                 .filter(|text| !text.is_empty())
-                .map(str::to_owned)
-        };
+        }
         match self {
             Agent::Claude => {
                 let tool = payload.get("tool_name").and_then(Value::as_str);
@@ -295,14 +294,13 @@ const PATCH_HEADERS: [&str; 4] = ["Add File", "Update File", "Delete File", "Mov
 
 /// The paths that the file lines of the patch `patch` name, trimmed as
 /// Codex trims them.
-fn patch_paths(patch: &str) -> Vec<String> {
+fn patch_paths(patch: &str) -> Vec<&str> {
     patch
         .split('\n')
         .filter_map(|line| {
-            let rest = line.strip_prefix("*** ")?;
-            let header = PATCH_HEADERS.iter().find(|h| rest.starts_with(*h))?;
-            let path = rest[header.len()..].strip_prefix(": ")?.trim();
-            (!path.is_empty()).then(|| path.to_owned())
+            let (header, path) = line.strip_prefix("*** ")?.split_once(": ")?;
+            let path = path.trim();
+            (PATCH_HEADERS.contains(&header) && !path.is_empty()).then_some(path)
         })
         .collect()
 }
@@ -313,10 +311,8 @@ fn patch_failed(response: &str) -> bool {
     let Some(rest) = response.strip_prefix("Exit code: ") else {
         return false;
     };
-    let code = &rest[..rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len())];
-    !code.is_empty() && code != "0"
+    let code = rest.split(|c: char| !c.is_ascii_digit()).next();
+    code.is_some_and(|code| !code.is_empty() && code != "0")
 }
 
 /// Whether `value` counts as true, as Python takes it: anything but null,
@@ -377,7 +373,8 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
-            Agent::Codex.written(payload.as_object().unwrap())
+            let written = Agent::Codex.written(payload.as_object().unwrap());
+            written.into_iter().map(str::to_owned).collect::<Vec<_>>()
         };
         let all = ["a.md", "b.md", "c.md", "d.md"];
         assert_eq!(call(json!({})), all);

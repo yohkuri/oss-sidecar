@@ -20,7 +20,7 @@ pub const FAIL_SYMBOLIC_REF: &str = "case \"$*\" in *symbolic-ref*) echo boom >&
 
 /// A committed checkout `foo` with a handoff note module, linked to its
 /// committed sidecar `foo-local`.
-pub struct Fx(pub Fresh);
+pub struct Fx(Fresh);
 
 impl std::ops::Deref for Fx {
     type Target = Fresh;
@@ -53,6 +53,13 @@ impl Out {
             .as_str()
             .unwrap_or_default()
             .to_owned()
+    }
+
+    /// The notices that tell of a tracked `.codex/`.
+    pub fn tracked_warnings(&self) -> Vec<String> {
+        let notices = self.notices();
+        let lines = notices.lines().filter(|n| n.contains("tracks"));
+        lines.map(str::to_owned).collect()
     }
 
     /// Asserts that the call told the user it ran out of time.
@@ -91,15 +98,17 @@ impl Fx {
         self.at("foo-local/config.md")
     }
 
+    /// The note `name` in the sidecar's handoff directory.
+    pub fn note_at(&self, name: &str) -> String {
+        self.at(&["foo-local", "handoff", name].join("/"))
+    }
+
     pub fn note(&self) -> String {
-        self.at(&["foo-local", "handoff", "main.md"].join("/"))
+        self.note_at("main.md")
     }
 
     pub fn write_note(&self, head: &str) {
-        put(
-            &self.note(),
-            format!("branch: refs/heads/main\nhead: {head}\n\n## Next\n"),
-        );
+        put_note(&self.note(), "refs/heads/main", head);
     }
 
     pub fn head(&self) -> String {
@@ -116,10 +125,7 @@ impl Fx {
     }
 
     pub fn note_line(&self, verdict: &str) -> String {
-        format!(
-            "The handoff note for this branch is {} ({verdict}).",
-            self.note()
-        )
+        line_for(&self.note(), verdict)
     }
 
     /// The payload the agent gives with `cwd` as its working directory.
@@ -156,13 +162,26 @@ impl Fx {
     /// Runs the SessionStart of `agent` with a Git that first runs the shell
     /// line `first` and a budget of `budget` milliseconds.
     pub fn start_with(&self, agent: &str, first: &str, budget: &str) -> Out {
+        let payload = Fx::payload(agent, &self.at("foo"));
+        self.call_with(agent, "SessionStart", &payload, first, budget)
+    }
+
+    /// Runs `agent`'s `event` in the checkout with `payload` and a Git that
+    /// first runs the shell line `first`, within `budget` milliseconds.
+    pub fn call_with(
+        &self,
+        agent: &str,
+        event: &str,
+        payload: &Value,
+        first: &str,
+        budget: &str,
+    ) -> Out {
         let git = self.git_after("wrapped", first);
-        let mut command = self.command(agent, "SessionStart", &self.at("foo"));
+        let mut command = self.command(agent, event, &self.at("foo"));
         command
             .env("PATH", &git)
             .env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
-        let payload = Fx::payload(agent, &self.at("foo")).to_string();
-        let out = run(&mut command, payload.as_bytes());
+        let out = run(&mut command, payload.to_string().as_bytes());
         fs::remove_dir_all(git).unwrap();
         out
     }
@@ -179,6 +198,19 @@ impl Fx {
     pub fn log(&self) -> Option<String> {
         fs::read_to_string(self.at("foo-local/.state/hook-errors.log")).ok()
     }
+}
+
+/// Writes a note for `full_ref` at `head` to `path`.
+pub fn put_note(path: &str, full_ref: &str, head: &str) {
+    put(
+        path,
+        format!("branch: {full_ref}\nhead: {head}\n\n## Next\n"),
+    );
+}
+
+/// The line of the context that names the note `path` with `verdict`.
+pub fn line_for(path: &str, verdict: &str) -> String {
+    format!("The handoff note for this branch is {path} ({verdict}).")
 }
 
 /// Runs `command` with `input` on its stdin.

@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use super::repair::{self, When};
 use super::session::{self, State};
 use super::workspace::{TRACKED_TOLD, find_link, home, tracked_warning, verify};
-use super::{Call, PREFIX, Result};
+use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::posix_path::{self, join};
@@ -271,12 +271,10 @@ impl Start<'_> {
             return Ok(None);
         };
         self.git.deadline().check()?;
-        let told = found.done.iter().chain(&found.start_problems);
         call.notices
-            .extend(told.map(|line| format!("{PREFIX}{line}")));
+            .extend(prefixed(found.done.iter().chain(&found.start_problems)));
         let from = call.notices.len();
-        call.notices
-            .extend(found.problems.iter().map(|line| format!("{PREFIX}{line}")));
+        call.notices.extend(prefixed(&found.problems));
         Ok(Some(from..call.notices.len()))
     }
 

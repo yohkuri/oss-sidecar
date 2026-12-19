@@ -4,24 +4,26 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 use serde_json::{Value, json};
-use support::hook::{Fx, HANDOFF, Out, ROOMY, run, trust};
+use support::hook::{Fx, HANDOFF, Out, ROOMY, line_for, put_note, run, trust};
 use support::linked::{IDENTITY, put};
 
 const DETACHED: &str = "HEAD is detached, so no branch's handoff note applies.";
 
 /// The payload of `agent`'s session `s1` in `cwd`, with `fields`.
 fn payload(agent: &str, cwd: &str, fields: Value) -> Value {
-    let mut payload = match agent {
-        "antigravity" => json!({"cwd": cwd, "workspacePaths": [cwd], "conversationId": "s1"}),
-        _ => json!({"cwd": cwd, "session_id": "s1"}),
+    let mut payload = Fx::payload(agent, cwd);
+    let key = match agent {
+        "antigravity" => "conversationId",
+        _ => "session_id",
     };
-    let payload_fields = payload.as_object_mut().unwrap();
-    for (key, value) in fields.as_object().unwrap() {
-        payload_fields.insert(key.clone(), value.clone());
-    }
+    payload[key] = json!("s1");
+    let Value::Object(fields) = fields else {
+        panic!("{fields}")
+    };
+    payload.as_object_mut().unwrap().extend(fields);
     payload
 }
 
@@ -73,16 +75,11 @@ fn state(fx: &Fx, agent: &str) -> Option<Value> {
     Some(serde_json::from_str(&text).unwrap())
 }
 
-fn note_at(fx: &Fx, name: &str) -> String {
-    fx.at(&["foo-local", "handoff", name].join("/"))
-}
-
-/// Writes a note for `full_ref` at `head` to `path`.
-fn write_note_for(path: &str, full_ref: &str, head: &str) {
-    put(
-        path,
-        format!("branch: {full_ref}\nhead: {head}\n\n## Next\n"),
-    );
+/// The note of the branch `topic` at HEAD, written.
+fn topic_note(fx: &Fx) -> String {
+    let path = fx.note_at("topic.md");
+    put_note(&path, "refs/heads/topic", &fx.head());
+    path
 }
 
 fn draft(fx: &Fx, text: &str) {
@@ -106,23 +103,13 @@ fn switch(fx: &Fx, args: &[&str]) {
     fx.git(&[&["-C", "foo", "checkout", "-q"][..], args].concat());
 }
 
-fn missing_line(fx: &Fx, name: &str) -> String {
-    format!(
-        "The handoff note for this branch is {} (missing).",
-        note_at(fx, name)
-    )
-}
-
 /// The Git commands a call ran, one line each, through a Git that logs
 /// them.
 fn git_calls(fx: &Fx, agent: &str, event: &str, fields: Value) -> (Out, Vec<String>) {
     let log = fx.at("spy.log");
-    let spy = fx.git_after("spy", &format!("echo \"$*\" >> '{log}'"));
-    let mut command = fx.command(agent, event, &fx.at("foo"));
-    command.env("PATH", &spy);
-    let input = payload(agent, &fx.at("foo"), fields).to_string();
-    let out = run(&mut command, input.as_bytes());
-    fs::remove_dir_all(spy).unwrap();
+    let payload = payload(agent, &fx.at("foo"), fields);
+    let first = format!("echo \"$*\" >> '{log}'");
+    let out = fx.call_with(agent, event, &payload, &first, ROOMY);
     let calls = fs::read_to_string(&log).unwrap_or_default();
     let _ = fs::remove_file(log);
     (out, calls.lines().map(str::to_owned).collect())
@@ -131,30 +118,16 @@ fn git_calls(fx: &Fx, agent: &str, event: &str, fields: Value) -> (Out, Vec<Stri
 /// Runs Claude Code's `event` with a Git that first runs the shell line
 /// `first`, within `budget` milliseconds.
 fn claude_with(fx: &Fx, event: &str, first: &str, budget: &str) -> Out {
-    let git = fx.git_after("wrapped", first);
-    let mut command = fx.command("claude", event, &fx.at("foo"));
-    command
-        .env("PATH", &git)
-        .env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
-    let input = payload("claude", &fx.at("foo"), json!({})).to_string();
-    let out = run(&mut command, input.as_bytes());
-    fs::remove_dir_all(git).unwrap();
-    out
+    let payload = payload("claude", &fx.at("foo"), json!({}));
+    fx.call_with("claude", event, &payload, first, budget)
 }
 
 // --- Session state -----------------------------------------------------------
 
 #[test]
-fn a_session_start_records_what_it_told_and_the_next_prompt_adds_nothing() {
+fn the_prompt_after_a_session_start_adds_nothing() {
     let fx = Fx::new();
     start_with_note(&fx);
-    let state = state(&fx, "claude").unwrap();
-    assert_eq!(
-        state["told"],
-        json!({"branch": "refs/heads/main", "note": fx.note()})
-    );
-    assert_eq!(state["start"], json!(["refs/heads/main", fx.head()]));
-    assert!(state["seen"][fx.note()].is_string());
     assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
 }
 
@@ -215,8 +188,7 @@ fn a_model_call_with_nothing_held_reads_only_the_link() {
 #[test]
 fn only_the_first_link_is_looked_at_for_what_is_held() {
     let fx = Fx::new();
-    let other = note_at(&fx, "topic.md");
-    write_note_for(&other, "refs/heads/topic", &fx.head());
+    let other = topic_note(&fx);
     call(&fx, "antigravity", "PostToolUse", antigravity_write(&other));
     fx.git(&["init", "-q", "bar"]);
     fs::create_dir(fx.at("bar-local")).unwrap();
@@ -229,10 +201,8 @@ fn only_the_first_link_is_looked_at_for_what_is_held() {
     ]);
     let (foo, bar) = (fx.at("foo"), fx.at("bar"));
     let first = |paths: [&str; 2]| {
-        let fields = json!({"invocationNum": 1, "cwd": paths[0], "workspacePaths": paths});
-        let input = payload("antigravity", paths[0], fields).to_string();
-        let mut command = fx.command("antigravity", "PreInvocation", paths[0]);
-        run(&mut command, input.as_bytes())
+        let fields = json!({"invocationNum": 1, "workspacePaths": paths});
+        call_in(&fx, "antigravity", "PreInvocation", paths[0], fields)
     };
     assert_eq!(first([&bar, &foo]).json, json!({}));
     assert!(antigravity_context(&first([&foo, &bar])).contains("another branch"));
@@ -271,10 +241,10 @@ fn a_failed_save_keeps_held_notices_for_the_next_call() {
     }
     draft(&fx, "x\n");
     claude(&fx, "Stop");
-    let sessions = fx.at("foo-local/.state/sessions");
-    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o500)).unwrap();
+    let sessions = "foo-local/.state/sessions";
+    fx.chmod(sessions, 0o500);
     let out = claude(&fx, "UserPromptSubmit");
-    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o700)).unwrap();
+    fx.chmod(sessions, 0o700);
     assert!(
         out.json.get("hookSpecificOutput").is_none(),
         "{:?}",
@@ -314,8 +284,7 @@ fn a_write_to_this_branch_note_is_no_change() {
 #[test]
 fn a_write_to_another_branch_note_is_told_now() {
     let fx = Fx::new();
-    let other = note_at(&fx, "topic.md");
-    write_note_for(&other, "refs/heads/topic", &fx.head());
+    let other = topic_note(&fx);
     let out = call(&fx, "claude", "PostToolUse", write_payload(&other));
     assert_eq!(
         out.json["hookSpecificOutput"]["hookEventName"],
@@ -336,7 +305,7 @@ fn a_write_to_another_branch_note_is_told_now() {
 #[test]
 fn a_write_outside_the_notes_checks_no_link() {
     let fx = Fx::new();
-    let nested = note_at(&fx, "sub/x.md");
+    let nested = fx.note_at("sub/x.md");
     put(&nested, "x\n");
     let readme = fx.at("foo/README.md");
     for path in [fx.at("foo/notes.txt"), nested, readme] {
@@ -379,8 +348,7 @@ fn this_branch_note_through_a_symlinked_directory() {
 #[test]
 fn codex_patch_paths_are_relative_to_the_session() {
     let fx = Fx::new();
-    let other = note_at(&fx, "topic.md");
-    write_note_for(&other, "refs/heads/topic", &fx.head());
+    let other = topic_note(&fx);
     let relative = ["..", "foo-local", "handoff", "topic.md"].join("/");
     let patch = format!("*** Begin Patch\n*** Add File: {relative} \n+x\n*** End Patch");
     let fields = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
@@ -397,8 +365,7 @@ fn codex_patch_paths_are_relative_to_the_session() {
 #[test]
 fn antigravity_hears_of_a_write_at_its_next_call() {
     let fx = Fx::new();
-    let other = note_at(&fx, "topic.md");
-    write_note_for(&other, "refs/heads/topic", &fx.head());
+    let other = topic_note(&fx);
     let out = call(&fx, "antigravity", "PostToolUse", antigravity_write(&other));
     assert_eq!(out.json, json!({}));
     assert!(antigravity_context(&invocation(&fx, 1)).contains("another branch"));
@@ -408,8 +375,7 @@ fn antigravity_hears_of_a_write_at_its_next_call() {
 #[test]
 fn antigravity_skips_a_failed_write() {
     let fx = Fx::new();
-    let other = note_at(&fx, "topic.md");
-    write_note_for(&other, "refs/heads/topic", &fx.head());
+    let other = topic_note(&fx);
     let tool = json!({"name": "edit_file", "args": {"Path": other}});
     let fields = json!({"toolCall": tool, "error": "target not found"});
     call(&fx, "antigravity", "PostToolUse", fields);
@@ -467,12 +433,15 @@ fn a_branch_change_with_a_missing_note() {
     let want = format!(
         "oss-sidecar: the branch or HEAD changed in this session, and the handoff note for \
          topic is missing: {}.",
-        note_at(&fx, "topic.md")
+        fx.note_at("topic.md")
     );
     assert_eq!(out.notices(), want);
     assert_eq!(claude(&fx, "Stop").json, json!({}));
     let context = claude(&fx, "UserPromptSubmit").context();
-    assert_eq!(context, [want, missing_line(&fx, "topic.md")]);
+    assert_eq!(
+        context,
+        [want, line_for(&fx.note_at("topic.md"), "missing")]
+    );
 }
 
 #[test]
@@ -584,11 +553,7 @@ fn missing_then_stale_at_the_same_head() {
     start_with_note(&fx);
     switch(&fx, &["-b", "topic"]);
     assert!(claude(&fx, "Stop").notices().contains("is missing"));
-    write_note_for(
-        &note_at(&fx, "topic.md"),
-        "refs/heads/topic",
-        &"0".repeat(40),
-    );
+    put_note(&fx.note_at("topic.md"), "refs/heads/topic", &"0".repeat(40));
     assert!(claude(&fx, "Stop").notices().contains("is stale"));
 }
 
@@ -636,7 +601,7 @@ fn a_branch_change_is_told_once_at_the_next_prompt() {
     claude(&fx, "SessionStart");
     switch(&fx, &["-b", "topic"]);
     let context = claude(&fx, "UserPromptSubmit").context();
-    assert_eq!(context, [missing_line(&fx, "topic.md")]);
+    assert_eq!(context, [line_for(&fx.note_at("topic.md"), "missing")]);
     assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
 }
 
@@ -688,7 +653,7 @@ fn a_newer_manifest_has_the_note_told_but_not_checked() {
     );
     switch(&fx, &["-b", "topic"]);
     assert_eq!(claude(&fx, "Stop").json, json!({}));
-    let topic = note_at(&fx, "topic.md");
+    let topic = fx.note_at("topic.md");
     let context = claude(&fx, "UserPromptSubmit").context();
     assert_eq!(
         context,
@@ -697,8 +662,8 @@ fn a_newer_manifest_has_the_note_told_but_not_checked() {
         )]
     );
     assert!(state(&fx, "claude").unwrap().get("seen").is_none());
-    let other = note_at(&fx, "other.md");
-    write_note_for(&other, "refs/heads/other", &fx.head());
+    let other = fx.note_at("other.md");
+    put_note(&other, "refs/heads/other", &fx.head());
     let out = call(&fx, "claude", "PostToolUse", write_payload(&other));
     assert_eq!(out.json, json!({}));
 }
@@ -875,9 +840,7 @@ fn a_busy_lock_keeps_what_was_told() {
 /// The notices of Claude Code's `event` in `cwd` that tell of a tracked
 /// `.codex/`.
 fn tracked(fx: &Fx, cwd: &str, event: &str) -> Vec<String> {
-    let out = call_in(fx, "claude", event, cwd, json!({}));
-    let lines = notices(&out).into_iter();
-    lines.filter(|n| n.contains("tracks")).collect()
+    call_in(fx, "claude", event, cwd, json!({})).tracked_warnings()
 }
 
 fn track(fx: &Fx, cwd: &str) {
