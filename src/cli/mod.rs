@@ -1,6 +1,5 @@
 //! The `oss-sidecar` command line: Python's `cli`. Only `link`, `unlink`,
-//! `setup`, `guard`, `where`, `handoff`, `tr status`, `tr record`,
-//! `tr promote` and `--version` so far.
+//! `setup`, `guard`, `where`, `handoff`, `tr` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -116,7 +115,7 @@ fn command() -> Command {
         .subcommand(Command::new("lint").about("Lint every note"));
     let sources = Arg::new("src").num_args(0..).help("Only these documents");
     let tr = Command::new("tr")
-        .about("List, record or promote the translations of the public documents")
+        .about("List, record, promote or prune the translations of the public documents")
         .subcommand_required(true)
         .subcommand(
             Command::new("status")
@@ -145,6 +144,11 @@ fn command() -> Command {
             Command::new("promote")
                 .about("Copy the translations that match in other sets into the branch's set")
                 .arg(sources)
+                .arg(dry_run.clone()),
+        )
+        .subcommand(
+            Command::new("prune")
+                .about("Remove the translations of sets that no branch derives where another set keeps them")
                 .arg(dry_run),
         );
     Command::new(crate::NAME)
@@ -251,6 +255,7 @@ fn run(args: Vec<OsString>) -> u8 {
                 Some(("promote", promote)) => {
                     tr::promote(&paths(promote), promote.get_flag("dry-run"))
                 }
+                Some(("prune", prune)) => tr::prune(prune.get_flag("dry-run")),
                 _ => unreachable!("clap requires a known subcommand"),
             };
             finish("tr", result)

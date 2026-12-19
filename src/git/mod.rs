@@ -4,6 +4,7 @@
 //! the questions callers ported so far ask Git. The rest come with the
 //! callers that ask them.
 
+mod branches;
 mod changes;
 mod marker;
 mod paths;

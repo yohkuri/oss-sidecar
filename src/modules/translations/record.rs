@@ -1,6 +1,6 @@
 //! The sets of translations in the sidecar and what their records say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -144,6 +144,29 @@ pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
     names.sort();
     names.splice(..0, own.map(str::to_owned));
     Ok(names)
+}
+
+/// The sets of `names` that no name of `live` derives. A set that a live name
+/// opens under another spelling, as on a file system that ignores case, is
+/// live.
+pub fn unmatched_sets<'n>(
+    store: &str,
+    names: &'n [String],
+    live: &HashSet<String>,
+) -> Vec<&'n str> {
+    let place = |name: &str| {
+        let meta = fs::symlink_metadata(set_dir(store, name)).ok()?;
+        meta.is_dir().then(|| (meta.dev(), meta.ino()))
+    };
+    let mut candidates = names.iter().filter(|name| !live.contains(*name)).peekable();
+    if candidates.peek().is_none() {
+        return Vec::new();
+    }
+    let live: Vec<_> = live.iter().filter_map(|name| place(name)).collect();
+    candidates
+        .filter(|name| place(name).is_none_or(|found| !live.contains(&found)))
+        .map(String::as_str)
+        .collect()
 }
 
 /// The bytes of the file at `path` in the set, or None when nothing is

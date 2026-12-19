@@ -1,5 +1,4 @@
-//! `tr`: the translations of the public documents. Only `status`, `record`
-//! and `promote` so far.
+//! `tr`: the translations of the public documents.
 
 use super::roots::{Place, checked_link, place};
 use super::{Printed, Result, module, with_git, with_git_writing};
@@ -48,6 +47,23 @@ pub(super) fn promote(paths: &[&str], dry_run: bool) -> Result<Printed> {
             ..Report::new()
         };
         match translations::promote(git, &top, &store, &settings, &wanted, &mut report) {
+            Ok(()) => Ok(report.into()),
+            // After what was done until then.
+            Err(why) => Ok(Printed::failed("tr", report, &why)),
+        }
+    })
+}
+
+/// `tr prune`: deletes the translations of the sets that no branch of the
+/// clone derives, where another set keeps an identical copy.
+pub(super) fn prune(dry_run: bool) -> Result<Printed> {
+    with_git_writing(|git, cwd| {
+        let (top, store, _) = linked(git, cwd)?;
+        let mut report = Report {
+            dry_run,
+            ..Report::new()
+        };
+        match translations::prune(git, &top, &store, &mut report) {
             Ok(()) => Ok(report.into()),
             // After what was done until then.
             Err(why) => Ok(Printed::failed("tr", report, &why)),

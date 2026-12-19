@@ -1476,14 +1476,17 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   than the current branch's, the hook gives a notice right away, as for a write
   into another branch's translation set.
 
-- **`doctor`** derives names from every local branch, from each remote-tracking
-  ref mapped back to the remote's branch through the fetch refspec (a remote's
-  symbolic `HEAD` skipped), and from each worktree's current branch, unborn ones
-  included. It lists the notes outside them, each with the branch its header
-  names. The tool never parses a file name back into a branch. Such a note may
-  belong to another clone or to a renamed or deleted branch, so removal is
-  manual. Each needs attention, and the check runs only from a linked checkout,
-  since the sidecar keeps no list of its clones.
+- **`doctor`** derives names from every local branch, from each ref under
+  `refs/remotes/<remote>/` of a configured remote, taken for the remote's branch
+  of the same name (a remote's symbolic `HEAD` skipped), and from the current
+  branch of each worktree whose directory is there, unborn ones included. A
+  fetch refspec that stores a remote's branches elsewhere is not followed back,
+  so their notes and sets count as unmatched, and one that leaves some out does
+  not keep their names from counting. It lists the notes outside them, each
+  with the branch its header names. The tool never parses a file name back into
+  a branch. Such a note may belong to another clone or to a renamed or deleted
+  branch, so removal is manual. Each needs attention, and the check runs only
+  from a linked checkout, since the sidecar keeps no list of its clones.
 
 ### translations
 
@@ -1541,12 +1544,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   A set is therefore never deleted with its branch. `tr prune` cleans up sets
   whose name none of the refs `doctor` uses for handoff notes derives. It
   deletes a translation only when another set keeps an identical copy, with the
-  same path, both digests, `lang` and `suffix`, checked against the files: among
-  identical copies it keeps those in sets of existing branches, or else the
-  first by set name, so two pruned sets never count on each other. It moves such
-  a translation aside into `.state/`, checks the kept copy again, and only then
-  deletes it, so an edit to the kept copy meanwhile loses nothing. It lists the
-  rest without deleting them. Since it deletes only what stays elsewhere, a
+  same path, both digests, `lang` and `suffix`, checked against the files: it
+  takes the first such copy in the sets of existing branches, or else in the
+  pruned sets before it by name, so two pruned sets never count on each other.
+  It does not check again just before it deletes, so an edit made meanwhile to
+  either copy may be lost; a translation can be made again from its source. It
+  lists the rest without deleting them, and removes a set once nothing is left
+  in it. Since it deletes only what stays elsewhere, a
   branch that this clone merely has not fetched loses nothing. `doctor` reports
   such sets, including the default branch's set after that branch is renamed.
 - **Timing**: a translation is updated in the same turn as its source. The
@@ -2302,7 +2306,11 @@ sidecar --version                                      print the version
   into a directory named after the time and random digits rather than the first
   free number, checks the branch before it copies rather than just before it
   saves the record, and says where former translations are kept only when the
-  record could not be saved. The Python hooks wait until the agent's timeout
+  record could not be saved. The Python `tr prune` moves a translation aside
+  and checks both copies again before it deletes it, and reports an unreadable
+  copy elsewhere as unchecked. The Python `doctor` and `tr prune` follow fetch
+  refspecs back to the remote's branches, `refs/remotes/` or not, and apply
+  those that leave some out. The Python hooks wait until the agent's timeout
   for a write of their output that does not finish, tell a sidecar path that is
   not valid UTF-8 with a notice and give Codex the pointer for a checkout path
   that is not, write such a path in a notice with escapes where the Rust hooks

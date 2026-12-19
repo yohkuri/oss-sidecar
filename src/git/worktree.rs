@@ -7,11 +7,16 @@ use super::run::{Call, Error, Git, decode, stdout_text};
 use crate::fsx::same_path;
 
 /// A worktree as `git worktree list` gives it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Worktree {
     pub path: String,
     /// The repository has no main worktree; only the first can be.
     pub bare: bool,
+    /// The full ref of its branch, also an unborn one; None when HEAD is
+    /// detached.
+    pub branch: Option<String>,
+    /// Its directory is gone but for what Git keeps of it.
+    pub prunable: bool,
 }
 
 /// Why a directory is not usable as the worktree that Git lists there.
@@ -64,15 +69,23 @@ impl Git<'_> {
         let output = self.run(&args, cwd, Call::CHECKED)?;
         let mut worktrees: Vec<Worktree> = Vec::new();
         for field in decode(&output.stdout)?.split('\0') {
-            if let Some(path) = field.strip_prefix("worktree ") {
+            // A label may give its reason after a space.
+            let (label, value) = field.split_once(' ').unwrap_or((field, ""));
+            if label == "worktree" {
                 worktrees.push(Worktree {
-                    path: path.to_owned(),
-                    bare: false,
+                    path: value.to_owned(),
+                    ..Worktree::default()
                 });
-            } else if field == "bare"
-                && let Some(worktree) = worktrees.last_mut()
-            {
-                worktree.bare = true;
+                continue;
+            }
+            let Some(worktree) = worktrees.last_mut() else {
+                continue;
+            };
+            match label {
+                "bare" => worktree.bare = true,
+                "branch" => worktree.branch = Some(value.to_owned()),
+                "prunable" => worktree.prunable = true,
+                _ => {}
             }
         }
         Ok(worktrees)
@@ -249,7 +262,8 @@ mod tests {
             listed,
             [Worktree {
                 path: bare.clone(),
-                bare: true
+                bare: true,
+                ..Worktree::default()
             }]
         );
         assert_eq!(fx.git().main_root(&bare, &bare, &listed).unwrap(), None);

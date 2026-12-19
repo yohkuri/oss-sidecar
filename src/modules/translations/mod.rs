@@ -9,7 +9,7 @@
 //! made with. Files in the sets and in the worktree are reached through no
 //! symlink.
 //!
-//! What writes the sets is in [`write`] and `promote`; what the hooks say
+//! What writes the sets is in [`write`], `promote` and `prune`; what the hooks say
 //! of them is in `hook::translations`.
 //!
 //! Unlike Python, an own set that is no directory is reported rather than
@@ -17,6 +17,7 @@
 
 mod catalog;
 mod promote;
+mod prune;
 mod record;
 pub mod write;
 
@@ -25,6 +26,7 @@ pub use catalog::{
     placement_problems,
 };
 pub use promote::promote;
+pub use prune::prune;
 pub use record::{is_source, set_dir, set_path};
 pub use write::record;
 
