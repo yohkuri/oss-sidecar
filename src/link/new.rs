@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 
 use rustix::fs::Mode;
 
@@ -13,7 +13,7 @@ use super::{Checkout, Reach, connect, replaces};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
-use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
+use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
 use crate::git::{self, Call, Git, SSH_TIMEOUT};
 use crate::manifest::{self, MANIFEST_PATH, SUPPORTED_VERSION};
 use crate::modules::translations;
@@ -125,7 +125,7 @@ pub fn new(
     let identity = fstat(&made)?;
     if let Err(why) = build(git, &real, &made, &manifest) {
         drop(made);
-        return Err(match remove_made(&parent, component, &identity, &real) {
+        return Err(match remove_made(&identity, &real) {
             Ok(()) => why,
             Err(e) => format!("{why}; could not remove {real}: {e}").into(),
         });
@@ -204,7 +204,8 @@ fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, boo
     }
     match found.len() {
         0 => Err(format!(
-            "no remote URL of {top} names a repository the tool can match; pass --public \
+            "no remote URL of {top} names a repository the tool can match; add a remote that \
+             names the public repository, or with no remote at all, pass --public \
              <host/owner/name>"
         )
         .into()),
@@ -295,12 +296,10 @@ fn build(git: &Git, store: &str, dir: &Dir, manifest: &str) -> Result<()> {
     if let Some(why) = translations::unusable(git, store)? {
         return Err(why.into());
     }
-    // After the commit's hooks.
+    // After the commit's hooks, at the paths that the tool reads them from.
     for (path, content) in files(manifest) {
-        let (at, name) = opened(dir, &sidecar, path);
-        let mut found = Vec::new();
-        at.read_nofollow(name)?.read_to_end(&mut found)?;
-        if found != content.as_bytes() {
+        let found = read_regular(store, path)?;
+        if !matches!(found, Found::File(found) if found == content.as_bytes()) {
             let why =
                 format!("{store}/{path} changed after the first commit; a Git hook changed it");
             return Err(why.into());
@@ -374,10 +373,10 @@ fn check_commit(git: &Git, store: &str, manifest: &str) -> Result<()> {
     Ok(())
 }
 
-/// Removes the directory `name` in `parent` that this run made, with the
-/// identity `made`, if it is still that one.
-fn remove_made(parent: &Dir, name: Component, made: &Stat, path: &str) -> std::io::Result<()> {
-    if parent.stat_nofollow(name)?.same_file(made) {
+/// Removes the directory at `path` that this run made, with the identity
+/// `made`, if the path still names that one.
+fn remove_made(made: &Stat, path: &str) -> std::io::Result<()> {
+    if fstat(&Dir::open(path)?)?.same_file(made) {
         fs::remove_dir_all(path)?;
     }
     Ok(())

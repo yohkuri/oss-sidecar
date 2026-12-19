@@ -453,3 +453,90 @@ fn the_guard_works_once_new_has_linked() {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     assert!(String::from_utf8_lossy(&ran.stderr).contains("notes.txt:1"));
 }
+
+// --- what the review found --------------------------------------------------
+
+#[test]
+fn a_failure_removes_nothing_that_took_the_place_of_what_it_made() {
+    let fx = checkout();
+    let top = fx.clone("p/foo", Some("https://github.com/example/foo.git"));
+    let (p, q) = (fx.at("p"), fx.at("q"));
+    hook(
+        &fx,
+        "pre-commit",
+        &format!(
+            "mv '{p}' '{q}' && mkdir -p '{p}/foo-local' && echo keep > '{p}/foo-local/keep'; exit 1"
+        ),
+    );
+    failed(&new(&fx, &[&top]), "commit");
+    assert!(fs::exists(fx.at("p/foo-local/keep")).unwrap());
+    assert!(fs::exists(fx.at("q/foo-local/.git")).unwrap());
+}
+
+#[test]
+fn a_sidecar_directory_swapped_after_the_commit_is_caught() {
+    let fx = checkout();
+    hook(
+        &fx,
+        "post-commit",
+        "case $PWD in *-local) mv .sidecar old && mkdir .sidecar && \
+         sed s/Done/Other/ old/manifest.toml > .sidecar/manifest.toml;; esac",
+    );
+    failed(
+        &new(&fx, &["foo"]),
+        ".sidecar/manifest.toml changed after the first commit",
+    );
+    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+}
+
+#[test]
+fn a_tracked_private_directory_stops_it() {
+    let fx = checkout();
+    hook(
+        &fx,
+        "pre-commit",
+        "case $PWD in *-local) mkdir .state && echo x > .state/log && git add -f .state/log;; esac",
+    );
+    failed(
+        &new(&fx, &["foo"]),
+        ".state/ is not an ignored, untracked directory",
+    );
+    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
+}
+
+#[test]
+fn a_file_that_an_ignore_rule_leaves_out_is_caught() {
+    let fx = checkout();
+    put(&fx.at("excludes"), "config.md\n");
+    configure(
+        &fx,
+        &format!("[core]\n\texcludesFile = {}\n", fx.at("excludes")),
+    );
+    failed(&new(&fx, &["foo"]), "the first commit lacks config.md");
+    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
+}
+
+#[test]
+fn a_sidecar_is_no_checkout() {
+    let fx = checkout();
+    assert_eq!(new(&fx, &["foo"]).code, Some(0));
+    let ran = new(&fx, &["foo-local", "--public", "github.com/example/notes"]);
+    failed(&ran, "is a sidecar, not a checkout");
+    assert!(!fs::exists(fx.at("foo-local-local")).unwrap());
+}
+
+#[test]
+fn a_remote_that_names_no_repository_says_to_add_one() {
+    let fx = checkout();
+    git_in(
+        &fx,
+        "foo",
+        &["remote", "set-url", "origin", "file:///srv/foo"],
+    );
+    failed(
+        &new(&fx, &["foo"]),
+        "add a remote that names the public repository",
+    );
+}

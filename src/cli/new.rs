@@ -7,6 +7,7 @@ use super::link::{note_trust, toplevel};
 use super::{Printed, Result, with_git_writing};
 use crate::base::posix_path;
 use crate::link::new::{self, Outcome};
+use crate::manifest;
 use crate::report::Report;
 
 /// Creates the sidecar of the checkout at `checkout`, named `name`, for the
@@ -14,6 +15,10 @@ use crate::report::Report;
 pub(super) fn run(checkout: &str, name: Option<&str>, public: Option<&str>) -> Result<Printed> {
     with_git_writing(|git, _| {
         let top = toplevel(git, checkout)?;
+        if manifest::present(&top) {
+            let why = format!("{top} is a sidecar, not a checkout");
+            return Err(why.into());
+        }
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
         Ok(
