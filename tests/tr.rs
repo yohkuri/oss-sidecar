@@ -340,6 +340,21 @@ fn tr_record_finds_the_worktree_from_the_document() {
     let (code, _, err) = fx.record_in("home", "../foo/docs/guide.md", DOC);
     assert_eq!(code, Some(0), "{err}");
     fx.holds("main", &["docs/guide.md"]);
+    // From another worktree of the clone, on another branch: the document's
+    // branch picks the set.
+    fx.git(&["worktree", "add", "-q", "-b", "topic", "../topic"]);
+    fs::remove_file(fx.set("main", ".record.json")).unwrap();
+    let (code, _, err) = fx.record_in("topic", &guide, DOC);
+    assert_eq!(code, Some(0), "{err}");
+    fx.holds("main", &["docs/guide.md"]);
+    assert!(fs::metadata(fx.set("topic", ".record.json")).is_err());
+    // A file in the sidecar is no document.
+    let (code, _, err) = fx.record_in("foo", &fx.set("main", "docs/guide-ja.md"), DOC_JA);
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains("is in a sidecar; tr reads the public documents of a linked checkout"),
+        "{err}"
+    );
     // A document in no linked checkout is told by where it is.
     put(&fx.0.at("home/x.md"), DOC);
     let (code, _, err) = fx.record_in("foo", &fx.0.at("home/x.md"), DOC);

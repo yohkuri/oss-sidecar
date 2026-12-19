@@ -1237,7 +1237,11 @@ fn tr_status_needs_a_linked_checkout_that_keeps_translations() {
         assert!(err.starts_with("oss-sidecar tr: "), "{err}");
         assert!(err.contains(why), "{err}");
     };
-    refused("foo-local", "run it in a linked checkout");
+    let sidecar = fx.0.at("foo-local");
+    refused(
+        "foo-local",
+        &format!("{sidecar} is in a sidecar; tr reads the public documents of a linked checkout"),
+    );
     refused("home", "neither a sidecar nor a linked checkout");
     fx.manifest("");
     refused(

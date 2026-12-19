@@ -40,13 +40,12 @@ pub(super) fn record(path: &str, source_sha: &str) -> Result<Report> {
     })
 }
 
-/// The root of the worktree that holds `cwd`, its sidecar, and the
-/// translations the sidecar keeps.
-fn linked(git: &Git, cwd: &str) -> Result<(String, String, Translations)> {
-    let Place::Checkout { top, linked } = place(git, cwd)? else {
-        return Err(
-            "tr reads the public documents of a worktree; run it in a linked checkout".into(),
-        );
+/// The root of the worktree that holds the directory `dir`, its sidecar,
+/// and the translations the sidecar keeps.
+fn linked(git: &Git, dir: &str) -> Result<(String, String, Translations)> {
+    let Place::Checkout { top, linked } = place(git, dir)? else {
+        let why = "tr reads the public documents of a linked checkout";
+        return Err(format!("{dir} is in a sidecar; {why}").into());
     };
     let target = checked_link(git, &linked, &top)?;
     let table = target.manifest.translations.as_ref();

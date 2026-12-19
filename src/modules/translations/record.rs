@@ -208,16 +208,12 @@ pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String
 /// What is at `path` in the set, reached through no symlink; None when
 /// nothing is, or it cannot be looked at.
 pub(super) fn stat(store: &str, set: &str, path: &str) -> Option<fsx::Stat> {
-    let parts = parts(set, path)?;
+    let mut parts = parts(set, path)?;
+    parts.insert(0, Component::of(DIR));
     let (name, parents) = parts.split_last()?;
-    let dir = Dir::open_under(store, &[Component::of(DIR)], None);
-    dir.and_then(|dir| {
-        parents
-            .iter()
-            .try_fold(dir, |dir, part| dir.child(*part, None))
-    })
-    .and_then(|dir| dir.stat_nofollow(*name))
-    .ok()
+    Dir::open_under(store, parents, None)
+        .and_then(|dir| dir.stat_nofollow(*name))
+        .ok()
 }
 
 /// The names from `translations/` down to `path` in the set `set`; None

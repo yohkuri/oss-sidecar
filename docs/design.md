@@ -1680,8 +1680,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   read it reports as unreadable. It lists the candidates for `tr promote` only
   when it read every record and translation it looked at. The `tr` commands run
   in a linked checkout, since the worktree's branch picks the set and its files
-  are the sources. `doctor` reports how many documents of the worktree it runs
-  in are missing, stale, modified or unplaceable.
+  are the sources; `tr record` takes the worktree that holds the document it
+  names (see Recording). `doctor` reports how many documents of the worktree it
+  runs in are missing, stale, modified or unplaceable.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 
