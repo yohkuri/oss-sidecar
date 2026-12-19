@@ -403,6 +403,13 @@ impl Translated {
         let command = self.0.command("foo", &["tr", "promote"]);
         self.meanwhile(command, "symbolic-ref", 2, then)
     }
+
+    /// `tr promote` with a Git that first runs the shell line `then` once
+    /// the catalog is made, before anything is copied.
+    fn promote_after_the_catalog(&self, then: &str) -> (Option<i32>, String, String) {
+        let command = self.0.command("foo", &["tr", "promote"]);
+        self.meanwhile(command, "core.ignorecase", 2, then)
+    }
 }
 
 /// The fixture after `feature`, whose set recorded a translation of the
@@ -590,4 +597,31 @@ fn tr_promote_keeps_a_former_translation_edited_after_its_move() {
     assert_eq!(fs::read_to_string(&target).unwrap(), DOC_JA_NEW);
     fx.holds("main", &["docs/guide.md"]);
     fx.says(0, &[&format!("matching docs/guide.md: {target}")]);
+}
+
+#[test]
+fn tr_promote_copies_nothing_that_changed_after_the_catalog() {
+    // Each file that changes, and how the report names it.
+    type Named = fn(&Translated) -> String;
+    let from: Named = |fx| fx.set("feature", "docs/guide-ja.md");
+    let cases: [(Named, Named); 2] = [
+        (from, from),
+        (
+            |fx| fx.0.at("foo/docs/guide.md"),
+            |_| "docs/guide.md".to_owned(),
+        ),
+    ];
+    for (path, shown) in cases {
+        let fx = merged(true);
+        let changed = path(&fx);
+        let why = format!("changed {} changed meanwhile; not promoted", shown(&fx));
+        let target = fx.set("main", "docs/guide-ja.md");
+        let record = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
+        let (code, out, err) = fx.promote_after_the_catalog(&format!("echo more >> '{changed}'"));
+        assert_eq!((code, lines(&out), err.as_str()), (Some(1), vec![why], ""));
+        assert_eq!(fs::read_to_string(&target).unwrap(), DOC_JA);
+        let now = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
+        assert_eq!(now, record);
+        assert!(fs::symlink_metadata(fx.0.at("foo-local/.state/moved")).is_err());
+    }
 }

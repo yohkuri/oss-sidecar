@@ -1529,10 +1529,12 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   moves, since the other branch may still use it. It replaces a translation in
   the current branch's set only when that one still matches its own record; one
   edited after its record, or never recorded, stays, and is reported. It never
-  overwrites a file: it moves the one it replaces aside into `.state/`, puts it
-  back when it changed meanwhile, and deletes it once the saved record no
-  longer names it, unless it changed after its move. When it stops before then,
-  it says where each former translation is kept. `tr status` lists the
+  overwrites a file: it moves the one it replaces aside into a new numbered
+  directory under `.state/moved/translations/<set>/`, puts it back when it
+  changed meanwhile, and deletes it once the saved record no longer names it,
+  unless it changed after its move. Just before it saves the record, it checks
+  that the worktree is still on the branch it started on. When it stops before
+  then, it says where each former translation is kept. `tr status` lists the
   candidates.
 - **Pruning**: translations are ignored in the sidecar and so not in Git, and a
   deleted branch's set can hold the only copy of a translation not yet promoted.

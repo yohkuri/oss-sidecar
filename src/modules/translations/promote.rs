@@ -14,8 +14,9 @@ use super::record::{self, DIR, Entry, set_path};
 use super::write::{Error, enter, refuse_unusable, writing};
 use super::{report_unknown, translation_name};
 use crate::base::digest::sha256;
+use crate::base::posix_path::below;
 use crate::connection::aside::{Aside, Held};
-use crate::fsx::{Component, Dir, Found, Mode};
+use crate::fsx::{self, Component, Dir, Mode};
 use crate::git::Git;
 use crate::manifest::Translations;
 use crate::modules::handoff;
@@ -302,7 +303,7 @@ impl Promoting<'_> {
                 return Ok(Placed::Kept(why));
             }
         };
-        if digest(&held).as_deref() != Some(there) {
+        if self.digest(&held).as_deref() != Some(there) {
             let kept = match self.restore(held, &dir) {
                 Ok(()) => String::new(),
                 Err(path) => format!("; it is kept at {path}"),
@@ -349,7 +350,7 @@ impl Promoting<'_> {
         for moved in std::mem::take(&mut self.moved) {
             let shown = set_path(self.store, self.own, &moved.target);
             let path = &moved.held.path;
-            if digest(&moved.held).as_ref() != Some(&moved.sha256) {
+            if self.digest(&moved.held).as_ref() != Some(&moved.sha256) {
                 let why = format!(
                     "{shown}: the former translation changed after it was moved aside, and is kept at {path}"
                 );
@@ -363,6 +364,13 @@ impl Promoting<'_> {
         }
     }
 
+    /// The SHA-256 of what was held, None when it is no longer a file there
+    /// or changed while it was read: an editor may still write to it.
+    fn digest(&self, held: &Held) -> Option<String> {
+        let path = below(&held.path, self.store)?;
+        fsx::read_settled(self.store, path).map(|data| sha256(&data))
+    }
+
     /// Removes the directory of what was held, which is empty now.
     fn clear(&self, held: Held) {
         if let Some(aside) = &self.aside {
@@ -371,10 +379,59 @@ impl Promoting<'_> {
     }
 }
 
-/// The SHA-256 of what was held, None when it is no longer a file there.
-fn digest(held: &Held) -> Option<String> {
-    match held.dir.read(held.name()) {
-        Ok(Found::File(data)) => Some(sha256(&data)),
-        _ => None,
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::base::testdir::{TestDir, names};
+
+    const TARGET: &str = "docs/guide-ja.md";
+
+    /// A sidecar whose set `main` holds `former` as the guide's translation.
+    fn sidecar(former: &str) -> TestDir {
+        let dir = TestDir::new();
+        fs::create_dir_all(dir.at("translations/main/docs")).unwrap();
+        fs::write(dir.at("translations/main/docs/guide-ja.md"), former).unwrap();
+        dir
+    }
+
+    fn promoting(store: &str) -> Promoting<'_> {
+        Promoting {
+            store,
+            own: "main",
+            named: false,
+            aside: None,
+            moved: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_translation_that_changed_before_its_move_is_put_back() {
+        let dir = sidecar("edited");
+        let mut promoting = promoting(dir.path());
+        let recorded = sha256(b"recorded");
+        let placed = promoting.place(TARGET, b"new", Some(&recorded)).unwrap();
+        let Placed::Kept(why) = placed else {
+            panic!("replaced");
+        };
+        assert!(why.ends_with("changed meanwhile; not replaced"), "{why}");
+        let target = dir.at("translations/main/docs/guide-ja.md");
+        assert_eq!(fs::read_to_string(target).unwrap(), "edited");
+        assert!(names(&dir.at(".state/moved/translations/main")).is_empty());
+    }
+
+    #[test]
+    fn a_translation_that_cannot_be_put_back_stays_where_it_was_moved() {
+        let dir = sidecar("former");
+        let mut promoting = promoting(dir.path());
+        let (from, name) = record::parent(dir.path(), "main", TARGET, None).unwrap();
+        let held = promoting.hold(&from, name).unwrap();
+        let target = dir.at("translations/main/docs/guide-ja.md");
+        fs::write(&target, "another").unwrap();
+        let kept = promoting.restore(held, &from).unwrap_err();
+        assert_eq!(kept, dir.at(".state/moved/translations/main/1/guide-ja.md"));
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "former");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "another");
     }
 }
