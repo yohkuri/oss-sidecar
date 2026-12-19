@@ -6,6 +6,7 @@
 
 pub mod connect;
 pub mod new;
+pub mod template;
 pub mod unlink;
 
 use std::fmt;

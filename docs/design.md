@@ -1950,14 +1950,16 @@ sidecar --version                                      print the version
   no translations. A template is a directory laid out as the sidecar. It needs
   `.sidecar/manifest.toml`, without `version` and `public`, which `new` writes
   before the template's text, and `config.md`, both regular files. `new` copies
-  regular files and directories only. It refuses a template with a symlink or
-  another kind of file, a `.git` anywhere, or `.state` or `translations` at its
-  root; one whose manifest, with `version` and `public` added, has an invalid
-  module or an unknown key; and one whose `config.md` exceeds the 24,000 bytes
-  Antigravity reads of a rule file (see
-  [Connection per agent](#connection-per-agent)). A template that turns
-  translations on should say in its `config.md` that a translation is updated in
-  the same turn as its source and recorded with `tr record`.
+  regular files and directories only, and leaves out empty directories, which a
+  clone would not have. A byte order mark at the start of the manifest is
+  dropped. It refuses a template with a symlink or another kind of file, a
+  `.git` anywhere, in any case, or `.state` or `translations` at its root; one
+  whose manifest, with `version` and `public` added, has an invalid module or an
+  unknown key; and one whose `config.md` exceeds the 24,000 bytes Antigravity
+  reads of a rule file (see [Connection per agent](#connection-per-agent)). A
+  template that turns translations on should say in its `config.md` that a
+  translation is updated in the same turn as its source and recorded with `tr
+  record`.
 
 - **`new`** checks everything that would make it or `link` refuse before it
   writes anything: the checkout, `public`, the template, an existing link of the
@@ -2312,17 +2314,20 @@ sidecar --version                                      print the version
   the remotes name several and there is a terminal, and passes over a remote
   whose ID the manifest cannot hold. It also removes the sidecar it was making
   when it is interrupted, and takes an existing link to the same real path for
-  no other link. The Python `doctor` and `tr prune` follow fetch refspecs back
-  to the remote's branches, `refs/remotes/` or not, and apply those that leave
-  some out. The Python hooks wait until the agent's timeout for a write of their
-  output that does not finish, tell a sidecar path that is not valid UTF-8 with
-  a notice and give Codex the pointer for a checkout path that is not, write
-  such a path in a notice with escapes where the Rust hooks write U+FFFD, take a
-  branch that Git could not name for a detached HEAD, and log a failure with the
-  name of its exception. They also check the translations of a worktree with a
-  Markdown file whose name is not valid UTF-8, where the Rust hooks tell that
-  they could not be checked and, while such a file is changed, keep no record of
-  the turn's start for Stop.
+  no other link. It refuses a template manifest that starts with a byte order
+  mark, copies a template's empty directories, takes a `.GIT` in a template for
+  an ordinary directory, and asks Git about each private directory alone when
+  asking about them together fails. The Python `doctor` and `tr prune` follow
+  fetch refspecs back to the remote's branches, `refs/remotes/` or not, and
+  apply those that leave some out. The Python hooks wait until the agent's
+  timeout for a write of their output that does not finish, tell a sidecar path
+  that is not valid UTF-8 with a notice and give Codex the pointer for a
+  checkout path that is not, write such a path in a notice with escapes where
+  the Rust hooks write U+FFFD, take a branch that Git could not name for a
+  detached HEAD, and log a failure with the name of its exception. They also
+  check the translations of a worktree with a Markdown file whose name is not
+  valid UTF-8, where the Rust hooks tell that they could not be checked and,
+  while such a file is changed, keep no record of the turn's start for Stop.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes

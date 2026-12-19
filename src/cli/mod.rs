@@ -82,7 +82,7 @@ fn command() -> Command {
                 .help("What Git passes the hook"),
         );
     let new = Command::new("new")
-        .about("Create a sidecar from the built-in template beside the checkout, and link it")
+        .about("Create a sidecar from a template beside the checkout, and link it")
         .arg(
             Arg::new("checkout")
                 .required(true)
@@ -99,6 +99,12 @@ fn command() -> Command {
                 .long("name")
                 .value_name("dir")
                 .help("The sidecar's directory name (default: the checkout's, with -local)"),
+        )
+        .arg(
+            Arg::new("template")
+                .long("template")
+                .value_name("name")
+                .help("A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)"),
         );
     let link = Command::new("link")
         .about("Create or repair the connection between a checkout and its sidecar")
@@ -227,7 +233,10 @@ fn run(args: Vec<OsString>) -> u8 {
         Some(("new", new)) => {
             let arg = |name: &str| new.get_one::<String>(name).map(String::as_str);
             let checkout = arg("checkout").expect("required");
-            finish("new", new::run(checkout, arg("name"), arg("public")))
+            finish(
+                "new",
+                new::run(checkout, arg("name"), arg("public"), arg("template")),
+            )
         }
         Some(("link", link)) => {
             let checkout = link.get_one::<String>("checkout").map(String::as_str);

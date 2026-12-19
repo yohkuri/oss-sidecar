@@ -1,5 +1,5 @@
-//! `new`: creates a sidecar from the built-in template beside the checkout,
-//! and links it.
+//! `new`: creates a sidecar from a template beside the checkout, and links
+//! it.
 
 use std::env;
 
@@ -11,8 +11,14 @@ use crate::manifest;
 use crate::report::Report;
 
 /// Creates the sidecar of the checkout at `checkout`, named `name`, for the
-/// public ID `public` when one is given.
-pub(super) fn run(checkout: &str, name: Option<&str>, public: Option<&str>) -> Result<Printed> {
+/// public ID `public`, from the personal template `template`, when they are
+/// given.
+pub(super) fn run(
+    checkout: &str,
+    name: Option<&str>,
+    public: Option<&str>,
+    template: Option<&str>,
+) -> Result<Printed> {
     with_git_writing(|git, _| {
         let top = toplevel(git, checkout)?;
         if manifest::present(&top) {
@@ -22,7 +28,7 @@ pub(super) fn run(checkout: &str, name: Option<&str>, public: Option<&str>) -> R
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
         Ok(
-            match new::new(git, &home, &top, name, public, &mut report)? {
+            match new::new(git, &home, &top, name, public, template, &mut report)? {
                 Outcome::Linked(worktrees) => {
                     note_trust(&worktrees, &mut report);
                     report.into()

@@ -519,3 +519,197 @@ fn a_remote_that_names_no_repository_says_to_add_one() {
         "add a remote that names the public repository",
     );
 }
+
+// --- personal templates -------------------------------------------------------
+
+const JA_MANIFEST: &str = "[handoff]\nsections = [\"次にやること\", \"検討して見送ったこと\", \
+                           \"済んだこと\"]\n\n[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n";
+
+/// Makes the personal template `name` with `files`, by their path in it.
+fn template(fx: &Linked, name: &str, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        put(
+            &fx.at(&format!("home/.config/oss-sidecar/templates/{name}/{path}")),
+            content,
+        );
+    }
+}
+
+#[test]
+fn a_personal_template() {
+    let fx = checkout();
+    template(
+        &fx,
+        "ja",
+        &[
+            (".sidecar/manifest.toml", JA_MANIFEST),
+            ("config.md", "# 個人的な指示\n"),
+            (".gitignore", ".DS_Store\n"),
+            (".untranslated", "# 訳さない\n"),
+            ("docs/translations/notes.md", "nested names are fine\n"),
+        ],
+    );
+    fs::create_dir_all(fx.at("home/.config/oss-sidecar/templates/ja/keep/empty")).unwrap();
+    let ran = new(&fx, &["foo", "--template", "ja"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("created", &[&fx.at("foo-local"), "from the ja template"]);
+    let read = |path: &str| fs::read_to_string(fx.at(&format!("foo-local/{path}"))).unwrap();
+    assert_eq!(read("config.md"), "# 個人的な指示\n");
+    assert!(read(".sidecar/manifest.toml").ends_with(&format!("\n\n{JA_MANIFEST}")));
+    let ignored = ".DS_Store\n/.state/\n/translations/\n__pycache__/\n";
+    assert_eq!(read(".gitignore"), ignored);
+    let files = ".gitignore\n.sidecar/manifest.toml\n.untranslated\nconfig.md\n\
+                 docs/translations/notes.md";
+    assert_eq!(
+        git_in(&fx, "foo-local", &["ls-tree", "-r", "--name-only", "HEAD"]),
+        files
+    );
+    // A clone would not have it.
+    assert!(!fs::exists(fx.at("foo-local/keep")).unwrap());
+    let (code, _, err) = fx.run("foo", &["link"]);
+    assert_eq!(code, Some(0), "{err}");
+}
+
+#[test]
+fn rules_go_last_in_the_files_line_endings() {
+    let fx = checkout();
+    let ignore = ".state/\r\n!.state/\r\n*.log";
+    template(
+        &fx,
+        "crlf",
+        &[
+            (".sidecar/manifest.toml", ""),
+            ("config.md", "x\n"),
+            (".gitignore", ignore),
+        ],
+    );
+    assert_eq!(new(&fx, &["foo", "--template", "crlf"]).code, Some(0));
+    let written = fs::read(fx.at("foo-local/.gitignore")).unwrap();
+    let rules = "\r\n/.state/\r\n/translations/\r\n__pycache__/\r\n";
+    assert_eq!(written, format!("{ignore}{rules}").as_bytes());
+    let committed = git_in(&fx, "foo-local", &["cat-file", "blob", "HEAD:.gitignore"]);
+    assert_eq!(committed, format!("{ignore}{rules}").trim_end());
+}
+
+#[test]
+fn rules_the_gitignore_already_gives_are_not_added() {
+    let fx = checkout();
+    // Only rules that clones share count.
+    exclude(&fx, "__pycache__/\n");
+    let ignore = ".state\ntranslations/";
+    template(
+        &fx,
+        "given",
+        &[
+            (".sidecar/manifest.toml", ""),
+            ("config.md", "x\n"),
+            (".gitignore", ignore),
+        ],
+    );
+    assert_eq!(new(&fx, &["foo", "--template", "given"]).code, Some(0));
+    let written = fs::read_to_string(fx.at("foo-local/.gitignore")).unwrap();
+    assert_eq!(written, format!("{ignore}\n__pycache__/\n"));
+}
+
+#[test]
+fn an_ignored_template_file_is_reported() {
+    let fx = checkout();
+    template(
+        &fx,
+        "hidden",
+        &[
+            (".sidecar/manifest.toml", ""),
+            ("config.md", "x\n"),
+            ("notes/a.md", "a\n"),
+            (".gitignore", "notes/\n"),
+        ],
+    );
+    let ran = new(&fx, &["foo", "--template", "hidden"]);
+    failed_without_sidecar(&fx, &ran, "the first commit lacks notes/a.md");
+}
+
+#[test]
+fn bad_templates_are_refused_before_anything_is_written() {
+    let fx = checkout();
+    let good = [
+        (".sidecar/manifest.toml", JA_MANIFEST),
+        ("config.md", "x\n"),
+    ];
+    let big = "x".repeat(24_001);
+    // Each in place of the good template's files at its paths.
+    type Files<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Files, &str); 11] = [
+        (
+            "version",
+            &[(".sidecar/manifest.toml", "version = 1\n")],
+            "sets version",
+        ),
+        (
+            "unknown",
+            &[(
+                ".sidecar/manifest.toml",
+                "[translations]\nlang = \"ja\"\nsufix = \"-ja\"\n",
+            )],
+            "unknown key",
+        ),
+        (
+            "invalid",
+            &[(
+                ".sidecar/manifest.toml",
+                "[handoff]\nsections = [\"A\", \"A\", \"B\"]\n",
+            )],
+            "[handoff]",
+        ),
+        (
+            "limit",
+            &[(
+                ".sidecar/manifest.toml",
+                "[handoff]\nsections = [\"A\", \"B\", \"C\"]\nmax_section_lines = 0\n",
+            )],
+            "[handoff]",
+        ),
+        (
+            "toml",
+            &[(".sidecar/manifest.toml", "[handoff\n")],
+            "at line 1",
+        ),
+        ("big", &[("config.md", &big)], "24001 bytes"),
+        ("state", &[(".state/x", "")], "holds no .state"),
+        (
+            "translations",
+            &[("translations/x.md", "")],
+            "holds no translations",
+        ),
+        ("git", &[("sub/.git/HEAD", "")], "holds no .git"),
+        // Taken for the sidecar's own where case is ignored.
+        ("upper", &[(".GIT/hooks/pre-commit", "")], "holds no .GIT"),
+        (
+            "ignore",
+            &[(".gitignore/x", "")],
+            "the sidecar's ignore rules go there",
+        ),
+    ];
+    for (name, files, why) in cases {
+        let mut all = good.to_vec();
+        all.retain(|(path, _)| !files.iter().any(|(given, _)| given == path));
+        all.extend_from_slice(files);
+        template(&fx, name, &all);
+        let ran = new(&fx, &["foo", "--template", name]);
+        failed_without_sidecar(&fx, &ran, why);
+    }
+    template(&fx, "missing", &good[..1]);
+    template(&fx, "link", &good);
+    std::os::unix::fs::symlink(
+        "config.md",
+        fx.at("home/.config/oss-sidecar/templates/link/alias.md"),
+    )
+    .unwrap();
+    for (name, why) in [
+        ("missing", "a template needs it"),
+        ("link", "a symlink"),
+        ("absent", "no such template directory"),
+        ("../x", "is not a template name"),
+    ] {
+        failed_without_sidecar(&fx, &new(&fx, &["foo", "--template", name]), why);
+    }
+}

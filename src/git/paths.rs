@@ -1,7 +1,7 @@
 //! What Git makes of a path in a worktree: whether the project has it, and
 //! whether it is ignored.
 
-use super::run::{Call, Error, Git, decode};
+use super::run::{Call, Error, Git, decode, failed};
 use crate::base::posix_path::below;
 
 /// The paths in `git status --porcelain -z`, without the sources of
@@ -78,6 +78,59 @@ impl Git<'_> {
         let mut ignored = paths.to_vec();
         ignored.retain(|path| output.lines().any(|line| line == *path));
         Ok(ignored)
+    }
+}
+
+/// The rule that decides whether Git ignores a path: the file it is in,
+/// relative to the worktree for the worktree's own `.gitignore` files, and
+/// its pattern, which starts with `!` when it keeps the path from being
+/// ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoreRule {
+    pub source: String,
+    pub pattern: String,
+}
+
+impl Git<'_> {
+    /// The rule that decides each of `paths`, relative to `top`, as
+    /// `git check-ignore -v` names it; None for a path that no rule
+    /// matches. A path ending in a slash is asked about as a directory.
+    pub fn ignore_rules(
+        &self,
+        top: &str,
+        paths: &[&str],
+    ) -> Result<Vec<Option<IgnoreRule>>, Error> {
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        let args = ["check-ignore", "-v", "-n", "-z", "--stdin"];
+        let call = Call {
+            input: Some(&input),
+            ..Call::UNCHECKED
+        };
+        let output = self.run(&args, top, call)?;
+        // 1 when no path is ignored.
+        if !matches!(output.code, 0 | 1) {
+            return Err(failed(&args, &output));
+        }
+        // The source, the line number, the pattern and the path of each.
+        let fields: Vec<&str> = decode(&output.stdout)?.split('\0').collect();
+        if fields.len() != 4 * paths.len() + 1 {
+            return Err(Error::Failed(
+                "git check-ignore: the answer does not match the paths".to_owned(),
+            ));
+        }
+        Ok(fields
+            .chunks_exact(4)
+            .map(|rule| {
+                (!rule[0].is_empty()).then(|| IgnoreRule {
+                    source: rule[0].to_owned(),
+                    pattern: rule[2].to_owned(),
+                })
+            })
+            .collect())
     }
 }
 
