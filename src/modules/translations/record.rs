@@ -9,11 +9,11 @@ use super::translation_name;
 use crate::base::digest::{is_sha256, sha256};
 use crate::base::json::{self, Value};
 use crate::base::posix_path::join;
-use crate::fsx::{self, Component, Dir, FileType, Found};
+use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
 use crate::manifest::valid_suffix;
 
 /// The sidecar's directory of sets.
-const DIR: &str = "translations";
+pub(super) const DIR: &str = "translations";
 /// A set's record, at its root.
 pub const RECORD: &str = ".record.json";
 const VERSION: u64 = 1;
@@ -208,12 +208,24 @@ pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String
 /// What is at `path` in the set, reached through no symlink; None when
 /// nothing is, or it cannot be looked at.
 pub(super) fn stat(store: &str, set: &str, path: &str) -> Option<fsx::Stat> {
-    let mut parts = parts(set, path)?;
-    parts.insert(0, Component::of(DIR));
-    let (name, parents) = parts.split_last()?;
-    Dir::open_under(store, parents, None)
-        .and_then(|dir| dir.stat_nofollow(*name))
+    parent(store, set, path, None)
+        .and_then(|(dir, name)| dir.stat_nofollow(name))
         .ok()
+}
+
+/// The directory of the file at `path` in the set, reached through no
+/// symlink, with the file's name there. With `create`, the directories it
+/// needs are made with that mode.
+pub(super) fn parent<'a>(
+    store: &str,
+    set: &'a str,
+    path: &'a str,
+    create: Option<Mode>,
+) -> io::Result<(Dir, Component<'a>)> {
+    let mut parts = parts(set, path).ok_or(io::ErrorKind::InvalidFilename)?;
+    parts.insert(0, Component::of(DIR));
+    let name = parts.pop().ok_or(io::ErrorKind::InvalidFilename)?;
+    Ok((Dir::open_under(store, &parts, create)?, name))
 }
 
 /// The names from `translations/` down to `path` in the set `set`; None

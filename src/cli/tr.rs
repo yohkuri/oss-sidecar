@@ -1,8 +1,8 @@
-//! `tr`: the translations of the public documents. Only `status` and
-//! `record` so far.
+//! `tr`: the translations of the public documents. Only `status`, `record`
+//! and `promote` so far.
 
 use super::roots::{Place, checked_link, place};
-use super::{Result, module, with_git, with_git_writing};
+use super::{Printed, Result, module, with_git, with_git_writing};
 use crate::base::posix_path::{below, join, realpath, split};
 use crate::git::Git;
 use crate::manifest::Translations;
@@ -14,10 +14,7 @@ use crate::report::Report;
 pub(super) fn status(paths: &[&str]) -> Result<Report> {
     with_git(|git, cwd| {
         let (top, store, settings) = linked(git, cwd)?;
-        let wanted = paths
-            .iter()
-            .map(|path| source(&top, cwd, path))
-            .collect::<Result<Vec<_>>>()?;
+        let wanted = sources(&top, cwd, paths)?;
         let mut report = Report::new();
         translations::status(git, &top, cwd, &store, &settings, &wanted, &mut report)?;
         Ok(report)
@@ -40,6 +37,24 @@ pub(super) fn record(path: &str, source_sha: &str) -> Result<Report> {
     })
 }
 
+/// `tr promote`: copies the translations that match in other sets into the
+/// worktree's own one, of the documents at `paths` when there are any.
+pub(super) fn promote(paths: &[&str], dry_run: bool) -> Result<Printed> {
+    with_git_writing(|git, cwd| {
+        let (top, store, settings) = linked(git, cwd)?;
+        let wanted = sources(&top, cwd, paths)?;
+        let mut report = Report {
+            dry_run,
+            ..Report::new()
+        };
+        match translations::promote(git, &top, &store, &settings, &wanted, &mut report) {
+            Ok(()) => Ok(report.into()),
+            // After what was done until then.
+            Err(why) => Ok(Printed::failed("tr", report, &why)),
+        }
+    })
+}
+
 /// The root of the worktree that holds the directory `dir`, its sidecar,
 /// and the translations the sidecar keeps.
 fn linked(git: &Git, dir: &str) -> Result<(String, String, Translations)> {
@@ -51,6 +66,11 @@ fn linked(git: &Git, dir: &str) -> Result<(String, String, Translations)> {
     let table = target.manifest.translations.as_ref();
     let settings = module(&target.manifest, "translations", "translations", table)?.clone();
     Ok((top, target.store, settings))
+}
+
+/// The documents at `paths`, given from `cwd`, as paths from `top`.
+fn sources(top: &str, cwd: &str, paths: &[&str]) -> Result<Vec<String>> {
+    paths.iter().map(|path| source(top, cwd, path)).collect()
 }
 
 /// The document at `path`, given from `cwd`, as a path from the worktree's

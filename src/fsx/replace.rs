@@ -86,8 +86,8 @@ impl Dir {
     }
 
     /// Writes `content` to a new file in this directory, with `mode`, or the
-    /// permissions the umask leaves, for [`Prepared::rename_to`] to put in
-    /// place. The new file goes when that is not done.
+    /// permissions the umask leaves, for [`Prepared::rename_to`] or
+    /// [`Prepared::link_to`] to put in place. The new file goes when that is not done.
     pub fn prepare(&self, content: &[u8], mode: Option<Mode>) -> io::Result<Prepared<'_>> {
         // Closed to others until it has its permissions.
         let first = Mode::from_raw_mode(if mode.is_some() { 0o600 } else { 0o666 });
@@ -129,6 +129,13 @@ impl Prepared<'_> {
         self.dir.rename(Component::of(&self.name), name)?;
         self.placed = true;
         Ok(())
+    }
+
+    /// Puts the file at `name`, where nothing may be: anything there, a
+    /// symlink included, is an error and stays.
+    pub fn link_to(self, name: Component) -> io::Result<()> {
+        // The temporary name goes when this is dropped.
+        self.dir.link(Component::of(&self.name), self.dir, name)
     }
 }
 
@@ -243,6 +250,27 @@ mod tests {
         fs::write(dir.at("other"), "").unwrap();
         replace_file(&dir.at("new"), b"new").unwrap();
         assert_eq!(mode(&dir.at("new")), mode(&dir.at("other")));
+    }
+
+    #[test]
+    fn a_prepared_file_is_linked_only_where_nothing_is() {
+        let dir = TestDir::new();
+        let open = Dir::open(dir.path()).unwrap();
+        let permissions = Mode::from_raw_mode(0o640);
+        open.prepare(b"new", Some(permissions))
+            .unwrap()
+            .link_to(Component::of("new"))
+            .unwrap();
+        assert_eq!(fs::read(dir.at("new")).unwrap(), b"new");
+        assert_eq!(mode(&dir.at("new")), 0o640);
+        symlink("new", dir.at("link")).unwrap();
+        for taken in ["new", "link"] {
+            let prepared = open.prepare(b"other", None).unwrap();
+            let e = prepared.link_to(Component::of(taken)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(fs::read(dir.at("new")).unwrap(), b"new");
+        assert_eq!(names(dir.path()), ["link", "new"]);
     }
 
     #[test]

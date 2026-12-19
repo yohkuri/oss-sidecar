@@ -44,9 +44,16 @@ impl Aside {
         } else {
             basename(git_dir)
         };
+        Aside::under(store, &[clone, worktree])
+    }
+
+    /// The place `.state/moved/<parts>/` in the sidecar at `store`, whose
+    /// caller made sure that the sidecar ignores `.state/`. No symlink in it
+    /// is followed.
+    pub fn under(store: &str, parts: &[&str]) -> io::Result<Aside> {
         let mut dir = Dir::open(store)?;
         let mut path = store.to_owned();
-        for part in [".state", "moved", clone, worktree] {
+        for part in [".state", "moved"].iter().chain(parts) {
             path = join(&path, part);
             let part = Component::new(part).ok_or(io::ErrorKind::InvalidFilename)?;
             dir = dir
@@ -59,6 +66,11 @@ impl Aside {
     /// Moves `name` out of `from`, into a new directory of its own, and
     /// returns its new path. When it cannot be moved, it stays.
     pub fn take(&self, from: &Dir, name: Component) -> io::Result<String> {
+        self.hold(from, name).map(|held| held.path)
+    }
+
+    /// [`Aside::take`], returning what was moved with its directory open.
+    pub fn hold(&self, from: &Dir, name: Component) -> io::Result<Held> {
         let mut n = 1;
         let (number, place) = loop {
             let number = n.to_string();
@@ -81,7 +93,32 @@ impl Aside {
                 _ => e,
             });
         }
-        Ok(join(&join(&self.path, &number), name.as_str()))
+        Ok(Held {
+            path: join(&join(&self.path, &number), name.as_str()),
+            dir: place,
+            number,
+        })
+    }
+
+    /// Removes the directory of what was held, once nothing is in it.
+    pub fn clear(&self, held: Held) -> io::Result<()> {
+        self.dir.remove_dir(Component::of(&held.number))
+    }
+}
+
+/// What [`Aside::hold`] moved: the directory of its own, open, and its
+/// path there.
+#[derive(Debug)]
+pub struct Held {
+    pub dir: Dir,
+    pub path: String,
+    number: String,
+}
+
+impl Held {
+    /// Its name, in its directory as where it was.
+    pub fn name(&self) -> Component<'_> {
+        Component::of(basename(&self.path))
     }
 }
 

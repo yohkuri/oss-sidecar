@@ -13,6 +13,7 @@ pub enum Action {
     Unset,
     /// An entry taken out of a file.
     Dropped,
+    Copied,
 }
 
 /// The findings of a command, in order, and what they add up to.
@@ -47,6 +48,8 @@ impl Report {
             (Action::Unset, true) => "would-unset",
             (Action::Dropped, false) => "dropped",
             (Action::Dropped, true) => "would-drop",
+            (Action::Copied, false) => "copied",
+            (Action::Copied, true) => "would-copy",
         };
         self.add(state, message);
     }
