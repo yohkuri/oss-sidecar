@@ -52,6 +52,8 @@ pub struct Call<'a> {
     pub env: Option<&'a [(OsString, OsString)]>,
     /// The time it may take, counted once it has started.
     pub timeout: Option<Duration>,
+    /// What it reads on its stdin, instead of nothing.
+    pub input: Option<&'a [u8]>,
 }
 
 impl Call<'_> {
@@ -60,6 +62,7 @@ impl Call<'_> {
         check: true,
         env: None,
         timeout: None,
+        input: None,
     };
     /// A call that leaves its exit status to the caller.
     pub const UNCHECKED: Call<'static> = Call {
@@ -75,8 +78,8 @@ pub enum Error {
     Expired,
     /// Git took longer than the call's timeout.
     Timeout,
-    /// The arguments, the directory or the environment hold what no program
-    /// can be given, so nothing started.
+    /// The arguments, the directory, the environment or the input hold what
+    /// no program can be given, so nothing started.
     Invalid(&'static str),
     /// Git did not start, failed once started, or was reaped elsewhere so
     /// that how it ended is unknown.
@@ -162,6 +165,7 @@ impl<'c> Git<'c> {
             cwd: Some(Path::new(cwd)),
             env: Some(&env),
             timeout: call.timeout,
+            input: call.input,
         };
         let output = proc::run(self.deadline, &argv, options).map_err(|e| match e {
             proc::Error::Expired => Error::Expired,

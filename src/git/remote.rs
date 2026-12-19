@@ -106,6 +106,7 @@ impl Git<'_> {
             cwd: None,
             env: Some(self.env),
             timeout: Some(timeout),
+            input: None,
         };
         let output = match proc::run(self.deadline, &["ssh", "-G", "--", alias], options) {
             Ok(output) if output.code == 0 => output,

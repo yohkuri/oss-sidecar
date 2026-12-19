@@ -22,22 +22,36 @@ pub enum Found {
 /// directory `root`. An error is one that leaves what is there unknown, such
 /// as a directory that cannot be searched, or a file that cannot be read.
 pub fn read_regular(root: &str, path: &str) -> io::Result<Found> {
+    found(open(root, path), true)
+}
+
+/// Whether [`read_regular`] would find a regular file at `path`, without
+/// reading it.
+pub fn is_regular(root: &str, path: &str) -> io::Result<bool> {
+    Ok(matches!(found(open(root, path), false)?, Found::File(_)))
+}
+
+/// The file at `path` below `root`, opened through no symlink; None when
+/// the path names no file.
+fn open(root: &str, path: &str) -> Option<io::Result<File>> {
     let parts: Option<Vec<_>> = path.split('/').map(Component::new).collect();
-    let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
-        return Ok(Found::Other);
-    };
-    found(Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
+    let (name, parents) = parts.as_deref().and_then(<[_]>::split_last)?;
+    Some(Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
 }
 
 impl Dir {
     /// Reads the regular file `name` in this directory, as [`read_regular`]
     /// does.
     pub fn read(&self, name: Component) -> io::Result<Found> {
-        found(self.read_nofollow(name))
+        found(Some(self.read_nofollow(name)), true)
     }
 }
 
-fn found(opened: io::Result<File>) -> io::Result<Found> {
+/// What was opened, read when `read`, else as a file holding nothing.
+fn found(opened: Option<io::Result<File>>, read: bool) -> io::Result<Found> {
+    let Some(opened) = opened else {
+        return Ok(Found::Other);
+    };
     let mut file = match opened {
         Ok(file) => file,
         Err(e) => {
@@ -52,7 +66,9 @@ fn found(opened: io::Result<File>) -> io::Result<Found> {
         return Ok(Found::Other);
     }
     let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+    if read {
+        file.read_to_end(&mut data)?;
+    }
     Ok(Found::File(data))
 }
 
@@ -89,5 +105,8 @@ mod tests {
         for path in others {
             assert!(matches!(read(path), Found::Other), "{path}");
         }
+        let regular = |path: &str| is_regular(dir.path(), path).unwrap();
+        assert!(regular("sub/file"));
+        assert!(!regular("missing") && !regular("sub/link") && !regular("fifo"));
     }
 }

@@ -18,8 +18,8 @@
 mod catalog;
 mod record;
 
-pub use catalog::placement_problems;
 use catalog::{Catalog, Doc, Error, State, Status};
+pub use catalog::{as_listed, listed, placement_problems};
 use record::set_path;
 
 use crate::base::posix_path::{below, join};
@@ -50,7 +50,10 @@ pub fn status(
     wanted: &[String],
     report: &mut Report,
 ) -> Result<(), git::Error> {
-    let catalog = match catalog::catalog(git, top, store, settings, wanted) {
+    let named = (!wanted.is_empty()).then_some(wanted);
+    let catalog = match listed(git, top)
+        .and_then(|listed| catalog::catalog(git, top, store, settings, &listed, named))
+    {
         Ok(catalog) => catalog,
         Err(Error::Git(e)) => return Err(e),
         Err(Error::Unreadable(why)) => {

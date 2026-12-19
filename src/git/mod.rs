@@ -4,6 +4,7 @@
 //! the questions callers ported so far ask Git. The rest come with the
 //! callers that ask them.
 
+mod changes;
 mod marker;
 mod paths;
 mod remote;
@@ -15,6 +16,7 @@ mod worktree;
 #[cfg(test)]
 pub(crate) mod fixture;
 
+pub use changes::Changes;
 pub use marker::{git_dir_from_marker, nearest_dot_git};
 pub use paths::status_paths;
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
