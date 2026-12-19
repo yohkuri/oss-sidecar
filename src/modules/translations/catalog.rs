@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 
 use super::record::{self, RECORD, Record, set_path};
 use super::{UNTRANSLATED, translation_name};
@@ -131,12 +130,8 @@ pub fn listed(git: &Git, top: &str) -> Result<Vec<String>, Error> {
 /// tell them apart and no other name there is that file; else as given.
 pub fn as_listed(top: &str, paths: &[&str], listed: &[String]) -> Vec<String> {
     let exact: HashSet<&str> = listed.iter().map(String::as_str).collect();
-    let fold = |name: &str| casefold(&nfc(name));
     let mut folded: Option<HashMap<String, Vec<&str>>> = None;
-    let file = |name: &str| {
-        let found = fs::metadata(join(top, name)).ok()?;
-        Some((found.dev(), found.ino()))
-    };
+    let file = |name: &str| fsx::stat(&join(top, name));
     paths
         .iter()
         .map(|&path| {
@@ -146,21 +141,21 @@ pub fn as_listed(top: &str, paths: &[&str], listed: &[String]) -> Vec<String> {
             let folded = folded.get_or_insert_with(|| {
                 let mut folded: HashMap<String, Vec<&str>> = HashMap::new();
                 for name in listed {
-                    folded.entry(fold(name)).or_default().push(name);
+                    folded.entry(folded_name(name)).or_default().push(name);
                 }
                 folded
             });
-            let names = folded.get(&fold(path)).map_or(&[][..], Vec::as_slice);
-            let same: Vec<&str> = match file(path) {
-                Some(id) => names
-                    .iter()
-                    .copied()
-                    .filter(|name| file(name) == Some(id))
-                    .collect(),
-                None => Vec::new(),
+            let Some(names) = folded.get(&folded_name(path)) else {
+                return path.to_owned();
             };
-            match same[..] {
-                [name] => name.to_owned(),
+            let Some(given) = file(path) else {
+                return path.to_owned();
+            };
+            let mut same = names
+                .iter()
+                .filter(|name| file(name).is_some_and(|found| found.same_file(&given)));
+            match (same.next(), same.next()) {
+                (Some(name), None) => (*name).to_owned(),
                 _ => path.to_owned(),
             }
         })
@@ -186,22 +181,20 @@ pub fn catalog(
     let mut found = Vec::new();
     for name in listed {
         if wanted.as_ref().is_none_or(|w| w.contains(name.as_str())) {
-            if let Some(digest) = digest(top, name) {
-                documents.push((name.clone(), digest));
-                found.push(name.as_str());
-            }
-        } else if !matches!(fsx::is_regular(top, name), Ok(false)) {
+            let Some(digest) = digest(top, name) else {
+                continue;
+            };
+            documents.push((name.clone(), digest));
+        } else if matches!(fsx::is_regular(top, name), Ok(false)) {
             // One that cannot be looked at counts, as one that cannot be read.
-            found.push(name.as_str());
+            continue;
         }
+        found.push(name.as_str());
     }
     let excluded = untranslated(store)?;
-    let placed: Vec<&str> = found
-        .into_iter()
-        .filter(|source| !excluded.contains(*source))
-        .collect();
+    found.retain(|source| !excluded.contains(*source));
     let mut unplaceable = placement_problems(
-        &placed,
+        &found,
         &settings.suffix,
         git.ignore_case(store)?,
         fsx::name_max(store),
@@ -346,6 +339,11 @@ fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
         .collect())
 }
 
+/// A name as one that ignores case and Unicode normalization compares it.
+fn folded_name(name: &str) -> String {
+    casefold(&nfc(name))
+}
+
 /// Why a document's translation cannot be placed in a set: it would meet
 /// another translation as the sidecar's file system compares names, it needs
 /// a directory where one or the record is, or its name is longer than
@@ -358,7 +356,7 @@ pub fn placement_problems(
 ) -> HashMap<String, String> {
     let key = |path: &str| {
         if ignore_case {
-            casefold(&nfc(path))
+            folded_name(path)
         } else if cfg!(target_os = "macos") {
             nfc(path)
         } else {

@@ -401,7 +401,7 @@ fn read_all(
     mut input: &[u8],
     limit: Option<Instant>,
 ) -> Result<(Vec<u8>, Vec<u8>), Error> {
-    let mut stdin = child.stdin.take();
+    let mut stdin = child.stdin.take().filter(|_| !input.is_empty());
     if let Some(pipe) = &stdin {
         // Else a write larger than the room in the pipe would wait for it.
         let flags = rustix::fs::fcntl_getfl(pipe).map_err(|e| Error::Os(e.into()))?;
@@ -410,21 +410,12 @@ fn read_all(
     }
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let mut buf = vec![0; READ_SIZE];
-    loop {
-        if input.is_empty() {
-            stdin = None;
-        }
-        if child.stdout.is_none() && child.stderr.is_none() && stdin.is_none() {
-            break;
-        }
+    while child.stdout.is_some() || child.stderr.is_some() || stdin.is_some() {
         // poll ignores the entry of a closed pipe, whose fd is negative.
         let mut fds = [
-            pollfd(child.stdout.as_ref().map(AsRawFd::as_raw_fd)),
-            pollfd(child.stderr.as_ref().map(AsRawFd::as_raw_fd)),
-            libc::pollfd {
-                events: libc::POLLOUT,
-                ..pollfd(stdin.as_ref().map(AsRawFd::as_raw_fd))
-            },
+            pollfd(child.stdout.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+            pollfd(child.stderr.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+            pollfd(stdin.as_ref().map(AsRawFd::as_raw_fd), libc::POLLOUT),
         ];
         poll(&mut fds, limit)?;
         if fds[0].revents != 0 {
@@ -440,10 +431,11 @@ fn read_all(
     Ok((stdout, stderr))
 }
 
-pub(super) fn pollfd(fd: Option<i32>) -> libc::pollfd {
+/// The entry of `poll` that waits for `events` on `fd`, or none.
+pub(super) fn pollfd(fd: Option<i32>, events: libc::c_short) -> libc::pollfd {
     libc::pollfd {
         fd: fd.unwrap_or(-1),
-        events: libc::POLLIN,
+        events,
         revents: 0,
     }
 }
@@ -494,14 +486,20 @@ fn drain(pipe: &mut Option<impl Read>, buf: &mut [u8], out: &mut Vec<u8>) -> Res
     Ok(())
 }
 
-/// One write to a ready stdin. A child that stops reading gets no more, as
-/// Python's `communicate` gives it.
+/// One write to a ready stdin, which is dropped once all of the input is
+/// written. A child that stops reading gets no more, as Python's
+/// `communicate` gives it.
 fn feed(pipe: &mut Option<ChildStdin>, input: &mut &[u8]) -> Result<(), Error> {
     let Some(writer) = pipe else {
         return Ok(());
     };
     match writer.write(input) {
-        Ok(n) => *input = &input[n..],
+        Ok(n) => {
+            *input = &input[n..];
+            if input.is_empty() {
+                *pipe = None;
+            }
+        }
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => *pipe = None,
         Err(e)
             if matches!(
@@ -1023,8 +1021,7 @@ pub(crate) mod tests {
         let options = Options {
             cwd: Some(Path::new(dir.path())),
             env: Some(&env),
-            timeout: None,
-            input: None,
+            ..Options::default()
         };
         let argv = ["oss-sidecar-test-probe"];
         let output = run(&Deadline::unarmed(), &argv, options).unwrap();
@@ -1050,8 +1047,7 @@ pub(crate) mod tests {
         let options = Options {
             cwd: cwd.map(Path::new),
             env: Some(&env),
-            timeout: None,
-            input: None,
+            ..Options::default()
         };
         match run(&Deadline::unarmed(), argv, options) {
             Ok(output) => Ok(String::from_utf8(output.stdout).unwrap()),
@@ -1362,7 +1358,7 @@ pub(crate) mod tests {
     #[test]
     fn input_goes_on_after_the_output_ends() {
         let dir = TestDir::new();
-        let file = join(dir.path(), "read");
+        let file = dir.at("read");
         let data = vec![b'x'; 1_000_000];
         let script = r#"exec >&- 2>&-; cat > "$1""#;
         let output = run(&Deadline::unarmed(), &sh(script, &[&file]), input(&data)).unwrap();

@@ -8,7 +8,7 @@ use super::Stat;
 use crate::base::posix_path::{dirname, realpath};
 
 /// What `path` leads to, or None when it cannot be told.
-fn stat(path: &str) -> Option<Stat> {
+pub fn stat(path: &str) -> Option<Stat> {
     rustix::fs::stat(path).ok().map(Stat)
 }
 

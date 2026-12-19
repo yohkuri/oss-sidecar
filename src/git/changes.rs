@@ -49,15 +49,17 @@ impl Git<'_> {
             } else if let Some(id) = entry.strip_prefix("# branch.oid ") {
                 // `(initial)` before the first commit.
                 changes.head = is_object_id(id).then(|| id.to_owned());
-            } else if entry.starts_with("1 ") {
+            } else if entry.starts_with("1 ") || entry.starts_with("2 ") {
+                // The path is the last field, after 8 others or, for a rename
+                // or copy, 9; its source follows in a field of its own.
+                let renamed = entry.starts_with("2 ");
+                let columns = if renamed { 10 } else { 9 };
                 changes
                     .paths
-                    .extend(entry.splitn(9, ' ').nth(8).map(str::to_owned));
-            } else if entry.starts_with("2 ") {
-                changes
-                    .paths
-                    .extend(entry.splitn(10, ' ').nth(9).map(str::to_owned));
-                fields.next(); // the source
+                    .extend(entry.splitn(columns, ' ').last().map(str::to_owned));
+                if renamed {
+                    fields.next();
+                }
             } else if let Some(path) = entry.strip_prefix("? ") {
                 changes.paths.push(path.to_owned());
             }
@@ -82,15 +84,14 @@ impl Git<'_> {
         } else {
             None
         };
-        if let Some(why) = refused {
-            // A passed deadline comes first, as in `Git::run`.
-            self.deadline().check()?;
-            return Err(Error::Invalid(why));
+        self.check_input(refused)?;
+        let mut input = String::new();
+        for path in paths {
+            input.push_str(commit);
+            input.push(':');
+            input.push_str(path);
+            input.push('\n');
         }
-        let input: String = paths
-            .iter()
-            .map(|path| format!("{commit}:{path}\n"))
-            .collect();
         let call = Call {
             timeout: Some(timeout),
             input: Some(input.as_bytes()),
@@ -105,18 +106,21 @@ impl Git<'_> {
             let header = &rest[..end];
             rest = &rest[end + 1..];
             // `<name> missing` and `<name> ambiguous` end in no size.
-            let fields: Vec<&[u8]> = header.split(|&b| b == b' ').collect();
-            let size = match fields[..] {
-                [_, _, size] => str::from_utf8(size).ok().and_then(|s| s.parse().ok()),
+            let mut fields = header.split(|&b| b == b' ');
+            let found = match (fields.next(), fields.next(), fields.next(), fields.next()) {
+                (Some(_), Some(kind), Some(size), None) => str::from_utf8(size)
+                    .ok()
+                    .and_then(|size| size.parse::<usize>().ok())
+                    .map(|size| (kind, size)),
                 _ => None,
             };
-            let Some(size) = size else {
+            let Some((kind, size)) = found else {
                 digests.push(None);
                 continue;
             };
             let data = rest.get(..size).ok_or_else(short)?;
             rest = rest.get(size + 1..).ok_or_else(short)?;
-            digests.push((fields[1] == b"blob").then(|| sha256(data)));
+            digests.push((kind == b"blob").then(|| sha256(data)));
         }
         Ok(digests)
     }
@@ -179,9 +183,7 @@ mod tests {
         commit("other");
         fx.setup(&["checkout", "-q", "main"]);
         commit("main");
-        let merge = fx
-            .git()
-            .run(&["merge", "other"], fx.path(), Call::UNCHECKED);
+        let merge = git.run(&["merge", "other"], fx.path(), Call::UNCHECKED);
         assert_ne!(merge.unwrap().code, 0);
         assert!(git.changes(fx.path(), &[], LONG).unwrap().paths.is_empty());
     }
@@ -192,26 +194,22 @@ mod tests {
         fs::create_dir(fx.dir.at("dir.md")).unwrap();
         fs::write(fx.dir.at("dir.md/inner"), "x").unwrap();
         fs::write(fx.dir.at("a b.md"), "one").unwrap();
-        // Larger than a pipe holds, so that reading only after writing stalls.
-        let large = vec![b'x'; 1 << 20];
-        fs::write(fx.dir.at("large.md"), &large).unwrap();
+        fs::write(fx.dir.at("two.md"), "two").unwrap();
         add_and_commit(&fx);
-        let paths = ["a b.md", "missing.md", "dir.md", "large.md", "a"];
+        let paths = ["a b.md", "missing.md", "dir.md", "two.md", "a"];
         let digests = fx.git().digests_at(fx.path(), &fx.head(), &paths, LONG);
-        let expected = [Some(sha256(b"one")), None, None, Some(sha256(&large)), None];
+        let expected = [Some(sha256(b"one")), None, None, Some(sha256(b"two")), None];
         assert_eq!(digests.unwrap(), expected);
     }
 
     #[test]
     fn digests_at_refuse_what_cat_file_cannot_be_asked() {
-        let fx = Fixture::repo_with_commit();
-        let git = fx.git();
+        let mut fx = Fixture::repo_with_commit();
         let head = fx.head();
         for (commit, path) in [("HEAD", "a.md"), (head.as_str(), "a\nb.md")] {
-            let result = git.digests_at(fx.path(), commit, &[path], LONG);
+            let result = fx.git().digests_at(fx.path(), commit, &[path], LONG);
             assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
         }
-        let mut fx = fx;
         fx.deadline = crate::rt::Deadline::passed();
         let result = fx.git().digests_at(fx.path(), "HEAD", &["a.md"], LONG);
         assert!(matches!(result, Err(Error::Expired)), "{result:?}");

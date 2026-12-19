@@ -150,10 +150,7 @@ impl<'c> Git<'c> {
         call: Call<'_>,
     ) -> Result<Output, Error> {
         let env = call.env.unwrap_or(self.env);
-        if let Some(why) = refused(args, cwd, env) {
-            self.deadline.check()?;
-            return Err(Error::Invalid(why));
-        }
+        self.check_input(refused(args, cwd, env))?;
         let mut env = env.to_vec();
         env.retain(|(key, _)| !PATHSPEC_MODES.iter().any(|mode| key == mode));
         let argv: Vec<&OsStr> = PREFIX
@@ -179,6 +176,18 @@ impl<'c> Git<'c> {
             return Err(failed(args, &output));
         }
         Ok(output)
+    }
+
+    /// Refuses input no program can be given, for this reason, unless the
+    /// deadline has passed, which is reported first.
+    pub(super) fn check_input(&self, refused: Option<&'static str>) -> Result<(), Error> {
+        match refused {
+            Some(why) => {
+                self.deadline.check()?;
+                Err(Error::Invalid(why))
+            }
+            None => Ok(()),
+        }
     }
 
     /// Runs a command that answers no by exiting with 1: its output when

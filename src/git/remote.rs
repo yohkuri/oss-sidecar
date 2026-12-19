@@ -103,10 +103,9 @@ impl Git<'_> {
         timeout: Duration,
     ) -> Result<Option<(String, u16)>, Expired> {
         let options = Options {
-            cwd: None,
             env: Some(self.env),
             timeout: Some(timeout),
-            input: None,
+            ..Options::default()
         };
         let output = match proc::run(self.deadline, &["ssh", "-G", "--", alias], options) {
             Ok(output) if output.code == 0 => output,
