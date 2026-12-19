@@ -13,6 +13,7 @@ pub mod hook;
 pub mod linked;
 #[path = "../../src/base/testdir.rs"]
 mod testdir;
+pub mod translated;
 
 #[allow(unused_imports)]
 pub use testdir::{TestDir, executable, fifo, file, mode, names};

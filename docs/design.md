@@ -1615,7 +1615,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   set within the hook's deadline. `tr status` run in that worktree lists it.
 - **Recording**: the agent that updated a translation runs `tr record`, passing
   the SHA-256 of the source bytes it translated as `--source-sha`. It works on
-  uncommitted sources. It refuses when the source has changed since, rejects
+  uncommitted sources, and finds the worktree from the document's directory, so
+  the command Stop gives, with the document's full path, works wherever the
+  agent's shell is. It refuses when the source has changed since, rejects
   heading and fenced-block mismatches it can identify, and refuses translation
   paths that collide on disk, as on a case-insensitive file system. `tr record`,
   `promote` and `prune` take an `flock` in the sidecar's `.state/` and replace a
@@ -1678,8 +1680,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   read it reports as unreadable. It lists the candidates for `tr promote` only
   when it read every record and translation it looked at. The `tr` commands run
   in a linked checkout, since the worktree's branch picks the set and its files
-  are the sources. `doctor` reports how many documents of the worktree it runs
-  in are missing, stale, modified or unplaceable.
+  are the sources; `tr record` takes the worktree that holds the document it
+  names (see Recording). `doctor` reports how many documents of the worktree it
+  runs in are missing, stale, modified or unplaceable.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 
@@ -2287,7 +2290,8 @@ sidecar --version                                      print the version
   commit message for the sidecar's path, takes no line for a comment under
   `auto`, and decodes a message in `i18n.commitEncoding` when that names a text
   encoding. The Python `tr status` lists candidates for `tr promote` while
-  another set's record cannot be read, and an unexpected error in the Python
+  another set's record cannot be read, the Python `tr record` takes the
+  worktree from the directory it runs in, and an unexpected error in the Python
   version prints a traceback. The Python hooks wait until the agent's timeout
   for a write of their output that does not finish, tell a sidecar path that is
   not valid UTF-8 with a notice and give Codex the pointer for a checkout path

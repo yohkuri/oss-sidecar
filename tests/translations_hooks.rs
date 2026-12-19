@@ -722,6 +722,36 @@ fn unreadable_translations_at_stop_keep_what_it_found() {
 // --- Stop --------------------------------------------------------------------
 
 #[test]
+fn the_command_stop_gives_records_the_translation() {
+    // Wherever the agent's shell is: it names the document by its full path.
+    for (agent, cwd) in [("claude", "foo"), ("antigravity", "foo-local")] {
+        let tx = Tx::new();
+        tx.begin(agent, "t1");
+        tx.edit_as(agent, &tx.readme(), "# foo\n\nMore.\n", "t1");
+        let out = tx.stop_as(agent, false, json!({}));
+        let reason = reason(&out);
+        let command = reason
+            .split("then run `")
+            .nth(1)
+            .and_then(|rest| rest.split('`').next())
+            .unwrap_or_else(|| panic!("{agent}: {reason}"));
+        put(&tx.target(), "# foo（日本語訳）\n\nもっと。\n");
+        let (code, out, err) = tx.shell(cwd, command);
+        assert_eq!(code, Some(0), "{agent}: {command}: {out}{err}");
+        let (code, out, _) = tx.run("foo", &["tr", "status"]);
+        assert_eq!(code, Some(0), "{agent}: {out}");
+        assert!(out.starts_with("matching "), "{agent}: {out}");
+        // The turn ends with nothing more to ask.
+        let out = tx.stop_as(agent, true, json!({}));
+        assert_eq!(decision(&out), None, "{agent}");
+        assert!(
+            !out.notices().contains("no matching translation"),
+            "{agent}"
+        );
+    }
+}
+
+#[test]
 fn stop_continues_the_turn_once() {
     for agent in ["claude", "codex"] {
         let tx = Tx::new();

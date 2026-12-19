@@ -1,6 +1,6 @@
 //! The sets of translations in the sidecar and what their records say.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -52,8 +52,8 @@ impl Entry {
 pub struct Record {
     /// The full ref of the branch that writes the set.
     pub full_ref: Option<String>,
-    /// By the path of the source.
-    pub entries: HashMap<String, Entry>,
+    /// By the path of the source, in byte order.
+    pub entries: BTreeMap<String, Entry>,
 }
 
 impl Record {
@@ -148,7 +148,7 @@ pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
 
 /// The bytes of the file at `path` in the set, or None when nothing is
 /// there. An error says what else is.
-fn read(store: &str, set: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn read(store: &str, set: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     let shown = set_path(store, set, path);
     let failed = |e: io::Error| format!("{shown}: {e}");
     match fsx::read_regular(store, &format!("{DIR}/{set}/{path}")).map_err(failed)? {
@@ -177,6 +177,55 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
     Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote"))
 }
 
+/// Writes the set's record in place of the one there, by one rename. The
+/// entries go in the order of their sources, each with its fields in the
+/// order of their names, as the Python version writes them.
+pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String> {
+    let mut translations = json::Map::new();
+    for (source, entry) in &record.entries {
+        let fields = serde_json::json!({
+            "lang": entry.lang,
+            "source_sha256": entry.source_sha256,
+            "suffix": entry.suffix,
+            "translation_sha256": entry.translation_sha256,
+        });
+        translations.insert(source.clone(), fields);
+    }
+    let value = serde_json::json!({
+        "ref": record.full_ref,
+        "translations": translations,
+        "version": VERSION,
+    });
+    let shown = set_path(store, set, RECORD);
+    let content = format!("{value:#}\n");
+    Component::new(set)
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+        .and_then(|set| Dir::open_under(store, &[Component::of(DIR), set], None))
+        .and_then(|dir| dir.replace(Component::of(RECORD), content.as_bytes()))
+        .map_err(|e| format!("{shown}: {e}"))
+}
+
+/// What is at `path` in the set, reached through no symlink; None when
+/// nothing is, or it cannot be looked at.
+pub(super) fn stat(store: &str, set: &str, path: &str) -> Option<fsx::Stat> {
+    let mut parts = parts(set, path)?;
+    parts.insert(0, Component::of(DIR));
+    let (name, parents) = parts.split_last()?;
+    Dir::open_under(store, parents, None)
+        .and_then(|dir| dir.stat_nofollow(*name))
+        .ok()
+}
+
+/// The names from `translations/` down to `path` in the set `set`; None
+/// when one is not a plain name.
+fn parts<'a>(set: &'a str, path: &'a str) -> Option<Vec<Component<'a>>> {
+    [set]
+        .into_iter()
+        .chain(path.split('/'))
+        .map(Component::new)
+        .collect()
+}
+
 /// What is in the way of the file at `path` in the set `set`: a file where
 /// a directory goes, something other than a regular file at `path`, or what
 /// cannot be looked at. None while nothing is there yet, which whoever
@@ -192,11 +241,7 @@ pub fn in_the_way(store: &str, set: &str, path: &str) -> Option<String> {
 
 /// [`in_the_way`], with `shown` following the path looked at.
 fn look(store: &str, set: &str, path: &str, shown: &mut String) -> io::Result<Option<String>> {
-    let parts: Option<Vec<_>> = [set]
-        .into_iter()
-        .chain(path.split('/'))
-        .map(Component::new)
-        .collect();
+    let parts = parts(set, path);
     let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
