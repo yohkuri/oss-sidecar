@@ -1,5 +1,5 @@
-//! The `oss-sidecar` command line: Python's `cli`. Only `link`, `unlink`,
-//! `setup`, `guard`, `where`, `handoff`, `tr` and `--version` so far.
+//! The `oss-sidecar` command line: Python's `cli`. Only `new`, `link`,
+//! `unlink`, `setup`, `guard`, `where`, `handoff`, `tr` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -10,6 +10,7 @@
 mod guard;
 mod handoff;
 mod link;
+mod new;
 mod roots;
 pub mod setup;
 mod tr;
@@ -79,6 +80,25 @@ fn command() -> Command {
                 .allow_hyphen_values(true)
                 .value_parser(value_parser!(OsString))
                 .help("What Git passes the hook"),
+        );
+    let new = Command::new("new")
+        .about("Create a sidecar from the built-in template beside the checkout, and link it")
+        .arg(
+            Arg::new("checkout")
+                .required(true)
+                .help("The public checkout"),
+        )
+        .arg(
+            Arg::new("public")
+                .long("public")
+                .value_name("id")
+                .help("The public repository as host/owner/name"),
+        )
+        .arg(
+            Arg::new("name")
+                .long("name")
+                .value_name("dir")
+                .help("The sidecar's directory name (default: the checkout's, with -local)"),
         );
     let link = Command::new("link")
         .about("Create or repair the connection between a checkout and its sidecar")
@@ -166,6 +186,7 @@ fn command() -> Command {
                 .action(ArgAction::Version)
                 .help("Print version"),
         )
+        .subcommand(new)
         .subcommand(link)
         .subcommand(unlink)
         .subcommand(setup)
@@ -203,6 +224,11 @@ fn run(args: Vec<OsString>) -> u8 {
         }
     };
     match matches.subcommand() {
+        Some(("new", new)) => {
+            let arg = |name: &str| new.get_one::<String>(name).map(String::as_str);
+            let checkout = arg("checkout").expect("required");
+            finish("new", new::run(checkout, arg("name"), arg("public")))
+        }
         Some(("link", link)) => {
             let checkout = link.get_one::<String>("checkout").map(String::as_str);
             finish("link", link::run(checkout, link.get_flag("allow-name")))

@@ -37,7 +37,15 @@ pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
         let store = here.filter(|_| in_sidecar);
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
-        match connect::link(git, &home, store.as_deref(), &top, allow_name, &mut report) {
+        match connect::link(
+            git,
+            &home,
+            store.as_deref(),
+            &top,
+            allow_name,
+            false,
+            &mut report,
+        ) {
             Ok(worktrees) => {
                 note_trust(&worktrees, &mut report);
                 Ok(report.into())
@@ -50,7 +58,7 @@ pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
 
 /// The root of the working tree at `start`. The system follows a `..` after
 /// a symlink, so the path stays as it was given.
-fn toplevel(git: &Git, start: &str) -> Result<String> {
+pub(super) fn toplevel(git: &Git, start: &str) -> Result<String> {
     if !Path::new(start).is_dir() {
         return Err(format!("{start} is not a directory").into());
     }
@@ -89,7 +97,7 @@ fn search(git: &Git, store: &str) -> Result<std::result::Result<String, Printed>
 
 /// Whether Codex trusts each worktree, and what that enables. The tool never
 /// grants trust, nor asks for it.
-fn note_trust(worktrees: &[String], report: &mut Report) {
+pub(super) fn note_trust(worktrees: &[String], report: &mut Report) {
     let env: Vec<_> = env::vars_os().collect();
     let config = match trust::load(&env) {
         // Codex does not start there either.

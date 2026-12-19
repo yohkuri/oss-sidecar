@@ -135,6 +135,14 @@ impl<'c> Git<'c> {
         Git { deadline, env }
     }
 
+    /// The environment of its commands, with `extra` set too.
+    pub fn env_with(&self, extra: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        let mut env = self.env.to_vec();
+        env.retain(|(key, _)| !extra.iter().any(|(name, _)| key == name));
+        env.extend(extra.iter().map(|(key, value)| (key.into(), value.into())));
+        env
+    }
+
     /// The deadline that its commands end by.
     pub fn deadline(&self) -> &'c Deadline {
         self.deadline

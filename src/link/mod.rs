@@ -5,6 +5,7 @@
 //! ([`crate::prelude::STORE_KEY`]). See "Linking" in docs/design.md.
 
 pub mod connect;
+pub mod new;
 pub mod unlink;
 
 use std::fmt;
@@ -223,35 +224,72 @@ impl<'t> Checkout<'t> {
     /// Refuses a sidecar that would not stay private at the real path
     /// `store`.
     fn allows(&self, store: &str, home: &str) -> Result<(), Error> {
-        // The main worktree as Git lists it can be its Git directory instead.
-        let linked = self.worktrees[1..].iter().map(|tree| tree.path.as_str());
-        let paths = linked.chain(self.main.as_deref()).chain([self.top]);
-        match place_problem(store, home, paths).map_err(|e| unreadable(store, e))? {
+        let problem = match self.overlap(store, home) {
+            Ok(None) => owner_problem(store),
+            found => found,
+        };
+        match problem.map_err(|e| unreadable(store, e))? {
             Some(why) => Err(Error::Refused(why)),
             None => Ok(()),
         }
     }
-}
 
-/// Why the sidecar at the real path `store` would not stay private there,
-/// given the clone's worktrees, or None.
-fn place_problem<'a>(
-    store: &str,
-    home: &str,
-    worktrees: impl IntoIterator<Item = &'a str>,
-) -> io::Result<Option<String>> {
-    if contains(store, home)? {
-        let why = format!("the sidecar {store} is the home directory or contains it");
-        return Ok(Some(why));
-    }
-    for path in worktrees {
-        if contains(path, store)? || contains(store, path)? {
-            let why = format!("the sidecar {store} and the worktree {path} contain one another");
+    /// Why the sidecar at the real path `store`, which need not exist yet,
+    /// would be the home directory or overlap a worktree, or None.
+    fn overlap(&self, store: &str, home: &str) -> io::Result<Option<String>> {
+        if contains(store, home)? {
+            let why = format!("the sidecar {store} is the home directory or contains it");
             return Ok(Some(why));
         }
+        // The main worktree as Git lists it can be its Git directory instead.
+        let linked = self.worktrees[1..].iter().map(|tree| tree.path.as_str());
+        for path in linked.chain(self.main.as_deref()).chain([self.top]) {
+            if contains(path, store)? || contains(store, path)? {
+                let why =
+                    format!("the sidecar {store} and the worktree {path} contain one another");
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
     }
+}
+
+/// Why the sidecar at `store` is not the user's own, or None.
+fn owner_problem(store: &str) -> io::Result<Option<String>> {
     let owned = fs::metadata(store)?.uid() == rustix::process::getuid().as_raw();
     Ok((!owned).then(|| format!("the sidecar {store} is not owned by you")))
+}
+
+/// Why a first link of the worktree at `top` to `store`, by `new`, would
+/// take the place of another: the clone is linked elsewhere (`linked`), its
+/// records name another sidecar (`recorded`), or it is bound to another
+/// public ID until it has a remote (`planned`, against `public`). None when
+/// it would not.
+fn replaces(
+    top: &str,
+    store: &str,
+    linked: Option<&str>,
+    recorded: Option<&str>,
+    planned: Option<(&str, &RepoId)>,
+) -> Option<String> {
+    let name = crate::NAME;
+    if let Some(linked) = linked.filter(|linked| *linked != store) {
+        return Some(format!(
+            "{top} is linked to {linked}; run {name} unlink there first, or {name} link to move \
+             the link"
+        ));
+    }
+    if let Some(recorded) = recorded.filter(|recorded| *recorded != store) {
+        return Some(format!(
+            "the tool's records in {top} name {recorded}; run {name} unlink there first"
+        ));
+    }
+    let (planned, _) =
+        planned.filter(|(planned, public)| !public::matches_provisional(public, planned))?;
+    Some(format!(
+        "{top} is bound to {planned} until it has a remote; pass --public {planned}, or unset {}",
+        public::PROVISIONAL_KEY
+    ))
 }
 
 #[cfg(test)]
@@ -259,7 +297,6 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::base::testdir::TestDir;
     use crate::git::fixture::Fixture;
 
     /// A fixture with a checkout of github.com/example/foo in `foo`, a
@@ -456,8 +493,7 @@ mod tests {
         if rustix::process::getuid().is_root() {
             return;
         }
-        let (home, worktree) = (TestDir::new(), TestDir::new());
-        let problem = place_problem("/usr", home.path(), [worktree.path()]).unwrap();
+        let problem = owner_problem("/usr").unwrap();
         let want = "the sidecar /usr is not owned by you";
         assert_eq!(problem.as_deref(), Some(want));
     }

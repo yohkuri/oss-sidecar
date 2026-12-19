@@ -168,8 +168,8 @@ forbid = ["handoff/"]
   SSH URL whose host matches nothing, the host that `ssh -G` reports for it is
   compared as well, so a host alias from your SSH configuration matches.
 - **Any remote may match**, so in a fork `public` can name the fork or the
-  upstream. When remotes name different repositories, `new` and `adopt` ask
-  which one, or take `--public <id>`.
+  upstream. When remotes name different repositories, `new` lists them and
+  needs `--public <id>`, and `adopt` asks which one, or takes `--public <id>`.
 - **No remote yet.** With remotes but no match, the link fails its check. With
   no remote at all, as in a new project, an explicit `link` records the planned
   `public` as `git config --local oss-sidecar.public`, and the check compares
@@ -1965,9 +1965,9 @@ sidecar --version                                      print the version
   ownership records, and that nothing exists at the sidecar's path. `public` is
   `--public`, or the one repository the remotes' first fetch URLs name, SSH
   aliases resolved as under [Matching `public`](#matching-public). When they
-  name several, it asks, and fails when there is no terminal. With remotes,
-  `--public` must match one of them; with none, `--public` is required, and
-  `link` records it as the provisional binding.
+  name several, it lists them and needs `--public`. With remotes, `--public`
+  must match one of them; with none, `--public` is required, and `link`
+  records it as the provisional binding.
 
   `new` makes the directory itself, runs `git init --template=` so that no Git
   template directory adds hooks or excludes, copies the template, writes the
@@ -2290,35 +2290,39 @@ sidecar --version                                      print the version
   block's markers while lines of others are left in it, forgets the
   `info/exclude` entry while the markers stay, and names the exclude file where
   the checkout was when it was linked. The Python repair in hooks leaves a
-  `config.toml` that is not a file for `link`, where the Rust one moves it
-  aside like a changed file. The Python guard skips the contents of a file with
-  a NUL byte among its first 8000 bytes, and reads again as text a file the diff
-  takes for binary only through attributes or `core.bigFileThreshold`. It finds
-  a remote's remote-tracking refs through its fetch refspecs, under
+  `config.toml` that is not a file for `link`, where the Rust one moves it aside
+  like a changed file. The Python guard skips the contents of a file with a NUL
+  byte among its first 8000 bytes, and reads again as text a file the diff takes
+  for binary only through attributes or `core.bigFileThreshold`. It finds a
+  remote's remote-tracking refs through its fetch refspecs, under
   `refs/remotes/` only. It also stops a staged entry that matches an item in the
   worktree's ownership record by mode and content, checks comment lines of a
   commit message for the sidecar's path, takes no line for a comment under
   `auto`, and decodes a message in `i18n.commitEncoding` when that names a text
   encoding. The Python `tr status` lists candidates for `tr promote` while
-  another set's record cannot be read, the Python `tr record` takes the
-  worktree from the directory it runs in, and an unexpected error in the Python
-  version prints a traceback. The Python `tr promote` moves a translation aside
-  into a directory named after the time and random digits rather than the first
-  free number, checks the branch before it copies rather than just before it
-  saves the record, and says where former translations are kept only when the
-  record could not be saved. The Python `tr prune` moves a translation aside
-  and checks both copies again before it deletes it, and reports an unreadable
-  copy elsewhere as unchecked. The Python `doctor` and `tr prune` follow fetch
-  refspecs back to the remote's branches, `refs/remotes/` or not, and apply
-  those that leave some out. The Python hooks wait until the agent's timeout
-  for a write of their output that does not finish, tell a sidecar path that is
-  not valid UTF-8 with a notice and give Codex the pointer for a checkout path
-  that is not, write such a path in a notice with escapes where the Rust hooks
-  write U+FFFD, take a branch that Git could not name for a detached HEAD, and
-  log a failure with the name of its exception. They also check the
-  translations of a worktree with a Markdown file whose name is not valid UTF-8,
-  where the Rust hooks tell that they could not be checked and, while such a
-  file is changed, keep no record of the turn's start for Stop.
+  another set's record cannot be read, the Python `tr record` takes the worktree
+  from the directory it runs in, and an unexpected error in the Python version
+  prints a traceback. The Python `tr promote` moves a translation aside into a
+  directory named after the time and random digits rather than the first free
+  number, checks the branch before it copies rather than just before it saves
+  the record, and says where former translations are kept only when the record
+  could not be saved. The Python `tr prune` moves a translation aside and checks
+  both copies again before it deletes it, and reports an unreadable copy
+  elsewhere as unchecked. The Python `new` asks which repository is public when
+  the remotes name several and there is a terminal, and passes over a remote
+  whose ID the manifest cannot hold. It also removes the sidecar it was making
+  when it is interrupted, and takes an existing link to the same real path for
+  no other link. The Python `doctor` and `tr prune` follow fetch refspecs back
+  to the remote's branches, `refs/remotes/` or not, and apply those that leave
+  some out. The Python hooks wait until the agent's timeout for a write of their
+  output that does not finish, tell a sidecar path that is not valid UTF-8 with
+  a notice and give Codex the pointer for a checkout path that is not, write
+  such a path in a notice with escapes where the Rust hooks write U+FFFD, take a
+  branch that Git could not name for a detached HEAD, and log a failure with the
+  name of its exception. They also check the translations of a worktree with a
+  Markdown file whose name is not valid UTF-8, where the Rust hooks tell that
+  they could not be checked and, while such a file is changed, keep no record of
+  the turn's start for Stop.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes
