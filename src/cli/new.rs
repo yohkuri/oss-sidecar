@@ -1,0 +1,30 @@
+//! `new`: creates a sidecar from the built-in template beside the checkout,
+//! and links it.
+
+use std::env;
+
+use super::link::{note_trust, toplevel};
+use super::{Printed, Result, with_git_writing};
+use crate::base::posix_path;
+use crate::link::new::{self, Outcome};
+use crate::report::Report;
+
+/// Creates the sidecar of the checkout at `checkout`, named `name`, for the
+/// public ID `public` when one is given.
+pub(super) fn run(checkout: &str, name: Option<&str>, public: Option<&str>) -> Result<Printed> {
+    with_git_writing(|git, _| {
+        let top = toplevel(git, checkout)?;
+        let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
+        let mut report = Report::new();
+        Ok(
+            match new::new(git, &home, &top, name, public, &mut report)? {
+                Outcome::Linked(worktrees) => {
+                    note_trust(&worktrees, &mut report);
+                    report.into()
+                }
+                // After what was done until then.
+                Outcome::Unlinked(why) => Printed::failed("new", report, &*why),
+            },
+        )
+    })
+}

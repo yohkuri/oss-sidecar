@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use super::{Checkout, Reach, belongs, sidecar};
+use super::{Checkout, Reach, belongs, replaces, sidecar};
 use crate::base::posix_path::{basename, join, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
@@ -60,12 +60,16 @@ struct Worktree {
 ///
 /// What was done goes to `report`, also before an error stops it. Running
 /// it again goes on from there.
+///
+/// A `first` link, by `new`, refuses to take the place of another link
+/// instead, also one that turned up since `new` checked.
 pub fn link(
     git: &Git,
     home: &str,
     store: Option<&str>,
     top: &str,
     allow_name: bool,
+    first: bool,
     report: &mut Report,
 ) -> Result<Vec<String>> {
     let common_dir = git.common_dir(top)?;
@@ -93,12 +97,29 @@ pub fn link(
     if !check.ok && !bind {
         return Err(format!("{top}: {}", check.reason).into());
     }
+    let planned = match bind && first {
+        true => git.config_get(top, PROVISIONAL_KEY)?,
+        false => None,
+    };
     checkout.allows(&target.store, home)?;
     let mut worktrees = reachable(git, &checkout, report)?;
     // All of them before anything is changed, so that one that cannot be
     // read stops the command first.
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
     let mut records = Records::load(&checkout.common_dir, git_dirs)?;
+    if first {
+        let (recorded, planned) = (records.common().store(), planned.as_deref());
+        let why = replaces(
+            top,
+            &target.store,
+            linked.as_deref(),
+            recorded,
+            planned.zip(Some(public)),
+        );
+        if let Some(why) = why {
+            return Err(why.into());
+        }
+    }
 
     let store = target.store.as_str();
     let old = records.common().store();
