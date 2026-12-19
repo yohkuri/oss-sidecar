@@ -9,6 +9,7 @@
 //! header is line 1 `branch:` and line 2 `head:`, and a header line is
 //! limited in bytes. A header line that is not UTF-8 holds no field.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -116,6 +117,14 @@ pub fn note_name(full_ref: &str) -> String {
 /// Where the ref's note is in the sidecar `store`.
 pub fn note_path(store: &str, full_ref: &str) -> String {
     join(&join(store, DIR), &(note_name(full_ref) + ".md"))
+}
+
+/// The names that the branches of the clone of the worktree at `top` derive
+/// ([`Git::branch_refs`]).
+pub fn branch_note_names(git: &Git, top: &str) -> Result<HashSet<String>, git::Error> {
+    let worktrees = git.worktrees(top)?;
+    let refs = git.branch_refs(top, &worktrees)?;
+    Ok(refs.iter().map(|full_ref| note_name(full_ref)).collect())
 }
 
 /// Whether the error says nothing is at the path.

@@ -9,7 +9,7 @@ use std::process::Command;
 use oss_sidecar::base::digest::sha256;
 use serde_json::{Value, json};
 use support::linked::{put, told};
-use support::translated::{GUIDE, TRANSLATIONS, Translated, lines};
+use support::translated::{GUIDE, TRANSLATIONS, Translated, entry, lines};
 
 const DOC: &str = "# Title\n\nText.\n\n```sh\necho hi\n```\n\n## Part\n";
 const DOC_JA: &str = "# タイトル\n\n本文。\n\n```sh\necho hi\n```\n\n## 部\n";
@@ -612,4 +612,238 @@ fn tr_promote_copies_nothing_that_changed_after_the_catalog() {
         assert_eq!(now, record);
         assert!(fs::symlink_metadata(fx.0.at("foo-local/.state/moved")).is_err());
     }
+}
+
+const ONLY: &str = "# only\n";
+const ONLY_JA: &str = "# 唯一\n";
+
+impl Translated {
+    /// `tr prune` with `args`, in the checkout.
+    fn prune(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        self.0.run("foo", &[&["tr", "prune"], args].concat())
+    }
+
+    /// Gives the set `set`, of no branch, the guide's translation and one of
+    /// `only.md` that no other set has, both recorded.
+    fn unmatched(&self, set: &str) {
+        put(&self.set(set, "docs/guide-ja.md"), DOC_JA);
+        put(&self.set(set, "only-ja.md"), ONLY_JA);
+        let entries = [
+            entry("docs/guide.md", DOC, DOC_JA),
+            entry("only.md", ONLY, ONLY_JA),
+        ];
+        self.write_record(set, set, &entries.join(","));
+    }
+
+    /// Whether anything is at the path in the set.
+    fn has(&self, set: &str, path: &str) -> bool {
+        fs::symlink_metadata(self.set(set, path)).is_ok()
+    }
+}
+
+/// The fixture whose branch `main` recorded the guide's translation, beside
+/// the set `gone` that [`Translated::unmatched`] makes.
+fn pruned() -> Translated {
+    let fx = with_doc();
+    fx.record("main", DOC, DOC_JA);
+    fx.unmatched("gone");
+    fx
+}
+
+/// The directories and files below `root` but a `.git`, with what the files
+/// hold.
+fn snapshot(root: &str) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &std::path::Path, found: &mut Vec<(String, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if path.ends_with(".git") {
+                continue;
+            } else if meta.is_dir() {
+                found.push((format!("{}/", path.display()), Vec::new()));
+                walk(&path, found);
+            } else {
+                found.push((
+                    path.display().to_string(),
+                    fs::read(&path).unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(std::path::Path::new(root), &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn tr_prune_removes_what_another_set_keeps_and_lists_the_rest() {
+    let fx = pruned();
+    let guide = fx.set("gone", "docs/guide-ja.md");
+    let only = fx.set("gone", "only-ja.md");
+    let removed = format!("{guide}, which main keeps");
+    let kept = format!("kept {only}: no other set keeps this translation");
+    // A dry run takes no lock, and changes nothing, not even the empty
+    // directories that a run removes.
+    fs::create_dir_all(fx.set("gone", "empty/inner")).unwrap();
+    let sidecar = fx.0.at("foo-local");
+    let before = snapshot(&sidecar);
+    let (code, out, err) = fx.prune(&["--dry-run"]);
+    let want = vec![format!("would-remove {removed}"), kept.clone()];
+    assert_eq!((code, lines(&out), err.as_str()), (Some(1), want, ""));
+    assert_eq!(snapshot(&sidecar), before);
+    assert!(fs::symlink_metadata(fx.0.at("foo-local/.state")).is_err());
+
+    let (code, out, err) = fx.prune(&[]);
+    let want = vec![format!("removed {removed}"), kept];
+    assert_eq!((code, lines(&out), err.as_str()), (Some(1), want, ""));
+    assert!(!fx.has("gone", "docs") && !fx.has("gone", "empty"));
+    assert_eq!(fs::read_to_string(&only).unwrap(), ONLY_JA);
+    assert_eq!(
+        fs::read_to_string(fx.set("main", "docs/guide-ja.md")).unwrap(),
+        DOC_JA
+    );
+    fx.holds("gone", &["only.md"]);
+
+    // A branch that only a remote has keeps its set.
+    let head = fx.0.git(&["-C", "foo", "rev-parse", "HEAD"]);
+    fx.git(&["update-ref", "refs/remotes/origin/gone", head.trim()]);
+    let (code, out, _) = fx.prune(&[]);
+    let sets = fx.0.at("foo-local/translations");
+    let ok = format!("ok {sets}/: every set belongs to a branch of this clone");
+    assert_eq!((code, lines(&out)), (Some(0), vec![ok]));
+}
+
+#[test]
+fn tr_prune_removes_a_set_once_nothing_is_left() {
+    let fx = pruned();
+    fs::remove_file(fx.set("gone", "only-ja.md")).unwrap();
+    let set = fx.set("gone", "");
+    let dropped = format!(
+        "{}: gone; its entry in the set's record is dropped",
+        fx.set("gone", "only-ja.md")
+    );
+    let removed = format!("{}, which main keeps", fx.set("gone", "docs/guide-ja.md"));
+    let (code, out, err) = fx.prune(&["--dry-run"]);
+    let want = vec![
+        format!("would-remove {removed}"),
+        format!("would-drop {dropped}"),
+        format!("would-remove {set}"),
+    ];
+    assert_eq!((code, lines(&out), err.as_str()), (Some(0), want, ""));
+    assert!(fx.has("gone", "docs/guide-ja.md"));
+
+    let (code, out, _) = fx.prune(&[]);
+    let want = vec![
+        format!("removed {removed}"),
+        format!("dropped {dropped}"),
+        format!("removed {set}"),
+    ];
+    assert_eq!((code, lines(&out)), (Some(0), want));
+    assert!(!fx.has("gone", ""));
+}
+
+#[test]
+fn tr_prune_keeps_the_first_of_two_pruned_sets() {
+    let fx = pruned();
+    fx.unmatched("zz");
+    let (code, out, _) = fx.prune(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    let removed = format!("removed {}, which gone keeps", fx.set("zz", "only-ja.md"));
+    assert!(lines(&out).contains(&removed), "{out}");
+    assert_eq!(
+        fs::read_to_string(fx.set("gone", "only-ja.md")).unwrap(),
+        ONLY_JA
+    );
+    assert!(!fx.has("zz", "only-ja.md"));
+}
+
+#[test]
+fn tr_prune_keeps_what_it_cannot_vouch_for() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Edited after its record.
+    let fx = pruned();
+    let guide = fx.set("gone", "docs/guide-ja.md");
+    put(&guide, "edited\n");
+    let (_, out, _) = fx.prune(&[]);
+    assert!(
+        lines(&out).contains(&format!("kept {guide}: changed after its record")),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&guide).unwrap(), "edited\n");
+
+    // A file the record does not name, and a set whose record cannot be read.
+    let fx = pruned();
+    let extra = fx.set("gone", "extra-ja.md");
+    put(&extra, "extra\n");
+    fx.unmatched("zz");
+    put(&fx.set("zz", ".record.json"), "{");
+    let zz = fx.set("zz", "");
+    let before = snapshot(&zz);
+    let (code, out, _) = fx.prune(&[]);
+    assert_eq!(code, Some(2), "{out}");
+    let out = lines(&out);
+    assert!(
+        out.contains(&format!("kept {extra}: not in the set's record")),
+        "{out:?}"
+    );
+    let unread =
+        |line: &String| line.starts_with("unreadable ") && line.ends_with("; the set is kept");
+    assert!(out.iter().any(unread), "{out:?}");
+    assert_eq!(snapshot(&zz), before);
+    assert_eq!(fs::read_to_string(&extra).unwrap(), "extra\n");
+
+    // The copy that would be kept cannot be read, so it does not count.
+    let fx = pruned();
+    let guide = fx.set("gone", "docs/guide-ja.md");
+    let kept = fx.set("main", "docs/guide-ja.md");
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o000)).unwrap();
+    let (code, out, _) = fx.prune(&[]);
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(code, Some(1));
+    assert!(
+        lines(&out).contains(&format!(
+            "kept {guide}: no other set keeps this translation"
+        )),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&guide).unwrap(), DOC_JA);
+
+    // A directory of the set is a symlink, which is not followed.
+    let fx = pruned();
+    let outside = fx.0.at("outside");
+    put(&format!("{outside}/guide-ja.md"), DOC_JA);
+    fs::remove_dir_all(fx.set("gone", "docs")).unwrap();
+    std::os::unix::fs::symlink(&outside, fx.set("gone", "docs")).unwrap();
+    let (_, out, _) = fx.prune(&[]);
+    let odd = format!(
+        "kept {}: not a regular file or directory, or could not be read",
+        fx.set("gone", "docs")
+    );
+    assert!(lines(&out).contains(&odd), "{out}");
+    assert_eq!(
+        fs::read_to_string(format!("{outside}/guide-ja.md")).unwrap(),
+        DOC_JA
+    );
+}
+
+#[test]
+fn tr_prune_takes_a_live_set_under_another_spelling_for_live() {
+    let fx = pruned();
+    // Only where the file system takes it for the same directory.
+    if !fx.has("MAIN", "") {
+        return;
+    }
+    fs::rename(fx.set("main", ""), fx.set("MAIN", "")).unwrap();
+    let (_, out, _) = fx.prune(&[]);
+    let removed = format!(
+        "removed {}, which MAIN keeps",
+        fx.set("gone", "docs/guide-ja.md")
+    );
+    assert!(lines(&out).contains(&removed), "{out}");
+    assert_eq!(
+        fs::read_to_string(fx.set("MAIN", "docs/guide-ja.md")).unwrap(),
+        DOC_JA
+    );
 }
