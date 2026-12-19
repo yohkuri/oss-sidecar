@@ -58,7 +58,8 @@ pub(crate) fn standing(git: &Git, top: &str, paths: Paths) -> Result<Standing, g
     each(git, top, [paths]).map(|[standing]| standing)
 }
 
-fn each<const N: usize>(
+/// The standing of each of `items` in the worktree at `top`.
+pub(crate) fn each<const N: usize>(
     git: &Git,
     top: &str,
     items: [Paths; N],

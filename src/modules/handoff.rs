@@ -288,25 +288,22 @@ pub fn verdict(
 
 // --- What sessions record --------------------------------------------------
 
-/// Those of the paths `written`, relative to `base`, that are Markdown
-/// notes directly in the handoff directory of the sidecar `store`, as real
-/// paths, once each.
-pub fn written_notes(base: &str, written: &[&str], store: &str) -> io::Result<Vec<String>> {
+/// Those of the real paths `paths`, each given once, that are Markdown
+/// notes directly in the handoff directory of the sidecar `store`.
+pub fn written_notes(paths: &[String], store: &str) -> io::Result<Vec<String>> {
     let mut notes: Vec<String> = Vec::new();
     let mut directory = None;
-    for path in written {
-        // Resolved first: through a symlink, another name may be a note.
-        let real = realpath(&join(base, path))?;
-        if !real.ends_with(".md") || notes.contains(&real) {
+    for real in paths {
+        if !real.ends_with(".md") {
             continue;
         }
         let directory = match &directory {
             Some(directory) => directory,
             None => directory.insert(realpath(&join(store, DIR))?),
         };
-        let parent = dirname(&real);
+        let parent = dirname(real);
         if parent == directory || fsx::same_path(parent, directory)? {
-            notes.push(real);
+            notes.push(real.clone());
         }
     }
     Ok(notes)

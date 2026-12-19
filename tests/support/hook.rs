@@ -69,10 +69,24 @@ impl Out {
     }
 }
 
+/// The manifest's tables for the translations module, into Japanese.
+pub const TRANSLATIONS: &str = "\n[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n";
+
 impl Fx {
     pub fn new() -> Fx {
+        Fx::with(HANDOFF)
+    }
+
+    /// With the translations module too, whose sets the sidecar ignores.
+    pub fn translated() -> Fx {
+        Fx::with(&format!("{HANDOFF}{TRANSLATIONS}"))
+    }
+
+    /// With `rest` after what the manifest must hold.
+    fn with(rest: &str) -> Fx {
         let fx = Fresh::new();
-        fx.manifest(1, HANDOFF);
+        fx.manifest(1, rest);
+        put(&fx.at("foo-local/.gitignore"), "/.state/\n/translations/\n");
         put(&fx.at("foo/README.md"), "# foo\n");
         fx.git(&["-C", "foo", "add", "-A"]);
         fx.git(&[&IDENTITY[..], &["-C", "foo", "commit", "-q", "-m", "init"]].concat());

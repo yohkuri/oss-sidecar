@@ -175,6 +175,51 @@ impl Agent {
         }
     }
 
+    /// The id that tells this turn from others in `payload`: Claude Code's
+    /// `prompt_id` and Codex's `turn_id`, the same through a Stop
+    /// continuation. Outer None for Antigravity, which gives none, so that
+    /// its turns are counted; inner None when the payload lacks it.
+    pub fn turn_id(self, payload: &Map<String, Value>) -> Option<Option<&str>> {
+        let key = match self {
+            Agent::Claude => "prompt_id",
+            Agent::Codex => "turn_id",
+            Agent::Antigravity => return None,
+        };
+        let id = payload.get(key).and_then(Value::as_str);
+        Some(id.filter(|id| !id.is_empty()))
+    }
+
+    /// Whether a Stop hook already continued this turn, from the Stop's
+    /// `payload`; None when that cannot be told, which never counts as no.
+    /// Claude Code and Codex keep `stop_hook_active` true for the rest of
+    /// the turn. Antigravity tells only whether an earlier Stop came in the
+    /// turn ([`Agent::later_stop`]), and counts only when the turn stopped
+    /// normally, with `terminationReason` `NO_TOOL_CALL`.
+    pub fn continued(self, payload: &Map<String, Value>) -> Option<bool> {
+        match self {
+            Agent::Claude | Agent::Codex => payload.get("stop_hook_active")?.as_bool(),
+            Agent::Antigravity => {
+                let reason = payload.get("terminationReason").and_then(Value::as_str);
+                if reason == Some("NO_TOOL_CALL") {
+                    self.later_stop(payload)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Whether an earlier Stop came in this turn, however the turn stopped:
+    /// Antigravity's `executionNum` counts the turn's Stops from 0. None
+    /// for the others, and when it is no count.
+    pub fn later_stop(self, payload: &Map<String, Value>) -> Option<bool> {
+        if self != Agent::Antigravity {
+            return None;
+        }
+        let num = payload.get("executionNum")?.as_i64()?;
+        (num >= 0).then_some(num > 0)
+    }
+
     /// Whether context returned after a tool call reaches the model within
     /// the turn. Antigravity's does not, so its notices wait for the next
     /// PreInvocation.
@@ -398,6 +443,61 @@ mod tests {
         let empty = Map::new();
         assert!(Agent::Claude.turn_start("UserPromptSubmit", &empty));
         assert!(!Agent::Claude.turn_start("PreInvocation", &empty));
+    }
+
+    #[test]
+    fn only_a_stop_that_says_so_counts_as_continued() {
+        let ask = |agent: Agent, payload: Value| {
+            let payload = payload.as_object().unwrap();
+            (agent.continued(payload), agent.later_stop(payload))
+        };
+        for agent in [Agent::Claude, Agent::Codex] {
+            assert_eq!(
+                ask(agent, json!({"stop_hook_active": true})),
+                (Some(true), None)
+            );
+            assert_eq!(
+                ask(agent, json!({"stop_hook_active": false})),
+                (Some(false), None)
+            );
+            for odd in [
+                json!({}),
+                json!({"stop_hook_active": 0}),
+                json!({"stop_hook_active": "false"}),
+            ] {
+                assert_eq!(ask(agent, odd.clone()), (None, None), "{odd}");
+            }
+        }
+        let normal = |num: Value| json!({"terminationReason": "NO_TOOL_CALL", "executionNum": num});
+        let agy = Agent::Antigravity;
+        assert_eq!(ask(agy, normal(json!(0))), (Some(false), Some(false)));
+        assert_eq!(ask(agy, normal(json!(2))), (Some(true), Some(true)));
+        for odd in [json!(-1), json!(1.0), json!(true), json!("1"), Value::Null] {
+            assert_eq!(ask(agy, normal(odd.clone())), (None, None), "{odd}");
+        }
+        let ended = json!({"terminationReason": "ERROR", "executionNum": 1});
+        assert_eq!(ask(agy, ended), (None, Some(true)));
+        assert_eq!(ask(agy, json!({"executionNum": 0})), (None, Some(false)));
+    }
+
+    #[test]
+    fn a_turn_is_named_by_its_id_or_counted() {
+        let id = |agent: Agent, payload: Value| {
+            agent
+                .turn_id(payload.as_object().unwrap())
+                .map(|id| id.map(str::to_owned))
+        };
+        assert_eq!(
+            id(Agent::Claude, json!({"prompt_id": "p1"})),
+            Some(Some("p1".into()))
+        );
+        assert_eq!(
+            id(Agent::Codex, json!({"turn_id": "t1"})),
+            Some(Some("t1".into()))
+        );
+        assert_eq!(id(Agent::Claude, json!({"prompt_id": ""})), Some(None));
+        assert_eq!(id(Agent::Codex, json!({"prompt_id": "p1"})), Some(None));
+        assert_eq!(id(Agent::Antigravity, json!({"turn_id": "t1"})), None);
     }
 
     #[test]

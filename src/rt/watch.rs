@@ -160,6 +160,17 @@ impl Watch {
         drop(old);
     }
 
+    /// What the watchdog would write at the deadline before a commit ends,
+    /// and after.
+    #[cfg(test)]
+    pub(crate) fn published(&self) -> (Vec<u8>, Option<Vec<u8>>) {
+        let fallback = lock(&self.fallback).as_ref().clone();
+        let saved = lock(&self.saved)
+            .as_ref()
+            .map(|saved| saved.as_ref().clone());
+        (fallback, saved)
+    }
+
     /// Runs `commit`, the last step of a save, unless the deadline came
     /// first; once begun, it runs to its end. A failed commit leaves the
     /// work as it was before. One commit per call.
