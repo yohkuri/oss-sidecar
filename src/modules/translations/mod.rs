@@ -9,20 +9,22 @@
 //! made with. Files in the sets and in the worktree are reached through no
 //! symlink.
 //!
-//! What writes the sets comes with the other `tr` commands; what the hooks
-//! say of them is in `hook::translations`.
+//! What writes the sets is in [`write`]; what the hooks say of them is in
+//! `hook::translations`.
 //!
 //! Unlike Python, an own set that is no directory is reported rather than
 //! passed over, and so is an `.untranslated` that is not UTF-8.
 
 mod catalog;
 mod record;
+pub mod write;
 
 pub use catalog::{
     Catalog, Doc, Error, State, Status, as_listed, catalog, digest, listed, name_key,
     placement_problems,
 };
 pub use record::{is_source, set_dir, set_path};
+pub use write::record;
 
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;

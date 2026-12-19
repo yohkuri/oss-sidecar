@@ -9,7 +9,7 @@ use std::fs;
 use oss_sidecar::base::digest::sha256;
 use serde_json::{Value, json};
 use support::hook::{Fx, Out, ROOMY, run};
-use support::linked::{IDENTITY, put};
+use support::linked::{IDENTITY, put, told};
 
 /// The fixture, with `README.md` committed on `main`.
 struct Tx(Fx);
@@ -720,6 +720,43 @@ fn unreadable_translations_at_stop_keep_what_it_found() {
 }
 
 // --- Stop --------------------------------------------------------------------
+
+#[test]
+fn the_command_stop_gives_records_the_translation() {
+    for agent in ["claude", "antigravity"] {
+        let tx = Tx::new();
+        tx.begin(agent, "t1");
+        tx.edit_as(agent, &tx.readme(), "# foo\n\nMore.\n", "t1");
+        let out = tx.stop_as(agent, false, json!({}));
+        let reason = reason(&out);
+        let command = reason
+            .split("then run `")
+            .nth(1)
+            .and_then(|rest| rest.split('`').next())
+            .unwrap_or_else(|| panic!("{agent}: {reason}"));
+        put(&tx.target(), "# foo（日本語訳）\n\nもっと。\n");
+        // As the agent runs it: by a shell in the checkout, with the command
+        // on its PATH.
+        let bin = tx.at("bin");
+        let exe = format!("{bin}/oss-sidecar");
+        if fs::metadata(&exe).is_err() {
+            fs::copy(env!("CARGO_BIN_EXE_oss-sidecar"), &exe).unwrap();
+        }
+        let mut shell = tx.isolated(std::process::Command::new("/bin/sh"));
+        let (code, out, err) = told(shell.args(["-c", command]).current_dir(tx.at("foo")));
+        assert_eq!(code, Some(0), "{agent}: {command}: {out}{err}");
+        let (code, out, _) = tx.run("foo", &["tr", "status"]);
+        assert_eq!(code, Some(0), "{agent}: {out}");
+        assert!(out.starts_with("matching "), "{agent}: {out}");
+        // The turn ends with nothing more to ask.
+        let out = tx.stop_as(agent, true, json!({}));
+        assert_eq!(decision(&out), None, "{agent}");
+        assert!(
+            !out.notices().contains("no matching translation"),
+            "{agent}"
+        );
+    }
+}
 
 #[test]
 fn stop_continues_the_turn_once() {

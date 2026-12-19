@@ -1,8 +1,11 @@
-//! `tr`: the translations of the public documents. Only `status` so far.
+//! `tr`: the translations of the public documents. Only `status` and
+//! `record` so far.
 
 use super::roots::{Place, checked_link, place};
-use super::{Result, module, with_git};
+use super::{Result, module, with_git, with_git_writing};
 use crate::base::posix_path::{below, join, realpath, split};
+use crate::git::Git;
+use crate::manifest::Translations;
 use crate::modules::translations;
 use crate::report::Report;
 
@@ -10,30 +13,42 @@ use crate::report::Report;
 /// `paths` when there are any.
 pub(super) fn status(paths: &[&str]) -> Result<Report> {
     with_git(|git, cwd| {
-        let Place::Checkout { top, linked } = place(git, cwd)? else {
-            return Err(
-                "tr reads the public documents of a worktree; run it in a linked checkout".into(),
-            );
-        };
-        let target = checked_link(git, &linked, &top)?;
-        let table = target.manifest.translations.as_ref();
-        let settings = module(&target.manifest, "translations", "translations", table)?;
+        let (top, store, settings) = linked(git, cwd)?;
         let wanted = paths
             .iter()
             .map(|path| source(&top, cwd, path))
             .collect::<Result<Vec<_>>>()?;
         let mut report = Report::new();
-        translations::status(
-            git,
-            &top,
-            cwd,
-            &target.store,
-            settings,
-            &wanted,
-            &mut report,
-        )?;
+        translations::status(git, &top, cwd, &store, &settings, &wanted, &mut report)?;
         Ok(report)
     })
+}
+
+/// `tr record`: records the translation of the document at `path`, made
+/// for the version of it with the SHA-256 `source_sha`.
+pub(super) fn record(path: &str, source_sha: &str) -> Result<Report> {
+    with_git_writing(|git, cwd| {
+        let (top, store, settings) = linked(git, cwd)?;
+        let source = source(&top, cwd, path)?;
+        let line = translations::record(git, &top, &store, &settings, &source, source_sha)?;
+        let mut report = Report::new();
+        report.add("recorded", line);
+        Ok(report)
+    })
+}
+
+/// The root of the worktree that holds `cwd`, its sidecar, and the
+/// translations the sidecar keeps.
+fn linked(git: &Git, cwd: &str) -> Result<(String, String, Translations)> {
+    let Place::Checkout { top, linked } = place(git, cwd)? else {
+        return Err(
+            "tr reads the public documents of a worktree; run it in a linked checkout".into(),
+        );
+    };
+    let target = checked_link(git, &linked, &top)?;
+    let table = target.manifest.translations.as_ref();
+    let settings = module(&target.manifest, "translations", "translations", table)?.clone();
+    Ok((top, target.store, settings))
 }
 
 /// The document at `path`, given from `cwd`, as a path from the worktree's

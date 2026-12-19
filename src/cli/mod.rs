@@ -1,5 +1,6 @@
 //! The `oss-sidecar` command line: Python's `cli`. Only `link`, `unlink`,
-//! `setup`, `guard`, `where`, `handoff`, `tr status` and `--version` so far.
+//! `setup`, `guard`, `where`, `handoff`, `tr status`, `tr record` and
+//! `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -115,12 +116,30 @@ fn command() -> Command {
         .subcommand(Command::new("check").about("Check the current branch's note"))
         .subcommand(Command::new("lint").about("Lint every note"));
     let tr = Command::new("tr")
-        .about("List the translations of the public documents")
+        .about("List or record the translations of the public documents")
         .subcommand_required(true)
         .subcommand(
             Command::new("status")
                 .about("List each public document with the state of its translation")
                 .arg(Arg::new("src").num_args(0..).help("Only these documents")),
+        )
+        .subcommand(
+            Command::new("record")
+                .about(
+                    "Record the translation of a document, made for the source with this SHA-256",
+                )
+                .arg(
+                    Arg::new("src")
+                        .required(true)
+                        .help("The public document translated"),
+                )
+                .arg(
+                    Arg::new("source-sha")
+                        .long("source-sha")
+                        .required(true)
+                        .value_name("sha")
+                        .help("The SHA-256 of the source bytes translated"),
+                ),
         );
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
@@ -216,12 +235,20 @@ fn run(args: Vec<OsString>) -> u8 {
             finish("handoff", report.map(Printed::from))
         }
         Some(("tr", action)) => {
-            let Some(("status", status)) = action.subcommand() else {
-                unreachable!("clap requires a known subcommand");
+            let result = match action.subcommand() {
+                Some(("status", status)) => {
+                    let paths = status.get_many::<String>("src").unwrap_or_default();
+                    let paths: Vec<&str> = paths.map(String::as_str).collect();
+                    tr::status(&paths)
+                }
+                Some(("record", record)) => {
+                    let arg =
+                        |name: &str| record.get_one::<String>(name).map_or("", String::as_str);
+                    tr::record(arg("src"), arg("source-sha"))
+                }
+                _ => unreachable!("clap requires a known subcommand"),
             };
-            let paths = status.get_many::<String>("src").unwrap_or_default();
-            let paths: Vec<&str> = paths.map(String::as_str).collect();
-            finish("tr", tr::status(&paths).map(Printed::from))
+            finish("tr", result.map(Printed::from))
         }
         _ => unreachable!("clap requires a known subcommand"),
     }

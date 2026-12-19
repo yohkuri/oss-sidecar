@@ -148,7 +148,7 @@ pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
 
 /// The bytes of the file at `path` in the set, or None when nothing is
 /// there. An error says what else is.
-fn read(store: &str, set: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn read(store: &str, set: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     let shown = set_path(store, set, path);
     let failed = |e: io::Error| format!("{shown}: {e}");
     match fsx::read_regular(store, &format!("{DIR}/{set}/{path}")).map_err(failed)? {
@@ -175,6 +175,51 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
     let shown = set_path(store, set, RECORD);
     let value = json::loads_bytes(&data).map_err(|e| format!("{shown}: not JSON: {e}"))?;
     Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote"))
+}
+
+/// Writes the set's record in place of the one there, by one rename. The
+/// entries go in the order of their sources, each with its fields in the
+/// order of their names, as the Python version writes them.
+pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String> {
+    let mut sources: Vec<&String> = record.entries.keys().collect();
+    sources.sort();
+    let mut translations = json::Map::new();
+    for source in sources {
+        let entry = &record.entries[source];
+        let fields = serde_json::json!({
+            "lang": entry.lang,
+            "source_sha256": entry.source_sha256,
+            "suffix": entry.suffix,
+            "translation_sha256": entry.translation_sha256,
+        });
+        translations.insert(source.clone(), fields);
+    }
+    let value = serde_json::json!({
+        "ref": record.full_ref,
+        "translations": translations,
+        "version": VERSION,
+    });
+    let shown = set_path(store, set, RECORD);
+    let content = format!("{value:#}\n");
+    Component::new(set)
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+        .and_then(|set| Dir::open_under(store, &[Component::of(DIR), set], None))
+        .and_then(|dir| dir.replace(Component::of(RECORD), content.as_bytes()))
+        .map_err(|e| format!("{shown}: {e}"))
+}
+
+/// What is at `path` in the set, reached through no symlink; None when
+/// nothing is, or it cannot be looked at.
+pub(super) fn stat(store: &str, set: &str, path: &str) -> Option<fsx::Stat> {
+    let parts: Option<Vec<_>> = [DIR, set]
+        .into_iter()
+        .chain(path.split('/'))
+        .map(Component::new)
+        .collect();
+    let (name, parents) = parts.as_deref()?.split_last()?;
+    Dir::open_under(store, parents, None)
+        .and_then(|dir| dir.stat_nofollow(*name))
+        .ok()
 }
 
 /// What is in the way of the file at `path` in the set `set`: a file where

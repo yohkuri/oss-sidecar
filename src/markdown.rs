@@ -12,8 +12,15 @@
 /// The lines of `data`, each without its end. Text after the last end is a
 /// line; nothing after it is none.
 pub fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut rest = data;
+    spans(data).map(|(_, line, _)| line)
+}
+
+/// The lines of `data` as [`lines`] has them, each with where it starts and
+/// where the next one does, after its end.
+fn spans(data: &[u8]) -> impl Iterator<Item = (usize, &[u8], usize)> {
+    let mut at = 0;
     std::iter::from_fn(move || {
+        let rest = &data[at..];
         if rest.is_empty() {
             return None;
         }
@@ -21,13 +28,13 @@ pub fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
             .iter()
             .position(|&b| b == b'\n' || b == b'\r')
             .unwrap_or(rest.len());
-        let line = &rest[..end];
         let after = match rest.get(end..end + 2) {
             Some(b"\r\n") => end + 2,
             _ => (end + 1).min(rest.len()),
         };
-        rest = &rest[after..];
-        Some(line)
+        let start = at;
+        at += after;
+        Some((start, &rest[..end], at))
     })
 }
 
@@ -109,6 +116,109 @@ pub fn heading_title(text: &str) -> &str {
         before.trim_end_matches(space_or_tab)
     } else {
         title
+    }
+}
+
+/// An ATX heading or a fenced block.
+#[derive(Debug, PartialEq, Eq)]
+struct Item<'a> {
+    /// The line it starts on, from 1.
+    line: usize,
+    /// A heading's level, 0 for a fenced block.
+    level: usize,
+    /// A fenced block's lines, its fences and line ends included.
+    text: &'a [u8],
+}
+
+impl Item<'_> {
+    fn describe(&self) -> String {
+        match self.level {
+            0 => "a fenced block".to_owned(),
+            level => format!("a level {level} heading"),
+        }
+    }
+}
+
+/// The ATX headings and fenced blocks of `data`, in order. A fence left
+/// open runs to the end.
+fn outline(data: &[u8]) -> Vec<Item<'_>> {
+    let mut items = Vec::new();
+    let mut opened = None;
+    let (mut first, mut start) = (0, 0);
+    for (n, (at, line, next)) in (1..).zip(spans(data)) {
+        let fence = fence_after(line, opened);
+        if opened.is_some() {
+            if fence.is_none() {
+                let text = &data[start..next];
+                items.push(Item {
+                    line: first,
+                    level: 0,
+                    text,
+                });
+            }
+        } else if fence.is_some() {
+            (first, start) = (n, at);
+        } else if let Some((level, _)) = heading(line) {
+            items.push(Item {
+                line: n,
+                level,
+                text: b"",
+            });
+        }
+        opened = fence;
+    }
+    if opened.is_some() {
+        items.push(Item {
+            line: first,
+            level: 0,
+            text: &data[start..],
+        });
+    }
+    items
+}
+
+/// Where the headings and fenced blocks of `translation` first differ from
+/// those of `source`: in the levels of the headings, or in the fenced
+/// blocks byte for byte. None when they do not.
+pub fn structure_mismatch(source: &[u8], translation: &[u8]) -> Option<String> {
+    let (mut source, mut translation) = (
+        outline(source).into_iter(),
+        outline(translation).into_iter(),
+    );
+    loop {
+        let (x, y) = match (source.next(), translation.next()) {
+            (None, None) => return None,
+            (Some(x), None) => {
+                let (what, line) = (x.describe(), x.line);
+                return Some(format!(
+                    "the translation lacks {what} for source line {line}"
+                ));
+            }
+            (None, Some(y)) => {
+                let (line, what) = (y.line, y.describe());
+                return Some(format!(
+                    "translation line {line} has {what} beyond the source's"
+                ));
+            }
+            (Some(x), Some(y)) => (x, y),
+        };
+        if x.level == y.level && x.text == y.text {
+            continue;
+        }
+        return Some(if x.level == 0 && y.level == 0 {
+            format!(
+                "the fenced block at source line {} differs from the one at translation line {}",
+                x.line, y.line
+            )
+        } else {
+            format!(
+                "source line {} has {}, and translation line {} {}",
+                x.line,
+                x.describe(),
+                y.line,
+                y.describe()
+            )
+        });
     }
 }
 
@@ -203,5 +313,71 @@ mod tests {
         ] {
             assert_eq!(heading_title(text), title, "{text:?}");
         }
+    }
+
+    const DOC: &str = "# Title\n\nText.\n\n```sh\necho hi\n```\n\n## Part\n";
+    const DOC_JA: &str = "# タイトル\n\n本文。\n\n```sh\necho hi\n```\n\n## 部\n";
+
+    fn mismatch(source: &str, translation: &str) -> Option<String> {
+        structure_mismatch(source.as_bytes(), translation.as_bytes())
+    }
+
+    /// Asserts that the structures differ, as `why` says among other things.
+    fn differs(source: &str, translation: &str, why: &str) {
+        let found = mismatch(source, translation);
+        assert!(
+            found.as_ref().is_some_and(|found| found.contains(why)),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_translation_keeps_the_heading_levels() {
+        assert_eq!(mismatch(DOC, DOC_JA), None);
+        differs(
+            "# a\n## b\n",
+            "# a\n### b\n",
+            "source line 2 has a level 2 heading, and translation line 2 a level 3 heading",
+        );
+        differs(
+            "# a\n## b\n",
+            "# a\n",
+            "the translation lacks a level 2 heading for source line 2",
+        );
+        differs(
+            "# a\n",
+            "# a\n# b\n",
+            "translation line 2 has a level 1 heading beyond the source's",
+        );
+        let none = "# a\n#hashtag\n    # indented code\n####### seven\n";
+        assert_eq!(mismatch("# a\n", none), None);
+    }
+
+    #[test]
+    fn a_translation_keeps_the_fenced_blocks_byte_for_byte() {
+        let why = "the fenced block at source line 1 differs from the one at translation line 1";
+        differs("```\nx # one\n```\n", "```\nx # 一\n```\n", why);
+        let block = "~~~\n# not a heading\n~~~\n";
+        assert_eq!(mismatch(block, block), None);
+        // One left open runs to the end, and what is in it is no heading.
+        assert_eq!(mismatch("```\n# a\n", "```\n# a\n"), None);
+        differs("```\n# a\n", "```\n# b\n", why);
+        assert_eq!(mismatch("``` a`b\n# x\n", "``` a`b\n# y\n"), None);
+        differs(
+            "# a\n```\nx\n```\n",
+            "# a\n",
+            "lacks a fenced block for source line 2",
+        );
+    }
+
+    #[test]
+    fn line_ends_count_in_fenced_blocks_and_cr_alone_ends_a_line() {
+        let block = "```\nx\n```\n";
+        assert_ne!(mismatch(block, "```\nx\n```"), None);
+        assert_ne!(mismatch(block, "```\r\nx\r\n```\r\n"), None);
+        assert_eq!(mismatch("```\r\nx\r\n```\r\n", "```\r\nx\r\n```\r\n"), None);
+        // Outside a fenced block, they do not.
+        assert_eq!(mismatch("# a\r\n## b\r\n", "# a\n## b"), None);
+        differs("# a\r## b\r", "# a\r", "lacks a level 2 heading");
     }
 }

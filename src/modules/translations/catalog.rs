@@ -367,7 +367,7 @@ pub fn digest(top: &str, name: &str) -> Option<Digest> {
 }
 
 /// The paths `.untranslated` lists, from the checkout's root.
-fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
+pub(super) fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
     let path = join(store, UNTRANSLATED);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,

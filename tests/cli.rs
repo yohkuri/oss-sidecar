@@ -11,6 +11,7 @@ use oss_sidecar::base::shlex::quote;
 use oss_sidecar::modules::handoff::{DIR, note_path};
 use support::TestDir;
 use support::linked::{IDENTITY, Linked, oss_sidecar, put, told};
+use support::translated::{GUIDE, GUIDE_JA, TRANSLATIONS, Translated, entry, lines, to_record};
 
 fn run(args: &[&str]) -> Output {
     oss_sidecar().args(args).output().unwrap()
@@ -816,113 +817,6 @@ fn handoff_fetches_nothing() {
     command.env("GIT_NO_LAZY_FETCH", "0");
     let set = notes.fx.git_calls(&mut command, "$GIT_NO_LAZY_FETCH");
     assert!(set.lines().all(|line| line == "1"), "{set}");
-}
-
-const GUIDE: &str = "# Guide\n";
-const GUIDE_JA: &str = "# 手引き\n";
-
-/// A checkout on `main` with `docs/guide.md`, linked to a sidecar that keeps
-/// translations.
-struct Translated(Linked);
-
-impl Translated {
-    fn new() -> Translated {
-        let fx = Translated(Linked::new());
-        fx.manifest(TRANSLATIONS);
-        fx.write("docs/guide.md", GUIDE);
-        fx
-    }
-
-    fn manifest(&self, rest: &str) {
-        self.0.manifest(1, rest);
-    }
-
-    fn git(&self, args: &[&str]) {
-        self.0.git(&[&["-C", "foo"], args].concat());
-    }
-
-    /// Commits everything in the checkout.
-    fn commit(&self) {
-        self.git(&["add", "-A"]);
-        self.git(&[&IDENTITY[..], &["commit", "-q", "-m", "a"]].concat());
-    }
-
-    fn write(&self, path: &str, text: &str) {
-        put(&self.0.at(&format!("foo/{path}")), text);
-    }
-
-    /// Where the file at `path` in the set is.
-    fn set(&self, set: &str, path: &str) -> String {
-        self.0.at(&format!("foo-local/translations/{set}/{path}"))
-    }
-
-    /// Writes a translation of the guide, `text` for `source`, into the set
-    /// of the branch of that name, and records it. Returns its path.
-    fn record(&self, set: &str, source: &str, text: &str) -> String {
-        let path = self.set(set, "docs/guide-ja.md");
-        put(&path, text);
-        self.write_record(set, set, &entry("docs/guide.md", source, text));
-        path
-    }
-
-    /// Writes the set's record, which names `branch` and holds one entry.
-    fn write_record(&self, set: &str, branch: &str, entry: &str) {
-        let record =
-            format!(r#"{{"version":1,"ref":"refs/heads/{branch}","translations":{{{entry}}}}}"#);
-        put(&self.set(set, ".record.json"), &record);
-    }
-
-    /// The exit status and the lines of `tr status` in the checkout.
-    fn status(&self, paths: &[&str]) -> (Option<i32>, Vec<String>) {
-        let (code, out, err) = self.0.run("foo", &[&["tr", "status"], paths].concat());
-        assert_eq!(err, "");
-        (code, lines(&out))
-    }
-
-    /// Asserts the exit status and the lines of `tr status`.
-    fn says(&self, code: i32, want: &[&str]) {
-        let (got, lines) = self.status(&[]);
-        assert_eq!(
-            (got, lines),
-            (Some(code), want.iter().map(|l| l.to_string()).collect())
-        );
-    }
-
-    /// Asserts that the one line of `tr status` is of this state.
-    fn guide_is(&self, state: &str) {
-        let (_, lines) = self.status(&[]);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(&format!("{state} docs/guide.md: ")),
-            "{lines:?}"
-        );
-    }
-}
-
-const TRANSLATIONS: &str = "[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n";
-
-/// The lines of a report, with one space after the state.
-fn lines(out: &str) -> Vec<String> {
-    let one = |line: &str| {
-        let (state, rest) = line.split_once(' ').unwrap();
-        format!("{state} {}", rest.trim_start())
-    };
-    out.lines().map(one).collect()
-}
-
-/// The entry, as JSON, that records `text` as a translation of `source`, what
-/// the document at `path` holds.
-fn entry(path: &str, source: &str, text: &str) -> String {
-    let (source, text) = (sha256(source.as_bytes()), sha256(text.as_bytes()));
-    format!(
-        r#""{path}":{{"source_sha256":"{source}","translation_sha256":"{text}","lang":"ja","suffix":"-ja"}}"#
-    )
-}
-
-/// The command that records a translation of `text`.
-fn to_record(text: &str, path: &str) -> String {
-    let digest = sha256(text.as_bytes());
-    format!("oss-sidecar tr record --source-sha {digest} -- {path}")
 }
 
 #[test]
