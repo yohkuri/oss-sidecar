@@ -148,6 +148,18 @@ impl Linked {
         command
     }
 
+    /// The exit status, stdout and stderr of the shell command line `line`,
+    /// run in `cwd` as an agent runs what the tool tells it: with
+    /// `oss-sidecar` on the PATH, beside Git.
+    pub fn shell(&self, cwd: &str, line: &str) -> (Option<i32>, String, String) {
+        let exe = self.at("bin/oss-sidecar");
+        if std::fs::symlink_metadata(&exe).is_err() {
+            std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_oss-sidecar"), &exe).unwrap();
+        }
+        let mut shell = self.isolated(Command::new("/bin/sh"));
+        told(shell.args(["-c", line]).current_dir(self.at(cwd)))
+    }
+
     /// The exit status, stdout and stderr of `args` run in `cwd`.
     pub fn run(&self, cwd: &str, args: &[&str]) -> (Option<i32>, String, String) {
         told(&mut self.command(cwd, args))

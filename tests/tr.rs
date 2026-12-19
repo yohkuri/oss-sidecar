@@ -4,22 +4,32 @@
 mod support;
 
 use std::fs;
+use std::process::Command;
 
 use oss_sidecar::base::digest::sha256;
 use serde_json::{Value, json};
-use support::linked::put;
-use support::translated::{GUIDE, Translated, lines};
+use support::linked::{put, told};
+use support::translated::{GUIDE, TRANSLATIONS, Translated, lines};
 
 const DOC: &str = "# Title\n\nText.\n\n```sh\necho hi\n```\n\n## Part\n";
 const DOC_JA: &str = "# タイトル\n\n本文。\n\n```sh\necho hi\n```\n\n## 部\n";
+/// Why `docs/guide-ja.md/x.md` gets no translation beside that of the guide.
+const NEEDS_DIRECTORY: &str =
+    "its translation needs a directory docs/guide-ja.md/ where the translation of docs/guide.md is";
 
 impl Translated {
+    /// The command `tr record` of the document at `path`, run in `cwd`, as
+    /// made for the source `text`.
+    fn record_command(&self, cwd: &str, path: &str, text: &str) -> Command {
+        let digest = sha256(text.as_bytes());
+        self.0
+            .command(cwd, &["tr", "record", "--source-sha", &digest, "--", path])
+    }
+
     /// `tr record` of the document at `path`, run in `cwd`, as made for the
     /// source `text`.
     fn record_in(&self, cwd: &str, path: &str, text: &str) -> (Option<i32>, String, String) {
-        let digest = sha256(text.as_bytes());
-        let args = ["tr", "record", "--source-sha", &digest, "--", path];
-        self.0.run(cwd, &args)
+        told(&mut self.record_command(cwd, path, text))
     }
 
     /// `tr record` of the document at `path` in the checkout, as it is now.
@@ -52,22 +62,20 @@ impl Translated {
         );
         let _ = fs::remove_file(&count);
         let text = fs::read_to_string(self.0.at("foo/docs/guide.md")).unwrap();
-        let digest = sha256(text.as_bytes());
-        let args = [
-            "tr",
-            "record",
-            "--source-sha",
-            &digest,
-            "--",
-            "docs/guide.md",
-        ];
-        let mut command = self.0.command("foo", &args);
-        support::linked::told(command.env("PATH", format!("{dir}:{}", self.0.at("bin"))))
+        let mut command = self.record_command("foo", "docs/guide.md", &text);
+        told(command.env("PATH", format!("{dir}:{}", self.0.at("bin"))))
     }
 
     fn saved(&self, set: &str) -> Value {
         let data = fs::read(self.set(set, ".record.json")).unwrap();
         serde_json::from_slice(&data).unwrap()
+    }
+
+    /// Asserts that the set's record has entries for `sources`, in order.
+    fn holds(&self, set: &str, sources: &[&str]) {
+        let saved = self.saved(set);
+        let found: Vec<_> = saved["translations"].as_object().unwrap().keys().collect();
+        assert_eq!(found, sources);
     }
 }
 
@@ -97,24 +105,20 @@ fn tr_record_records_the_translation_for_the_source_it_was_made_for() {
     let want = json!({
         "version": 1, "ref": "refs/heads/main", "translations": {"docs/guide.md": entry},
     });
-    assert_eq!(fx.saved("main"), want);
     let text = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), want);
     assert!(
         text.starts_with("{\n  \"") && text.ends_with("}\n"),
         "{text}"
     );
-    let (code, status) = fx.status(&[]);
-    assert_eq!(code, Some(0));
-    assert_eq!(status, [format!("matching docs/guide.md: {target}")]);
+    fx.says(0, &[&format!("matching docs/guide.md: {target}")]);
 
     // Another one goes beside it, from a directory below, as not yet added.
     fx.write("docs/new.md", "# New\n");
     put(&fx.set("main", "docs/new-ja.md"), "# 新\n");
     let (code, _, err) = fx.record_in("foo/docs", "new.md", "# New\n");
     assert_eq!(code, Some(0), "{err}");
-    let saved = fx.saved("main");
-    let sources: Vec<_> = saved["translations"].as_object().unwrap().keys().collect();
-    assert_eq!(sources, ["docs/guide.md", "docs/new.md"]);
+    fx.holds("main", &["docs/guide.md", "docs/new.md"]);
 }
 
 #[test]
@@ -146,10 +150,9 @@ fn tr_record_refuses_what_it_cannot_vouch_for() {
     assert_eq!(code, Some(2));
     assert!(err.contains("nope.md: not a public document"), "{err}");
     fx.write("docs/guide-ja.md/x.md", "# x\n");
-    let why = "its translation needs a directory docs/guide-ja.md/ where the translation of docs/guide.md is";
     fx.refused(
         "docs/guide-ja.md/x.md",
-        &format!("docs/guide-ja.md/x.md: {why}"),
+        &format!("docs/guide-ja.md/x.md: {NEEDS_DIRECTORY}"),
     );
     fs::remove_dir_all(fx.0.at("foo/docs/guide-ja.md")).unwrap();
     assert!(fs::metadata(fx.set("main", ".record.json")).is_err());
@@ -157,8 +160,7 @@ fn tr_record_refuses_what_it_cannot_vouch_for() {
     fx.git(&["switch", "-q", "--detach"]);
     fx.refused("docs/guide.md", "HEAD is detached");
     fx.git(&["switch", "-q", "main"]);
-    let other = json!({"version": 1, "ref": "refs/heads/other", "translations": {}});
-    put(&fx.set("main", ".record.json"), other.to_string());
+    fx.write_record("main", "other", "");
     fx.refused(
         "docs/guide.md",
         "names refs/heads/other, not refs/heads/main",
@@ -203,12 +205,10 @@ fn tr_record_drops_another_sources_entry_for_the_same_file() {
     fx.manifest("[translations]\nlang = \"ja\"\nsuffix = \"-old-ja\"\n");
     put(&fx.set("main", "a-old-ja.md"), "# い\n");
     assert_eq!(fx.record_now("a.md").0, Some(0));
-    fx.manifest("[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
+    fx.manifest(TRANSLATIONS);
     put(&fx.set("main", "a-old-ja.md"), "# う\n");
     assert_eq!(fx.record_now("a-old.md").0, Some(0));
-    let saved = fx.saved("main");
-    let sources: Vec<_> = saved["translations"].as_object().unwrap().keys().collect();
-    assert_eq!(sources, ["a-old.md"]);
+    fx.holds("main", &["a-old.md"]);
 }
 
 #[test]
@@ -219,16 +219,7 @@ fn the_hint_of_tr_status_runs_as_it_is() {
     let (_, status) = fx.status(&["--", "-a b.md"]);
     let hint = status[0].split(" and run ").nth(1).unwrap();
     assert!(hint.ends_with(" -- '-a b.md'"), "{hint}");
-    // Run by a shell in the checkout, with only this command on its PATH.
-    let bin = fx.0.at("bin");
-    fs::copy(
-        env!("CARGO_BIN_EXE_oss-sidecar"),
-        format!("{bin}/oss-sidecar"),
-    )
-    .unwrap();
-    let mut shell = fx.0.isolated(std::process::Command::new("/bin/sh"));
-    let (code, out, err) =
-        support::linked::told(shell.args(["-c", hint]).current_dir(fx.0.at("foo")));
+    let (code, out, err) = fx.0.shell("foo", hint);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(fx.status(&[]).1[0].starts_with("matching -a b.md: "));
 }
@@ -258,19 +249,16 @@ fn tr_record_checks_again_what_may_change_meanwhile() {
             "the branch changed meanwhile",
         ),
     ];
+    // The branch changes last: nothing switches back.
+    let unchanged = r#"{"version": 1, "ref": "refs/heads/main", "translations": {}}"#;
     for (then, why) in cases {
         put(&target, DOC_JA);
         put(&guide, DOC);
-        put(
-            &record,
-            "{\"version\": 1, \"ref\": \"refs/heads/main\", \"translations\": {}}",
-        );
+        put(&record, unchanged);
         let (code, _, err) = fx.record_meanwhile("symbolic-ref", 2, &then);
         assert_eq!(code, Some(2), "{then}: {err}");
         assert!(err.contains(why), "{then}: {err}");
-        let unchanged = r#"{"version": 1, "ref": "refs/heads/main", "translations": {}}"#;
         assert_eq!(fs::read_to_string(&record).unwrap(), unchanged);
-        let _ = fx.0.git(&["-C", "foo", "switch", "-q", "main"]);
     }
 }
 
@@ -306,8 +294,7 @@ fn tr_record_takes_a_named_document_that_untranslated_lists() {
         "docs/guide-ja.md/x.md\n",
     );
     fx.write("docs/guide-ja.md/x.md", "# x\n");
-    let why = "its translation needs a directory docs/guide-ja.md/ where the translation of docs/guide.md is";
-    fx.refused("docs/guide-ja.md/x.md", why);
+    fx.refused("docs/guide-ja.md/x.md", NEEDS_DIRECTORY);
 }
 
 #[test]
@@ -339,4 +326,29 @@ fn tr_record_takes_another_spelling_of_a_document_as_git_lists_it() {
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains(" for docs/guide.md at "), "{out}");
     assert!(fx.saved("main")["translations"]["docs/guide.md"].is_object());
+}
+
+#[test]
+fn tr_record_finds_the_worktree_from_the_document() {
+    let fx = with_doc();
+    put(&fx.set("main", "docs/guide-ja.md"), DOC_JA);
+    let guide = fx.0.at("foo/docs/guide.md");
+    // From the sidecar, by the full path, and from elsewhere, by a path from
+    // there.
+    let (code, _, err) = fx.record_in("foo-local", &guide, DOC);
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _, err) = fx.record_in("home", "../foo/docs/guide.md", DOC);
+    assert_eq!(code, Some(0), "{err}");
+    fx.holds("main", &["docs/guide.md"]);
+    // A document in no linked checkout is told by where it is.
+    put(&fx.0.at("home/x.md"), DOC);
+    let (code, _, err) = fx.record_in("foo", &fx.0.at("home/x.md"), DOC);
+    assert_eq!(code, Some(2));
+    let home = fx.0.at("home");
+    assert!(
+        err.contains(&format!(
+            "{home} is neither a sidecar nor a linked checkout"
+        )),
+        "{err}"
+    );
 }

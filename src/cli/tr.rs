@@ -25,10 +25,13 @@ pub(super) fn status(paths: &[&str]) -> Result<Report> {
 }
 
 /// `tr record`: records the translation of the document at `path`, made
-/// for the version of it with the SHA-256 `source_sha`.
+/// for the version of it with the SHA-256 `source_sha`. The worktree is the
+/// one that holds the document, wherever the command runs: the hooks give
+/// the document's full path, and an agent's shell may be elsewhere.
 pub(super) fn record(path: &str, source_sha: &str) -> Result<Report> {
     with_git_writing(|git, cwd| {
-        let (top, store, settings) = linked(git, cwd)?;
+        let full = join(cwd, path);
+        let (top, store, settings) = linked(git, split(&full).0)?;
         let source = source(&top, cwd, path)?;
         let line = translations::record(git, &top, &store, &settings, &source, source_sha)?;
         let mut report = Report::new();

@@ -208,15 +208,26 @@ pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String
 /// What is at `path` in the set, reached through no symlink; None when
 /// nothing is, or it cannot be looked at.
 pub(super) fn stat(store: &str, set: &str, path: &str) -> Option<fsx::Stat> {
-    let parts: Option<Vec<_>> = [DIR, set]
+    let parts = parts(set, path)?;
+    let (name, parents) = parts.split_last()?;
+    let dir = Dir::open_under(store, &[Component::of(DIR)], None);
+    dir.and_then(|dir| {
+        parents
+            .iter()
+            .try_fold(dir, |dir, part| dir.child(*part, None))
+    })
+    .and_then(|dir| dir.stat_nofollow(*name))
+    .ok()
+}
+
+/// The names from `translations/` down to `path` in the set `set`; None
+/// when one is not a plain name.
+fn parts<'a>(set: &'a str, path: &'a str) -> Option<Vec<Component<'a>>> {
+    [set]
         .into_iter()
         .chain(path.split('/'))
         .map(Component::new)
-        .collect();
-    let (name, parents) = parts.as_deref()?.split_last()?;
-    Dir::open_under(store, parents, None)
-        .and_then(|dir| dir.stat_nofollow(*name))
-        .ok()
+        .collect()
 }
 
 /// What is in the way of the file at `path` in the set `set`: a file where
@@ -234,11 +245,7 @@ pub fn in_the_way(store: &str, set: &str, path: &str) -> Option<String> {
 
 /// [`in_the_way`], with `shown` following the path looked at.
 fn look(store: &str, set: &str, path: &str, shown: &mut String) -> io::Result<Option<String>> {
-    let parts: Option<Vec<_>> = [set]
-        .into_iter()
-        .chain(path.split('/'))
-        .map(Component::new)
-        .collect();
+    let parts = parts(set, path);
     let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };

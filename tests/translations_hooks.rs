@@ -9,7 +9,7 @@ use std::fs;
 use oss_sidecar::base::digest::sha256;
 use serde_json::{Value, json};
 use support::hook::{Fx, Out, ROOMY, run};
-use support::linked::{IDENTITY, put, told};
+use support::linked::{IDENTITY, put};
 
 /// The fixture, with `README.md` committed on `main`.
 struct Tx(Fx);
@@ -723,7 +723,8 @@ fn unreadable_translations_at_stop_keep_what_it_found() {
 
 #[test]
 fn the_command_stop_gives_records_the_translation() {
-    for agent in ["claude", "antigravity"] {
+    // Wherever the agent's shell is: it names the document by its full path.
+    for (agent, cwd) in [("claude", "foo"), ("antigravity", "foo-local")] {
         let tx = Tx::new();
         tx.begin(agent, "t1");
         tx.edit_as(agent, &tx.readme(), "# foo\n\nMore.\n", "t1");
@@ -735,15 +736,7 @@ fn the_command_stop_gives_records_the_translation() {
             .and_then(|rest| rest.split('`').next())
             .unwrap_or_else(|| panic!("{agent}: {reason}"));
         put(&tx.target(), "# foo（日本語訳）\n\nもっと。\n");
-        // As the agent runs it: by a shell in the checkout, with the command
-        // on its PATH.
-        let bin = tx.at("bin");
-        let exe = format!("{bin}/oss-sidecar");
-        if fs::metadata(&exe).is_err() {
-            fs::copy(env!("CARGO_BIN_EXE_oss-sidecar"), &exe).unwrap();
-        }
-        let mut shell = tx.isolated(std::process::Command::new("/bin/sh"));
-        let (code, out, err) = told(shell.args(["-c", command]).current_dir(tx.at("foo")));
+        let (code, out, err) = tx.shell(cwd, command);
         assert_eq!(code, Some(0), "{agent}: {command}: {out}{err}");
         let (code, out, _) = tx.run("foo", &["tr", "status"]);
         assert_eq!(code, Some(0), "{agent}: {out}");

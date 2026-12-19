@@ -119,22 +119,27 @@ pub fn heading_title(text: &str) -> &str {
     }
 }
 
-/// An ATX heading or a fenced block.
-#[derive(Debug, PartialEq, Eq)]
+/// An ATX heading or a fenced block, and the line it starts on, from 1.
+#[derive(Debug)]
 struct Item<'a> {
-    /// The line it starts on, from 1.
     line: usize,
-    /// A heading's level, 0 for a fenced block.
-    level: usize,
-    /// A fenced block's lines, its fences and line ends included.
-    text: &'a [u8],
+    kind: Kind<'a>,
 }
 
-impl Item<'_> {
+/// What a translation keeps of the source's structure.
+#[derive(Debug, PartialEq, Eq)]
+enum Kind<'a> {
+    /// A heading, by its level.
+    Heading(usize),
+    /// A fenced block's lines, its fences and line ends included.
+    Fenced(&'a [u8]),
+}
+
+impl Kind<'_> {
     fn describe(&self) -> String {
-        match self.level {
-            0 => "a fenced block".to_owned(),
-            level => format!("a level {level} heading"),
+        match self {
+            Kind::Heading(level) => format!("a level {level} heading"),
+            Kind::Fenced(_) => "a fenced block".to_owned(),
         }
     }
 }
@@ -149,30 +154,20 @@ fn outline(data: &[u8]) -> Vec<Item<'_>> {
         let fence = fence_after(line, opened);
         if opened.is_some() {
             if fence.is_none() {
-                let text = &data[start..next];
-                items.push(Item {
-                    line: first,
-                    level: 0,
-                    text,
-                });
+                let kind = Kind::Fenced(&data[start..next]);
+                items.push(Item { line: first, kind });
             }
         } else if fence.is_some() {
             (first, start) = (n, at);
         } else if let Some((level, _)) = heading(line) {
-            items.push(Item {
-                line: n,
-                level,
-                text: b"",
-            });
+            let kind = Kind::Heading(level);
+            items.push(Item { line: n, kind });
         }
         opened = fence;
     }
     if opened.is_some() {
-        items.push(Item {
-            line: first,
-            level: 0,
-            text: &data[start..],
-        });
+        let kind = Kind::Fenced(&data[start..]);
+        items.push(Item { line: first, kind });
     }
     items
 }
@@ -189,35 +184,34 @@ pub fn structure_mismatch(source: &[u8], translation: &[u8]) -> Option<String> {
         let (x, y) = match (source.next(), translation.next()) {
             (None, None) => return None,
             (Some(x), None) => {
-                let (what, line) = (x.describe(), x.line);
+                let (what, line) = (x.kind.describe(), x.line);
                 return Some(format!(
                     "the translation lacks {what} for source line {line}"
                 ));
             }
             (None, Some(y)) => {
-                let (line, what) = (y.line, y.describe());
+                let (line, what) = (y.line, y.kind.describe());
                 return Some(format!(
                     "translation line {line} has {what} beyond the source's"
                 ));
             }
             (Some(x), Some(y)) => (x, y),
         };
-        if x.level == y.level && x.text == y.text {
+        if x.kind == y.kind {
             continue;
         }
-        return Some(if x.level == 0 && y.level == 0 {
-            format!(
+        return Some(match (&x.kind, &y.kind) {
+            (Kind::Fenced(_), Kind::Fenced(_)) => format!(
                 "the fenced block at source line {} differs from the one at translation line {}",
                 x.line, y.line
-            )
-        } else {
-            format!(
+            ),
+            (a, b) => format!(
                 "source line {} has {}, and translation line {} {}",
                 x.line,
-                x.describe(),
+                a.describe(),
                 y.line,
-                y.describe()
-            )
+                b.describe()
+            ),
         });
     }
 }

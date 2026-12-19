@@ -225,11 +225,10 @@ pub fn catalog(
                 continue;
             }
         } else if excluded.contains(name)
-            || places.as_ref().is_some_and(|places| {
-                !places.contains(&key(&translation_name(name, suffix)))
-            })
-            // One that cannot be looked at counts, as one that cannot be read.
-            || matches!(fsx::is_regular(top, name), Ok(false))
+            || places
+                .as_ref()
+                .is_some_and(|places| !places.contains(&key(&translation_name(name, suffix))))
+            || !document(top, name)
         {
             continue;
         }
@@ -364,6 +363,13 @@ pub fn digest(top: &str, name: &str) -> Option<Digest> {
         Ok(Found::Missing | Found::Other) => None,
         Err(e) => Some(Err(format!("{top}/{name}: {e}"))),
     }
+}
+
+/// Whether the file Git lists at `name` in the worktree at `top` may be a
+/// document: one that cannot be looked at counts, as one that cannot be
+/// read does.
+pub(super) fn document(top: &str, name: &str) -> bool {
+    !matches!(fsx::is_regular(top, name), Ok(false))
 }
 
 /// The paths `.untranslated` lists, from the checkout's root.

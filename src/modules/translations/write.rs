@@ -4,7 +4,7 @@
 use std::fmt;
 use std::fs::File;
 
-use super::catalog::{as_listed, name_key, placement_problems, untranslated};
+use super::catalog::{as_listed, document, name_key, placement_problems, untranslated};
 use super::record::{self, Entry, set_path};
 use super::{translation_name, unusable};
 use crate::base::digest::{is_sha256, sha256};
@@ -118,10 +118,9 @@ pub fn record(
     let suffix = &settings.suffix;
     let listed = super::listed(git, top)?;
     // As Git spells it, where the file system takes another spelling for it.
-    let source = &as_listed(top, &[source], &listed)[0];
-    let source = source.as_str();
-    let document = |name: &str| !matches!(fsx::is_regular(top, name), Ok(false));
-    if !listed.iter().any(|name| name == source) || !document(source) {
+    let names = as_listed(top, &[source], &listed);
+    let source = names[0].as_str();
+    if !listed.iter().any(|name| name == source) || !document(top, source) {
         let why = "not a public document; git ls-files lists no such Markdown file";
         return Err(Error::Refused(format!("{source}: {why}")));
     }
@@ -131,7 +130,7 @@ pub fn record(
     let placed: Vec<&str> = listed
         .iter()
         .map(String::as_str)
-        .filter(|name| *name == source || (!excluded.contains(*name) && document(name)))
+        .filter(|name| *name == source || (!excluded.contains(*name) && document(top, name)))
         .collect();
     let ignore_case = git.ignore_case(store)?;
     let name_max = fsx::name_max(store);
@@ -140,12 +139,9 @@ pub fn record(
     }
     let source_now = || -> Result<Vec<u8>, Error> {
         let read = fsx::read_regular(top, source).map_err(|e| format!("{top}/{source}: {e}"))?;
-        let data = match read {
-            Found::File(data) => data,
-            Found::Missing | Found::Other => {
-                let why = "the source changed since; gone. Update the translation to it first";
-                return Err(Error::Refused(format!("{source}: {why}")));
-            }
+        let Found::File(data) = read else {
+            let why = "the source changed since; gone. Update the translation to it first";
+            return Err(Error::Refused(format!("{source}: {why}")));
         };
         let now = sha256(&data);
         if now != source_sha {
@@ -159,8 +155,7 @@ pub fn record(
     let original = source_now()?;
     let target = translation_name(source, suffix);
     let shown = set_path(store, &own, &target);
-    let translated = record::read(store, &own, &target)?;
-    let Some(translated) = translated else {
+    let Some(translated) = record::read(store, &own, &target)? else {
         return Err(Error::Refused(format!("{shown}: no translation there")));
     };
     if let Some(mismatch) = structure_mismatch(&original, &translated) {
@@ -188,7 +183,7 @@ pub fn record(
     saved.entries.retain(|other, entry| {
         other == source || name_key(&translation_name(other, &entry.suffix), ignore_case) != key
     });
-    saved.full_ref = Some(full_ref.clone());
+    saved.full_ref = Some(full_ref);
     let entry = Entry {
         source_sha256: source_sha.to_owned(),
         translation_sha256: sha256(&translated),
@@ -198,7 +193,7 @@ pub fn record(
     saved.entries.insert(source.to_owned(), entry);
     // What was checked is still so just before the record says it: the
     // branch first, as asking Git takes the longest.
-    if branch()?.as_deref() != Some(full_ref.as_str()) {
+    if branch()? != saved.full_ref {
         let why = "the branch changed meanwhile; run the command again";
         return Err(Error::Refused(why.to_owned()));
     }
