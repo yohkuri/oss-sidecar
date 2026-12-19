@@ -1,15 +1,16 @@
 //! PostToolUse, UserPromptSubmit, PreInvocation and Stop, Python's
 //! `events`: notices about the branch's handoff note and the sidecar's
-//! uncommitted changes, kept per session in its state ([`super::session`]);
-//! in Claude Code, also the restore of the tool's `.codex/`
-//! ([`super::repair`]); and at Stop, a current branch that tracks `.codex/`
-//! where Codex trusts the checkout.
+//! uncommitted changes, and the translations of the documents the session
+//! wrote ([`super::translations`]), kept per session in its state
+//! ([`super::session`]); in Claude Code, also the restore of the tool's
+//! `.codex/` ([`super::repair`]); and at Stop, a current branch that tracks
+//! `.codex/` where Codex trusts the checkout.
 //!
 //! Stop holds its notices for the next turn, and a write's notices that
 //! reach no model now wait for the next call. Handoff checks only ever give
-//! notices. The translations module is not followed here yet. See "handoff"
-//! under Modules, and "Deadlines and failures" and "Event mapping" in
-//! docs/design.md.
+//! notices; only the translations module continues a turn. See "handoff"
+//! and "translations" under Modules, and "Deadlines and failures" and
+//! "Event mapping" in docs/design.md.
 
 use std::ffi::OsString;
 
@@ -18,15 +19,16 @@ use serde_json::{Map, Value, json};
 use super::repair::{self, When};
 use super::session::{self, NEXT_CALL, State};
 use super::session_start::Told;
+use super::translations::{self, Doc, SetFile};
 use super::workspace::{TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify};
 use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::digest::sha256;
-use crate::base::posix_path::{isabs, realpath};
+use crate::base::posix_path::{isabs, join, realpath};
 use crate::fsx;
 use crate::git::{Call as GitCall, Git, status_paths};
-use crate::manifest::Handoff;
+use crate::manifest::{self, Handoff, Translations};
 use crate::modules::handoff::{self, Verdict};
 
 /// How many uncommitted paths a notice names.
@@ -40,8 +42,8 @@ const STATUS_FAILED: &str = "failed";
 
 /// Fills the call's context and notices for `payload`, after updating the
 /// session's state. Most calls end before anything is checked: a tool call
-/// that wrote no note and left `.codex/` as it was, or a model call in
-/// Antigravity with nothing held.
+/// that wrote nothing a module reads and left `.codex/` as it was, or a
+/// model call in Antigravity with nothing held.
 pub(super) fn run(
     call: &mut Call,
     payload: &Map<String, Value>,
@@ -89,8 +91,22 @@ pub(super) fn run(
     };
     let base = candidates.first().map_or(cwd, String::as_str);
     let mut notes = handoff::written_notes(base, &written, &linked)?;
-    if post_tool && !drifted && notes.is_empty() {
-        // Neither a note written nor a repair: no link check.
+    let root = realpath(&top)?;
+    let (mut docs, mut set_files) = if written.is_empty() {
+        Default::default()
+    } else {
+        let mut paths: Vec<String> = Vec::new();
+        for path in &written {
+            let real = realpath(&join(base, path))?;
+            if !paths.contains(&real) {
+                paths.push(real);
+            }
+        }
+        translations::written_paths(&paths, &root, &linked)?
+    };
+    let documents = !docs.is_empty() || !set_files.is_empty();
+    if post_tool && !drifted && notes.is_empty() && !(documents && translations_on(&linked)) {
+        // Neither a watched write nor a repair: no link check.
         return Ok(());
     }
     let home = home(env)?;
@@ -114,7 +130,13 @@ pub(super) fn run(
     if !matches!(linked.target.manifest.handoff, Handoff::On(_)) {
         notes.clear();
     }
-    if post_tool && notes.is_empty() && (!drifted || problems.is_none()) {
+    let settings = linked.target.manifest.translations.as_ref();
+    if settings.is_none() {
+        docs.clear();
+        set_files.clear();
+    }
+    let wrote = !notes.is_empty() || !docs.is_empty() || !set_files.is_empty();
+    if post_tool && !wrote && (!drifted || problems.is_none()) {
         // Nothing to keep: a repair-only call that did not look writes no
         // state.
         return Ok(());
@@ -131,27 +153,47 @@ pub(super) fn run(
         call.notices.extend(tracked.into_iter().flatten());
         return Ok(());
     }
+    // Before the state's lock, and bounded, so that the turn's other
+    // context is not lost to a slow `git status`.
+    let found = if turn_start && settings.is_some() {
+        translations::scan_at_turn_start(git, &top)
+    } else {
+        None
+    };
     let at = Event {
         git,
         store,
         top: &top,
+        root: &root,
         handoff: &linked.target.manifest.handoff,
+        settings,
+        agent,
+        payload,
     };
     let mut given = None;
     let saved = session::update(git.deadline(), store, &name, |state| {
-        let (context, mut notices) = if post_tool {
-            at.after_write(state, agent, &notes)?
+        let (context, mut notices, block) = if post_tool {
+            let (context, notices) = at.after_write(state, &notes, docs, &set_files)?;
+            (context, notices, None)
         } else if stop {
-            (Vec::new(), at.stop(state, tracked.as_deref())?)
+            let (notices, block) = at.stop(state, tracked.as_deref())?;
+            (Vec::new(), notices, block)
         } else {
-            (at.next_context(state, turn_start)?, Vec::new())
+            if settings.is_some() && turn_start {
+                if agent.turn_id(payload).is_none() {
+                    translations::advance_turn(state);
+                }
+                let now = translations::turn(state, agent, payload);
+                translations::note_turn_start(state, found, &now, &root);
+            }
+            (at.next_context(state, turn_start)?, Vec::new(), None)
         };
         if let Some(problems) = &problems {
             // Problems a repair leaves are told when they change. Stop looks
             // every turn, so one that cleared is told again later.
             notices.extend(session::fresh_notices(state, repair::TOLD, &top, problems));
         }
-        given = Some(call.give_saved(context, notices));
+        given = Some(call.give_saved(context, notices, block));
         Ok(())
     });
     if saved.is_err()
@@ -163,36 +205,68 @@ pub(super) fn run(
     saved
 }
 
-/// A call in the worktree `top`, whose link to the sidecar `store`
-/// checked out.
+/// Whether the manifest of the sidecar the link `linked` names, read
+/// before the link is checked, has `[translations]`; false when it cannot
+/// be read, as no module can then use the write. The link's check reads the
+/// manifest again from where the link leads, so what it checks is never
+/// this early read.
+fn translations_on(linked: &str) -> bool {
+    isabs(linked) && manifest::load(linked).is_ok_and(|found| found.translations.is_some())
+}
+
+/// A call in the worktree `top`, whose real path is `root` and whose link
+/// to the sidecar `store` checked out.
 struct Event<'e> {
     git: &'e Git<'e>,
     store: &'e str,
     top: &'e str,
+    root: &'e str,
     handoff: &'e Handoff,
+    /// The translations module's settings, when it is on.
+    settings: Option<&'e Translations>,
+    agent: Agent,
+    payload: &'e Map<String, Value>,
 }
 
 impl Event<'_> {
-    /// After a tool call that wrote the notes `notes`: remembers the
-    /// version of this branch's note, and tells of the notes of other
-    /// branches, now or, where the model hears nothing now, at the next
-    /// call.
+    /// After a tool call that wrote the notes `notes`, the Markdown files
+    /// `docs` and the files `set_files` in translation sets: remembers the
+    /// version of this branch's note and the digest each write to a public
+    /// document left, and tells of the notes of other branches and of what
+    /// keeps a translation from being recorded, now or, where the model
+    /// hears nothing now, at the next call.
     fn after_write(
         &self,
         state: &mut State,
-        agent: Agent,
         notes: &[String],
+        docs: Vec<Doc>,
+        set_files: &[SetFile],
     ) -> Result<(Vec<String>, Vec<String>)> {
-        let notices = if notes.is_empty() {
+        let mut notices = if notes.is_empty() {
             Vec::new()
         } else {
             self.wrote_notes(state, notes)?
         };
-        if !agent.write_notice_now() {
-            hold(state, NEXT_CALL, &notices);
+        let mut context = notices.clone();
+        if let Some(settings) = self.settings
+            && (!docs.is_empty() || !set_files.is_empty())
+        {
+            let now = if docs.is_empty() {
+                Value::Null
+            } else {
+                translations::turn(state, self.agent, self.payload)
+            };
+            let (more_context, more_notices) = translations::after_write(
+                self.git, state, self.top, self.store, settings, self.root, docs, set_files, &now,
+            )?;
+            context.extend(more_context);
+            notices.extend(more_notices);
+        }
+        if !self.agent.write_notice_now() {
+            hold(state, NEXT_CALL, &context);
             return Ok((Vec::new(), Vec::new()));
         }
-        Ok((notices.clone(), notices))
+        Ok((context, notices))
     }
 
     fn wrote_notes(&self, state: &mut State, notes: &[String]) -> Result<Vec<String>> {
@@ -229,9 +303,14 @@ impl Event<'_> {
     }
 
     /// At Stop: the tracked `.codex/` when its warning is new, the note's
-    /// freshness, and the sidecar's uncommitted changes, all held for the
-    /// next turn too.
-    fn stop(&self, state: &mut State, tracked: Option<&[String]>) -> Result<Vec<String>> {
+    /// freshness, the sidecar's uncommitted changes and the translations of
+    /// the documents the session wrote, held for the next turn too unless
+    /// the turn went on for them; and why the turn goes on, if it does.
+    fn stop(
+        &self,
+        state: &mut State,
+        tracked: Option<&[String]>,
+    ) -> Result<(Vec<String>, Option<String>)> {
         let mut notices = match tracked {
             Some(tracked) => session::fresh_notices(state, TRACKED_TOLD, self.top, tracked),
             None => Vec::new(),
@@ -240,8 +319,25 @@ impl Event<'_> {
             notices.extend(self.handoff_at_stop(state)?);
         }
         notices.extend(self.uncommitted(state)?);
+        let Some(settings) = self.settings else {
+            hold(state, NEXT_TURN, &notices);
+            return Ok((notices, None));
+        };
+        // Last, so that the documents are read as close to the decision as
+        // can be.
+        let stopped = translations::at_stop(
+            self.git,
+            state,
+            self.top,
+            self.store,
+            settings,
+            self.agent,
+            self.payload,
+        )?;
+        notices.extend(stopped.held);
         hold(state, NEXT_TURN, &notices);
-        Ok(notices)
+        notices.extend(stopped.user);
+        Ok((notices, stopped.reason))
     }
 
     /// When the branch or HEAD changed since the session started, a note

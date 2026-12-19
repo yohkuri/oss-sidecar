@@ -9,7 +9,7 @@ use super::translation_name;
 use crate::base::digest::{is_sha256, sha256};
 use crate::base::json::{self, Value};
 use crate::base::posix_path::join;
-use crate::fsx::{self, Component, FileType, Found};
+use crate::fsx::{self, Component, Dir, FileType, Found};
 use crate::manifest::valid_suffix;
 
 /// The sidecar's directory of sets.
@@ -88,13 +88,18 @@ impl Record {
 
 /// Whether `path` is one of a Markdown file as Git lists it: plain names
 /// between slashes, from the worktree's root.
-fn is_source(path: &str) -> bool {
+pub fn is_source(path: &str) -> bool {
     path.ends_with(".md") && path.split('/').all(|name| Component::new(name).is_some())
+}
+
+/// Where the set `set` is.
+pub fn set_dir(store: &str, set: &str) -> String {
+    format!("{store}/{DIR}/{set}")
 }
 
 /// Where the file at `path` in the set `set` is.
 pub fn set_path(store: &str, set: &str, path: &str) -> String {
-    format!("{store}/{DIR}/{set}/{path}")
+    format!("{}/{path}", set_dir(store, set))
 }
 
 /// The names of the sidecar's sets: first `own`, there or not, and then the
@@ -172,18 +177,53 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
     Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote"))
 }
 
-/// The record of the set that the branch `full_ref` writes, as [`load`]
-/// gives it. One that names another branch is an error: it is not for this
-/// one to add to.
-pub fn load_own(store: &str, set: &str, full_ref: &str) -> Result<Record, String> {
-    let record = load(store, set)?;
-    match &record.full_ref {
-        Some(named) if named != full_ref => {
-            let path = set_path(store, set, RECORD);
-            Err(format!("{path} names {named}, not {full_ref}"))
-        }
-        _ => Ok(record),
+/// What is in the way of the file at `path` in the set `set`: a file where
+/// a directory goes, something other than a regular file at `path`, or what
+/// cannot be looked at. None while nothing is there yet, which whoever
+/// writes the translation makes.
+pub fn in_the_way(store: &str, set: &str, path: &str) -> Option<String> {
+    let mut shown = join(store, DIR);
+    match look(store, set, path, &mut shown) {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!("{shown} could not be inspected: {e}")),
     }
+}
+
+/// [`in_the_way`], with `shown` following the path looked at.
+fn look(store: &str, set: &str, path: &str, shown: &mut String) -> io::Result<Option<String>> {
+    let parts: Option<Vec<_>> = [set]
+        .into_iter()
+        .chain(path.split('/'))
+        .map(Component::new)
+        .collect();
+    let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let mut dir = Dir::open_under(store, &[Component::of(DIR)], None)?;
+    for part in parents {
+        *shown = join(shown, part.as_str());
+        if dir.stat_nofollow(*part)?.kind() != FileType::Directory {
+            return Ok(Some(format!("{shown} is no directory")));
+        }
+        dir = dir.child(*part, None)?;
+    }
+    *shown = join(shown, name.as_str());
+    if dir.stat_nofollow(*name)?.kind() != FileType::RegularFile {
+        return Ok(Some(format!("{shown} is no regular file")));
+    }
+    Ok(None)
+}
+
+/// Why the branch `full_ref` may not add to the set's record: it names
+/// another branch.
+pub fn foreign(store: &str, set: &str, record: &Record, full_ref: &str) -> Option<String> {
+    let named = record
+        .full_ref
+        .as_deref()
+        .filter(|named| *named != full_ref)?;
+    let path = set_path(store, set, RECORD);
+    Some(format!("{path} names {named}, not {full_ref}"))
 }
 
 #[cfg(test)]

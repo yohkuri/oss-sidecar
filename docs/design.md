@@ -2293,7 +2293,10 @@ sidecar --version                                      print the version
   not valid UTF-8 with a notice and give Codex the pointer for a checkout path
   that is not, write such a path in a notice with escapes where the Rust hooks
   write U+FFFD, take a branch that Git could not name for a detached HEAD, and
-  log a failure with the name of its exception.
+  log a failure with the name of its exception. They also check the
+  translations of a worktree with a Markdown file whose name is not valid UTF-8,
+  where the Rust hooks tell that they could not be checked and, while such a
+  file is changed, keep no record of the turn's start for Stop.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes

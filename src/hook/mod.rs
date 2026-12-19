@@ -7,13 +7,12 @@
 //! `oss-sidecar doctor`. Nothing about a failure reaches the
 //! model. The watchdog of [`Watch`] ends the call at its deadline. See
 //! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
-//!
-//! The translations module is not followed by these hooks yet.
 
 mod events;
 pub mod repair;
 pub mod session;
 mod session_start;
+mod translations;
 mod workspace;
 
 use std::error::Error;
@@ -58,6 +57,9 @@ pub(crate) struct Call<'w> {
     pub store: Option<String>,
     pub context: Vec<String>,
     pub notices: Vec<String>,
+    /// At Stop, why the turn goes on, for the model: given only once the
+    /// session's state is saved, never with a failure.
+    block: Option<String>,
     /// From here on, running out of time still returns the context.
     pub prepared: bool,
     watch: &'w Watch,
@@ -72,6 +74,7 @@ impl Call<'_> {
             store: None,
             context: Vec::new(),
             notices: Vec::new(),
+            block: None,
             prepared: false,
             watch,
         }
@@ -87,9 +90,10 @@ impl Call<'_> {
             ));
         }
         let context = self.prepared.then(|| self.context.join("\n"));
+        let block = self.block.as_deref().filter(|_| failure.is_none());
         let out = self
             .agent
-            .render(&self.event, context.as_deref(), &notices, None);
+            .render(&self.event, context.as_deref(), &notices, block);
         rendered(&out)
     }
 
@@ -99,7 +103,7 @@ impl Call<'_> {
     }
 
     /// Makes what the call has found the output at the deadline once its
-    /// state is saved.
+    /// state is saved, which alone gives the block.
     pub fn publish_saved(&self) {
         self.watch.publish_saved(self.output(None));
     }
@@ -107,8 +111,14 @@ impl Call<'_> {
     /// Adds `context` and `notices`, which rest on the session's state being
     /// saved, and publishes them both before and after the save: a deadline
     /// before it gives them now and may give them again, but never loses
-    /// them. What the call had is returned for [`Call::take_back`].
-    pub fn give_saved(&mut self, context: Vec<String>, notices: Vec<String>) -> Given {
+    /// them. `block`, the reason for the turn to go on, is given only after
+    /// the save. What the call had is returned for [`Call::take_back`].
+    pub fn give_saved(
+        &mut self,
+        context: Vec<String>,
+        notices: Vec<String>,
+        block: Option<String>,
+    ) -> Given {
         let given = Given {
             context: self.context.len(),
             notices: self.notices.len(),
@@ -116,6 +126,7 @@ impl Call<'_> {
         };
         self.context.extend(context);
         self.notices.extend(notices);
+        self.block = block;
         self.prepared = true;
         self.publish();
         self.publish_saved();
@@ -127,6 +138,7 @@ impl Call<'_> {
     pub fn take_back(&mut self, given: Given) {
         self.context.truncate(given.context);
         self.notices.truncate(given.notices);
+        self.block = None;
         self.prepared = given.prepared;
         self.publish();
     }
@@ -321,6 +333,24 @@ mod tests {
             stamp.starts_with("20") && stamp.ends_with("+00:00"),
             "{stamp}"
         );
+    }
+
+    #[test]
+    fn a_block_is_given_only_after_the_save() {
+        let watch = Watch::new(Instant::now());
+        let mut call = Call::new(Agent::Claude, "Stop", &watch);
+        call.linked = true;
+        call.prepared = true;
+        call.block = Some("go on".into());
+        let decision = |out: Vec<u8>| {
+            let out: Value = serde_json::from_slice(&out).unwrap();
+            out.get("decision").cloned()
+        };
+        // What the watchdog gives once the state is saved.
+        assert_eq!(decision(call.output(None)), Some("block".into()));
+        // At a deadline before it, or after any failure.
+        assert_eq!(decision(call.output(Some(OUT_OF_TIME))), None);
+        assert_eq!(decision(call.output(Some("boom"))), None);
     }
 
     #[test]

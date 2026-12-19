@@ -78,8 +78,9 @@ pub enum Status {
 /// Every public document of a worktree, against every set.
 #[derive(Debug)]
 pub struct Catalog {
-    /// The set of the worktree's branch, or None when HEAD is detached,
-    /// where no set takes a translation.
+    /// The worktree's branch, by its full ref, and its set: None when HEAD
+    /// is detached, where no set takes a translation.
+    pub full_ref: Option<String>,
     pub own: Option<String>,
     pub docs: Vec<Doc>,
     /// Each set with its record, or why that cannot be used: the own one
@@ -87,6 +88,9 @@ pub struct Catalog {
     pub sets: Vec<(String, Result<Record, String>)>,
     /// The translations that cannot be read.
     pub unreadable: Vec<String>,
+    /// The own set's record names another branch, which is why it cannot be
+    /// used.
+    pub foreign: bool,
 }
 
 impl Catalog {
@@ -101,7 +105,19 @@ impl Catalog {
     /// Whether every record and translation looked at was read, so that it is
     /// known which translation applies.
     pub fn sets_read(&self) -> bool {
-        self.unreadable.is_empty() && self.sets.iter().all(|(_, record)| record.is_ok())
+        self.unread().is_none() && !self.foreign
+    }
+
+    /// Why a record or a translation looked at could not be read, the first
+    /// one; an own record that names another branch was read.
+    pub fn unread(&self) -> Option<&str> {
+        let skip = usize::from(self.foreign);
+        let records = self
+            .sets
+            .iter()
+            .skip(skip)
+            .filter_map(|(_, r)| r.as_ref().err());
+        records.chain(&self.unreadable).map(String::as_str).next()
     }
 }
 
@@ -164,8 +180,9 @@ pub fn as_listed(top: &str, paths: &[&str], listed: &[String]) -> Vec<String> {
 
 /// The catalog of the worktree at `top`, with the sidecar `store`, from the
 /// files Git lists there: of every document, or only of those `wanted`
-/// names. Only theirs are read; the others still count for where a
-/// translation can be placed.
+/// names. Only theirs are read; of the others, those whose translation can
+/// take the place of one of theirs, or of a directory above it, still count
+/// for where a translation can be placed.
 pub fn catalog(
     git: &Git,
     top: &str,
@@ -176,7 +193,24 @@ pub fn catalog(
 ) -> Result<Catalog, Error> {
     let full_ref = handoff::current_branch(git, top)?;
     let own = full_ref.as_deref().map(handoff::note_name);
+    let suffix = &settings.suffix;
+    let excluded = untranslated(store)?;
+    let ignore_case = git.ignore_case(store)?;
+    let key = |path: &str| name_key(path, ignore_case);
     let wanted: Option<HashSet<&str>> = wanted.map(|w| w.iter().map(String::as_str).collect());
+    // Where the translations of the wanted documents go, and the directories
+    // above them.
+    let places: Option<HashSet<String>> = wanted.as_ref().map(|wanted| {
+        let sources = wanted.iter().filter(|source| !excluded.contains(**source));
+        let targets = sources.map(|source| translation_name(source, suffix));
+        targets
+            .flat_map(|target| {
+                let ends = target.match_indices('/').map(|(end, _)| end);
+                let parents: Vec<_> = ends.map(|end| key(&target[..end])).collect();
+                parents.into_iter().chain([key(&target)])
+            })
+            .collect()
+    });
     let mut documents = Vec::new();
     let mut found = Vec::new();
     for name in listed {
@@ -185,38 +219,43 @@ pub fn catalog(
                 continue;
             };
             documents.push((name.clone(), digest));
-        } else if matches!(fsx::is_regular(top, name), Ok(false)) {
+        } else if excluded.contains(name)
+            || places.as_ref().is_some_and(|places| {
+                !places.contains(&key(&translation_name(name, suffix)))
+            })
             // One that cannot be looked at counts, as one that cannot be read.
+            || matches!(fsx::is_regular(top, name), Ok(false))
+        {
             continue;
         }
         found.push(name.as_str());
     }
-    let excluded = untranslated(store)?;
     found.retain(|source| !excluded.contains(*source));
-    let mut unplaceable = placement_problems(
-        &found,
-        &settings.suffix,
-        git.ignore_case(store)?,
-        fsx::name_max(store),
-    );
+    let mut unplaceable = placement_problems(&found, suffix, ignore_case, fsx::name_max(store));
     let names = record::sets(store, own.as_deref()).map_err(Error::Unreadable)?;
+    let mut foreign = false;
     let sets: Vec<_> = names
         .into_iter()
         .map(|name| {
-            let record = match &full_ref {
-                Some(full_ref) if own.as_ref() == Some(&name) => {
-                    record::load_own(store, &name, full_ref)
-                }
-                _ => record::load(store, &name),
-            };
+            let mut record = record::load(store, &name);
+            if let (Some(full_ref), Ok(found)) = (&full_ref, &record)
+                && own.as_ref() == Some(&name)
+                && let Some(why) = record::foreign(store, &name, found, full_ref)
+            {
+                // Not for this branch to add to.
+                foreign = true;
+                record = Err(why);
+            }
             (name, record)
         })
         .collect();
     let mut catalog = Catalog {
+        full_ref,
         own,
         docs: Vec::new(),
         sets,
         unreadable: Vec::new(),
+        foreign,
     };
     for (source, digest) in documents {
         let state = match digest {
@@ -344,6 +383,18 @@ fn folded_name(name: &str) -> String {
     casefold(&nfc(name))
 }
 
+/// A path as the sidecar's file system compares names: folding case where
+/// Git found it ignores case, and Unicode normalization on macOS too.
+pub fn name_key(path: &str, ignore_case: bool) -> String {
+    if ignore_case {
+        folded_name(path)
+    } else if cfg!(target_os = "macos") {
+        nfc(path)
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Why a document's translation cannot be placed in a set: it would meet
 /// another translation as the sidecar's file system compares names, it needs
 /// a directory where one or the record is, or its name is longer than
@@ -354,15 +405,7 @@ pub fn placement_problems(
     ignore_case: bool,
     name_max: usize,
 ) -> HashMap<String, String> {
-    let key = |path: &str| {
-        if ignore_case {
-            folded_name(path)
-        } else if cfg!(target_os = "macos") {
-            nfc(path)
-        } else {
-            path.to_owned()
-        }
-    };
+    let key = |path: &str| name_key(path, ignore_case);
     let targets: Vec<(&str, String)> = docs
         .iter()
         .map(|doc| (*doc, translation_name(doc, suffix)))

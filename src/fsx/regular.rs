@@ -5,7 +5,7 @@ use std::io::{self, Read};
 
 use rustix::io::Errno;
 
-use super::{Component, Dir, FileType, fstat};
+use super::{Component, Dir, FileType, Stat, fstat};
 
 /// What is at a path below a directory: the regular file there, read
 /// unless said otherwise, or what is there instead.
@@ -29,6 +29,34 @@ pub fn read_regular(root: &str, path: &str) -> io::Result<Found> {
 /// reading it.
 pub fn is_regular(root: &str, path: &str) -> io::Result<bool> {
     Ok(matches!(found(open(root, path))?, Found::File(_)))
+}
+
+/// Reads the regular file at `path` below `root`, as [`read_regular`]
+/// finds it, only when it did not change while it was read and `path` still
+/// names it after; None when that cannot be told.
+pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
+    let parts: Vec<_> = path.split('/').map(Component::new).collect::<Option<_>>()?;
+    let (name, parents) = parts.split_last()?;
+    let dir = Dir::open_under(root, parents, None).ok()?;
+    let Found::File(mut file) = found(Some(dir.read_nofollow(*name))).ok()? else {
+        return None;
+    };
+    let before = fstat(&file).ok()?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).ok()?;
+    let after = fstat(&file).ok()?;
+    let now = dir.stat_nofollow(*name).ok()?;
+    let times = |s: &Stat| {
+        let s = &s.0;
+        (
+            s.st_size,
+            s.st_mtime,
+            s.st_mtime_nsec,
+            s.st_ctime,
+            s.st_ctime_nsec,
+        )
+    };
+    (times(&before) == times(&after) && now.same_file(&after)).then_some(data)
 }
 
 /// The file at `path` below `root`, opened through no symlink; None when
@@ -117,5 +145,16 @@ mod tests {
         let regular = |path: &str| is_regular(dir.path(), path).unwrap();
         assert!(regular("sub/file"));
         assert!(!regular("missing") && !regular("sub/link") && !regular("fifo"));
+        let settled = |path: &str| read_settled(dir.path(), path);
+        assert_eq!(settled("sub/file").as_deref(), Some(&b"text"[..]));
+        for path in [
+            "missing",
+            "sub/link",
+            "linked/file",
+            "fifo",
+            "sub/../sub/file",
+        ] {
+            assert_eq!(settled(path), None, "{path}");
+        }
     }
 }

@@ -9,8 +9,8 @@
 //! made with. Files in the sets and in the worktree are reached through no
 //! symlink.
 //!
-//! What writes the sets comes with the other `tr` commands, and what the
-//! hooks say of them with the hooks.
+//! What writes the sets comes with the other `tr` commands; what the hooks
+//! say of them is in `hook::translations`.
 //!
 //! Unlike Python, an own set that is no directory is reported rather than
 //! passed over, and so is an `.untranslated` that is not UTF-8.
@@ -18,12 +18,14 @@
 mod catalog;
 mod record;
 
-use catalog::{Catalog, Doc, Error, State, Status};
-pub use catalog::{as_listed, listed, placement_problems};
-use record::set_path;
+pub use catalog::{
+    Catalog, Doc, Error, State, Status, as_listed, catalog, listed, name_key, placement_problems,
+};
+pub use record::{is_source, set_dir, set_path};
 
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
+use crate::connection::standing::{Standing, standing};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
 use crate::report::Report;
@@ -37,6 +39,51 @@ const DETACHED: &str = "HEAD is detached, so no set takes a translation here";
 pub fn translation_name(source: &str, suffix: &str) -> String {
     let stem = source.strip_suffix(".md").unwrap_or(source);
     format!("{stem}{suffix}.md")
+}
+
+/// Why the sidecar `store` takes no translation: its `translations/` or
+/// `.state/` is not an ignored, untracked directory there.
+pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
+    for dir in [&["translations/"][..], &[".state/"]] {
+        if standing(git, store, dir)? != Standing::Ignored {
+            let why = "is not an ignored, untracked directory in the sidecar";
+            return Ok(Some(format!("{}/{} {why}", store, dir[0])));
+        }
+    }
+    Ok(None)
+}
+
+/// Why `tr record` would refuse a translation of `source` in the
+/// worktree's own set, whatever the translation says: no set takes it, the
+/// sidecar takes none (`unusable`), the set's record cannot be used, or
+/// something is in the way of its path.
+pub fn record_problem(
+    catalog: &Catalog,
+    store: &str,
+    suffix: &str,
+    source: &str,
+    unusable: Option<&str>,
+) -> Option<String> {
+    let Some(own) = catalog.own.as_deref() else {
+        return Some(DETACHED.to_owned());
+    };
+    if let Some(why) = unusable {
+        return Some(why.to_owned());
+    }
+    if let Some((_, Err(why))) = catalog.sets.first() {
+        return Some(why.clone());
+    }
+    record::in_the_way(store, own, &translation_name(source, suffix))
+}
+
+/// The command that records a translation of `path` made for the version
+/// with the SHA-256 `digest`.
+pub fn record_command(digest: &str, path: &str) -> String {
+    format!(
+        "{} tr record --source-sha {digest} -- {}",
+        crate::NAME,
+        quote(path)
+    )
 }
 
 /// `tr status` for the worktree at `top`, run in `cwd`: a line for each
