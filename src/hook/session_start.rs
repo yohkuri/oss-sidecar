@@ -18,29 +18,23 @@ use serde_json::{Map, Value};
 
 use super::repair::{self, When};
 use super::session::{self, State};
-use super::workspace::{find_link, verify};
-use super::{Call, PREFIX, Result};
+use super::workspace::{TRACKED_TOLD, find_link, home, tracked_warning, verify};
+use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::posix_path::{self, join};
-use crate::codex::trust::{self, Level};
-use crate::connection::codex;
 use crate::connection::gemini::{self, CONFIG_MD};
 use crate::fsx::{self, FileType};
-use crate::git::{self, Call as GitCall, Git, status_paths};
+use crate::git::{Call as GitCall, Git, status_paths};
 use crate::link::Linked;
 use crate::manifest::{Handoff, MANIFEST_PATH};
 use crate::modules::handoff;
 use crate::ownership::Record;
-use crate::rt::Expired;
 
 const DETACHED: &str = "HEAD is detached, so no branch's handoff note applies.";
 /// What the sidecar holds that a session should not take on trust while
 /// it has changes not committed.
 const REVIEW: [&str; 2] = [CONFIG_MD, MANIFEST_PATH];
-/// The session state's keys for what was last told, by worktree.
-const REPAIR_TOLD: &str = "repair";
-const TRACKED_TOLD: &str = "codex-tracked";
 
 /// Codex 0.173.0 shows a preview past 2,500 tokens, counted as UTF-8 bytes
 /// / 4 rounded up. Leave room for the other lines of context.
@@ -83,8 +77,7 @@ pub(super) fn run(
     };
     call.linked = true;
     call.publish();
-    let home_var = env.iter().rfind(|(key, _)| key == "HOME");
-    let home = posix_path::expanduser("~", home_var.map(|(_, value)| value.as_os_str()))?;
+    let home = home(env)?;
     let Some(linked) = verify(call, git, &home, &linked, &top)? else {
         return Ok(());
     };
@@ -99,13 +92,34 @@ pub(super) fn run(
 }
 
 /// What a session is told of the handoff note.
-enum Told {
+pub(super) enum Told {
     Detached,
     Branch { full_ref: String, note: String },
 }
 
 impl Told {
-    fn line(&self, verdict: handoff::Verdict) -> String {
+    /// What the worktree `top` has the session told, of the notes in the
+    /// sidecar `store`.
+    pub(super) fn current(git: &Git, store: &str, top: &str) -> Result<Told> {
+        Ok(match handoff::current_branch(git, top)? {
+            Some(full_ref) => Told::Branch {
+                note: handoff::note_path(store, &full_ref),
+                full_ref,
+            },
+            None => Told::Detached,
+        })
+    }
+
+    /// The branch's full ref and the note's path; neither for a detached
+    /// HEAD.
+    pub(super) fn parts(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            Told::Detached => (None, None),
+            Told::Branch { full_ref, note } => (Some(full_ref), Some(note)),
+        }
+    }
+
+    pub(super) fn line(&self, verdict: handoff::Verdict) -> String {
         match self {
             Told::Detached => DETACHED.to_owned(),
             Told::Branch { note, .. } => note_line(note, verdict),
@@ -178,7 +192,7 @@ impl Start<'_> {
                 self.remember(state, told, checked, head)?;
             }
             if let Some(problems) = &problems {
-                session::fresh_notices(state, REPAIR_TOLD, self.top, problems);
+                session::fresh_notices(state, repair::TOLD, self.top, problems);
             }
             if let Some(tracked) = &tracked {
                 session::fresh_notices(state, TRACKED_TOLD, self.top, tracked);
@@ -207,13 +221,7 @@ impl Start<'_> {
 
         let mut told = None;
         if !matches!(self.linked.target.manifest.handoff, Handoff::Off) {
-            told = Some(match handoff::current_branch(self.git, self.top)? {
-                Some(full_ref) => Told::Branch {
-                    note: handoff::note_path(self.store(), &full_ref),
-                    full_ref,
-                },
-                None => Told::Detached,
-            });
+            told = Some(Told::current(self.git, self.store(), self.top)?);
         }
         if let Some(told) = &told {
             // The longest verdict, until the freshness is known.
@@ -263,12 +271,10 @@ impl Start<'_> {
             return Ok(None);
         };
         self.git.deadline().check()?;
-        let told = found.done.iter().chain(&found.start_problems);
         call.notices
-            .extend(told.map(|line| format!("{PREFIX}{line}")));
+            .extend(prefixed(found.done.iter().chain(&found.start_problems)));
         let from = call.notices.len();
-        call.notices
-            .extend(found.problems.iter().map(|line| format!("{PREFIX}{line}")));
+        call.notices.extend(prefixed(&found.problems));
         Ok(Some(from..call.notices.len()))
     }
 
@@ -282,10 +288,7 @@ impl Start<'_> {
         checked: bool,
         head: Option<Option<String>>,
     ) -> Result<()> {
-        let (full_ref, note) = match told {
-            Told::Detached => (None, None),
-            Told::Branch { full_ref, note } => (Some(full_ref.as_str()), Some(note.as_str())),
-        };
+        let (full_ref, note) = told.parts();
         if checked {
             handoff::remember_start(state, full_ref, || match head {
                 Some(head) => Ok(head),
@@ -344,38 +347,6 @@ fn read_inline(config: &str) -> Option<String> {
         .ok()?;
     let text = String::from_utf8(data).ok()?;
     (text.len() <= INLINE_LIMIT && !text.contains(INLINE_CLOSE)).then_some(text)
-}
-
-/// The warning, if any, for a current branch that tracks `.codex/` in a
-/// checkout Codex trusts; None when it could not be told, so that what was
-/// told before stands. Starts Git only where Codex trusts the checkout.
-fn tracked_warning(
-    git: &Git,
-    top: &str,
-    env: &[(OsString, OsString)],
-) -> Result<Option<Vec<String>>> {
-    let config = match trust::load(env) {
-        Ok(Some(config)) => config,
-        Ok(None) => return Ok(Some(Vec::new())),
-        // Which .codex/ Codex loads is not known; doctor says why.
-        Err(_) => return Ok(None),
-    };
-    let Some(decision) = config.decide(top).filter(|d| d.level == Level::Trusted) else {
-        return Ok(Some(Vec::new()));
-    };
-    match git.tracked_among(top, &[codex::NAME]) {
-        Ok(tracked) if tracked.is_empty() => Ok(Some(Vec::new())),
-        Ok(_) => {
-            let (path, key) = (join(top, codex::NAME), decision.key);
-            Ok(Some(vec![format!(
-                "{PREFIX}the current branch tracks {path}/, and Codex trusts {key}, so Codex \
-                 sessions load it; the tool never overwrites it. Review it before starting Codex."
-            )]))
-        }
-        Err(git::Error::Expired) => Err(Expired.into()),
-        // Doctor says what Git could not.
-        Err(_) => Ok(None),
-    }
 }
 
 /// `config.md` and the manifest where they have changes not committed;

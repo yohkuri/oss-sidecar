@@ -9,6 +9,7 @@ use std::path::Path;
 use oss_sidecar::base::json::{self, Value};
 
 pub mod fresh;
+pub mod hook;
 pub mod linked;
 #[path = "../../src/base/testdir.rs"]
 mod testdir;

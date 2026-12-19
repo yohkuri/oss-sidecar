@@ -18,7 +18,7 @@ use std::str;
 use serde_json::{Map, Value, json};
 
 use crate::base::digest::sha256;
-use crate::base::posix_path::{basename, dirname, join};
+use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::text::{self, repr};
 use crate::fsx::{self, FileType};
 use crate::git::{self, Git, is_object_id};
@@ -288,6 +288,30 @@ pub fn verdict(
 
 // --- What sessions record --------------------------------------------------
 
+/// Those of the paths `written`, relative to `base`, that are Markdown
+/// notes directly in the handoff directory of the sidecar `store`, as real
+/// paths, once each.
+pub fn written_notes(base: &str, written: &[&str], store: &str) -> io::Result<Vec<String>> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut directory = None;
+    for path in written {
+        // Resolved first: through a symlink, another name may be a note.
+        let real = realpath(&join(base, path))?;
+        if !real.ends_with(".md") || notes.contains(&real) {
+            continue;
+        }
+        let directory = match &directory {
+            Some(directory) => directory,
+            None => directory.insert(realpath(&join(store, DIR))?),
+        };
+        let parent = dirname(&real);
+        if parent == directory || fsx::same_path(parent, directory)? {
+            notes.push(real);
+        }
+    }
+    Ok(notes)
+}
+
 /// The SHA-256 of the note's bytes, or None when it is missing or no
 /// regular file.
 pub fn digest(path: &str) -> Option<String> {
@@ -329,6 +353,36 @@ pub fn remember_start(
     Ok(())
 }
 
+/// Updates the version of the note at `path` that a session's state says
+/// it saw, if it saw one; whether that changed.
+pub fn update_seen_version(state: &mut Map<String, Value>, path: &str) -> bool {
+    let Some(known) = state
+        .get_mut("seen")
+        .and_then(Value::as_object_mut)
+        .and_then(|seen| seen.get_mut(path))
+    else {
+        return false;
+    };
+    let version = Value::from(digest(path));
+    if *known == version {
+        return false;
+    }
+    *known = version;
+    true
+}
+
+/// What a session's state keeps of the branch `full_ref` and the note
+/// `path` it was told of.
+fn told(full_ref: Option<&str>, path: Option<&str>) -> Value {
+    json!({"branch": full_ref, "note": path})
+}
+
+/// Whether a session's state says it was told of the branch `full_ref`
+/// and the note `path`.
+pub fn was_told(state: &Map<String, Value>, full_ref: Option<&str>, path: Option<&str>) -> bool {
+    state.get("told") == Some(&told(full_ref, path))
+}
+
 /// Records the branch `full_ref` and the note `path` a session was told of,
 /// and, when its freshness was `checked`, the note's version.
 pub fn remember_note(
@@ -337,7 +391,7 @@ pub fn remember_note(
     path: Option<&str>,
     checked: bool,
 ) {
-    state.insert("told".into(), json!({"branch": full_ref, "note": path}));
+    state.insert("told".into(), told(full_ref, path));
     if let Some(path) = path.filter(|_| checked) {
         remember_version(state, path);
     }

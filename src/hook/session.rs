@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::agents::Agent;
 use crate::base::json::loads_payload;
+use crate::base::posix_path;
 use crate::connection::standing::{Standing, standing};
 use crate::fsx::{self, Component, Dir, FileType, Mode, lock_exclusive};
 use crate::git::{self, Git};
@@ -35,6 +36,10 @@ const CREATE_TRIES: usize = 100;
 
 /// What a session's file holds.
 pub type State = Map<String, Value>;
+
+/// The key of the notices held for the session's next call, which for
+/// Antigravity may come within the turn.
+pub const NEXT_CALL: &str = "soon";
 
 /// Whether hooks may write in the `.state/` of the sidecar `store`: the
 /// sidecar ignores it, does not track it, and has a directory there if
@@ -141,6 +146,24 @@ pub fn peek(store: &str, name: &str) -> Option<State> {
         return None;
     }
     read(&file).ok()
+}
+
+/// Whether the sidecar that the link `linked` names holds notices for the
+/// next call of the session whose file is `name`. Reads the state file
+/// only, before anything is checked: Antigravity asks before every model
+/// call.
+pub fn held_for_next_call(linked: &str, name: &str) -> bool {
+    if !posix_path::isabs(linked) {
+        return false;
+    }
+    let Ok(store) = posix_path::realpath(linked) else {
+        return false;
+    };
+    peek(&store, name)
+        .as_ref()
+        .and_then(|state| state.get(NEXT_CALL))
+        .and_then(Value::as_array)
+        .is_some_and(|held| !held.is_empty())
 }
 
 /// Opens and locks the file `name`. A writer may have replaced it while

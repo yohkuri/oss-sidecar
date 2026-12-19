@@ -2,15 +2,15 @@
 //! Python's `hook`.
 //!
 //! The call always exits 0 and writes stdout once, with one JSON object. On
-//! an error or at the deadline it writes `{}`, or at SessionStart the
-//! context prepared so far, and, where a link exists, one notice for the
-//! user that names `oss-sidecar doctor`. Nothing about a failure reaches the
+//! an error or at the deadline it writes `{}`, or what the call prepared
+//! so far, and, where a link exists, one notice for the user that names
+//! `oss-sidecar doctor`. Nothing about a failure reaches the
 //! model. The watchdog of [`Watch`] ends the call at its deadline. See
 //! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
 //!
-//! So far a call answers SessionStart; the other events get `{}`, with no
-//! session state read or written.
+//! The translations module is not followed by these hooks yet.
 
+mod events;
 pub mod repair;
 pub mod session;
 mod session_start;
@@ -103,6 +103,45 @@ impl Call<'_> {
     pub fn publish_saved(&self) {
         self.watch.publish_saved(self.output(None));
     }
+
+    /// Adds `context` and `notices`, which rest on the session's state being
+    /// saved, and publishes them both before and after the save: a deadline
+    /// before it gives them now and may give them again, but never loses
+    /// them. What the call had is returned for [`Call::take_back`].
+    pub fn give_saved(&mut self, context: Vec<String>, notices: Vec<String>) -> Given {
+        let given = Given {
+            context: self.context.len(),
+            notices: self.notices.len(),
+            prepared: self.prepared,
+        };
+        self.context.extend(context);
+        self.notices.extend(notices);
+        self.prepared = true;
+        self.publish();
+        self.publish_saved();
+        given
+    }
+
+    /// Takes back what [`Call::give_saved`] added, as the state that the
+    /// save would have changed keeps it, and publishes what is left.
+    pub fn take_back(&mut self, given: Given) {
+        self.context.truncate(given.context);
+        self.notices.truncate(given.notices);
+        self.prepared = given.prepared;
+        self.publish();
+    }
+}
+
+/// What a call had before [`Call::give_saved`].
+pub(crate) struct Given {
+    context: usize,
+    notices: usize,
+    prepared: bool,
+}
+
+/// `lines` as notices for the user.
+fn prefixed<'a>(lines: impl IntoIterator<Item = &'a String>) -> impl Iterator<Item = String> {
+    lines.into_iter().map(|line| format!("{PREFIX}{line}"))
 }
 
 /// One JSON object on a line.
@@ -175,11 +214,15 @@ fn environment() -> Vec<(OsString, OsString)> {
 
 fn dispatch(call: &mut Call, git: &Git, env: &[(OsString, OsString)]) -> Result<()> {
     let payload = read_payload()?;
-    if call.event != "SessionStart" {
+    if !call.agent.events().contains(&call.event.as_str()) {
         return Ok(());
     }
     let cwd = posix_path::abspath(".")?;
-    session_start::run(call, &payload, git, env, &cwd)
+    if call.event == "SessionStart" {
+        session_start::run(call, &payload, git, env, &cwd)
+    } else {
+        events::run(call, &payload, git, env, &cwd)
+    }
 }
 
 /// The payload on stdin: a JSON object, or nothing at all.
