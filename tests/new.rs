@@ -4,11 +4,12 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::process::Command;
 
+use support::executable;
 use support::fresh::Ran;
-use support::linked::{Linked, put};
+use support::linked::{IDENTITY, Linked, put};
 
 /// The checkout `foo` of github.com/example/foo, with no sidecar beside it.
 fn checkout() -> Linked {
@@ -34,27 +35,33 @@ fn new(fx: &Linked, args: &[&str]) -> Ran {
 
 /// Adds `lines` to the user's Git config.
 fn configure(fx: &Linked, lines: &str) {
-    let path = fx.at("home/.gitconfig");
-    let config = fs::read_to_string(&path).unwrap();
-    fs::write(path, config + lines).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(fx.at("home/.gitconfig"))
+        .unwrap();
+    config.write_all(lines.as_bytes()).unwrap();
+}
+
+/// Makes Git read the user's excludes file, which holds `rules`.
+fn exclude(fx: &Linked, rules: &str) {
+    put(&fx.at("excludes"), rules);
+    configure(
+        fx,
+        &format!("[core]\n\texcludesFile = {}\n", fx.at("excludes")),
+    );
 }
 
 /// Makes every repository run the shell script `body` as its Git hook
 /// `hook`.
 fn hook(fx: &Linked, hook: &str, body: &str) {
-    let path = fx.at(&format!("hooks/{hook}"));
-    // Only Git is on the PATH of the tests.
-    put(
-        &path,
-        format!("#!/bin/sh\nPATH=$PATH:/bin:/usr/bin\n{body}\n"),
-    );
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    if !fs::read_to_string(fx.at("home/.gitconfig"))
-        .unwrap()
-        .contains("hooksPath")
-    {
-        configure(fx, &format!("[core]\n\thooksPath = {}\n", fx.at("hooks")));
+    let hooks = fx.at("hooks");
+    if !fs::exists(&hooks).unwrap() {
+        fs::create_dir(&hooks).unwrap();
+        configure(fx, &format!("[core]\n\thooksPath = {hooks}\n"));
     }
+    // Only Git is on the PATH of the tests.
+    let script = format!("#!/bin/sh\nPATH=$PATH:/bin:/usr/bin\n{body}\n");
+    executable(&format!("{hooks}/{hook}"), &script, 0o755);
 }
 
 /// What `git` prints in `cwd`, or its failure.
@@ -65,6 +72,19 @@ fn git_in(fx: &Linked, cwd: &str, args: &[&str]) -> String {
 fn failed(ran: &Ran, part: &str) {
     assert_eq!(ran.code, Some(2), "{ran:?}");
     assert!(ran.err.contains(part), "no {part:?} in {ran:?}");
+}
+
+/// Asserts that `new` failed with `part` in its message, and left no
+/// sidecar.
+fn failed_without_sidecar(fx: &Linked, ran: &Ran, part: &str) {
+    failed(ran, part);
+    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+}
+
+/// Asserts that the sidecar's first commit holds the built-in `.gitignore`.
+fn committed_gitignore(fx: &Linked) {
+    let ignored = git_in(fx, "foo-local", &["show", "HEAD:.gitignore"]);
+    assert_eq!(ignored, "/.state/\n/translations/\n__pycache__/");
 }
 
 // --- ordinary use -------------------------------------------------------------
@@ -81,17 +101,16 @@ fn creates_commits_and_links() {
     assert_eq!(files, ".gitignore\n.sidecar/manifest.toml\nconfig.md");
     let log = git_in(&fx, "foo-local", &["log", "--format=%s"]);
     assert_eq!(log, "chore: initialize sidecar");
-    let manifest = fx.git(&["-C", "foo-local", "show", "HEAD:.sidecar/manifest.toml"]);
+    let manifest = git_in(&fx, "foo-local", &["show", "HEAD:.sidecar/manifest.toml"]);
     assert!(manifest.starts_with("version = 1\npublic = \"github.com/example/foo\"\n\n[handoff]"));
-    let ignored = fx.git(&["-C", "foo-local", "show", "HEAD:.gitignore"]);
-    assert_eq!(ignored, "/.state/\n/translations/\n__pycache__/");
+    committed_gitignore(&fx);
     assert_eq!(
         fs::read_link(fx.at("foo/GEMINI.md")).unwrap().to_str(),
         Some(format!("{store}/config.md").as_str())
     );
     // The link is a sidecar that `link` takes as it is.
-    let again = fx.command("foo", &["link"]).output().unwrap();
-    assert_eq!(again.status.code(), Some(0));
+    let (code, _, err) = fx.run("foo", &["link"]);
+    assert_eq!(code, Some(0), "{err}");
 }
 
 #[test]
@@ -99,9 +118,13 @@ fn name() {
     let fx = checkout();
     assert_eq!(new(&fx, &["foo", "--name", "notes"]).code, Some(0));
     assert!(fs::exists(fx.at("notes/.sidecar/manifest.toml")).unwrap());
+    let fx = checkout();
     for bad in ["a/b", "..", ""] {
-        let fx = checkout();
-        failed(&new(&fx, &["foo", "--name", bad]), "not one directory name");
+        failed_without_sidecar(
+            &fx,
+            &new(&fx, &["foo", "--name", bad]),
+            "not one directory name",
+        );
     }
 }
 
@@ -121,15 +144,7 @@ fn from_a_linked_worktree_it_goes_beside_the_main_checkout() {
     git_in(
         &fx,
         "foo",
-        &[
-            "-c",
-            "user.name=a",
-            "-c",
-            "user.email=a@example.com",
-            "commit",
-            "-qm",
-            "a",
-        ],
+        &[&IDENTITY[..], &["commit", "-qm", "a"]].concat(),
     );
     fs::create_dir(fx.at("wt")).unwrap();
     git_in(
@@ -151,8 +166,7 @@ fn from_a_linked_worktree_it_goes_beside_the_main_checkout() {
 fn public_without_a_remote() {
     let fx = checkout();
     git_in(&fx, "foo", &["remote", "remove", "origin"]);
-    failed(&new(&fx, &["foo"]), "has no remote; pass --public");
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "has no remote; pass --public");
     let ran = new(&fx, &["foo", "--public", "github.com/example/bare"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let bound = git_in(&fx, "foo", &["config", "oss-sidecar.public"]);
@@ -166,11 +180,8 @@ fn given_public_must_match_a_remote() {
         &new(&fx, &["foo", "--public", "github.com/example/other"]),
         "no remote of",
     );
-    failed(
-        &new(&fx, &["foo", "--public", "nothing"]),
-        "not host/owner/name",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    let ran = new(&fx, &["foo", "--public", "nothing"]);
+    failed_without_sidecar(&fx, &ran, "not host/owner/name");
     let ran = new(&fx, &["foo", "--public", "GitHub.com/Example/Foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
 }
@@ -190,11 +201,11 @@ fn several_repositories_need_public() {
         &["remote", "add", "up", "https://github.com/other/foo.git"],
     );
     let ran = new(&fx, &["foo"]);
-    failed(
+    failed_without_sidecar(
+        &fx,
         &ran,
         "the remotes name 2 repositories (github.com/example/foo, github.com/other/foo); pass --public",
     );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
     let ran = new(&fx, &["foo", "--public", "github.com/other/foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
 }
@@ -240,8 +251,7 @@ fn an_ssh_alias_is_resolved_once() {
     let script = format!(
         "#!/bin/sh\necho \"$* ${{GIT_DIR-unset}}\" >> '{log}'\nprintf 'hostname github.com\\nport 22\\n'\n"
     );
-    put(&ssh, script);
-    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&ssh, &script, 0o755);
     let ran = Ran::of(command(&fx, &["foo"]).env("GIT_DIR", fx.at("elsewhere")));
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let manifest = fs::read_to_string(fx.at("foo-local/.sidecar/manifest.toml")).unwrap();
@@ -260,12 +270,9 @@ fn an_ssh_alias_is_resolved_once() {
 #[test]
 fn a_clone_linked_elsewhere_is_refused_first() {
     let fx = checkout();
-    git_in(&fx, "foo", &["config", "oss-sidecar.store", "/elsewhere"]);
-    failed(
-        &new(&fx, &["foo"]),
-        "is linked to /elsewhere; run oss-sidecar unlink",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    fx.link("/elsewhere");
+    let ran = new(&fx, &["foo"]);
+    failed_without_sidecar(&fx, &ran, "is linked to /elsewhere; run oss-sidecar unlink");
 }
 
 #[test]
@@ -275,8 +282,7 @@ fn records_that_name_another_sidecar_are_refused_first() {
         &fx.at("foo/.git/oss-sidecar/owned.json"),
         r#"{"version": 1, "store": "/elsewhere"}"#,
     );
-    failed(&new(&fx, &["foo"]), "records in");
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "records in");
 }
 
 #[test]
@@ -289,11 +295,8 @@ fn a_provisional_binding_compares_as_public_does() {
         &["config", "oss-sidecar.public", "github.com/example/other"],
     );
     let ran = new(&fx, &["foo", "--public", "github.com/example/bare"]);
-    failed(
-        &ran,
-        "is bound to github.com/example/other until it has a remote",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    let why = "is bound to github.com/example/other until it has a remote";
+    failed_without_sidecar(&fx, &ran, why);
     git_in(
         &fx,
         "foo",
@@ -325,9 +328,7 @@ fn an_unreadable_record_stops_it_before_it_writes() {
 fn a_failed_commit_removes_only_what_it_made() {
     let fx = checkout();
     hook(&fx, "pre-commit", "exit 1");
-    let ran = new(&fx, &["foo"]);
-    failed(&ran, "commit");
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "commit");
     assert!(fs::exists(fx.at("foo/.git")).unwrap());
     // Nothing of the link either.
     assert!(!git_in(&fx, "foo", &["config", "--list"]).contains("oss-sidecar"));
@@ -342,11 +343,8 @@ fn a_hook_that_changes_files_after_the_commit_is_caught() {
         "post-commit",
         "case $PWD in *-local) echo more >> config.md;; esac",
     );
-    failed(
-        &new(&fx, &["foo"]),
-        "config.md changed after the first commit",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    let ran = new(&fx, &["foo"]);
+    failed_without_sidecar(&fx, &ran, "config.md changed after the first commit");
 }
 
 #[test]
@@ -357,11 +355,8 @@ fn a_file_committed_as_a_symlink_is_caught() {
         "pre-commit",
         "rm .gitignore && ln -s target .gitignore && git add .gitignore",
     );
-    failed(
-        &new(&fx, &["foo"]),
-        "holds .gitignore as something other than a regular file",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    let why = "holds .gitignore as something other than a regular file";
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
 }
 
 #[test]
@@ -377,19 +372,19 @@ fn a_replaced_blob_does_not_hide_what_was_committed() {
         "post-commit",
         "mv ../orig config.md && git replace -f $(git rev-parse HEAD:config.md) $(git hash-object -w config.md)",
     );
-    failed(
-        &new(&fx, &["foo"]),
-        "holds another config.md than the one written",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    let why = "holds another config.md than the one written";
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
 }
 
 #[test]
 fn a_git_template_directory_adds_nothing() {
     let fx = checkout();
-    put(&fx.at("template/hooks/pre-commit"), "#!/bin/sh\nexit 1\n");
-    let path = fx.at("template/hooks/pre-commit");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(fx.at("template/hooks")).unwrap();
+    executable(
+        &fx.at("template/hooks/pre-commit"),
+        "#!/bin/sh\nexit 1\n",
+        0o755,
+    );
     configure(
         &fx,
         &format!("[init]\n\ttemplateDir = {}\n", fx.at("template")),
@@ -400,14 +395,9 @@ fn a_git_template_directory_adds_nothing() {
 #[test]
 fn global_excludes_still_get_the_rules_committed() {
     let fx = checkout();
-    put(&fx.at("excludes"), ".state/\ntranslations/\n__pycache__/\n");
-    configure(
-        &fx,
-        &format!("[core]\n\texcludesFile = {}\n", fx.at("excludes")),
-    );
+    exclude(&fx, ".state/\ntranslations/\n__pycache__/\n");
     assert_eq!(new(&fx, &["foo"]).code, Some(0));
-    let ignored = fx.git(&["-C", "foo-local", "show", "HEAD:.gitignore"]);
-    assert_eq!(ignored, "/.state/\n/translations/\n__pycache__/");
+    committed_gitignore(&fx);
 }
 
 // --- a link that fails once the sidecar is made -------------------------------
@@ -446,12 +436,9 @@ fn the_guard_works_once_new_has_linked() {
     let store = fx.at("foo-local");
     put(&fx.at("foo/notes.txt"), format!("see {store}\n"));
     git_in(&fx, "foo", &["add", "notes.txt"]);
-    let ran = fx
-        .command("foo", &["guard", "pre-commit"])
-        .output()
-        .unwrap();
-    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
-    assert!(String::from_utf8_lossy(&ran.stderr).contains("notes.txt:1"));
+    let (code, _, err) = fx.run("foo", &["guard", "pre-commit"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("notes.txt:1"));
 }
 
 // --- what the review found --------------------------------------------------
@@ -482,11 +469,8 @@ fn a_sidecar_directory_swapped_after_the_commit_is_caught() {
         "case $PWD in *-local) mv .sidecar old && mkdir .sidecar && \
          sed s/Done/Other/ old/manifest.toml > .sidecar/manifest.toml;; esac",
     );
-    failed(
-        &new(&fx, &["foo"]),
-        ".sidecar/manifest.toml changed after the first commit",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    let why = ".sidecar/manifest.toml changed after the first commit";
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
 }
 
 #[test]
@@ -497,24 +481,17 @@ fn a_tracked_private_directory_stops_it() {
         "pre-commit",
         "case $PWD in *-local) mkdir .state && echo x > .state/log && git add -f .state/log;; esac",
     );
-    failed(
-        &new(&fx, &["foo"]),
-        ".state/ is not an ignored, untracked directory",
-    );
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    let why = ".state/ is not an ignored, untracked directory";
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
     assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
 }
 
 #[test]
 fn a_file_that_an_ignore_rule_leaves_out_is_caught() {
     let fx = checkout();
-    put(&fx.at("excludes"), "config.md\n");
-    configure(
-        &fx,
-        &format!("[core]\n\texcludesFile = {}\n", fx.at("excludes")),
-    );
-    failed(&new(&fx, &["foo"]), "the first commit lacks config.md");
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    exclude(&fx, "config.md\n");
+    let why = "the first commit lacks config.md";
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
     assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
 }
 

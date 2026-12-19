@@ -161,19 +161,17 @@ pub enum Outcome {
 /// named by a remote; without one, the remotes must name a single
 /// repository.
 fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, bool)> {
-    let public = match given {
-        Some(given) => match parse_public(given) {
-            Some(public) => Some(public),
-            None => return Err(format!("--public {given}: not host/owner/name").into()),
-        },
-        None => None,
-    };
+    let public = given
+        .map(|given| match parse_public(given) {
+            Some(public) => Ok((given, public)),
+            None => Err(format!("--public {given}: not host/owner/name")),
+        })
+        .transpose()?;
     let names = git.remotes(top)?;
     if names.is_empty() {
-        let why = format!("{top} has no remote; pass --public <host/owner/name>");
         return public
-            .map(|public| (public, true))
-            .ok_or_else(|| why.into());
+            .map(|(_, public)| (public, true))
+            .ok_or_else(|| format!("{top} has no remote; pass --public <host/owner/name>").into());
     }
     // One `ssh -G` an alias, however many remotes name it.
     let mut resolved = HashMap::new();
@@ -183,9 +181,8 @@ fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, boo
             .or_insert_with(|| git.ssh_hostname(host, SSH_TIMEOUT))
             .clone()
     };
-    if let Some(public) = public {
+    if let Some((given, public)) = public {
         if matching_remote(git, &public, top, &names, &mut resolve)?.is_none() {
-            let given = given.unwrap_or_default();
             return Err(format!("--public {given}: no remote of {top} names it").into());
         }
         return Ok((public, false));
@@ -233,13 +230,12 @@ fn check_first(
 ) -> Result<()> {
     let top = checkout.top;
     let linked = git.config_get(top, STORE_KEY)?;
-    let mut git_dirs = Vec::new();
-    for (_, reach) in checkout.reach(git)? {
-        if let Reach::Here { git_dir, .. } = reach {
-            git_dirs.push(git_dir);
-        }
-    }
-    let records = Records::load(&checkout.common_dir, git_dirs.iter().map(String::as_str))?;
+    let reached = checkout.reach(git)?;
+    let git_dirs = reached.iter().filter_map(|(_, reach)| match reach {
+        Reach::Here { git_dir, .. } => Some(git_dir.as_str()),
+        _ => None,
+    });
+    let records = Records::load(&checkout.common_dir, git_dirs)?;
     let planned = match provisional {
         Some(_) => git.config_get(top, PROVISIONAL_KEY)?,
         None => None,

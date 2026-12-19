@@ -107,22 +107,15 @@ pub fn link(
     // read stops the command first.
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
     let mut records = Records::load(&checkout.common_dir, git_dirs)?;
-    if first {
-        let (recorded, planned) = (records.common().store(), planned.as_deref());
-        let why = replaces(
-            top,
-            &target.store,
-            linked.as_deref(),
-            recorded,
-            planned.zip(Some(public)),
-        );
-        if let Some(why) = why {
-            return Err(why.into());
-        }
-    }
 
     let store = target.store.as_str();
     let old = records.common().store();
+    if first {
+        let planned = planned.as_deref().map(|planned| (planned, public));
+        if let Some(why) = replaces(top, store, linked.as_deref(), old, planned) {
+            return Err(why.into());
+        }
+    }
     let previous = old.filter(|old| *old != store).map(str::to_owned);
     if linked.as_deref() != Some(store) {
         git.config_set(top, STORE_KEY, store)?;
