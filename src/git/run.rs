@@ -52,6 +52,8 @@ pub struct Call<'a> {
     pub env: Option<&'a [(OsString, OsString)]>,
     /// The time it may take, counted once it has started.
     pub timeout: Option<Duration>,
+    /// What it reads on its stdin, instead of nothing.
+    pub input: Option<&'a [u8]>,
 }
 
 impl Call<'_> {
@@ -60,6 +62,7 @@ impl Call<'_> {
         check: true,
         env: None,
         timeout: None,
+        input: None,
     };
     /// A call that leaves its exit status to the caller.
     pub const UNCHECKED: Call<'static> = Call {
@@ -75,8 +78,8 @@ pub enum Error {
     Expired,
     /// Git took longer than the call's timeout.
     Timeout,
-    /// The arguments, the directory or the environment hold what no program
-    /// can be given, so nothing started.
+    /// The arguments, the directory, the environment or the input hold what
+    /// no program can be given, so nothing started.
     Invalid(&'static str),
     /// Git did not start, failed once started, or was reaped elsewhere so
     /// that how it ended is unknown.
@@ -147,10 +150,7 @@ impl<'c> Git<'c> {
         call: Call<'_>,
     ) -> Result<Output, Error> {
         let env = call.env.unwrap_or(self.env);
-        if let Some(why) = refused(args, cwd, env) {
-            self.deadline.check()?;
-            return Err(Error::Invalid(why));
-        }
+        self.check_input(refused(args, cwd, env))?;
         let mut env = env.to_vec();
         env.retain(|(key, _)| !PATHSPEC_MODES.iter().any(|mode| key == mode));
         let argv: Vec<&OsStr> = PREFIX
@@ -162,6 +162,7 @@ impl<'c> Git<'c> {
             cwd: Some(Path::new(cwd)),
             env: Some(&env),
             timeout: call.timeout,
+            input: call.input,
         };
         let output = proc::run(self.deadline, &argv, options).map_err(|e| match e {
             proc::Error::Expired => Error::Expired,
@@ -175,6 +176,18 @@ impl<'c> Git<'c> {
             return Err(failed(args, &output));
         }
         Ok(output)
+    }
+
+    /// Refuses input no program can be given, for this reason, unless the
+    /// deadline has passed, which is reported first.
+    pub(super) fn check_input(&self, refused: Option<&'static str>) -> Result<(), Error> {
+        match refused {
+            Some(why) => {
+                self.deadline.check()?;
+                Err(Error::Invalid(why))
+            }
+            None => Ok(()),
+        }
     }
 
     /// Runs a command that answers no by exiting with 1: its output when

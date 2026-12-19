@@ -363,7 +363,7 @@ fn millis(limit: Duration) -> i32 {
 
 /// Whether `fd` can be read within `millis`.
 fn readable(fd: RawFd, millis: i32) -> bool {
-    let mut entry = pollfd(Some(fd));
+    let mut entry = pollfd(Some(fd), libc::POLLIN);
     // SAFETY: one entry, which outlives the call.
     unsafe { libc::poll(&mut entry, 1, millis) > 0 }
 }

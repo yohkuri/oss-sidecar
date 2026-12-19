@@ -7,11 +7,11 @@ use rustix::io::Errno;
 
 use super::{Component, Dir, FileType, fstat};
 
-/// What is at a path below a directory.
+/// What is at a path below a directory: the regular file there, read
+/// unless said otherwise, or what is there instead.
 #[derive(Debug)]
-pub enum Found {
-    /// A regular file, with what it holds.
-    File(Vec<u8>),
+pub enum Found<T = Vec<u8>> {
+    File(T),
     Missing,
     /// No regular file, or a symlink or a file is where the path needs a
     /// directory.
@@ -22,23 +22,37 @@ pub enum Found {
 /// directory `root`. An error is one that leaves what is there unknown, such
 /// as a directory that cannot be searched, or a file that cannot be read.
 pub fn read_regular(root: &str, path: &str) -> io::Result<Found> {
+    contents(found(open(root, path))?)
+}
+
+/// Whether [`read_regular`] would find a regular file at `path`, without
+/// reading it.
+pub fn is_regular(root: &str, path: &str) -> io::Result<bool> {
+    Ok(matches!(found(open(root, path))?, Found::File(_)))
+}
+
+/// The file at `path` below `root`, opened through no symlink; None when
+/// the path names no file.
+fn open(root: &str, path: &str) -> Option<io::Result<File>> {
     let parts: Option<Vec<_>> = path.split('/').map(Component::new).collect();
-    let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
-        return Ok(Found::Other);
-    };
-    found(Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
+    let (name, parents) = parts.as_deref().and_then(<[_]>::split_last)?;
+    Some(Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
 }
 
 impl Dir {
     /// Reads the regular file `name` in this directory, as [`read_regular`]
     /// does.
     pub fn read(&self, name: Component) -> io::Result<Found> {
-        found(self.read_nofollow(name))
+        contents(found(Some(self.read_nofollow(name)))?)
     }
 }
 
-fn found(opened: io::Result<File>) -> io::Result<Found> {
-    let mut file = match opened {
+/// What was opened: the regular file, or what is there instead.
+fn found(opened: Option<io::Result<File>>) -> io::Result<Found<File>> {
+    let Some(opened) = opened else {
+        return Ok(Found::Other);
+    };
+    let file = match opened {
         Ok(file) => file,
         Err(e) => {
             return match Errno::from_io_error(&e) {
@@ -51,9 +65,20 @@ fn found(opened: io::Result<File>) -> io::Result<Found> {
     if fstat(&file)?.kind() != FileType::RegularFile {
         return Ok(Found::Other);
     }
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
-    Ok(Found::File(data))
+    Ok(Found::File(file))
+}
+
+/// What the regular file found holds.
+fn contents(found: Found<File>) -> io::Result<Found> {
+    Ok(match found {
+        Found::File(mut file) => {
+            let mut data = Vec::new();
+            file.read_to_end(&mut data)?;
+            Found::File(data)
+        }
+        Found::Missing => Found::Missing,
+        Found::Other => Found::Other,
+    })
 }
 
 #[cfg(test)]
@@ -89,5 +114,8 @@ mod tests {
         for path in others {
             assert!(matches!(read(path), Found::Other), "{path}");
         }
+        let regular = |path: &str| is_regular(dir.path(), path).unwrap();
+        assert!(regular("sub/file"));
+        assert!(!regular("missing") && !regular("sub/link") && !regular("fifo"));
     }
 }

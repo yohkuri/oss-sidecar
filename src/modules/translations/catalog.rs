@@ -105,27 +105,96 @@ impl Catalog {
     }
 }
 
-/// The catalog of the worktree at `top`, with the sidecar `store`: of every
-/// document, or only of `wanted`, when there are any. The others still count
-/// for where a translation can be placed.
+/// The Markdown files of the worktree at `top`, tracked or not yet added,
+/// in the order Git lists them, as paths from there. Some may be gone, or
+/// be no regular file reached through no symlink, and so no document.
+pub fn listed(git: &Git, top: &str) -> Result<Vec<String>, Error> {
+    let files = git.files(top)?;
+    let mut listed = Vec::new();
+    for name in files.split(|b| *b == 0) {
+        if !name.ends_with(b".md") {
+            continue;
+        }
+        let Ok(name) = str::from_utf8(name) else {
+            let name = String::from_utf8_lossy(name);
+            let why = format!("{top}/{name}: the name is not UTF-8");
+            return Err(Error::Unreadable(why));
+        };
+        listed.push(name.to_owned());
+    }
+    Ok(listed)
+}
+
+/// Each of `paths`, from the root of the worktree at `top`, as the name
+/// [`listed`] gives the same file, where only case or Unicode normalization
+/// tell them apart and no other name there is that file; else as given.
+pub fn as_listed(top: &str, paths: &[&str], listed: &[String]) -> Vec<String> {
+    let exact: HashSet<&str> = listed.iter().map(String::as_str).collect();
+    let mut folded: Option<HashMap<String, Vec<&str>>> = None;
+    let file = |name: &str| fsx::stat(&join(top, name));
+    paths
+        .iter()
+        .map(|&path| {
+            if exact.contains(path) {
+                return path.to_owned();
+            }
+            let folded = folded.get_or_insert_with(|| {
+                let mut folded: HashMap<String, Vec<&str>> = HashMap::new();
+                for name in listed {
+                    folded.entry(folded_name(name)).or_default().push(name);
+                }
+                folded
+            });
+            let Some(names) = folded.get(&folded_name(path)) else {
+                return path.to_owned();
+            };
+            let Some(given) = file(path) else {
+                return path.to_owned();
+            };
+            let mut same = names
+                .iter()
+                .filter(|name| file(name).is_some_and(|found| found.same_file(&given)));
+            match (same.next(), same.next()) {
+                (Some(name), None) => (*name).to_owned(),
+                _ => path.to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// The catalog of the worktree at `top`, with the sidecar `store`, from the
+/// files Git lists there: of every document, or only of those `wanted`
+/// names. Only theirs are read; the others still count for where a
+/// translation can be placed.
 pub fn catalog(
     git: &Git,
     top: &str,
     store: &str,
     settings: &Translations,
-    wanted: &[String],
+    listed: &[String],
+    wanted: Option<&[String]>,
 ) -> Result<Catalog, Error> {
     let full_ref = handoff::current_branch(git, top)?;
     let own = full_ref.as_deref().map(handoff::note_name);
-    let documents = documents(git, top)?;
+    let wanted: Option<HashSet<&str>> = wanted.map(|w| w.iter().map(String::as_str).collect());
+    let mut documents = Vec::new();
+    let mut found = Vec::new();
+    for name in listed {
+        if wanted.as_ref().is_none_or(|w| w.contains(name.as_str())) {
+            let Some(digest) = digest(top, name) else {
+                continue;
+            };
+            documents.push((name.clone(), digest));
+        } else if matches!(fsx::is_regular(top, name), Ok(false)) {
+            // One that cannot be looked at counts, as one that cannot be read.
+            continue;
+        }
+        found.push(name.as_str());
+    }
     let excluded = untranslated(store)?;
-    let placed: Vec<&str> = documents
-        .iter()
-        .map(|(source, _)| source.as_str())
-        .filter(|source| !excluded.contains(*source))
-        .collect();
+    found.retain(|source| !excluded.contains(*source));
     let mut unplaceable = placement_problems(
-        &placed,
+        &found,
         &settings.suffix,
         git.ignore_case(store)?,
         fsx::name_max(store),
@@ -150,9 +219,6 @@ pub fn catalog(
         unreadable: Vec::new(),
     };
     for (source, digest) in documents {
-        if !wanted.is_empty() && !wanted.contains(&source) {
-            continue;
-        }
         let state = match digest {
             Err(why) => State::Unreadable(why),
             Ok(digest) => {
@@ -246,31 +312,9 @@ impl Catalog {
 /// The SHA-256 of a document, or why it cannot be read.
 type Digest = Result<String, String>;
 
-/// The public Markdown documents of the worktree at `top`, tracked or not
-/// yet added, in the order Git lists them, each with its SHA-256 or why it
-/// cannot be read. One that is gone, or reached through a symlink, is none,
-/// and neither is another repository's directory.
-fn documents(git: &Git, top: &str) -> Result<Vec<(String, Digest)>, Error> {
-    let files = git.files(top)?;
-    let mut found = Vec::new();
-    for name in files.split(|b| *b == 0) {
-        if !name.ends_with(b".md") {
-            continue;
-        }
-        let Ok(name) = str::from_utf8(name) else {
-            let name = String::from_utf8_lossy(name);
-            let why = format!("{top}/{name}: the name is not UTF-8");
-            return Err(Error::Unreadable(why));
-        };
-        if let Some(digest) = digest(top, name) {
-            found.push((name.to_owned(), digest));
-        }
-    }
-    Ok(found)
-}
-
 /// The SHA-256 of the document, or why it cannot be read; None when it is
-/// none.
+/// none: gone, reached through a symlink, or another repository's
+/// directory.
 fn digest(top: &str, name: &str) -> Option<Digest> {
     match fsx::read_regular(top, name) {
         Ok(Found::File(data)) => Some(Ok(sha256(&data))),
@@ -295,6 +339,11 @@ fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
         .collect())
 }
 
+/// A name as one that ignores case and Unicode normalization compares it.
+fn folded_name(name: &str) -> String {
+    casefold(&nfc(name))
+}
+
 /// Why a document's translation cannot be placed in a set: it would meet
 /// another translation as the sidecar's file system compares names, it needs
 /// a directory where one or the record is, or its name is longer than
@@ -307,7 +356,7 @@ pub fn placement_problems(
 ) -> HashMap<String, String> {
     let key = |path: &str| {
         if ignore_case {
-            casefold(&nfc(path))
+            folded_name(path)
         } else if cfg!(target_os = "macos") {
             nfc(path)
         } else {
@@ -365,6 +414,35 @@ pub fn placement_problems(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::testdir::TestDir;
+
+    #[test]
+    fn a_path_is_spelled_as_listed_only_when_that_name_alone_is_its_file() {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at("docs")).unwrap();
+        fs::write(dir.at("docs/Guide.md"), "x").unwrap();
+        fs::write(dir.at("Other.md"), "y").unwrap();
+        // Whether this file system takes a name in another case for the file.
+        let folds = fs::metadata(dir.at("docs/guide.md")).is_ok();
+        let listed = ["docs/Guide.md", "Other.md", "missing.md"].map(str::to_owned);
+        let paths = ["docs/Guide.md", "docs/guide.md", "other.md", "gone.md"];
+        let spelled = as_listed(dir.path(), &paths, &listed);
+        let folded = |listed: &str, given: &str| if folds { listed } else { given }.to_owned();
+        let expected = [
+            "docs/Guide.md".to_owned(),
+            folded("docs/Guide.md", "docs/guide.md"),
+            folded("Other.md", "other.md"),
+            "gone.md".to_owned(),
+        ];
+        assert_eq!(spelled, expected);
+        if !folds {
+            // Two listed names for one file: neither is taken.
+            fs::hard_link(dir.at("Other.md"), dir.at("OTHER.md")).unwrap();
+            fs::hard_link(dir.at("Other.md"), dir.at("other.md")).unwrap();
+            let listed = ["Other.md", "OTHER.md"].map(str::to_owned);
+            assert_eq!(as_listed(dir.path(), &["other.md"], &listed), ["other.md"]);
+        }
+    }
 
     #[test]
     fn macos_takes_two_normalizations_for_one_name() {
