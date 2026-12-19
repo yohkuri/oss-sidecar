@@ -93,14 +93,13 @@ fn command() -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Let the guard pass the sidecar's directory name in this clone"),
         );
+    let dry_run = Arg::new("dry-run")
+        .long("dry-run")
+        .action(ArgAction::SetTrue)
+        .help("Print what it would do, and change nothing");
     let unlink = Command::new("unlink")
         .about("Remove the clone's link and the items the tool owns; the sidecar stays")
-        .arg(
-            Arg::new("dry-run")
-                .long("dry-run")
-                .action(ArgAction::SetTrue)
-                .help("Print what it would do, and change nothing"),
-        );
+        .arg(dry_run.clone());
     let roots = Command::new("where")
         .about("Print the sidecar's or the checkout's root, for scripts in the sidecar")
         .subcommand_required(true)
@@ -115,13 +114,14 @@ fn command() -> Command {
         .subcommand_required(true)
         .subcommand(Command::new("check").about("Check the current branch's note"))
         .subcommand(Command::new("lint").about("Lint every note"));
+    let sources = Arg::new("src").num_args(0..).help("Only these documents");
     let tr = Command::new("tr")
         .about("List, record or promote the translations of the public documents")
         .subcommand_required(true)
         .subcommand(
             Command::new("status")
                 .about("List each public document with the state of its translation")
-                .arg(Arg::new("src").num_args(0..).help("Only these documents")),
+                .arg(sources.clone()),
         )
         .subcommand(
             Command::new("record")
@@ -144,13 +144,8 @@ fn command() -> Command {
         .subcommand(
             Command::new("promote")
                 .about("Copy the translations that match in other sets into the branch's set")
-                .arg(Arg::new("src").num_args(0..).help("Only these documents"))
-                .arg(
-                    Arg::new("dry-run")
-                        .long("dry-run")
-                        .action(ArgAction::SetTrue)
-                        .help("Print what it would do, and change nothing"),
-                ),
+                .arg(sources)
+                .arg(dry_run),
         );
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
@@ -246,10 +241,6 @@ fn run(args: Vec<OsString>) -> u8 {
             finish("handoff", report.map(Printed::from))
         }
         Some(("tr", action)) => {
-            let paths = |command: &clap::ArgMatches| -> Vec<String> {
-                let paths = command.get_many::<String>("src").unwrap_or_default();
-                paths.cloned().collect()
-            };
             let result = match action.subcommand() {
                 Some(("status", status)) => tr::status(&paths(status)).map(Printed::from),
                 Some(("record", record)) => {
@@ -266,6 +257,12 @@ fn run(args: Vec<OsString>) -> u8 {
         }
         _ => unreachable!("clap requires a known subcommand"),
     }
+}
+
+/// The documents a `tr` command names.
+fn paths(command: &clap::ArgMatches) -> Vec<&str> {
+    let paths = command.get_many::<String>("src").unwrap_or_default();
+    paths.map(String::as_str).collect()
 }
 
 /// Runs a command that only reads and asks Git, which must be new enough,

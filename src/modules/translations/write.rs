@@ -109,8 +109,7 @@ pub fn record(
         return Err(Error::Refused(why));
     }
     let _lock = writing(git, store)?;
-    let branch = || handoff::current_branch(git, top);
-    let Some(full_ref) = branch()? else {
+    let Some(full_ref) = handoff::current_branch(git, top)? else {
         let why =
             "HEAD is detached; translations are recorded per branch, so none is recorded here";
         return Err(Error::Refused(why.to_owned()));
@@ -189,10 +188,7 @@ pub fn record(
     enter(&mut saved, source, entry, ignore_case);
     // What was checked is still so just before the record says it: the
     // branch first, as asking Git takes the longest.
-    if branch()? != saved.full_ref {
-        let why = "the branch changed meanwhile; run the command again";
-        return Err(Error::Refused(why.to_owned()));
-    }
+    refuse_another_branch(git, top, saved.full_ref.as_deref())?;
     source_now()?;
     if record::read(store, &own, &target)?.as_deref() != Some(&translated[..]) {
         return Err(Error::Refused(format!(
@@ -201,6 +197,20 @@ pub fn record(
     }
     record::save(store, &own, &saved)?;
     Ok(format!("{shown} for {source} at {source_sha}"))
+}
+
+/// Refuses when the worktree at `top` is no longer on the branch `full_ref`
+/// that a command started on.
+pub(super) fn refuse_another_branch(
+    git: &Git,
+    top: &str,
+    full_ref: Option<&str>,
+) -> Result<(), Error> {
+    if handoff::current_branch(git, top)?.as_deref() != full_ref {
+        let why = "the branch changed meanwhile; run the command again";
+        return Err(Error::Refused(why.to_owned()));
+    }
+    Ok(())
 }
 
 /// Puts `entry` in `record` for `source`, in place of the entries of other

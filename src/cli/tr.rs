@@ -11,7 +11,7 @@ use crate::report::Report;
 
 /// `tr status`: how the translation of each document stands, or of those at
 /// `paths` when there are any.
-pub(super) fn status(paths: &[String]) -> Result<Report> {
+pub(super) fn status(paths: &[&str]) -> Result<Report> {
     with_git(|git, cwd| {
         let (top, store, settings) = linked(git, cwd)?;
         let wanted = sources(&top, cwd, paths)?;
@@ -39,7 +39,7 @@ pub(super) fn record(path: &str, source_sha: &str) -> Result<Report> {
 
 /// `tr promote`: copies the translations that match in other sets into the
 /// worktree's own one, of the documents at `paths` when there are any.
-pub(super) fn promote(paths: &[String], dry_run: bool) -> Result<Printed> {
+pub(super) fn promote(paths: &[&str], dry_run: bool) -> Result<Printed> {
     with_git_writing(|git, cwd| {
         let (top, store, settings) = linked(git, cwd)?;
         let wanted = sources(&top, cwd, paths)?;
@@ -69,7 +69,7 @@ fn linked(git: &Git, dir: &str) -> Result<(String, String, Translations)> {
 }
 
 /// The documents at `paths`, given from `cwd`, as paths from `top`.
-fn sources(top: &str, cwd: &str, paths: &[String]) -> Result<Vec<String>> {
+fn sources(top: &str, cwd: &str, paths: &[&str]) -> Result<Vec<String>> {
     paths.iter().map(|path| source(top, cwd, path)).collect()
 }
 

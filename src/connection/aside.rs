@@ -97,7 +97,6 @@ impl Aside {
             path: join(&join(&self.path, &number), name.as_str()),
             dir: place,
             number,
-            name: name.as_str().to_owned(),
         })
     }
 
@@ -114,13 +113,12 @@ pub struct Held {
     pub dir: Dir,
     pub path: String,
     number: String,
-    name: String,
 }
 
 impl Held {
     /// Its name, in its directory as where it was.
     pub fn name(&self) -> Component<'_> {
-        Component::of(&self.name)
+        Component::of(basename(&self.path))
     }
 }
 

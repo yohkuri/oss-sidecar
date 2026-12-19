@@ -57,7 +57,7 @@ impl Translated {
 
     /// Runs `command` with a Git that first runs the shell line `then` at its
     /// `nth` call whose arguments hold `when`. Only Git is on the PATH: the
-    /// line uses builtins, or the Git at [`Translated::real_git`].
+    /// line uses builtins, or [`Translated::switch_to_other`].
     fn meanwhile(
         &self,
         mut command: Command,
@@ -78,9 +78,18 @@ impl Translated {
         told(command.env("PATH", format!("{dir}:{}", self.0.at("bin"))))
     }
 
-    /// The Git that the one of [`Translated::meanwhile`] runs.
-    fn real_git(&self) -> String {
-        self.0.at("bin/git")
+    /// The shell line that switches the checkout to a new branch, for
+    /// [`Translated::meanwhile`].
+    fn switch_to_other(&self) -> String {
+        let (git, checkout) = (self.0.at("bin/git"), self.0.at("foo"));
+        format!("'{git}' -C '{checkout}' switch -q -c other")
+    }
+
+    /// Asserts that `tr status` lists no document as promotable.
+    fn not_promotable(&self) {
+        let (_, lines) = self.status(&[]);
+        let promotable = |line: &String| line.starts_with("promotable");
+        assert!(!lines.iter().any(promotable), "{lines:?}");
     }
 
     fn saved(&self, set: &str) -> Value {
@@ -257,14 +266,7 @@ fn tr_record_checks_again_what_may_change_meanwhile() {
             format!("printf x >> '{target}'"),
             "changed meanwhile; run the command again",
         ),
-        (
-            format!(
-                "'{}' -C '{}' switch -q -c other",
-                fx.0.at("bin/git"),
-                fx.0.at("foo")
-            ),
-            "the branch changed meanwhile",
-        ),
+        (fx.switch_to_other(), "the branch changed meanwhile"),
     ];
     // The branch changes last: nothing switches back.
     let unchanged = r#"{"version": 1, "ref": "refs/heads/main", "translations": {}}"#;
@@ -514,11 +516,7 @@ fn tr_promote_keeps_a_translation_no_record_vouches_for() {
     let own = fx.record("feature", DOC, DOC_JA);
     let edited = format!("{DOC_JA}追記。\n");
     put(&own, &edited);
-    let (_, lines) = fx.status(&[]);
-    assert!(
-        !lines.iter().any(|line| line.starts_with("promotable")),
-        "{lines:?}"
-    );
+    fx.not_promotable();
     kept(&fx, &["--dry-run"], &own, &edited);
 }
 
@@ -542,11 +540,7 @@ fn tr_promote_copies_nothing_while_a_record_cannot_be_used() {
     if fs::symlink_metadata(fx.set("main", ".record.json")).is_err() {
         return; // The file system tells case apart.
     }
-    let (_, lines) = fx.status(&[]);
-    assert!(
-        !lines.iter().any(|line| line.starts_with("promotable")),
-        "{lines:?}"
-    );
+    fx.not_promotable();
     let (code, _, err) = fx.promote(&[]);
     assert_eq!(code, Some(2));
     assert!(
@@ -559,12 +553,7 @@ fn tr_promote_copies_nothing_while_a_record_cannot_be_used() {
 fn tr_promote_keeps_the_former_translation_when_the_record_is_not_saved() {
     let fx = merged(true);
     let target = fx.set("main", "docs/guide-ja.md");
-    let switch = format!(
-        "'{}' -C '{}' switch -q -c other",
-        fx.real_git(),
-        fx.0.at("foo")
-    );
-    let (code, out, err) = fx.promote_meanwhile(&switch);
+    let (code, out, err) = fx.promote_meanwhile(&fx.switch_to_other());
     assert_eq!(code, Some(2), "{out}{err}");
     assert!(err.contains("the branch changed meanwhile"), "{err}");
     let held = fx.0.at(HELD);
@@ -602,19 +591,18 @@ fn tr_promote_keeps_a_former_translation_edited_after_its_move() {
 #[test]
 fn tr_promote_copies_nothing_that_changed_after_the_catalog() {
     // Each file that changes, and how the report names it.
-    type Named = fn(&Translated) -> String;
-    let from: Named = |fx| fx.set("feature", "docs/guide-ja.md");
-    let cases: [(Named, Named); 2] = [
-        (from, from),
-        (
-            |fx| fx.0.at("foo/docs/guide.md"),
-            |_| "docs/guide.md".to_owned(),
-        ),
+    type Case = fn(&Translated) -> (String, String);
+    let cases: [Case; 2] = [
+        |fx| {
+            let from = fx.set("feature", "docs/guide-ja.md");
+            (from.clone(), from)
+        },
+        |fx| (fx.0.at("foo/docs/guide.md"), "docs/guide.md".to_owned()),
     ];
-    for (path, shown) in cases {
+    for case in cases {
         let fx = merged(true);
-        let changed = path(&fx);
-        let why = format!("changed {} changed meanwhile; not promoted", shown(&fx));
+        let (changed, shown) = case(&fx);
+        let why = format!("changed {shown} changed meanwhile; not promoted");
         let target = fx.set("main", "docs/guide-ja.md");
         let record = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
         let (code, out, err) = fx.promote_after_the_catalog(&format!("echo more >> '{changed}'"));

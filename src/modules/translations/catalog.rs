@@ -53,11 +53,10 @@ pub enum State {
 /// Which translation applies to a document, or what it lacks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
-    /// The one in `set`, with this SHA-256. None can be written to the own
-    /// set even so for the reason `unplaceable` gives, if any.
+    /// The one in `set`. None can be written to the own set even so for the
+    /// reason `unplaceable` gives, if any.
     Matching {
         set: String,
-        sha256: String,
         unplaceable: Option<String>,
     },
     /// Only the one in `set`, which changed after its record.
@@ -108,12 +107,14 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// The own set's name and record, unless there is none to write to: HEAD
-    /// is detached, or the record cannot be used.
-    pub fn own_record(&self) -> Option<(&str, &Record)> {
-        let own = self.own.as_deref()?;
-        let (_, record) = self.sets.first()?;
-        Some((own, record.as_ref().ok()?))
+    /// The own set's name and record, or why there is none to write to: the
+    /// reason the record cannot be used, or None when HEAD is detached.
+    pub fn own_record(&self) -> Result<(&str, &Record), Option<&str>> {
+        match (self.own.as_deref(), self.sets.first()) {
+            (Some(own), Some((_, Ok(record)))) => Ok((own, record)),
+            (Some(_), Some((_, Err(why)))) => Err(Some(why)),
+            _ => Err(None),
+        }
     }
 
     /// Whether every record and translation looked at was read, so that it is
@@ -344,15 +345,11 @@ impl Catalog {
             } else if changed {
                 modified.get_or_insert_with(|| set.clone());
             } else {
-                matching.get_or_insert_with(|| (set.clone(), there));
+                matching.get_or_insert_with(|| set.clone());
             }
         }
         let status = match (matching, unplaceable, modified, stale) {
-            (Some((set, sha256)), unplaceable, _, _) => Status::Matching {
-                set,
-                sha256,
-                unplaceable,
-            },
+            (Some(set), unplaceable, _, _) => Status::Matching { set, unplaceable },
             (_, Some(why), _, _) => Status::Unplaceable(why),
             (_, _, Some(set), _) => Status::Modified { set },
             (_, _, _, Some(other)) => Status::Stale { other },

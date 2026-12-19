@@ -68,15 +68,12 @@ pub fn record_problem(
     source: &str,
     unusable: Option<&str>,
 ) -> Option<String> {
-    let Some(own) = catalog.own.as_deref() else {
-        return Some(DETACHED.to_owned());
+    // In this order: no set, the sidecar, the record.
+    let own = match (catalog.own_record(), unusable) {
+        (Err(None), _) => return Some(DETACHED.to_owned()),
+        (_, Some(why)) | (Err(Some(why)), None) => return Some(why.to_owned()),
+        (Ok((own, _)), None) => own,
     };
-    if let Some(why) = unusable {
-        return Some(why.to_owned());
-    }
-    if let Some((_, Err(why))) = catalog.sets.first() {
-        return Some(why.clone());
-    }
     record::in_the_way(store, own, &translation_name(source, suffix))
 }
 
@@ -141,8 +138,7 @@ pub fn status(
     if catalog.sets_read() {
         for doc in &catalog.docs {
             match promote::promotion(&catalog, store, &settings.suffix, doc) {
-                Ok(promote::Promotion::Copy { from, .. }) => {
-                    let own = catalog.own.as_deref().unwrap_or_default();
+                Ok(promote::Promotion::Copy { from, own, .. }) => {
                     let source = &doc.source;
                     let command = format!(
                         "{} tr promote -- {}",
@@ -191,7 +187,7 @@ impl Shown<'_> {
         };
         // The set that takes a translation, which is none when its record
         // cannot be used: what is written there could not be recorded.
-        let own = self.catalog.own_record().map(|(own, _)| own);
+        let own = self.catalog.own_record().ok().map(|(own, _)| own);
         let path = |set: &str| set_path(self.store, set, &translation_name(source, self.suffix));
         let record = || record_command(digest, &self.argument(source));
         let place = |verb: &str| match (own, &self.catalog.own) {

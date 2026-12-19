@@ -256,13 +256,13 @@ mod tests {
     fn a_prepared_file_is_linked_only_where_nothing_is() {
         let dir = TestDir::new();
         let open = Dir::open(dir.path()).unwrap();
-        let mode = Mode::from_raw_mode(0o640);
-        open.prepare(b"new", Some(mode))
+        let permissions = Mode::from_raw_mode(0o640);
+        open.prepare(b"new", Some(permissions))
             .unwrap()
             .link_to(Component::of("new"))
             .unwrap();
         assert_eq!(fs::read(dir.at("new")).unwrap(), b"new");
-        assert_eq!(crate::base::testdir::mode(&dir.at("new")), 0o640);
+        assert_eq!(mode(&dir.at("new")), 0o640);
         symlink("new", dir.at("link")).unwrap();
         for taken in ["new", "link"] {
             let prepared = open.prepare(b"other", None).unwrap();

@@ -11,7 +11,7 @@ use std::io;
 
 use super::catalog::{self, Catalog, Doc, State, Status};
 use super::record::{self, DIR, Entry, set_path};
-use super::write::{Error, enter, refuse_unusable, writing};
+use super::write::{Error, enter, refuse_another_branch, refuse_unusable, writing};
 use super::{report_unknown, translation_name};
 use crate::base::digest::sha256;
 use crate::base::posix_path::below;
@@ -19,7 +19,6 @@ use crate::connection::aside::{Aside, Held};
 use crate::fsx::{self, Component, Dir, Mode};
 use crate::git::Git;
 use crate::manifest::Translations;
-use crate::modules::handoff;
 use crate::report::{Action, Report};
 
 /// The directories a translation needs, before the umask.
@@ -32,11 +31,14 @@ pub enum Promotion<'c> {
     None,
     /// The own set's stays, for this reason.
     Kept(String),
-    /// The translation in the set `from`, recorded as `entry`, goes into the
-    /// own set in place of the one there with the SHA-256 `there`, if any.
+    /// The translation in the set `from`, recorded as `entry`, goes to
+    /// `target` in the own set `own`, in place of the one there with the
+    /// SHA-256 `there`, if any.
     Copy {
         from: &'c str,
+        own: &'c str,
         entry: &'c Entry,
+        target: String,
         there: Option<String>,
     },
 }
@@ -58,7 +60,7 @@ pub fn promotion<'c>(
     else {
         return Ok(Promotion::None);
     };
-    let Some((own, record)) = catalog.own_record().filter(|(own, _)| own != set) else {
+    let Some((own, record)) = catalog.own_record().ok().filter(|(own, _)| own != set) else {
         return Ok(Promotion::None);
     };
     let source = &doc.source;
@@ -86,7 +88,9 @@ pub fn promotion<'c>(
     }
     Ok(Promotion::Copy {
         from: set,
+        own,
         entry,
+        target,
         there,
     })
 }
@@ -115,14 +119,11 @@ pub fn promote(
     let listed = super::listed(git, top)?;
     let named = (!wanted.is_empty()).then_some(wanted);
     let catalog = catalog::catalog(git, top, store, settings, &listed, named)?;
-    let Some((own, record)) = catalog.own_record() else {
-        let why = match catalog.sets.first() {
-            Some((_, Err(why))) if catalog.own.is_some() => why.clone(),
-            _ => "HEAD is detached; translations are recorded per branch, so nothing is promoted here"
-                .to_owned(),
-        };
-        return Err(Error::Refused(why));
-    };
+    let (own, record) = catalog.own_record().map_err(|why| {
+        let detached =
+            "HEAD is detached; translations are recorded per branch, so nothing is promoted here";
+        Error::Refused(why.unwrap_or(detached).to_owned())
+    })?;
     report_unknown(&catalog, wanted, report);
     if let Some(why) = catalog.unread() {
         // Which translation applies is not known.
@@ -136,34 +137,32 @@ pub fn promote(
         aside: None,
         moved: Vec::new(),
     };
-    let mut saved = record.clone();
     let done = (|| {
         let ignore_case = git.ignore_case(store)?;
-        let mut changed = false;
+        // The own record with what was copied, once anything was.
+        let mut saved = None;
         for doc in &catalog.docs {
             let Some(entry) = promoting.copy(&catalog, top, &settings.suffix, doc, report)? else {
                 continue;
             };
-            enter(&mut saved, &doc.source, entry.clone(), ignore_case);
-            changed = true;
+            if !report.dry_run {
+                let saved = saved.get_or_insert_with(|| record.clone());
+                enter(saved, &doc.source, entry.clone(), ignore_case);
+            }
         }
-        if !changed || report.dry_run {
+        let Some(mut saved) = saved else {
             return Ok(());
-        }
+        };
         // The record names the branch the catalog was made for.
         saved.full_ref.clone_from(&catalog.full_ref);
-        if handoff::current_branch(git, top)? != catalog.full_ref {
-            let why = "the branch changed meanwhile; run the command again";
-            return Err(Error::Refused(why.to_owned()));
-        }
+        refuse_another_branch(git, top, catalog.full_ref.as_deref())?;
         Ok(record::save(store, own, &saved)?)
     })();
     if let Err(e) = done {
         for moved in &promoting.moved {
-            let shown = set_path(store, own, &moved.target);
             let why = format!(
-                "the former {shown} is kept at {}, since the record was not saved",
-                moved.held.path
+                "the former {} is kept at {}, since the record was not saved",
+                moved.shown, moved.held.path
             );
             report.problem("kept", why);
         }
@@ -189,15 +188,19 @@ struct Promoting<'s> {
 /// A former translation that another took the place of.
 struct Moved {
     held: Held,
-    /// Its path in the own set.
-    target: String,
+    /// Where it was.
+    shown: String,
     sha256: String,
 }
 
 /// What took the place of a former translation, or why nothing did.
 enum Placed {
     Made,
-    Replaced(Held),
+    /// The former one, with its SHA-256, is held aside.
+    Replaced {
+        held: Held,
+        sha256: String,
+    },
     Kept(String),
 }
 
@@ -214,8 +217,14 @@ impl Promoting<'_> {
         report: &mut Report,
     ) -> Result<Option<&'c Entry>, Error> {
         let source = &doc.source;
-        let (from, entry, there) = match promotion(catalog, self.store, suffix, doc) {
-            Ok(Promotion::Copy { from, entry, there }) => (from, entry, there),
+        let (from, entry, target, there) = match promotion(catalog, self.store, suffix, doc) {
+            Ok(Promotion::Copy {
+                from,
+                entry,
+                target,
+                there,
+                ..
+            }) => (from, entry, target, there),
             Ok(Promotion::None) => {
                 if self.named {
                     let state = match &doc.state {
@@ -232,7 +241,6 @@ impl Promoting<'_> {
                 return Ok(None);
             }
         };
-        let target = translation_name(source, suffix);
         let copied = set_path(self.store, from, &target);
         let data = match record::read(self.store, from, &target) {
             Ok(data) => data.filter(|data| sha256(data) == entry.translation_sha256),
@@ -248,10 +256,9 @@ impl Promoting<'_> {
             );
             return Ok(None);
         };
-        let State::Read { digest, .. } = &doc.state else {
-            return Ok(None);
-        };
-        if catalog::digest(top, source).and_then(Result::ok).as_ref() != Some(digest) {
+        // The version the entry was made for, which the catalog read.
+        let now = catalog::digest(top, source).and_then(Result::ok);
+        if now.as_ref() != Some(&entry.source_sha256) {
             report.problem(
                 "changed",
                 format!("{source} changed meanwhile; not promoted"),
@@ -260,12 +267,12 @@ impl Promoting<'_> {
         }
         let shown = set_path(self.store, self.own, &target);
         if !report.dry_run && there.as_ref() != Some(&entry.translation_sha256) {
-            match self.place(&target, &data, there.as_deref())? {
+            match self.place(&target, &shown, &data, there)? {
                 Placed::Made => {}
-                Placed::Replaced(held) => self.moved.push(Moved {
+                Placed::Replaced { held, sha256 } => self.moved.push(Moved {
                     held,
-                    target,
-                    sha256: there.unwrap_or_default(),
+                    shown: shown.clone(),
+                    sha256,
                 }),
                 Placed::Kept(why) => {
                     report.problem("kept", why);
@@ -277,12 +284,17 @@ impl Promoting<'_> {
         Ok(Some(entry))
     }
 
-    /// Puts `data` at `target` in the own set: as a new file when nothing
-    /// was there, or else in place of the file with the SHA-256 `there`,
-    /// which is moved aside first and put back when it changed meanwhile.
-    /// Nothing is ever overwritten.
-    fn place(&mut self, target: &str, data: &[u8], there: Option<&str>) -> Result<Placed, Error> {
-        let shown = set_path(self.store, self.own, target);
+    /// Puts `data` at `target` in the own set, shown as `shown`: as a new
+    /// file when nothing was there, or else in place of the file with the
+    /// SHA-256 `there`, which is moved aside first and put back when it
+    /// changed meanwhile. Nothing is ever overwritten.
+    fn place(
+        &mut self,
+        target: &str,
+        shown: &str,
+        data: &[u8],
+        there: Option<String>,
+    ) -> Result<Placed, Error> {
         let failed = |e: io::Error| Error::Refused(format!("{shown}: {e}"));
         let (dir, name) =
             record::parent(self.store, self.own, target, Some(MAKE)).map_err(failed)?;
@@ -303,7 +315,7 @@ impl Promoting<'_> {
                 return Ok(Placed::Kept(why));
             }
         };
-        if self.digest(&held).as_deref() != Some(there) {
+        if self.digest(&held).as_ref() != Some(&there) {
             let kept = match self.restore(held, &dir) {
                 Ok(()) => String::new(),
                 Err(path) => format!("; it is kept at {path}"),
@@ -313,7 +325,10 @@ impl Promoting<'_> {
             )));
         }
         match dir.prepare(data, mode).and_then(|new| new.link_to(name)) {
-            Ok(()) => Ok(Placed::Replaced(held)),
+            Ok(()) => Ok(Placed::Replaced {
+                held,
+                sha256: there,
+            }),
             Err(e) => Err(match self.restore(held, &dir) {
                 Ok(()) => failed(e),
                 Err(path) => Error::Refused(format!(
@@ -348,7 +363,7 @@ impl Promoting<'_> {
     /// since, which the report then says.
     fn delete_moved(&mut self, report: &mut Report) {
         for moved in std::mem::take(&mut self.moved) {
-            let shown = set_path(self.store, self.own, &moved.target);
+            let shown = &moved.shown;
             let path = &moved.held.path;
             if self.digest(&moved.held).as_ref() != Some(&moved.sha256) {
                 let why = format!(
@@ -392,8 +407,13 @@ mod tests {
     fn sidecar(former: &str) -> TestDir {
         let dir = TestDir::new();
         fs::create_dir_all(dir.at("translations/main/docs")).unwrap();
-        fs::write(dir.at("translations/main/docs/guide-ja.md"), former).unwrap();
+        fs::write(target(&dir), former).unwrap();
         dir
+    }
+
+    /// Where the guide's translation is in the set `main`.
+    fn target(dir: &TestDir) -> String {
+        set_path(dir.path(), "main", TARGET)
     }
 
     fn promoting(store: &str) -> Promoting<'_> {
@@ -411,13 +431,15 @@ mod tests {
         let dir = sidecar("edited");
         let mut promoting = promoting(dir.path());
         let recorded = sha256(b"recorded");
-        let placed = promoting.place(TARGET, b"new", Some(&recorded)).unwrap();
+        let shown = target(&dir);
+        let placed = promoting
+            .place(TARGET, &shown, b"new", Some(recorded))
+            .unwrap();
         let Placed::Kept(why) = placed else {
             panic!("replaced");
         };
         assert!(why.ends_with("changed meanwhile; not replaced"), "{why}");
-        let target = dir.at("translations/main/docs/guide-ja.md");
-        assert_eq!(fs::read_to_string(target).unwrap(), "edited");
+        assert_eq!(fs::read_to_string(&shown).unwrap(), "edited");
         assert!(names(&dir.at(".state/moved/translations/main")).is_empty());
     }
 
@@ -427,7 +449,7 @@ mod tests {
         let mut promoting = promoting(dir.path());
         let (from, name) = record::parent(dir.path(), "main", TARGET, None).unwrap();
         let held = promoting.hold(&from, name).unwrap();
-        let target = dir.at("translations/main/docs/guide-ja.md");
+        let target = target(&dir);
         fs::write(&target, "another").unwrap();
         let kept = promoting.restore(held, &from).unwrap_err();
         assert_eq!(kept, dir.at(".state/moved/translations/main/1/guide-ja.md"));
