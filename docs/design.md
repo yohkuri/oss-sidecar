@@ -645,14 +645,14 @@ checks that `$SHELL -c true` prints nothing.
   prelude starts the tool with `exec`, so that timeout reaches the tool and not
   only the shell. Codex hashes the timeout into the hook's identity, so changing
   it later means reviewing the hook again (source).
-- **Failure means no decision and no context.** On an error or at the deadline,
-  the dispatcher exits 0 and prints `{}`, or the context prepared so far, such
-  as SessionStart's or the notices held for the call (below). When a link exists
+- **Failure means no decision.** On an error or at the deadline, the
+  dispatcher exits 0 and prints `{}`, or the context prepared so far, such as
+  SessionStart's or the notices held for the call (below). When a link exists
   but fails its check, or a call fails, the output also carries one line for
-  you through the agent's notice channel, naming
-  `sidecar doctor`; nothing reaches the model. An exit code alone is not
-  neutral: exit 2 turns a Codex Stop hook's stderr into a continuation prompt,
-  and plain text on stdout from a SessionStart hook reaches the model in Claude
+  you through the agent's notice channel, naming `sidecar doctor`; nothing
+  about the failure reaches the model. An exit code alone is not neutral:
+  exit 2 turns a Codex Stop hook's stderr into a continuation prompt, and plain
+  text on stdout from a SessionStart hook reaches the model in Claude
   Code and Codex (docs, source). So the prelude exits 0 when the executable is
   missing, and `setup` refuses a path that is not an executable file. Every
   released version keeps the `hook` subcommand, so an executable that is there
