@@ -4,7 +4,7 @@
 use std::fmt;
 use std::fs::File;
 
-use super::catalog::{name_key, placement_problems, untranslated};
+use super::catalog::{as_listed, name_key, placement_problems, untranslated};
 use super::record::{self, Entry, set_path};
 use super::{translation_name, unusable};
 use crate::base::digest::{is_sha256, sha256};
@@ -117,6 +117,9 @@ pub fn record(
     let own = handoff::note_name(&full_ref);
     let suffix = &settings.suffix;
     let listed = super::listed(git, top)?;
+    // As Git spells it, where the file system takes another spelling for it.
+    let source = &as_listed(top, &[source], &listed)[0];
+    let source = source.as_str();
     let document = |name: &str| !matches!(fsx::is_regular(top, name), Ok(false));
     if !listed.iter().any(|name| name == source) || !document(source) {
         let why = "not a public document; git ls-files lists no such Markdown file";
@@ -193,12 +196,13 @@ pub fn record(
         suffix: suffix.clone(),
     };
     saved.entries.insert(source.to_owned(), entry);
-    // What was checked is still so just before the record says it.
-    source_now()?;
+    // What was checked is still so just before the record says it: the
+    // branch first, as asking Git takes the longest.
     if branch()?.as_deref() != Some(full_ref.as_str()) {
         let why = "the branch changed meanwhile; run the command again";
         return Err(Error::Refused(why.to_owned()));
     }
+    source_now()?;
     if record::read(store, &own, &target)?.as_deref() != Some(&translated[..]) {
         return Err(Error::Refused(format!(
             "{shown} changed meanwhile; run the command again"

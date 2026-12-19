@@ -1,6 +1,6 @@
 //! The sets of translations in the sidecar and what their records say.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -52,8 +52,8 @@ impl Entry {
 pub struct Record {
     /// The full ref of the branch that writes the set.
     pub full_ref: Option<String>,
-    /// By the path of the source.
-    pub entries: HashMap<String, Entry>,
+    /// By the path of the source, in byte order.
+    pub entries: BTreeMap<String, Entry>,
 }
 
 impl Record {
@@ -181,11 +181,8 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
 /// entries go in the order of their sources, each with its fields in the
 /// order of their names, as the Python version writes them.
 pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String> {
-    let mut sources: Vec<&String> = record.entries.keys().collect();
-    sources.sort();
     let mut translations = json::Map::new();
-    for source in sources {
-        let entry = &record.entries[source];
+    for (source, entry) in &record.entries {
         let fields = serde_json::json!({
             "lang": entry.lang,
             "source_sha256": entry.source_sha256,
