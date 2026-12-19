@@ -6,7 +6,9 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 
-use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, renameat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, Mode, OFlags, linkat, mkdirat, open, openat, renameat, statat, unlinkat,
+};
 use rustix::io::{Errno, retry_on_intr};
 
 use super::Stat;
@@ -170,6 +172,13 @@ impl Dir {
     /// have to be on one file system.
     pub fn rename_into(&self, name: Component, to: &Dir) -> io::Result<()> {
         Ok(renameat(self, name.0, to, name.0)?)
+    }
+
+    /// Gives the file `name` the name `to_name` in `to` as well, without
+    /// following a symlink. Anything already there, a symlink included, is
+    /// an error: nothing is replaced. Both have to be on one file system.
+    pub fn link(&self, name: Component, to: &Dir, to_name: Component) -> io::Result<()> {
+        Ok(linkat(self, name.0, to, to_name.0, AtFlags::empty())?)
     }
 
     /// Removes the directory `name`, which is empty.

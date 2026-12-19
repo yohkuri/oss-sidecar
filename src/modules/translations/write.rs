@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs::File;
 
 use super::catalog::{as_listed, document, name_key, placement_problems, untranslated};
-use super::record::{self, Entry, set_path};
+use super::record::{self, Entry, Record, set_path};
 use super::{translation_name, unusable};
 use crate::base::digest::{is_sha256, sha256};
 use crate::fsx::{self, Component, Dir, Found, Mode, lock_exclusive};
@@ -79,7 +79,8 @@ pub fn writing(git: &Git, store: &str) -> Result<Writing, Error> {
 
 const PRIVATE: Mode = Mode::from_raw_mode(0o700);
 
-fn refuse_unusable(git: &Git, store: &str) -> Result<(), Error> {
+/// Refuses when the sidecar `store` takes no translation ([`unusable`]).
+pub(super) fn refuse_unusable(git: &Git, store: &str) -> Result<(), Error> {
     match unusable(git, store)? {
         Some(why) => Err(Error::Refused(why)),
         None => Ok(()),
@@ -178,11 +179,6 @@ pub fn record(
     if let Some(why) = record::foreign(store, &own, &saved, &full_ref) {
         return Err(Error::Refused(why));
     }
-    // The entries of other sources whose translation is this file go.
-    let key = name_key(&target, ignore_case);
-    saved.entries.retain(|other, entry| {
-        other == source || name_key(&translation_name(other, &entry.suffix), ignore_case) != key
-    });
     saved.full_ref = Some(full_ref);
     let entry = Entry {
         source_sha256: source_sha.to_owned(),
@@ -190,7 +186,7 @@ pub fn record(
         lang: settings.lang.clone(),
         suffix: suffix.clone(),
     };
-    saved.entries.insert(source.to_owned(), entry);
+    enter(&mut saved, source, entry, ignore_case);
     // What was checked is still so just before the record says it: the
     // branch first, as asking Git takes the longest.
     if branch()? != saved.full_ref {
@@ -205,4 +201,15 @@ pub fn record(
     }
     record::save(store, &own, &saved)?;
     Ok(format!("{shown} for {source} at {source_sha}"))
+}
+
+/// Puts `entry` in `record` for `source`, in place of the entries of other
+/// sources whose translation is the same file, as the sidecar's file system
+/// compares names.
+pub(super) fn enter(record: &mut Record, source: &str, entry: Entry, ignore_case: bool) {
+    let key = name_key(&translation_name(source, &entry.suffix), ignore_case);
+    record.entries.retain(|other, there| {
+        other == source || name_key(&translation_name(other, &there.suffix), ignore_case) != key
+    });
+    record.entries.insert(source.to_owned(), entry);
 }

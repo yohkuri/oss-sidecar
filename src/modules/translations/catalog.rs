@@ -53,12 +53,12 @@ pub enum State {
 /// Which translation applies to a document, or what it lacks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
-    /// The one in `set`, with this SHA-256. Unless `placeable`, none can be
-    /// written to the own set even so.
+    /// The one in `set`, with this SHA-256. None can be written to the own
+    /// set even so for the reason `unplaceable` gives, if any.
     Matching {
         set: String,
         sha256: String,
-        placeable: bool,
+        unplaceable: Option<String>,
     },
     /// Only the one in `set`, which changed after its record.
     Modified {
@@ -73,6 +73,20 @@ pub enum Status {
     Unplaceable(String),
     /// `.untranslated` lists the document.
     Excluded,
+}
+
+impl Status {
+    /// The state `tr status` shows.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Status::Matching { .. } => "matching",
+            Status::Modified { .. } => "modified",
+            Status::Stale { .. } => "stale",
+            Status::Missing => "missing",
+            Status::Unplaceable(_) => "unplaceable",
+            Status::Excluded => "excluded",
+        }
+    }
 }
 
 /// Every public document of a worktree, against every set.
@@ -334,10 +348,10 @@ impl Catalog {
             }
         }
         let status = match (matching, unplaceable, modified, stale) {
-            (Some((set, sha256)), why, _, _) => Status::Matching {
+            (Some((set, sha256)), unplaceable, _, _) => Status::Matching {
                 set,
                 sha256,
-                placeable: why.is_none(),
+                unplaceable,
             },
             (_, Some(why), _, _) => Status::Unplaceable(why),
             (_, _, Some(set), _) => Status::Modified { set },

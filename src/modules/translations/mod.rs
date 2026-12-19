@@ -9,13 +9,14 @@
 //! made with. Files in the sets and in the worktree are reached through no
 //! symlink.
 //!
-//! What writes the sets is in [`write`]; what the hooks say of them is in
-//! `hook::translations`.
+//! What writes the sets is in [`write`] and `promote`; what the hooks say
+//! of them is in `hook::translations`.
 //!
 //! Unlike Python, an own set that is no directory is reported rather than
 //! passed over, and so is an `.untranslated` that is not UTF-8.
 
 mod catalog;
+mod promote;
 mod record;
 pub mod write;
 
@@ -23,6 +24,7 @@ pub use catalog::{
     Catalog, Doc, Error, State, Status, as_listed, catalog, digest, listed, name_key,
     placement_problems,
 };
+pub use promote::promote;
 pub use record::{is_source, set_dir, set_path};
 pub use write::record;
 
@@ -110,12 +112,7 @@ pub fn status(
             return Ok(());
         }
     };
-    for source in wanted {
-        if !catalog.docs.iter().any(|doc| doc.source == *source) {
-            let why = "not a public Markdown document of this worktree";
-            report.problem("unknown", format!("{source}: {why}"));
-        }
-    }
+    report_unknown(&catalog, wanted, report);
     if catalog.own.is_none() {
         let why = "translations are recorded per branch, so none is written here";
         report.add("detached", format!("{top}: HEAD is detached; {why}"));
@@ -143,8 +140,9 @@ pub fn status(
     // Else `tr promote` copies nothing.
     if catalog.sets_read() {
         for doc in &catalog.docs {
-            match shown.promotable(doc) {
-                Ok(Some((from, own))) => {
+            match promote::promotion(&catalog, store, &settings.suffix, doc) {
+                Ok(promote::Promotion::Copy { from, .. }) => {
+                    let own = catalog.own.as_deref().unwrap_or_default();
                     let source = &doc.source;
                     let command = format!(
                         "{} tr promote -- {}",
@@ -156,7 +154,7 @@ pub fn status(
                     );
                     report.add("promotable", format!("{source}: {why}"));
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(why) => report.unchecked("unreadable", why),
             }
         }
@@ -203,16 +201,16 @@ impl Shown<'_> {
             }
             (None, None) => DETACHED.to_owned(),
         };
-        let (state, mut line) = match status {
-            Status::Matching { set, .. } => ("matching", path(set)),
-            Status::Excluded => ("excluded", format!("listed in {UNTRANSLATED}")),
-            Status::Unplaceable(why) => ("unplaceable", why.clone()),
+        let mut line = match status {
+            Status::Matching { set, .. } => path(set),
+            Status::Excluded => format!("listed in {UNTRANSLATED}"),
+            Status::Unplaceable(why) => why.clone(),
             Status::Modified { set } => {
                 let mut line = format!("{} changed after its record", path(set));
                 if own == Some(set) {
                     line += &format!("; once it is right, run {}", record());
                 }
-                ("modified", line)
+                line
             }
             Status::Stale { other } => {
                 let why = "translations exist only for another version, language or suffix";
@@ -221,14 +219,11 @@ impl Shown<'_> {
                     Some(own) if path(own) == *other => "update",
                     _ => "write",
                 };
-                let line = format!("{why}, such as {other}; {}", place(verb));
-                ("stale", line)
+                format!("{why}, such as {other}; {}", place(verb))
             }
-            Status::Missing => {
-                let line = format!("no translation of source {digest}; {}", place("write"));
-                ("missing", line)
-            }
+            Status::Missing => format!("no translation of source {digest}; {}", place("write")),
         };
+        let state = status.name();
         if self.named && !line.contains(digest.as_str()) {
             line += &format!(" (source {digest})");
         }
@@ -254,30 +249,15 @@ impl Shown<'_> {
         let path = join(self.top, source);
         below(&path, self.cwd).unwrap_or(&path).to_owned()
     }
+}
 
-    /// The set whose translation of the document `tr promote` would copy,
-    /// and the own one it would go into. None when no other set's applies or
-    /// the own set's would be lost: one that differs and matches no record of
-    /// it. An error says why the own set's cannot be read.
-    fn promotable<'d>(&'d self, doc: &'d Doc) -> Result<Option<(&'d str, &'d str)>, String> {
-        let State::Read {
-            status:
-                Status::Matching {
-                    set,
-                    sha256,
-                    placeable: true,
-                },
-            ..
-        } = &doc.state
-        else {
-            return Ok(None);
-        };
-        let Some((own, record)) = self.catalog.own_record().filter(|(own, _)| own != set) else {
-            return Ok(None);
-        };
-        let target = translation_name(&doc.source, self.suffix);
-        let lost = record::digest(self.store, own, &target)?
-            .is_some_and(|there| there != *sha256 && !record.holds(&target, &there));
-        Ok((!lost).then_some((set, own)))
+/// Reports each of `wanted`, paths from the worktree's root, that is no
+/// document of the catalog.
+fn report_unknown(catalog: &Catalog, wanted: &[String], report: &mut Report) {
+    for source in wanted {
+        if !catalog.docs.iter().any(|doc| doc.source == *source) {
+            let why = "not a public Markdown document of this worktree";
+            report.problem("unknown", format!("{source}: {why}"));
+        }
     }
 }

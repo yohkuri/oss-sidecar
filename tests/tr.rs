@@ -48,9 +48,23 @@ impl Translated {
     }
 
     /// `tr record` of `docs/guide.md` as it is now, with a Git that first
-    /// runs the shell line `then` at its `nth` call whose arguments hold
-    /// `when`. Only Git is on the PATH: the line uses builtins.
+    /// runs the shell line `then` as [`Translated::meanwhile`] says.
     fn record_meanwhile(&self, when: &str, nth: u32, then: &str) -> (Option<i32>, String, String) {
+        let text = fs::read_to_string(self.0.at("foo/docs/guide.md")).unwrap();
+        let command = self.record_command("foo", "docs/guide.md", &text);
+        self.meanwhile(command, when, nth, then)
+    }
+
+    /// Runs `command` with a Git that first runs the shell line `then` at its
+    /// `nth` call whose arguments hold `when`. Only Git is on the PATH: the
+    /// line uses builtins, or the Git at [`Translated::real_git`].
+    fn meanwhile(
+        &self,
+        mut command: Command,
+        when: &str,
+        nth: u32,
+        then: &str,
+    ) -> (Option<i32>, String, String) {
         let count = self.0.at("calls");
         let first = format!(
             "case \"$*\" in *'{when}'*) n=0; [ -f '{count}' ] && read n < '{count}'; \
@@ -61,9 +75,12 @@ impl Translated {
             &first,
         );
         let _ = fs::remove_file(&count);
-        let text = fs::read_to_string(self.0.at("foo/docs/guide.md")).unwrap();
-        let mut command = self.record_command("foo", "docs/guide.md", &text);
         told(command.env("PATH", format!("{dir}:{}", self.0.at("bin"))))
+    }
+
+    /// The Git that the one of [`Translated::meanwhile`] runs.
+    fn real_git(&self) -> String {
+        self.0.at("bin/git")
     }
 
     fn saved(&self, set: &str) -> Value {
@@ -366,4 +383,211 @@ fn tr_record_finds_the_worktree_from_the_document() {
         )),
         "{err}"
     );
+}
+
+/// The guide with a line more, as `feature` has it.
+const DOC_NEW: &str = "# Title\n\nText.\n\n```sh\necho hi\n```\n\n## Part\nNew.\n";
+const DOC_JA_NEW: &str = "# タイトル\n\n本文。\n\n```sh\necho hi\n```\n\n## 部\n新。\n";
+/// What a set's translation of the guide is kept at once moved aside.
+const HELD: &str = "foo-local/.state/moved/translations/main/1/guide-ja.md";
+
+impl Translated {
+    /// `tr promote` with `args`, in the checkout.
+    fn promote(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        self.0.run("foo", &[&["tr", "promote"], args].concat())
+    }
+
+    /// `tr promote` with a Git that first runs the shell line `then` as the
+    /// branch is asked for the second time, just before the record is saved.
+    fn promote_meanwhile(&self, then: &str) -> (Option<i32>, String, String) {
+        let command = self.0.command("foo", &["tr", "promote"]);
+        self.meanwhile(command, "symbolic-ref", 2, then)
+    }
+}
+
+/// The fixture after `feature`, whose set recorded a translation of the
+/// guide with a line more, was merged into `main`; with `stale`, `main`'s
+/// set recorded one of the guide before.
+fn merged(stale: bool) -> Translated {
+    let fx = with_doc();
+    if stale {
+        fx.record("main", DOC, DOC_JA);
+    }
+    fx.git(&["switch", "-q", "-c", "feature"]);
+    fx.write("docs/guide.md", DOC_NEW);
+    fx.record("feature", DOC_NEW, DOC_JA_NEW);
+    fx.commit();
+    fx.git(&["switch", "-q", "main"]);
+    fx.git(&["merge", "-q", "--ff-only", "feature"]);
+    fx
+}
+
+#[test]
+fn tr_promote_copies_into_the_branchs_set() {
+    let fx = merged(false);
+    let (from, to) = (
+        fx.set("feature", "docs/guide-ja.md"),
+        fx.set("main", "docs/guide-ja.md"),
+    );
+    let copied = format!("{from} to {to}");
+    // A dry run takes no lock, and makes nothing.
+    let (code, out, err) = fx.promote(&["--dry-run"]);
+    let line = format!("would-copy {copied}");
+    assert_eq!((code, lines(&out), err.as_str()), (Some(0), vec![line], ""));
+    assert!(fs::symlink_metadata(&to).is_err());
+    assert!(fs::symlink_metadata(fx.0.at("foo-local/.state")).is_err());
+
+    let (code, out, err) = fx.promote(&[]);
+    let line = format!("copied {copied}");
+    assert_eq!((code, lines(&out), err.as_str()), (Some(0), vec![line], ""));
+    assert_eq!(fs::read_to_string(&to).unwrap(), DOC_JA_NEW);
+    assert_eq!(fs::read_to_string(&from).unwrap(), DOC_JA_NEW);
+    assert_eq!(fx.saved("main")["ref"], "refs/heads/main");
+    fx.holds("main", &["docs/guide.md"]);
+    fx.says(0, &[&format!("matching docs/guide.md: {to}")]);
+    // Nothing was moved aside.
+    assert!(fs::symlink_metadata(fx.0.at("foo-local/.state/moved")).is_err());
+
+    // A named document tells why it is not copied.
+    let (code, out, _) = fx.promote(&["docs/guide.md", "nope.md"]);
+    let skipped = "docs/guide.md: matching, with no translation in another set to promote";
+    let unknown = "nope.md: not a public Markdown document of this worktree";
+    let want = [format!("unknown {unknown}"), format!("skipped {skipped}")];
+    assert_eq!((code, lines(&out)), (Some(1), want.to_vec()));
+}
+
+#[test]
+fn tr_promote_replaces_a_stale_translation_and_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = merged(true);
+    let target = fx.set("main", "docs/guide-ja.md");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let (code, out, err) = fx.promote(&[]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), DOC_JA_NEW);
+    let mode = fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let digest = sha256(DOC_NEW.as_bytes());
+    assert_eq!(
+        fx.saved("main")["translations"]["docs/guide.md"]["source_sha256"],
+        digest.as_str()
+    );
+    // The former one is gone, with the directory it was moved into.
+    let aside = fx.0.at("foo-local/.state/moved/translations/main");
+    assert_eq!(fs::read_dir(aside).unwrap().count(), 0);
+}
+
+#[test]
+fn tr_promote_keeps_a_translation_no_record_vouches_for() {
+    let kept = |fx: &Translated, args: &[&str], target: &str, text: &str| {
+        let (code, out, err) = fx.promote(args);
+        let why =
+            format!("kept {target} differs from its record or has none; move it aside to promote");
+        assert_eq!((code, lines(&out), err.as_str()), (Some(1), vec![why], ""));
+        assert_eq!(fs::read_to_string(target).unwrap(), text);
+    };
+    // Edited after its record.
+    let fx = merged(true);
+    let target = fx.set("main", "docs/guide-ja.md");
+    let edited = format!("{DOC_JA}手直し。\n");
+    put(&target, &edited);
+    kept(&fx, &[], &target, &edited);
+
+    // With no record.
+    let fx = merged(false);
+    let target = fx.set("main", "docs/guide-ja.md");
+    put(&target, "手で書いた訳\n");
+    kept(&fx, &[], &target, "手で書いた訳\n");
+
+    // The own set's, edited beside a match elsewhere, which applies.
+    let fx = with_doc();
+    fx.record("main", DOC, DOC_JA);
+    fx.git(&["switch", "-q", "-c", "feature"]);
+    let own = fx.record("feature", DOC, DOC_JA);
+    let edited = format!("{DOC_JA}追記。\n");
+    put(&own, &edited);
+    let (_, lines) = fx.status(&[]);
+    assert!(
+        !lines.iter().any(|line| line.starts_with("promotable")),
+        "{lines:?}"
+    );
+    kept(&fx, &["--dry-run"], &own, &edited);
+}
+
+#[test]
+fn tr_promote_copies_nothing_while_a_record_cannot_be_used() {
+    let fx = merged(false);
+    let target = fx.set("main", "docs/guide-ja.md");
+    put(&fx.set("zzz", ".record.json"), "{");
+    let (code, out, err) = fx.promote(&[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.contains("not JSON"), "{err}");
+    assert!(
+        err.contains("nothing is promoted until it can be read"),
+        "{err}"
+    );
+    assert!(fs::symlink_metadata(&target).is_err());
+
+    // The own set's record, by another name of it, names another branch.
+    let fx = merged(false);
+    fx.write_record("MAIN", "other", "");
+    if fs::symlink_metadata(fx.set("main", ".record.json")).is_err() {
+        return; // The file system tells case apart.
+    }
+    let (_, lines) = fx.status(&[]);
+    assert!(
+        !lines.iter().any(|line| line.starts_with("promotable")),
+        "{lines:?}"
+    );
+    let (code, _, err) = fx.promote(&[]);
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains("names refs/heads/other, not refs/heads/main"),
+        "{err}"
+    );
+}
+
+#[test]
+fn tr_promote_keeps_the_former_translation_when_the_record_is_not_saved() {
+    let fx = merged(true);
+    let target = fx.set("main", "docs/guide-ja.md");
+    let switch = format!(
+        "'{}' -C '{}' switch -q -c other",
+        fx.real_git(),
+        fx.0.at("foo")
+    );
+    let (code, out, err) = fx.promote_meanwhile(&switch);
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(err.contains("the branch changed meanwhile"), "{err}");
+    let held = fx.0.at(HELD);
+    let why = format!("kept the former {target} is kept at {held}, since the record was not saved");
+    let copied = format!(
+        "copied {} to {target}",
+        fx.set("feature", "docs/guide-ja.md")
+    );
+    assert_eq!(lines(&out), [copied, why]);
+    assert_eq!(fs::read_to_string(&held).unwrap(), DOC_JA);
+    let digest = sha256(DOC.as_bytes());
+    assert_eq!(
+        fx.saved("main")["translations"]["docs/guide.md"]["source_sha256"],
+        digest.as_str()
+    );
+}
+
+#[test]
+fn tr_promote_keeps_a_former_translation_edited_after_its_move() {
+    let fx = merged(true);
+    let target = fx.set("main", "docs/guide-ja.md");
+    let held = fx.0.at(HELD);
+    let (code, out, err) = fx.promote_meanwhile(&format!("printf 'edited\\n' > '{held}'"));
+    assert_eq!(code, Some(1), "{out}{err}");
+    let why = format!(
+        "kept {target}: the former translation changed after it was moved aside, and is kept at {held}"
+    );
+    assert!(lines(&out).contains(&why), "{out}");
+    assert_eq!(fs::read_to_string(&held).unwrap(), "edited\n");
+    assert_eq!(fs::read_to_string(&target).unwrap(), DOC_JA_NEW);
+    fx.holds("main", &["docs/guide.md"]);
+    fx.says(0, &[&format!("matching docs/guide.md: {target}")]);
 }

@@ -1528,8 +1528,12 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   a merge, so that each set holds what its branch reads. It copies rather than
   moves, since the other branch may still use it. It replaces a translation in
   the current branch's set only when that one still matches its own record; one
-  edited after its record, or never recorded, stays, and is reported.
-  `tr status` lists the candidates.
+  edited after its record, or never recorded, stays, and is reported. It never
+  overwrites a file: it moves the one it replaces aside into `.state/`, puts it
+  back when it changed meanwhile, and deletes it once the saved record no
+  longer names it, unless it changed after its move. When it stops before then,
+  it says where each former translation is kept. `tr status` lists the
+  candidates.
 - **Pruning**: translations are ignored in the sidecar and so not in Git, and a
   deleted branch's set can hold the only copy of a translation not yet promoted.
   A set is therefore never deleted with its branch. `tr prune` cleans up sets
@@ -2292,7 +2296,11 @@ sidecar --version                                      print the version
   encoding. The Python `tr status` lists candidates for `tr promote` while
   another set's record cannot be read, the Python `tr record` takes the
   worktree from the directory it runs in, and an unexpected error in the Python
-  version prints a traceback. The Python hooks wait until the agent's timeout
+  version prints a traceback. The Python `tr promote` moves a translation aside
+  into a directory named after the time and random digits rather than the first
+  free number, checks the branch before it copies rather than just before it
+  saves the record, and says where former translations are kept only when the
+  record could not be saved. The Python hooks wait until the agent's timeout
   for a write of their output that does not finish, tell a sidecar path that is
   not valid UTF-8 with a notice and give Codex the pointer for a checkout path
   that is not, write such a path in a notice with escapes where the Rust hooks
