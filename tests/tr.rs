@@ -650,8 +650,9 @@ fn pruned() -> Translated {
     fx
 }
 
-/// The files of the sidecar but its `.git`, with what they hold.
-fn snapshot(fx: &Translated) -> Vec<(String, Vec<u8>)> {
+/// The directories and files below `root` but a `.git`, with what the files
+/// hold.
+fn snapshot(root: &str) -> Vec<(String, Vec<u8>)> {
     fn walk(dir: &std::path::Path, found: &mut Vec<(String, Vec<u8>)>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -670,7 +671,7 @@ fn snapshot(fx: &Translated) -> Vec<(String, Vec<u8>)> {
         }
     }
     let mut found = Vec::new();
-    walk(std::path::Path::new(&fx.0.at("foo-local")), &mut found);
+    walk(std::path::Path::new(root), &mut found);
     found.sort();
     found
 }
@@ -685,11 +686,12 @@ fn tr_prune_removes_what_another_set_keeps_and_lists_the_rest() {
     // A dry run takes no lock, and changes nothing, not even the empty
     // directories that a run removes.
     fs::create_dir_all(fx.set("gone", "empty/inner")).unwrap();
-    let before = snapshot(&fx);
+    let sidecar = fx.0.at("foo-local");
+    let before = snapshot(&sidecar);
     let (code, out, err) = fx.prune(&["--dry-run"]);
     let want = vec![format!("would-remove {removed}"), kept.clone()];
     assert_eq!((code, lines(&out), err.as_str()), (Some(1), want, ""));
-    assert_eq!(snapshot(&fx), before);
+    assert_eq!(snapshot(&sidecar), before);
     assert!(fs::symlink_metadata(fx.0.at("foo-local/.state")).is_err());
 
     let (code, out, err) = fx.prune(&[]);
@@ -723,25 +725,22 @@ fn tr_prune_removes_a_set_once_nothing_is_left() {
     );
     let removed = format!("{}, which main keeps", fx.set("gone", "docs/guide-ja.md"));
     let (code, out, err) = fx.prune(&["--dry-run"]);
-    let want = [
+    let want = vec![
         format!("would-remove {removed}"),
         format!("would-drop {dropped}"),
         format!("would-remove {set}"),
     ];
-    assert_eq!(
-        (code, lines(&out), err.as_str()),
-        (Some(0), want.to_vec(), "")
-    );
+    assert_eq!((code, lines(&out), err.as_str()), (Some(0), want, ""));
     assert!(fx.has("gone", "docs/guide-ja.md"));
 
     let (code, out, _) = fx.prune(&[]);
-    let want = [
+    let want = vec![
         format!("removed {removed}"),
         format!("dropped {dropped}"),
         format!("removed {set}"),
     ];
-    assert_eq!((code, lines(&out)), (Some(0), want.to_vec()));
-    assert!(fs::symlink_metadata(&set).is_err());
+    assert_eq!((code, lines(&out)), (Some(0), want));
+    assert!(!fx.has("gone", ""));
 }
 
 #[test]
@@ -780,7 +779,8 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
     put(&extra, "extra\n");
     fx.unmatched("zz");
     put(&fx.set("zz", ".record.json"), "{");
-    let before = snapshot(&fx);
+    let zz = fx.set("zz", "");
+    let before = snapshot(&zz);
     let (code, out, _) = fx.prune(&[]);
     assert_eq!(code, Some(2), "{out}");
     let out = lines(&out);
@@ -791,12 +791,7 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
     let unread =
         |line: &String| line.starts_with("unreadable ") && line.ends_with("; the set is kept");
     assert!(out.iter().any(unread), "{out:?}");
-    let zz: Vec<_> = before
-        .iter()
-        .filter(|(path, _)| path.contains("/zz/"))
-        .collect();
-    let now = snapshot(&fx);
-    assert!(zz.iter().all(|file| now.contains(file)), "{now:?}");
+    assert_eq!(snapshot(&zz), before);
     assert_eq!(fs::read_to_string(&extra).unwrap(), "extra\n");
 
     // The copy that would be kept cannot be read, so it does not count.
@@ -837,7 +832,7 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
 fn tr_prune_takes_a_live_set_under_another_spelling_for_live() {
     let fx = pruned();
     // Only where the file system takes it for the same directory.
-    if fs::symlink_metadata(fx.set("MAIN", "")).is_err() {
+    if !fx.has("MAIN", "") {
         return;
     }
     fs::rename(fx.set("main", ""), fx.set("MAIN", "")).unwrap();

@@ -36,11 +36,15 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
         report.add("ok", format!("{store}/{DIR}/: {why}"));
         return Ok(());
     }
+    // Where a copy may be kept: the live sets first, then the pruned ones,
+    // each in byte order of the names.
     let mut records = Vec::new();
+    let mut to_prune = Vec::new();
     for name in &names {
         let is_pruned = pruned.contains(&name.as_str());
         match record::load(store, name) {
-            Ok(record) => records.push((name.as_str(), record, is_pruned)),
+            Ok(record) if is_pruned => to_prune.push((name.as_str(), record)),
+            Ok(record) => records.push((name.as_str(), record)),
             Err(why) if is_pruned => {
                 report.unchecked("unreadable", format!("{why}; the set is kept"))
             }
@@ -50,28 +54,27 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
             ),
         }
     }
-    // Where a copy may be kept: the live sets first, then the pruned ones.
-    records.sort_by_key(|(_, _, is_pruned)| *is_pruned);
-    let pruning = Pruning {
-        store,
-        ignore_case: git.ignore_case(store)?,
-        records: &records,
-    };
-    for (name, record, is_pruned) in &records {
-        if *is_pruned {
-            pruning.set(name, record, report)?;
-        }
+    let first = records.len();
+    records.extend(to_prune);
+    let ignore_case = git.ignore_case(store)?;
+    for (i, (name, record)) in records.iter().enumerate().skip(first) {
+        let pruning = Pruning {
+            store,
+            ignore_case,
+            kept: &records[..i],
+        };
+        pruning.set(name, record, report)?;
     }
     Ok(())
 }
 
-/// What `tr prune` knows of the sets.
+/// What `tr prune` knows while it prunes a set.
 struct Pruning<'r> {
     store: &'r str,
     ignore_case: bool,
-    /// Each set whose record was read, with it and whether it is pruned:
-    /// the live ones first, each part in byte order of the names.
-    records: &'r [(&'r str, Record, bool)],
+    /// The sets whose copies count, with their records: the live ones,
+    /// then those pruned before.
+    kept: &'r [(&'r str, Record)],
 }
 
 impl Pruning<'_> {
@@ -111,7 +114,7 @@ impl Pruning<'_> {
                 report.problem("kept", format!("{shown}: {why}"));
                 continue;
             }
-            let Some(keeper) = self.keeper(name, source, entry, &target) else {
+            let Some(keeper) = self.keeper(source, entry, &target) else {
                 let why = "no other set keeps this translation";
                 report.problem("kept", format!("{shown}: {why}"));
                 continue;
@@ -135,7 +138,8 @@ impl Pruning<'_> {
             .map(|entry| key(&target(entry)))
             .collect();
         let mut found = Found::default();
-        let walked = Dir::open_under(store, &[Component::of(DIR), set_part(name)?], None)
+        let part = set_part(name)?;
+        let walked = Dir::open_under(store, &[Component::of(DIR), part], None)
             .and_then(|dir| walk(&dir, "", !report.dry_run, &mut found));
         let mut left = record.entries.len() > removed.len();
         if let Err(e) = walked {
@@ -155,16 +159,13 @@ impl Pruning<'_> {
             left = true;
         }
         if !left {
-            match if report.dry_run {
-                Ok(())
+            if !report.dry_run
+                && let Err(e) = remove_set(store, part)
+            {
+                report.problem("kept", format!("{shown}/: {e}"));
             } else {
-                remove_set(store, name)
-            } {
-                Ok(()) => {
-                    report.did(Action::Removed, format!("{shown}/"));
-                    return Ok(());
-                }
-                Err(e) => report.problem("kept", format!("{shown}/: {e}")),
+                report.did(Action::Removed, format!("{shown}/"));
+                return Ok(());
             }
         }
         if report.dry_run || removed.is_empty() {
@@ -175,14 +176,13 @@ impl Pruning<'_> {
         record::save(store, name, &saved).map_err(Error::Refused)
     }
 
-    /// The first set after the live ones and those pruned before `name`
-    /// whose record holds `entry` for `source`, and whose translation at
-    /// `target` is still what the entry says.
-    fn keeper(&self, name: &str, source: &str, entry: &Entry, target: &str) -> Option<&str> {
-        let candidates = self.records.iter().filter(|(other, record, is_pruned)| {
-            (!is_pruned || *other < name) && record.entries.get(source) == Some(entry)
-        });
-        candidates.map(|(other, ..)| *other).find(|other| {
+    /// The first set of those whose copies count whose record holds
+    /// `entry` for `source`, and whose translation at `target` is still what
+    /// the entry says.
+    fn keeper(&self, source: &str, entry: &Entry, target: &str) -> Option<&str> {
+        let candidates = self.kept.iter();
+        let candidates = candidates.filter(|(_, record)| record.entries.get(source) == Some(entry));
+        candidates.map(|(other, _)| *other).find(|other| {
             let path = format!("{DIR}/{other}/{target}");
             fsx::read_settled(self.store, &path)
                 .is_some_and(|data| sha256(&data) == entry.translation_sha256)
@@ -231,9 +231,8 @@ fn walk(dir: &Dir, prefix: &str, remove: bool, found: &mut Found) -> io::Result<
     Ok(empty)
 }
 
-/// Removes the set `name`, with its record, once nothing else is in it.
-fn remove_set(store: &str, name: &str) -> io::Result<()> {
-    let part = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
+/// Removes the set `part`, with its record, once nothing else is in it.
+fn remove_set(store: &str, part: Component) -> io::Result<()> {
     let sets = Dir::open_under(store, &[Component::of(DIR)], None)?;
     match sets.child(part, None)?.unlink(Component::of(RECORD)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
