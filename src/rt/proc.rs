@@ -393,9 +393,9 @@ fn code(status: ExitStatus) -> i32 {
 }
 
 /// Both of the child's pipes to their end, each closed there, with `input`
-/// written to its stdin meanwhile. The stdin is closed once all of it is
-/// written, once the child stops reading it, or at the latest once both
-/// pipes end. `Timeout` when `limit` comes first.
+/// written to its stdin meanwhile, which is closed once all of it is
+/// written or the child stops reading it. `Timeout` when `limit` comes
+/// first.
 fn read_all(
     child: &mut Child,
     mut input: &[u8],
@@ -410,9 +410,12 @@ fn read_all(
     }
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let mut buf = vec![0; READ_SIZE];
-    while child.stdout.is_some() || child.stderr.is_some() {
+    loop {
         if input.is_empty() {
             stdin = None;
+        }
+        if child.stdout.is_none() && child.stderr.is_none() && stdin.is_none() {
+            break;
         }
         // poll ignores the entry of a closed pipe, whose fd is negative.
         let mut fds = [
@@ -1354,6 +1357,17 @@ pub(crate) mod tests {
         let script = "head -c 1 >/dev/null; echo done";
         let output = run(&Deadline::unarmed(), &sh(script, &[]), input(&data)).unwrap();
         assert_eq!((output.code, output.stdout), (0, b"done\n".to_vec()));
+    }
+
+    #[test]
+    fn input_goes_on_after_the_output_ends() {
+        let dir = TestDir::new();
+        let file = join(dir.path(), "read");
+        let data = vec![b'x'; 1_000_000];
+        let script = r#"exec >&- 2>&-; cat > "$1""#;
+        let output = run(&Deadline::unarmed(), &sh(script, &[&file]), input(&data)).unwrap();
+        assert_eq!(output.code, 0);
+        assert_eq!(fs::read(&file).unwrap().len(), data.len());
     }
 
     #[test]

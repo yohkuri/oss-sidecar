@@ -75,11 +75,17 @@ impl Git<'_> {
         paths: &[&str],
         timeout: Duration,
     ) -> Result<Vec<Option<String>>, Error> {
-        if !is_object_id(commit) {
-            return Err(Error::Invalid("the commit is no object id"));
-        }
-        if paths.iter().any(|path| path.contains('\n')) {
-            return Err(Error::Invalid("a path holds a line feed"));
+        let refused = if !is_object_id(commit) {
+            Some("the commit is no object id")
+        } else if paths.iter().any(|path| path.contains('\n')) {
+            Some("a path holds a line feed")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            // A passed deadline comes first, as in `Git::run`.
+            self.deadline().check()?;
+            return Err(Error::Invalid(why));
         }
         let input: String = paths
             .iter()
@@ -205,6 +211,10 @@ mod tests {
             let result = git.digests_at(fx.path(), commit, &[path], LONG);
             assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
         }
+        let mut fx = fx;
+        fx.deadline = crate::rt::Deadline::passed();
+        let result = fx.git().digests_at(fx.path(), "HEAD", &["a.md"], LONG);
+        assert!(matches!(result, Err(Error::Expired)), "{result:?}");
     }
 
     #[test]
