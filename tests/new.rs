@@ -126,6 +126,8 @@ fn name() {
             "not one directory name",
         );
     }
+    // Nor anything where a name with a slash would lead.
+    assert!(!fs::exists(fx.at("a")).unwrap());
 }
 
 #[test]
