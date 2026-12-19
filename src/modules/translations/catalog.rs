@@ -201,15 +201,17 @@ pub fn catalog(
     // Where the translations of the wanted documents go, and the directories
     // above them.
     let places: Option<HashSet<String>> = wanted.as_ref().map(|wanted| {
-        let sources = wanted.iter().filter(|source| !excluded.contains(**source));
-        let targets = sources.map(|source| translation_name(source, suffix));
-        targets
-            .flat_map(|target| {
-                let ends = target.match_indices('/').map(|(end, _)| end);
-                let parents: Vec<_> = ends.map(|end| key(&target[..end])).collect();
-                parents.into_iter().chain([key(&target)])
-            })
-            .collect()
+        let mut places = HashSet::new();
+        for source in wanted.iter().filter(|source| !excluded.contains(**source)) {
+            let target = translation_name(source, suffix);
+            places.extend(
+                target
+                    .match_indices('/')
+                    .map(|(end, _)| key(&target[..end])),
+            );
+            places.insert(key(&target));
+        }
+        places
     });
     let mut documents = Vec::new();
     let mut found = Vec::new();
@@ -219,6 +221,9 @@ pub fn catalog(
                 continue;
             };
             documents.push((name.clone(), digest));
+            if excluded.contains(name) {
+                continue;
+            }
         } else if excluded.contains(name)
             || places.as_ref().is_some_and(|places| {
                 !places.contains(&key(&translation_name(name, suffix)))
@@ -230,7 +235,6 @@ pub fn catalog(
         }
         found.push(name.as_str());
     }
-    found.retain(|source| !excluded.contains(*source));
     let mut unplaceable = placement_problems(&found, suffix, ignore_case, fsx::name_max(store));
     let names = record::sets(store, own.as_deref()).map_err(Error::Unreadable)?;
     let mut foreign = false;
@@ -349,12 +353,12 @@ impl Catalog {
 }
 
 /// The SHA-256 of a document, or why it cannot be read.
-type Digest = Result<String, String>;
+pub type Digest = Result<String, String>;
 
 /// The SHA-256 of the document, or why it cannot be read; None when it is
 /// none: gone, reached through a symlink, or another repository's
 /// directory.
-fn digest(top: &str, name: &str) -> Option<Digest> {
+pub fn digest(top: &str, name: &str) -> Option<Digest> {
     match fsx::read_regular(top, name) {
         Ok(Found::File(data)) => Some(Ok(sha256(&data))),
         Ok(Found::Missing | Found::Other) => None,

@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use super::repair::{self, When};
 use super::session::{self, NEXT_CALL, State};
 use super::session_start::Told;
-use super::translations::{self, Doc, SetFile};
+use super::translations::{self, Doc, SetFile, Stopped};
 use super::workspace::{TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify};
 use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
@@ -90,18 +90,20 @@ pub(super) fn run(
         repair::codex_drifted(&top, store.as_deref())
     };
     let base = candidates.first().map_or(cwd, String::as_str);
-    let mut notes = handoff::written_notes(base, &written, &linked)?;
+    // Resolved first: through a symlink, another name may be a note or a
+    // document.
+    let mut paths: Vec<String> = Vec::new();
+    for path in &written {
+        let real = realpath(&join(base, path))?;
+        if !paths.contains(&real) {
+            paths.push(real);
+        }
+    }
+    let mut notes = handoff::written_notes(&paths, &linked)?;
     let root = realpath(&top)?;
-    let (mut docs, mut set_files) = if written.is_empty() {
+    let (mut docs, mut set_files) = if paths.is_empty() {
         Default::default()
     } else {
-        let mut paths: Vec<String> = Vec::new();
-        for path in &written {
-            let real = realpath(&join(base, path))?;
-            if !paths.contains(&real) {
-                paths.push(real);
-            }
-        }
         translations::written_paths(&paths, &root, &linked)?
     };
     let documents = !docs.is_empty() || !set_files.is_empty();
@@ -155,7 +157,8 @@ pub(super) fn run(
     }
     // Before the state's lock, and bounded, so that the turn's other
     // context is not lost to a slow `git status`.
-    let found = if turn_start && settings.is_some() {
+    let track_start = turn_start && settings.is_some();
+    let found = if track_start {
         translations::scan_at_turn_start(git, &top)
     } else {
         None
@@ -179,12 +182,8 @@ pub(super) fn run(
             let (notices, block) = at.stop(state, tracked.as_deref())?;
             (Vec::new(), notices, block)
         } else {
-            if settings.is_some() && turn_start {
-                if agent.turn_id(payload).is_none() {
-                    translations::advance_turn(state);
-                }
-                let now = translations::turn(state, agent, payload);
-                translations::note_turn_start(state, found, &now, &root);
+            if track_start {
+                translations::note_turn_start(state, agent, payload, found, &root);
             }
             (at.next_context(state, turn_start)?, Vec::new(), None)
         };
@@ -319,21 +318,21 @@ impl Event<'_> {
             notices.extend(self.handoff_at_stop(state)?);
         }
         notices.extend(self.uncommitted(state)?);
-        let Some(settings) = self.settings else {
-            hold(state, NEXT_TURN, &notices);
-            return Ok((notices, None));
-        };
         // Last, so that the documents are read as close to the decision as
         // can be.
-        let stopped = translations::at_stop(
-            self.git,
-            state,
-            self.top,
-            self.store,
-            settings,
-            self.agent,
-            self.payload,
-        )?;
+        let stopped = match self.settings {
+            Some(settings) => translations::at_stop(
+                self.git,
+                state,
+                self.top,
+                self.root,
+                self.store,
+                settings,
+                self.agent,
+                self.payload,
+            )?,
+            None => Stopped::default(),
+        };
         notices.extend(stopped.held);
         hold(state, NEXT_TURN, &notices);
         notices.extend(stopped.user);

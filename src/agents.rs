@@ -200,9 +200,11 @@ impl Agent {
             Agent::Claude | Agent::Codex => payload.get("stop_hook_active")?.as_bool(),
             Agent::Antigravity => {
                 let reason = payload.get("terminationReason").and_then(Value::as_str);
-                (reason == Some("NO_TOOL_CALL"))
-                    .then(|| self.later_stop(payload))
-                    .flatten()
+                if reason == Some("NO_TOOL_CALL") {
+                    self.later_stop(payload)
+                } else {
+                    None
+                }
             }
         }
     }
@@ -446,8 +448,8 @@ mod tests {
     #[test]
     fn only_a_stop_that_says_so_counts_as_continued() {
         let ask = |agent: Agent, payload: Value| {
-            let payload = payload.as_object().unwrap().clone();
-            (agent.continued(&payload), agent.later_stop(&payload))
+            let payload = payload.as_object().unwrap();
+            (agent.continued(payload), agent.later_stop(payload))
         };
         for agent in [Agent::Claude, Agent::Codex] {
             assert_eq!(

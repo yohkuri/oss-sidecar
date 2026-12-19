@@ -35,10 +35,11 @@ pub fn is_regular(root: &str, path: &str) -> io::Result<bool> {
 /// finds it, only when it did not change while it was read and `path` still
 /// names it after; None when that cannot be told.
 pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
-    let parts: Vec<_> = path.split('/').map(Component::new).collect::<Option<_>>()?;
+    let parts = parts(path)?;
     let (name, parents) = parts.split_last()?;
-    let dir = Dir::open_under(root, parents, None).ok()?;
-    let Found::File(mut file) = found(Some(dir.read_nofollow(*name))).ok()? else {
+    let parent = || Dir::open_under(root, parents, None);
+    let opened = parent().and_then(|dir| dir.read_nofollow(*name));
+    let Found::File(mut file) = found(Some(opened)).ok()? else {
         return None;
     };
     let before = fstat(&file).ok()?;
@@ -46,9 +47,7 @@ pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
     file.read_to_end(&mut data).ok()?;
     let after = fstat(&file).ok()?;
     // From the root again: a directory on the way may have been replaced.
-    let now = Dir::open_under(root, parents, None)
-        .and_then(|dir| dir.stat_nofollow(*name))
-        .ok()?;
+    let now = parent().and_then(|dir| dir.stat_nofollow(*name)).ok()?;
     let times = |s: &Stat| {
         let s = &s.0;
         (
@@ -65,9 +64,15 @@ pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
 /// The file at `path` below `root`, opened through no symlink; None when
 /// the path names no file.
 fn open(root: &str, path: &str) -> Option<io::Result<File>> {
-    let parts: Option<Vec<_>> = path.split('/').map(Component::new).collect();
-    let (name, parents) = parts.as_deref().and_then(<[_]>::split_last)?;
+    let parts = parts(path)?;
+    let (name, parents) = parts.split_last()?;
     Some(Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
+}
+
+/// The names in `path`, written with slashes; None when one is no plain
+/// name.
+fn parts(path: &str) -> Option<Vec<Component<'_>>> {
+    path.split('/').map(Component::new).collect()
 }
 
 impl Dir {

@@ -24,7 +24,7 @@ use crate::NAME;
 use crate::agents::Agent;
 use crate::base::digest::{is_sha256, sha256};
 use crate::base::posix_path::{below, isabs, join, realpath};
-use crate::fsx::{self, Found};
+use crate::fsx;
 use crate::git::{Git, is_object_id};
 use crate::manifest::Translations;
 use crate::modules::handoff;
@@ -72,7 +72,8 @@ pub type Doc = (String, String);
 /// name.
 pub type SetFile = (String, String);
 
-/// Of the real paths `paths` that a tool call wrote, the Markdown files in
+/// Of the real paths `paths` that a tool call wrote, each given once, the
+/// Markdown files in
 /// the worktree at the real `root`, and the files in the translation sets
 /// of the sidecar `store`, each with its set's name.
 pub fn written_paths(
@@ -88,11 +89,11 @@ pub fn written_paths(
             if let Some((set, _)) = rel.split_once('/') {
                 set_files.push((real.clone(), set.to_owned()));
             }
-        } else if real.len() >= 3
-            && real.is_char_boundary(real.len() - 3)
-            && real[real.len() - 3..].eq_ignore_ascii_case(".md")
+        } else if real
+            .as_bytes()
+            .last_chunk::<3>()
+            .is_some_and(|end| end.eq_ignore_ascii_case(b".md"))
             && let Some(rel) = below(real, root)
-            && !docs.iter().any(|(known, _)| known == rel)
         {
             docs.push((rel.to_owned(), real.clone()));
         }
@@ -114,7 +115,7 @@ fn turn_count(state: &State) -> i64 {
 }
 
 /// Counts a turn, for an agent that gives no turn id.
-pub fn advance_turn(state: &mut State) {
+fn advance_turn(state: &mut State) {
     state.insert(TURN.into(), turn_count(state).saturating_add(1).into());
 }
 
@@ -168,7 +169,6 @@ fn note_write<'w>(
     let reason = written
         .get(real)
         .and_then(|entry| entry.get("reason"))
-        .filter(|reason| reason.is_string())
         .cloned();
     let mut entry = Map::new();
     entry.insert("sha".into(), digest.into());
@@ -330,10 +330,7 @@ pub fn scan_at_turn_start(git: &Git, top: &str) -> Option<Scan> {
 /// The SHA-256 of the document, None when it is no regular file or
 /// cannot be read.
 fn digest_of(top: &str, path: &str) -> Option<String> {
-    match fsx::read_regular(top, path) {
-        Ok(Found::File(data)) => Some(sha256(&data)),
-        _ => None,
-    }
+    tr::digest(top, path)?.ok()
 }
 
 /// The turn's base, when [`TURN_BASE`] holds one in the shape this tool
@@ -377,12 +374,24 @@ fn set_base(state: &mut State, now: &Value, root: &str, stopped: bool, found: Sc
     state.insert(TURN_BASE.into(), base);
 }
 
-/// Keeps `found`, the changed Markdown files as the turn `now` begins in
-/// the worktree at the real `root`, for Stop to tell what the turn
-/// changed. A turn start within a turn already noted, as a message sent
-/// while the turn runs might give, keeps the earlier base; without turn ids
-/// each start counts a new turn, so that never happens.
-pub fn note_turn_start(state: &mut State, found: Option<Scan>, now: &Value, root: &str) {
+/// Notes a turn's start, from the `payload` of `agent`: counts it for an
+/// agent that gives no turn id, and keeps `found`, the changed Markdown
+/// files as the turn begins in the worktree at the real `root`, for Stop
+/// to tell what the turn changed. A turn start within a turn already
+/// noted, as a message sent while the turn runs might give, keeps the
+/// earlier base; without turn ids each start counts a new turn, so that
+/// never happens.
+pub fn note_turn_start(
+    state: &mut State,
+    agent: Agent,
+    payload: &Map<String, Value>,
+    found: Option<Scan>,
+    root: &str,
+) {
+    if agent.turn_id(payload).is_none() {
+        advance_turn(state);
+    }
+    let now = &turn(state, agent, payload);
     if turn_base(state).is_some_and(|held| held.get("turn") == Some(now)) {
         return;
     }
@@ -552,7 +561,22 @@ fn spelled_as_listed(top: &str, root: &str, docs: Vec<Doc>, names: &[String]) ->
     listed
 }
 
-impl Checked<'_> {
+impl<'c> Checked<'c> {
+    fn new(
+        git: &'c Git<'c>,
+        catalog: &'c Catalog,
+        store: &'c str,
+        settings: &'c Translations,
+    ) -> Self {
+        Checked {
+            git,
+            catalog,
+            store,
+            suffix: &settings.suffix,
+            unusable: None,
+        }
+    }
+
     /// Where the own set `own` takes the translation of `source`.
     fn target(&self, own: &str, source: &str) -> String {
         tr::set_path(self.store, own, &translation_name(source, self.suffix))
@@ -598,7 +622,6 @@ pub fn after_write(
     set_files: &[SetFile],
     now: &Value,
 ) -> Result<Told> {
-    let mut context = Vec::new();
     let mut notices = Vec::new();
     let mut written = written(state);
     let mut found = None;
@@ -639,9 +662,7 @@ pub fn after_write(
                         }
                     }
                 }
-                let message = unchecked(&why);
-                context.push(message.clone());
-                notices.push(message);
+                notices.push(unchecked(&why));
             }
         }
     }
@@ -681,21 +702,17 @@ pub fn after_write(
                      {destination}"
                 ),
             };
-            context.push(message.clone());
             notices.push(message);
         }
     }
+    // What the user hears, the model hears too.
+    let mut context = notices.clone();
     let Some(catalog) = &found else {
         keep(state, written);
         return Ok((context, notices));
     };
-    let mut checked = Checked {
-        git,
-        catalog,
-        store,
-        suffix: &settings.suffix,
-        unusable: None,
-    };
+    let mut checked = Checked::new(git, catalog, store, settings);
+    let held = reminded(state, now);
     for (rel, real) in &docs {
         let Some(Read::Read { digest, status, .. }) = state_of(catalog, rel) else {
             // Deleted, no public document, or unread.
@@ -703,11 +720,11 @@ pub fn after_write(
             continue;
         };
         // Kept also when a translation matches now: Stop checks again.
-        let had_reason = note_write(&mut written, real, digest, root).contains_key("reason");
+        let entry = note_write(&mut written, real, digest, root);
+        let had_reason = entry.contains_key("reason");
         if matches!(status, Status::Matching { .. } | Status::Excluded) {
             continue;
         }
-        let held = reminded(state, now);
         let told = was_reminded(held, real);
         if told && (catalog.own.is_none() || !had_reason) {
             // Only a saved obstruction can clear without a new notice.
@@ -725,7 +742,6 @@ pub fn after_write(
             // Keep the reason the model heard so Stop can report a new one.
             continue;
         }
-        let entry = written[real.as_str()].as_object_mut().expect("noted above");
         match why {
             None => entry.remove("reason"),
             Some(why) => entry.insert("reason".into(), why.into()),
@@ -734,7 +750,7 @@ pub fn after_write(
             // Stop asks for the translation once the turn is done.
             continue;
         };
-        remind(reminded(state, now), real);
+        remind(held, real);
         let shown = join(top, rel);
         context.push(format!(
             "{PREFIX}you changed the public document {shown}, but {explanation}."
@@ -765,10 +781,12 @@ pub struct Stopped {
 /// the user only: the model has its path and command from the
 /// continuation, and a notice held for the next turn can outweigh what that
 /// turn asks.
+#[allow(clippy::too_many_arguments)]
 pub fn at_stop(
     git: &Git,
     state: &mut State,
     top: &str,
+    root: &str,
     store: &str,
     settings: &Translations,
     agent: Agent,
@@ -776,7 +794,6 @@ pub fn at_stop(
 ) -> Result<Stopped> {
     let continued = agent.continued(payload);
     let mut written = written(state);
-    let root = realpath(top)?;
     // Without turn ids, the agent tells whether an earlier Stop came in the
     // turn.
     let same_turn = match agent.turn_id(payload) {
@@ -784,17 +801,17 @@ pub fn at_stop(
         None => agent.later_stop(payload),
     };
     let now = turn(state, agent, payload);
-    shell_writes(git, state, top, &root, &mut written, &now, same_turn);
+    shell_writes(git, state, top, root, &mut written, &now, same_turn);
     // What this Stop found changed stays if the check fails.
     keep(state, written.clone());
     let here: Vec<Doc> = written
         .iter()
-        .filter(|(_, entry)| entry["worktree"] == root.as_str())
-        .filter_map(|(real, _)| Some((below(real, &root)?.to_owned(), real.clone())))
+        .filter(|(_, entry)| entry["worktree"] == root)
+        .filter_map(|(real, _)| Some((below(real, root)?.to_owned(), real.clone())))
         .collect();
     let mut stopped = Stopped::default();
     if here.is_empty() {
-        tell_unchecked(state, &root, None);
+        tell_unchecked(state, root, None);
         return Ok(stopped);
     }
     let catalog = match looked(tr::listed(git, top))? {
@@ -804,17 +821,11 @@ pub fn at_stop(
     let catalog = match catalog {
         Ok(catalog) => catalog,
         Err(why) => {
-            stopped.held = tell_unchecked(state, &root, Some(unchecked(&why)));
+            stopped.held = tell_unchecked(state, root, Some(unchecked(&why)));
             return Ok(stopped);
         }
     };
-    let mut checked = Checked {
-        git,
-        catalog: &catalog,
-        store,
-        suffix: &settings.suffix,
-        unusable: None,
-    };
+    let mut checked = Checked::new(git, &catalog, store, settings);
     let unread = catalog.unread();
     let mut waiting = None;
     let mut candidates = Vec::new();
@@ -932,7 +943,7 @@ pub fn at_stop(
     }
     keep(state, written);
     let waiting = waiting.map(unchecked);
-    stopped.held.extend(tell_unchecked(state, &root, waiting));
+    stopped.held.extend(tell_unchecked(state, root, waiting));
     if !blocking.is_empty() {
         stopped.reason = Some(format!(
             "{PREFIX}before you finish, update the translations of these public documents this \
@@ -1143,7 +1154,6 @@ mod tests {
         let paths = [
             "w/README.md",
             "w/docs/Guide.MD",
-            "w/README.md",
             "w/notes.txt",
             "store/translations/main/README-ja.md",
             "store/translations/.record.json",
@@ -1153,6 +1163,6 @@ mod tests {
         let (docs, sets) = written_paths(&paths, &join(&root, "w"), &store).unwrap();
         let docs: Vec<_> = docs.iter().map(|(rel, _)| rel.as_str()).collect();
         assert_eq!(docs, ["README.md", "docs/Guide.MD"]);
-        assert_eq!(sets, [(paths[4].clone(), "main".to_owned())]);
+        assert_eq!(sets, [(paths[3].clone(), "main".to_owned())]);
     }
 }

@@ -29,11 +29,16 @@ fn payload(agent: &str, cwd: &str, fields: Value) -> Value {
         _ => "session_id",
     };
     payload[key] = json!("s1");
+    extend(&mut payload, fields);
+    payload
+}
+
+/// Adds the fields of the object `fields` to the object `value`.
+fn extend(value: &mut Value, fields: Value) {
     let Value::Object(fields) = fields else {
         panic!("{fields}")
     };
-    payload.as_object_mut().unwrap().extend(fields);
-    payload
+    value.as_object_mut().unwrap().extend(fields);
 }
 
 impl Tx {
@@ -79,8 +84,7 @@ impl Tx {
 
     /// Claude Code's write of `path` in the turn `turn`.
     fn write(&self, path: &str, turn: &str) -> Out {
-        let fields = json!({"tool_name": "Write", "tool_input": {"file_path": path}});
-        let mut fields = fields;
+        let mut fields = json!({"tool_name": "Write", "tool_input": {"file_path": path}});
         if !turn.is_empty() {
             fields["prompt_id"] = json!(turn);
         }
@@ -127,9 +131,7 @@ impl Tx {
             }),
             _ => json!({"stop_hook_active": active}),
         };
-        stop.as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
+        extend(&mut stop, fields);
         self.call(agent, "Stop", stop)
     }
 
@@ -138,10 +140,23 @@ impl Tx {
         self.stop_as("claude", active, json!({"prompt_id": "p1"}))
     }
 
+    /// Claude Code's first Stop in the turn `p1`, with a Git that runs the
+    /// shell line `then` once, within `budget` milliseconds, at the first
+    /// call that names the sidecar's `translations/`: the check of where a
+    /// translation goes, after the documents were read.
+    fn stop_at_the_check(&self, then: &str, budget: &str) -> Out {
+        let flag = self.at("checked");
+        let first = format!(
+            "case \"$*\" in *translations/*) [ -e '{flag}' ] || {{ : > '{flag}'; {then}; }};; esac"
+        );
+        let fields = json!({"prompt_id": "p1", "stop_hook_active": false});
+        self.call_with("claude", "Stop", fields, &first, budget)
+    }
+
     /// The start of the turn `turn`, or Antigravity's next turn.
     fn begin(&self, agent: &str, turn: &str) -> Out {
         match agent {
-            "antigravity" => self.call(agent, "PreInvocation", json!({"invocationNum": 0})),
+            "antigravity" => self.invocation(0),
             "codex" => self.call(agent, "UserPromptSubmit", json!({"turn_id": turn})),
             _ => self.claude("UserPromptSubmit", json!({"prompt_id": turn})),
         }
@@ -268,14 +283,6 @@ fn lines_with(text: &str, part: &str) -> Vec<String> {
         .filter(|line| line.contains(part))
         .map(str::to_owned)
         .collect()
-}
-
-/// A Git that runs `then` once, at the first call that names the sidecar's
-/// `translations/`: the check of where a translation goes, after the
-/// documents were read.
-fn once_at_the_check(tx: &Tx, then: &str) -> String {
-    let flag = tx.at("checked");
-    format!("case \"$*\" in *translations/*) [ -e '{flag}' ] || {{ : > '{flag}'; {then}; }};; esac")
 }
 
 // --- After a write -----------------------------------------------------------
@@ -837,14 +844,7 @@ fn a_document_changed_or_gone_during_the_check_does_not_block() {
     let tx = Tx::new();
     tx.edit("# foo\n\nMore.\n");
     let readme = tx.readme();
-    let first = once_at_the_check(&tx, &format!("printf changed > '{readme}'"));
-    let out = tx.call_with(
-        "claude",
-        "Stop",
-        json!({"prompt_id": "p1", "stop_hook_active": false}),
-        &first,
-        ROOMY,
-    );
+    let out = tx.stop_at_the_check(&format!("printf changed > '{readme}'"), ROOMY);
     assert_eq!(decision(&out), None);
     assert!(
         out.notices()
@@ -858,14 +858,7 @@ fn a_document_changed_or_gone_during_the_check_does_not_block() {
     let readme = tx.readme();
     let kept = tx.at("kept.md");
     let hide = format!("/bin/mv '{readme}' '{kept}' && /bin/ln -s '{kept}' '{readme}'");
-    let first = once_at_the_check(&tx, &hide);
-    let out = tx.call_with(
-        "claude",
-        "Stop",
-        json!({"prompt_id": "p1", "stop_hook_active": false}),
-        &first,
-        ROOMY,
-    );
+    let out = tx.stop_at_the_check(&hide, ROOMY);
     assert_eq!(decision(&out), None);
     assert!(
         out.notices().contains("could not be read again"),
@@ -893,9 +886,7 @@ fn a_failure_never_blocks() {
             out.json
         );
     }
-    let first = once_at_the_check(&tx, "/bin/sleep 30");
-    let fields = json!({"prompt_id": "p1", "stop_hook_active": false});
-    let out = tx.call_with("claude", "Stop", fields, &first, "2000");
+    let out = tx.stop_at_the_check("/bin/sleep 30", "2000");
     assert_eq!(decision(&out), None);
     out.assert_timed_out();
     assert_eq!(decision(&tx.stop(false)), Some("block"));
@@ -1183,14 +1174,8 @@ fn an_unmerged_document_is_left() {
     tx.commit(&["-am", "main"]);
     tx.begin("claude", "p1");
     let merge = std::process::Command::new(tx.at("bin/git"))
-        .args([
-            "-C",
-            &tx.at("foo"),
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-        ])
+        .args(["-C", &tx.at("foo")])
+        .args(IDENTITY)
         .args(["merge", "-q", "other"])
         .output()
         .unwrap();

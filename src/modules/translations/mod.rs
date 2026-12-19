@@ -19,13 +19,14 @@ mod catalog;
 mod record;
 
 pub use catalog::{
-    Catalog, Doc, Error, State, Status, as_listed, catalog, listed, name_key, placement_problems,
+    Catalog, Doc, Error, State, Status, as_listed, catalog, digest, listed, name_key,
+    placement_problems,
 };
 pub use record::{is_source, set_dir, set_path};
 
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
-use crate::connection::standing::{Standing, standing};
+use crate::connection::standing::{Paths, Standing, each};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
 use crate::report::Report;
@@ -44,13 +45,12 @@ pub fn translation_name(source: &str, suffix: &str) -> String {
 /// Why the sidecar `store` takes no translation: its `translations/` or
 /// `.state/` is not an ignored, untracked directory there.
 pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
-    for dir in [&["translations/"][..], &[".state/"]] {
-        if standing(git, store, dir)? != Standing::Ignored {
-            let why = "is not an ignored, untracked directory in the sidecar";
-            return Ok(Some(format!("{}/{} {why}", store, dir[0])));
-        }
-    }
-    Ok(None)
+    let dirs: [Paths; 2] = [&["translations/"], &[".state/"]];
+    let standings = each(git, store, dirs)?;
+    let why = "is not an ignored, untracked directory in the sidecar";
+    let mut found = dirs.iter().zip(standings);
+    let unusable = found.find(|(_, standing)| *standing != Standing::Ignored);
+    Ok(unusable.map(|(dir, _)| format!("{store}/{} {why}", dir[0])))
 }
 
 /// Why `tr record` would refuse a translation of `source` in the
@@ -144,8 +144,11 @@ pub fn status(
             match shown.promotable(doc) {
                 Ok(Some((from, own))) => {
                     let source = &doc.source;
-                    let command =
-                        format!("{} tr promote -- {}", crate::NAME, shown.argument(source));
+                    let command = format!(
+                        "{} tr promote -- {}",
+                        crate::NAME,
+                        quote(&shown.argument(source))
+                    );
                     let why = format!(
                         "the translation in {from} matches; {command} copies it into {own}"
                     );
@@ -190,13 +193,7 @@ impl Shown<'_> {
         // cannot be used: what is written there could not be recorded.
         let own = self.catalog.own_record().map(|(own, _)| own);
         let path = |set: &str| set_path(self.store, set, &translation_name(source, self.suffix));
-        let record = || {
-            format!(
-                "{} tr record --source-sha {digest} -- {}",
-                crate::NAME,
-                self.argument(source)
-            )
-        };
+        let record = || record_command(digest, &self.argument(source));
         let place = |verb: &str| match (own, &self.catalog.own) {
             (Some(own), _) => format!("{verb} {} and run {}", path(own), record()),
             (None, Some(own)) => {
@@ -249,10 +246,11 @@ impl Shown<'_> {
         }
     }
 
-    /// The source as a shell command run in the working directory takes it.
+    /// The source as a command run in the working directory takes it,
+    /// before it is quoted.
     fn argument(&self, source: &str) -> String {
         let path = join(self.top, source);
-        quote(below(&path, self.cwd).unwrap_or(&path)).into_owned()
+        below(&path, self.cwd).unwrap_or(&path).to_owned()
     }
 
     /// The set whose translation of the document `tr promote` would copy,
