@@ -23,7 +23,7 @@ pub const CONFIG_MD: &str = "config.md";
 
 /// The most of a rule file that Antigravity reads (docs bundled with
 /// Antigravity 1.5.18).
-const RULE_LIMIT: usize = 24_000;
+const RULE_LIMIT: u64 = 24_000;
 
 /// The tables of the built-in template's manifest.
 const MODULES: &str = r#"[handoff]
@@ -170,16 +170,17 @@ fn walk(dir: &Dir, root: &str, rel: &str, files: &mut BTreeMap<String, Vec<u8>>)
         } else {
             format!("{rel}/{name}")
         };
-        // `.GIT` as well: a file system that ignores case would take it for
-        // the sidecar's own.
-        let private = rel.is_empty() && [".state", "translations"].contains(&name.as_str());
-        if name.eq_ignore_ascii_case(".git") || private {
+        // In any case: a file system that ignores case takes `.GIT` for the
+        // sidecar's own `.git`.
+        let is = |reserved: &str| name.eq_ignore_ascii_case(reserved);
+        if is(".git") || (rel.is_empty() && (is(".state") || is("translations"))) {
             return Err(format!("{shown}: a template holds no {name}").into());
         }
         let component = Component::of(&name);
         let failed = |e: io::Error| format!("{shown}: {e}");
-        match dir.stat_nofollow(component).map_err(failed)?.kind() {
-            FileType::Directory if path == ".gitignore" => {
+        let stat = dir.stat_nofollow(component).map_err(failed)?;
+        match stat.kind() {
+            FileType::Directory if rel.is_empty() && is(".gitignore") => {
                 let why = format!("{shown}: a directory; the sidecar's ignore rules go there");
                 return Err(why.into());
             }
@@ -188,17 +189,18 @@ fn walk(dir: &Dir, root: &str, rel: &str, files: &mut BTreeMap<String, Vec<u8>>)
                 walk(&child, root, &path, files)?;
             }
             FileType::RegularFile => {
-                let Found::File(content) = dir.read(component).map_err(failed)? else {
-                    return Err(format!("{shown}: changed while it was read").into());
-                };
-                if path == CONFIG_MD && content.len() > RULE_LIMIT {
-                    let size = content.len();
+                // Before it is read, so that a large one is not.
+                if path == CONFIG_MD && stat.size() > RULE_LIMIT {
+                    let size = stat.size();
                     let why = format!(
                         "{shown}: {size} bytes; Antigravity reads a rule file only up to \
                          {RULE_LIMIT} bytes"
                     );
                     return Err(why.into());
                 }
+                let Found::File(content) = dir.read(component).map_err(failed)? else {
+                    return Err(format!("{shown}: changed while it was read").into());
+                };
                 files.insert(path, content);
             }
             kind => {
@@ -301,10 +303,10 @@ mod tests {
     #[test]
     fn config_md_may_hold_what_antigravity_reads() {
         let dir = TestDir::new();
-        let at_limit = vec![b'x'; RULE_LIMIT];
+        let at_limit = vec![b'x'; RULE_LIMIT as usize];
         template(&dir, "full", &[GOOD[0], (CONFIG_MD, &at_limit)]);
         assert!(Template::load(dir.path(), "full").is_ok());
-        let over = vec![b'x'; RULE_LIMIT + 1];
+        let over = vec![b'x'; RULE_LIMIT as usize + 1];
         template(&dir, "over", &[GOOD[0], (CONFIG_MD, &over)]);
         let error = Template::load(dir.path(), "over").unwrap_err().to_string();
         assert!(error.contains("24001 bytes"), "{error}");

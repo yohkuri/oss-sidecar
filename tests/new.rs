@@ -638,7 +638,7 @@ fn bad_templates_are_refused_before_anything_is_written() {
     let big = "x".repeat(24_001);
     // Each in place of the good template's files at its paths.
     type Files<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, Files, &str); 11] = [
+    let cases: [(&str, Files, &str); 12] = [
         (
             "version",
             &[(".sidecar/manifest.toml", "version = 1\n")],
@@ -683,6 +683,7 @@ fn bad_templates_are_refused_before_anything_is_written() {
         ("git", &[("sub/.git/HEAD", "")], "holds no .git"),
         // Taken for the sidecar's own where case is ignored.
         ("upper", &[(".GIT/hooks/pre-commit", "")], "holds no .GIT"),
+        ("upper-state", &[(".STATE/x", "")], "holds no .STATE"),
         (
             "ignore",
             &[(".gitignore/x", "")],
@@ -712,4 +713,22 @@ fn bad_templates_are_refused_before_anything_is_written() {
     ] {
         failed_without_sidecar(&fx, &new(&fx, &["foo", "--template", name]), why);
     }
+}
+
+#[test]
+fn a_file_named_in_nfd_is_found_in_the_commit() {
+    let fx = checkout();
+    // Git on macOS commits it in NFC.
+    let name = "\u{30ab}\u{3099}\u{30a4}\u{30c9}.md";
+    template(
+        &fx,
+        "nfd",
+        &[
+            (".sidecar/manifest.toml", ""),
+            ("config.md", "x\n"),
+            (name, "x\n"),
+        ],
+    );
+    let ran = new(&fx, &["foo", "--template", "nfd"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
 }

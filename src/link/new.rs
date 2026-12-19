@@ -13,6 +13,7 @@ use super::template::{CONFIG_MD, Template};
 use super::{Checkout, Reach, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
+use crate::base::text::nfc;
 use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
 use crate::git::{self, Call, Git, IgnoreRule, SSH_TIMEOUT};
 use crate::manifest::MANIFEST_PATH;
@@ -340,20 +341,21 @@ fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
     };
     let listed = git.run(&["ls-tree", "-r", "-z", "HEAD"], store, call)?;
     let listed = git::decode(&listed.stdout)?;
-    // "<mode> <type> <object>\t<path>"
-    let entries: HashMap<&str, (&str, &str)> = listed
+    // "<mode> <type> <object>\t<path>", by the path in NFC: Git on macOS
+    // turns names in NFD into NFC (core.precomposeUnicode).
+    let entries: HashMap<String, (&str, &str)> = listed
         .split_terminator('\0')
         .filter_map(|entry| {
             let (head, path) = entry.split_once('\t')?;
             let mut head = head.split(' ');
             let (mode, object) = (head.next()?, head.nth(1)?);
-            Some((path, (mode, object)))
+            Some((nfc(path), (mode, object)))
         })
         .collect();
     let missing: Vec<&str> = files
         .keys()
         .map(String::as_str)
-        .filter(|path| !entries.contains_key(path))
+        .filter(|path| !entries.contains_key(&nfc(path)))
         .collect();
     if !missing.is_empty() {
         let why = format!(
@@ -365,7 +367,7 @@ fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
     let odd: Vec<&str> = files
         .keys()
         .map(String::as_str)
-        .filter(|path| !["100644", "100755"].contains(&entries[path].0))
+        .filter(|path| !["100644", "100755"].contains(&entries[&nfc(path)].0))
         .collect();
     if !odd.is_empty() {
         let why = format!(
