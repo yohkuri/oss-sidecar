@@ -340,17 +340,22 @@ mod tests {
         let watch = Watch::new(Instant::now());
         let mut call = Call::new(Agent::Claude, "Stop", &watch);
         call.linked = true;
-        call.prepared = true;
-        call.block = Some("go on".into());
-        let decision = |out: Vec<u8>| {
-            let out: Value = serde_json::from_slice(&out).unwrap();
+        let decision = |out: &[u8]| {
+            let out: Value = serde_json::from_slice(out).unwrap();
             out.get("decision").cloned()
         };
-        // What the watchdog gives once the state is saved.
-        assert_eq!(decision(call.output(None)), Some("block".into()));
-        // At a deadline before it, or after any failure.
-        assert_eq!(decision(call.output(Some(OUT_OF_TIME))), None);
-        assert_eq!(decision(call.output(Some("boom"))), None);
+        let given = call.give_saved(Vec::new(), vec!["n".into()], Some("go on".into()));
+        // What the watchdog gives at a deadline before the save, and after.
+        let (before, after) = watch.published();
+        assert_eq!(decision(&before), None);
+        assert_eq!(decision(&after.unwrap()), Some("block".into()));
+        // What the call gives once saved, and after any failure.
+        assert_eq!(decision(&call.output(None)), Some("block".into()));
+        assert_eq!(decision(&call.output(Some("boom"))), None);
+        // A failed save takes it back.
+        call.take_back(given);
+        assert_eq!(decision(&watch.published().0), None);
+        assert_eq!(decision(&call.output(None)), None);
     }
 
     #[test]

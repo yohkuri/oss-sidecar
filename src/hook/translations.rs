@@ -473,6 +473,9 @@ fn shell_writes(
         None => Some(vec![None; paths.len()]),
         Some(head) => {
             let timeout = time_for(git, HEAD_LIMIT, STOP_RESERVE);
+            if timeout.is_zero() {
+                return None;
+            }
             git.digests_at(top, head, paths, timeout).ok()
         }
     };

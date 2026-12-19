@@ -1231,6 +1231,13 @@ fn no_base_where_it_cannot_be_had() {
         out.json
     );
     tx.assert_no_base("claude");
+    // A look at the next turn's start that fails drops the earlier turn's.
+    let tx = Tx::new();
+    tx.begin("claude", "p0");
+    assert!(tx.state("claude").get("turn_base").is_some());
+    let fields = json!({"prompt_id": "p1"});
+    tx.call_with("claude", "UserPromptSubmit", fields, first, ROOMY);
+    tx.assert_no_base("claude");
     // A look at Stop that fails drops it.
     let tx = Tx::new();
     tx.begin("claude", "p1");

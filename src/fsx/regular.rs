@@ -45,7 +45,10 @@ pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     file.read_to_end(&mut data).ok()?;
     let after = fstat(&file).ok()?;
-    let now = dir.stat_nofollow(*name).ok()?;
+    // From the root again: a directory on the way may have been replaced.
+    let now = Dir::open_under(root, parents, None)
+        .and_then(|dir| dir.stat_nofollow(*name))
+        .ok()?;
     let times = |s: &Stat| {
         let s = &s.0;
         (
