@@ -263,7 +263,7 @@ pub(super) fn stdout_text(stdout: Vec<u8>) -> Result<String, Error> {
 }
 
 /// The error of a command that exited with a failure.
-fn failed<S: AsRef<OsStr>>(args: &[S], output: &Output) -> Error {
+pub(super) fn failed<S: AsRef<OsStr>>(args: &[S], output: &Output) -> Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stderr = text::strip(&stderr);
     Error::Failed(if stderr.is_empty() {

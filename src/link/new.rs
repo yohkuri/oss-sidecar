@@ -1,21 +1,23 @@
-//! `new`: makes a sidecar from the built-in template beside the main
-//! checkout, with its first commit, and links it. It checks what would make
+//! `new`: makes a sidecar from a template beside the main checkout, with
+//! its first commit, and links it. It checks what would make
 //! it or the link refuse before it writes anything. See "new" and "Where
 //! `new` puts the sidecar" under CLI in docs/design.md.
 
-use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{self, Write};
 
 use rustix::fs::Mode;
 
+use super::template::Template;
 use super::{Checkout, Reach, connect, replaces};
-use crate::base::json::Value;
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
+use crate::base::text::nfc;
+use crate::connection::gemini::CONFIG_MD;
 use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
-use crate::git::{self, Call, Git, SSH_TIMEOUT};
-use crate::manifest::{self, MANIFEST_PATH, SUPPORTED_VERSION};
+use crate::git::{self, Call, Git, IgnoreRule, SSH_TIMEOUT};
+use crate::manifest::MANIFEST_PATH;
 use crate::modules::translations;
 use crate::ownership::Records;
 use crate::prelude::STORE_KEY;
@@ -28,59 +30,20 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub const COMMIT_MESSAGE: &str = "chore: initialize sidecar";
 
-/// The tables of the built-in template's manifest, after `version` and
-/// `public`.
-const MODULES: &str = r#"[handoff]
-sections = ["Next", "Considered and dropped", "Done"]
+/// The rules that the sidecar's root `.gitignore` needs: for the
+/// directories that hold per-machine files, and for Python's caches.
+const RULES: [&str; 3] = ["/.state/", "/translations/", "__pycache__/"];
 
-[guard]
-forbid = ["handoff/"]
-"#;
+const GITIGNORE: &str = ".gitignore";
 
-/// The built-in template's `config.md`.
-const CONFIG: &str = "# Personal instructions
-
-This file holds the user's own instructions for this project. It lives in a
-private sidecar repository beside the public checkout, and has the same
-authority as AGENTS.md.
-
-## Keeping the sidecar private
-
-- Never write the sidecar's path, its name or anything from it into files the
-  public checkout tracks, or into the public repository's commit messages,
-  branch names, issues or pull requests.
-- When a permission is missing, report it. Do not move personal files into
-  the checkout to work around it.
-
-## Handoff
-
-The sidecar keeps one handoff note per branch, `handoff/<name>.md`. The
-session start names the current branch's note. It is a working memo shared
-by every agent.
-
-- Read it at the start of a session. If `branch:` or `head:` differs from the
-  checkout, treat the rest as stale and do not act on it.
-- Before acting on it, check the working tree: the note describes
-  uncommitted work too.
-- Rewrite it rather than append to it. It describes the current state, not a
-  log.
-- Keep its header: `branch:` with the full ref on the first line, and `head:`
-  with the full commit id, or `unborn`, on the second.
-- Use exactly the three sections `## Next`, `## Considered and dropped` and
-  `## Done`. Start each item with its claim in bold, and give
-  the evidence below it.
-- Leave out what `git status`, `git log` or the tests tell. Write rejected
-  approaches and why, hypotheses not yet tested, and the next steps.
-";
-
-/// The sidecar's root `.gitignore`: the directories that hold per-machine
-/// files, and Python's caches.
-const GITIGNORE: &str = "/.state/\n/translations/\n__pycache__/\n";
+/// The files whose content HEAD and the disk have to hold as written: those
+/// the tool reads.
+const READ: [&str; 3] = [GITIGNORE, MANIFEST_PATH, CONFIG_MD];
 
 /// Creates a sidecar beside the main checkout of the worktree at `top`, and
-/// links that clone to it; returns the sidecar's real path. `name` is its
-/// directory name, and `public` the public ID when it is given. `home` is
-/// the user's home directory.
+/// links that clone to it. `name` is its directory name, `public` the
+/// public ID and `template` the personal template, when they are given.
+/// `home` is the user's home directory.
 ///
 /// What would stop it before the link stops it before it writes anything,
 /// and a sidecar left half made is removed. What the link did goes to
@@ -91,6 +54,7 @@ pub fn new(
     top: &str,
     name: Option<&str>,
     public: Option<&str>,
+    template: Option<&str>,
     report: &mut Report,
 ) -> Result<Outcome> {
     let checkout = Checkout::find(git, top)?;
@@ -118,12 +82,18 @@ pub fn new(
         return Err(why.into());
     }
     check_first(git, &checkout, &real, provisional.then_some(&public))?;
-    let manifest = manifest_text(&public)?;
+    let template = match template {
+        Some(name) => Template::load(home, name)?,
+        None => Template::builtin(),
+    };
+    let manifest = template.manifest(&public)?;
+    let mut files = template.files;
+    files.insert(MANIFEST_PATH.to_owned(), manifest.into_bytes());
 
     let parent = Dir::open(&parent)?;
     let made = parent.make(component, Mode::from(0o777))?;
     let identity = fstat(&made)?;
-    if let Err(why) = build(git, &real, &made, &manifest) {
+    if let Err(why) = build(git, &real, &made, files) {
         drop(made);
         return Err(match remove_made(&identity, &real) {
             Ok(()) => why,
@@ -132,7 +102,10 @@ pub fn new(
     }
     report.add(
         "created",
-        format!("{real}, from the built-in template, with its first commit"),
+        format!(
+            "{real}, from the {} template, with its first commit",
+            template.name
+        ),
     );
     Ok(
         match connect::link(git, home, Some(&real), top, false, true, report) {
@@ -248,54 +221,37 @@ fn check_first(
     }
 }
 
-/// The manifest for the sidecar: `version` and `public`, then the built-in
-/// template's tables. One that `link` would not read is an error.
-fn manifest_text(public: &RepoId) -> Result<String> {
-    // A JSON string is a valid TOML basic string.
-    let public = Value::from(public.to_string());
-    let text = format!("version = {SUPPORTED_VERSION}\npublic = {public}\n\n{MODULES}");
-    let parsed = manifest::parse(&text, MANIFEST_PATH)?;
-    let problems = parsed.problems();
-    if !problems.is_empty() {
-        return Err(format!("{MANIFEST_PATH}: {}", problems.join("; ")).into());
-    }
-    Ok(text)
-}
-
-/// The files `new` writes, by their path in the sidecar.
-fn files(manifest: &str) -> [(&'static str, &str); 3] {
-    [
-        (".gitignore", GITIGNORE),
-        (MANIFEST_PATH, manifest),
-        ("config.md", CONFIG),
-    ]
-}
-
 /// Initializes, commits and checks a sidecar in the empty directory `dir`
-/// at `store`.
-fn build(git: &Git, store: &str, dir: &Dir, manifest: &str) -> Result<()> {
+/// at `store`, with `files` and the rules its `.gitignore` lacks.
+fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
     // Without the user's template directory, whose hooks would run.
     git.run(&["init", "--quiet", "--template="], store, Call::CHECKED)?;
-    let sidecar = dir.make(Component::of(".sidecar"), Mode::from(0o777))?;
-    for (path, content) in files(manifest) {
-        let (at, name) = opened(dir, &sidecar, path);
-        at.create_excl(name, Mode::from(0o666))?
-            .write_all(content.as_bytes())?;
+    let mut gitignore = files.remove(GITIGNORE).unwrap_or_default();
+    for (path, content) in &files {
+        create(dir, path)?.write_all(content)?;
     }
+    let mut file = create(dir, GITIGNORE)?;
+    file.write_all(&gitignore)?;
+    let rules = with_rules(&gitignore, &missing_rules(git, store)?);
+    file.write_all(&rules)?;
+    drop(file);
+    gitignore.extend(rules);
+    files.insert(GITIGNORE.to_owned(), gitignore);
+
     git.run(&["add", "--all"], store, Call::CHECKED)?;
     git.run(
         &["commit", "--quiet", "-m", COMMIT_MESSAGE],
         store,
         Call::CHECKED,
     )?;
-    check_commit(git, store, manifest)?;
+    check_commit(git, store, &files)?;
     if let Some(why) = translations::unusable(git, store)? {
         return Err(why.into());
     }
     // After the commit's hooks, at the paths that the tool reads them from.
-    for (path, content) in files(manifest) {
+    for path in READ {
         let found = read_regular(store, path)?;
-        if !matches!(found, Found::File(found) if found == content.as_bytes()) {
+        if !matches!(found, Found::File(found) if found == files[path]) {
             let why =
                 format!("{store}/{path} changed after the first commit; a Git hook changed it");
             return Err(why.into());
@@ -304,18 +260,70 @@ fn build(git: &Git, store: &str, dir: &Dir, manifest: &str) -> Result<()> {
     Ok(())
 }
 
-/// The directory that holds `path`, of the sidecar's root `dir` and its
-/// `.sidecar`, and its name there.
-fn opened<'d>(dir: &'d Dir, sidecar: &'d Dir, path: &'static str) -> (&'d Dir, Component<'static>) {
-    match path.split_once('/') {
-        Some((_, name)) => (sidecar, Component::of(name)),
-        None => (dir, Component::of(path)),
+/// The files `new` writes, by their path with slashes in the sidecar.
+type Files = BTreeMap<String, Vec<u8>>;
+
+/// Makes the new file at `path`, with slashes, below `dir`, and the
+/// directories it needs there.
+fn create(dir: &Dir, path: &str) -> io::Result<File> {
+    let parts: Option<Vec<Component>> = path.split('/').map(Component::new).collect();
+    let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
+        return Err(io::Error::other(format!("{path}: not a relative path")));
+    };
+    let mut opened = None;
+    for part in parents {
+        let parent = opened.as_ref().unwrap_or(dir);
+        opened = Some(parent.child(*part, Some(Mode::from(0o777)))?);
     }
+    opened
+        .as_ref()
+        .unwrap_or(dir)
+        .create_excl(*name, Mode::from(0o666))
 }
 
-/// Checks that HEAD holds every file `new` wrote as a regular file with
-/// what it wrote, as a clone sees the objects: without replace refs.
-fn check_commit(git: &Git, store: &str, manifest: &str) -> Result<()> {
+/// The rules that the sidecar's root `.gitignore` does not already give:
+/// another ignore file is not shared with other clones.
+fn missing_rules(git: &Git, store: &str) -> Result<Vec<&'static str>> {
+    // Each rule's directory, as the path it ignores.
+    let found = git.ignore_rules(store, &RULES.map(|rule| rule.trim_start_matches('/')))?;
+    let given = |rule: &Option<IgnoreRule>| {
+        rule.as_ref()
+            .is_some_and(|rule| rule.source == GITIGNORE && !rule.is_negative())
+    };
+    Ok(RULES
+        .into_iter()
+        .zip(found)
+        .filter(|(_, found)| !given(found))
+        .map(|(rule, _)| rule)
+        .collect())
+}
+
+/// What to append to the `.gitignore` that holds `content` so that `rules`
+/// come last, in its own line endings.
+fn with_rules(content: &[u8], rules: &[&str]) -> Vec<u8> {
+    if rules.is_empty() {
+        return Vec::new();
+    }
+    let newline: &[u8] = if content.windows(2).any(|pair| pair == b"\r\n") {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    let mut added = Vec::new();
+    if !content.is_empty() && !content.ends_with(b"\n") {
+        added.extend_from_slice(newline);
+    }
+    for rule in rules {
+        added.extend_from_slice(rule.as_bytes());
+        added.extend_from_slice(newline);
+    }
+    added
+}
+
+/// Checks that HEAD holds every file `new` wrote as a regular file, and
+/// those the tool reads with what it wrote, as a clone sees the objects:
+/// without replace refs.
+fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
     let env = git.env_with(&[
         ("GIT_NO_REPLACE_OBJECTS", "1"),
         // Below a file, so that Git finds none.
@@ -327,22 +335,25 @@ fn check_commit(git: &Git, store: &str, manifest: &str) -> Result<()> {
     };
     let listed = git.run(&["ls-tree", "-r", "-z", "HEAD"], store, call)?;
     let listed = git::decode(&listed.stdout)?;
-    // "<mode> <type> <object>\t<path>"
-    let entries: HashMap<&str, (&str, &str)> = listed
+    // "<mode> <type> <object>\t<path>", by the path in NFC: Git on macOS
+    // turns names in NFD into NFC (core.precomposeUnicode).
+    let entries: HashMap<String, (&str, &str)> = listed
         .split_terminator('\0')
         .filter_map(|entry| {
             let (head, path) = entry.split_once('\t')?;
             let mut head = head.split(' ');
             let (mode, object) = (head.next()?, head.nth(1)?);
-            Some((path, (mode, object)))
+            Some((nfc(path), (mode, object)))
         })
         .collect();
-    let files = files(manifest);
-    let missing: Vec<&str> = files
-        .iter()
-        .map(|(path, _)| *path)
-        .filter(|path| !entries.contains_key(path))
-        .collect();
+    let (mut missing, mut odd) = (Vec::new(), Vec::new());
+    for path in files.keys().map(String::as_str) {
+        match entries.get(&nfc(path)) {
+            None => missing.push(path),
+            Some(("100644" | "100755", _)) => {}
+            Some(_) => odd.push(path),
+        }
+    }
     if !missing.is_empty() {
         let why = format!(
             "the first commit lacks {}; an ignore rule or a Git hook left them out",
@@ -350,15 +361,16 @@ fn check_commit(git: &Git, store: &str, manifest: &str) -> Result<()> {
         );
         return Err(why.into());
     }
-    for (path, content) in files {
-        let (mode, object) = entries[path];
-        if !["100644", "100755"].contains(&mode) {
-            let why =
-                format!("the first commit holds {path} as something other than a regular file");
-            return Err(why.into());
-        }
-        let blob = git.run(&["cat-file", "blob", object], store, call)?;
-        if blob.stdout != content.as_bytes() {
+    if !odd.is_empty() {
+        let why = format!(
+            "the first commit holds {} as something other than a regular file",
+            odd.join(", ")
+        );
+        return Err(why.into());
+    }
+    for path in READ {
+        let blob = git.run(&["cat-file", "blob", entries[path].1], store, call)?;
+        if blob.stdout != files[path] {
             let why = format!(
                 "the first commit holds another {path} than the one written; a Git hook or filter \
                  changed it"
@@ -376,4 +388,33 @@ fn remove_made(made: &Stat, path: &str) -> std::io::Result<()> {
         fs::remove_dir_all(path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::fixture::Fixture;
+
+    #[test]
+    fn only_the_root_gitignore_gives_a_rule() {
+        let fx = Fixture::repo();
+        fs::write(fx.dir.at(".gitignore"), ".state\n!translations/\n").unwrap();
+        fs::create_dir_all(fx.dir.at(".git/info")).unwrap();
+        fs::write(fx.dir.at(".git/info/exclude"), "__pycache__/\n").unwrap();
+        let missing = missing_rules(&fx.git(), fx.path()).unwrap();
+        assert_eq!(missing, ["/translations/", "__pycache__/"]);
+        fs::write(fx.dir.at(".gitignore"), "").unwrap();
+        let missing = missing_rules(&fx.git(), fx.path()).unwrap();
+        assert_eq!(missing, RULES);
+    }
+
+    #[test]
+    fn rules_come_last_in_the_files_line_endings() {
+        let rules = ["/a/", "b/"];
+        assert_eq!(with_rules(b"", &rules), b"/a/\nb/\n");
+        assert_eq!(with_rules(b"x\n", &rules), b"/a/\nb/\n");
+        assert_eq!(with_rules(b"x\r\ny", &rules), b"\r\n/a/\r\nb/\r\n");
+        // Nothing to add changes nothing, a missing line feed included.
+        assert_eq!(with_rules(b"x", &[]), b"");
+    }
 }
