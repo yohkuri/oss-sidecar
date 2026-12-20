@@ -339,14 +339,17 @@ fn a_failed_commit_removes_only_what_it_made() {
 
 #[test]
 fn a_hook_that_changes_files_after_the_commit_is_caught() {
-    let fx = checkout();
-    hook(
-        &fx,
-        "post-commit",
-        "case $PWD in *-local) echo more >> config.md;; esac",
-    );
-    let ran = new(&fx, &["foo"]);
-    failed_without_sidecar(&fx, &ran, "config.md changed after the first commit");
+    // A comment in .gitignore changes no ignore rule, and is caught too.
+    for (file, line) in [("config.md", "more"), (".gitignore", "# changed")] {
+        let fx = checkout();
+        hook(
+            &fx,
+            "post-commit",
+            &format!("case $PWD in *-local) echo '{line}' >> {file};; esac"),
+        );
+        let ran = new(&fx, &["foo"]);
+        failed_without_sidecar(&fx, &ran, &format!("{file} changed after the first commit"));
+    }
 }
 
 #[test]
@@ -675,6 +678,18 @@ fn bad_templates_are_refused_before_anything_is_written() {
         // Taken for the sidecar's own where case is ignored.
         ("upper", ".GIT/hooks/pre-commit", "", "holds no .GIT"),
         ("upper-state", ".STATE/x", "", "holds no .STATE"),
+        (
+            "upper-translations",
+            "Translations/x.md",
+            "",
+            "holds no Translations",
+        ),
+        (
+            "upper-ignore",
+            ".GitIgnore/x",
+            "",
+            "the sidecar's ignore rules go there",
+        ),
         (
             "ignore",
             ".gitignore/x",

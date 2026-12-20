@@ -272,19 +272,21 @@ mod tests {
     #[test]
     fn ignore_rules_name_the_rule_that_decides() {
         let fx = Fixture::repo();
-        fs::write(fx.dir.at(".gitignore"), "a/\nb/\n!b/\n").unwrap();
+        fs::write(fx.dir.at(".gitignore"), "a/\nb.txt\n!b.txt\n").unwrap();
+        // Git names a negation only for a path that is there.
+        fs::write(fx.dir.at("b.txt"), "").unwrap();
         let rules = fx
             .git()
-            .ignore_rules(fx.path(), &["a/", "b/", "c/"])
+            .ignore_rules(fx.path(), &["a/", "b.txt", "c/"])
             .unwrap();
-        let rule = IgnoreRule {
+        let rule = |pattern: &str| IgnoreRule {
             source: ".gitignore".to_owned(),
-            pattern: "a/".to_owned(),
+            pattern: pattern.to_owned(),
         };
-        assert_eq!(rules[0], Some(rule));
-        // Git names a negation, or for a directory that is not there no
-        // rule at all.
-        assert!(rules[1].as_ref().is_none_or(|rule| rule.pattern == "!b/"));
+        assert_eq!(rules[0], Some(rule("a/")));
+        assert!(!rule("a/").is_negative());
+        assert_eq!(rules[1], Some(rule("!b.txt")));
+        assert!(rule("!b.txt").is_negative());
         assert_eq!(rules[2], None);
         // Git fails for a path beyond a symlink, and so does the answer.
         symlink(".", fx.dir.at("link")).unwrap();
