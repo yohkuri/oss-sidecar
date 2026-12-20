@@ -525,20 +525,20 @@ fn a_remote_that_names_no_repository_says_to_add_one() {
 const JA_MANIFEST: &str = "[handoff]\nsections = [\"次にやること\", \"検討して見送ったこと\", \
                            \"済んだこと\"]\n\n[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n";
 
-/// Makes the personal template `name` with `files`, by their path in it.
-fn template(fx: &Linked, name: &str, files: &[(&str, &str)]) {
+/// Makes the personal template `name` with `files`, by their path in it,
+/// and returns its directory.
+fn template(fx: &Linked, name: &str, files: &[(&str, &str)]) -> String {
+    let root = fx.at(&format!("home/.config/oss-sidecar/templates/{name}"));
     for (path, content) in files {
-        put(
-            &fx.at(&format!("home/.config/oss-sidecar/templates/{name}/{path}")),
-            content,
-        );
+        put(&format!("{root}/{path}"), content);
     }
+    root
 }
 
 #[test]
 fn a_personal_template() {
     let fx = checkout();
-    template(
+    let root = template(
         &fx,
         "ja",
         &[
@@ -549,7 +549,7 @@ fn a_personal_template() {
             ("docs/translations/notes.md", "nested names are fine\n"),
         ],
     );
-    fs::create_dir_all(fx.at("home/.config/oss-sidecar/templates/ja/keep/empty")).unwrap();
+    fs::create_dir_all(format!("{root}/keep/empty")).unwrap();
     let ran = new(&fx, &["foo", "--template", "ja"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &[&fx.at("foo-local"), "from the ja template"]);
@@ -636,75 +636,61 @@ fn bad_templates_are_refused_before_anything_is_written() {
         ("config.md", "x\n"),
     ];
     let big = "x".repeat(24_001);
-    // Each in place of the good template's files at its paths.
-    type Files<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, Files, &str); 12] = [
+    // Each with one file in place of, or beside, the good template's.
+    let cases = [
         (
             "version",
-            &[(".sidecar/manifest.toml", "version = 1\n")],
+            ".sidecar/manifest.toml",
+            "version = 1\n",
             "sets version",
         ),
         (
             "unknown",
-            &[(
-                ".sidecar/manifest.toml",
-                "[translations]\nlang = \"ja\"\nsufix = \"-ja\"\n",
-            )],
+            ".sidecar/manifest.toml",
+            "[translations]\nlang = \"ja\"\nsufix = \"-ja\"\n",
             "unknown key",
         ),
         (
             "invalid",
-            &[(
-                ".sidecar/manifest.toml",
-                "[handoff]\nsections = [\"A\", \"A\", \"B\"]\n",
-            )],
+            ".sidecar/manifest.toml",
+            "[handoff]\nsections = [\"A\", \"A\", \"B\"]\n",
             "[handoff]",
         ),
         (
             "limit",
-            &[(
-                ".sidecar/manifest.toml",
-                "[handoff]\nsections = [\"A\", \"B\", \"C\"]\nmax_section_lines = 0\n",
-            )],
+            ".sidecar/manifest.toml",
+            "[handoff]\nsections = [\"A\", \"B\", \"C\"]\nmax_section_lines = 0\n",
             "[handoff]",
         ),
-        (
-            "toml",
-            &[(".sidecar/manifest.toml", "[handoff\n")],
-            "at line 1",
-        ),
-        ("big", &[("config.md", &big)], "24001 bytes"),
-        ("state", &[(".state/x", "")], "holds no .state"),
+        ("toml", ".sidecar/manifest.toml", "[handoff\n", "at line 1"),
+        ("big", "config.md", big.as_str(), "24001 bytes"),
+        ("state", ".state/x", "", "holds no .state"),
         (
             "translations",
-            &[("translations/x.md", "")],
+            "translations/x.md",
+            "",
             "holds no translations",
         ),
-        ("git", &[("sub/.git/HEAD", "")], "holds no .git"),
+        ("git", "sub/.git/HEAD", "", "holds no .git"),
         // Taken for the sidecar's own where case is ignored.
-        ("upper", &[(".GIT/hooks/pre-commit", "")], "holds no .GIT"),
-        ("upper-state", &[(".STATE/x", "")], "holds no .STATE"),
+        ("upper", ".GIT/hooks/pre-commit", "", "holds no .GIT"),
+        ("upper-state", ".STATE/x", "", "holds no .STATE"),
         (
             "ignore",
-            &[(".gitignore/x", "")],
+            ".gitignore/x",
+            "",
             "the sidecar's ignore rules go there",
         ),
     ];
-    for (name, files, why) in cases {
-        let mut all = good.to_vec();
-        all.retain(|(path, _)| !files.iter().any(|(given, _)| given == path));
-        all.extend_from_slice(files);
-        template(&fx, name, &all);
+    for (name, path, content, why) in cases {
+        let root = template(&fx, name, &good);
+        put(&format!("{root}/{path}"), content);
         let ran = new(&fx, &["foo", "--template", name]);
         failed_without_sidecar(&fx, &ran, why);
     }
     template(&fx, "missing", &good[..1]);
-    template(&fx, "link", &good);
-    std::os::unix::fs::symlink(
-        "config.md",
-        fx.at("home/.config/oss-sidecar/templates/link/alias.md"),
-    )
-    .unwrap();
+    let root = template(&fx, "link", &good);
+    std::os::unix::fs::symlink("config.md", format!("{root}/alias.md")).unwrap();
     for (name, why) in [
         ("missing", "a template needs it"),
         ("link", "a symlink"),

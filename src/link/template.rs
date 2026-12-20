@@ -13,13 +13,12 @@ use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::base::shlex::quote;
 use crate::base::toml;
+use crate::connection::gemini::CONFIG_MD;
 use crate::fsx::{Component, Dir, Found};
 use crate::manifest::{self, MANIFEST_PATH, SUPPORTED_VERSION};
 use crate::public::RepoId;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-pub const CONFIG_MD: &str = "config.md";
 
 /// The most of a rule file that Antigravity reads (docs bundled with
 /// Antigravity 1.5.18).
@@ -154,22 +153,19 @@ impl Template {
     }
 }
 
-/// Reads the files below `dir`, at `rel` in the template at `root`, into
-/// `files`. Empty directories are left out: a clone would not have them.
-fn walk(dir: &Dir, root: &str, rel: &str, files: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
-    let shown_dir = if rel.is_empty() {
-        root.to_owned()
-    } else {
-        join(root, rel)
-    };
+/// Reads the files below `dir`, at `rel` in the template and shown as
+/// `shown_dir`, into `files`. Empty directories are left out: a clone would
+/// not have them.
+fn walk(
+    dir: &Dir,
+    shown_dir: &str,
+    rel: &str,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
     let names = dir.names().map_err(|e| format!("{shown_dir}: {e}"))?;
     for name in names {
-        let shown = join(&shown_dir, &name);
-        let path = if rel.is_empty() {
-            name.clone()
-        } else {
-            format!("{rel}/{name}")
-        };
+        let shown = join(shown_dir, &name);
+        let path = join(rel, &name);
         // In any case: a file system that ignores case takes `.GIT` for the
         // sidecar's own `.git`.
         let is = |reserved: &str| name.eq_ignore_ascii_case(reserved);
@@ -186,7 +182,7 @@ fn walk(dir: &Dir, root: &str, rel: &str, files: &mut BTreeMap<String, Vec<u8>>)
             }
             FileType::Directory => {
                 let child = dir.child(component, None).map_err(failed)?;
-                walk(&child, root, &path, files)?;
+                walk(&child, &shown, &path, files)?;
             }
             FileType::RegularFile => {
                 // Before it is read, so that a large one is not.
@@ -225,17 +221,12 @@ mod tests {
     use crate::base::testdir::TestDir;
     use crate::public::parse_public;
 
-    fn with_manifest(fragment: &[u8]) -> Template {
-        let mut template = Template::builtin();
-        template.name = "mine".to_owned();
-        template
-            .files
-            .insert(MANIFEST_PATH.to_owned(), fragment.to_vec());
-        template
-    }
-
     fn manifest(fragment: &[u8]) -> Result<String> {
-        with_manifest(fragment).manifest(&parse_public("github.com/a/b").unwrap())
+        let template = Template {
+            name: "mine".to_owned(),
+            files: BTreeMap::from([(MANIFEST_PATH.to_owned(), fragment.to_vec())]),
+        };
+        template.manifest(&parse_public("github.com/a/b").unwrap())
     }
 
     const HEADER: &str = "version = 1\npublic = \"github.com/a/b\"\n";

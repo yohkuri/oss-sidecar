@@ -91,6 +91,13 @@ pub struct IgnoreRule {
     pub pattern: String,
 }
 
+impl IgnoreRule {
+    /// Whether the rule keeps the path from being ignored.
+    pub fn is_negative(&self) -> bool {
+        self.pattern.starts_with('!')
+    }
+}
+
 impl Git<'_> {
     /// The rule that decides each of `paths`, relative to `top`, as
     /// `git check-ignore -v` names it; None for a path that no rule

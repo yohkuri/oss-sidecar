@@ -9,11 +9,12 @@ use std::io::{self, Write};
 
 use rustix::fs::Mode;
 
-use super::template::{CONFIG_MD, Template};
+use super::template::Template;
 use super::{Checkout, Reach, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::base::text::nfc;
+use crate::connection::gemini::CONFIG_MD;
 use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
 use crate::git::{self, Call, Git, IgnoreRule, SSH_TIMEOUT};
 use crate::manifest::MANIFEST_PATH;
@@ -29,13 +30,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub const COMMIT_MESSAGE: &str = "chore: initialize sidecar";
 
-/// The rules that the sidecar's root `.gitignore` needs, by the directory
-/// each ignores: those that hold per-machine files, and Python's caches.
-const RULES: [(&str, &str); 3] = [
-    (".state/", "/.state/"),
-    ("translations/", "/translations/"),
-    ("__pycache__/", "__pycache__/"),
-];
+/// The rules that the sidecar's root `.gitignore` needs: for the
+/// directories that hold per-machine files, and for Python's caches.
+const RULES: [&str; 3] = ["/.state/", "/translations/", "__pycache__/"];
 
 const GITIGNORE: &str = ".gitignore";
 
@@ -89,11 +86,9 @@ pub fn new(
         Some(name) => Template::load(home, name)?,
         None => Template::builtin(),
     };
-    let mut files = template.files.clone();
-    files.insert(
-        MANIFEST_PATH.to_owned(),
-        template.manifest(&public)?.into_bytes(),
-    );
+    let manifest = template.manifest(&public)?;
+    let mut files = template.files;
+    files.insert(MANIFEST_PATH.to_owned(), manifest.into_bytes());
 
     let parent = Dir::open(&parent)?;
     let made = parent.make(component, Mode::from(0o777))?;
@@ -231,19 +226,17 @@ fn check_first(
 fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
     // Without the user's template directory, whose hooks would run.
     git.run(&["init", "--quiet", "--template="], store, Call::CHECKED)?;
-    files.entry(GITIGNORE.to_owned()).or_default();
-    let mut gitignore = None;
+    let mut gitignore = files.remove(GITIGNORE).unwrap_or_default();
     for (path, content) in &files {
-        let mut file = create(dir, path)?;
-        file.write_all(content)?;
-        if path == GITIGNORE {
-            gitignore = Some(file);
-        }
+        create(dir, path)?.write_all(content)?;
     }
-    let content = files.get_mut(GITIGNORE).expect("written above");
-    let rules = with_rules(content, &missing_rules(git, store)?);
-    gitignore.expect("written above").write_all(&rules)?;
-    content.extend(rules);
+    let mut file = create(dir, GITIGNORE)?;
+    file.write_all(&gitignore)?;
+    let rules = with_rules(&gitignore, &missing_rules(git, store)?);
+    file.write_all(&rules)?;
+    drop(file);
+    gitignore.extend(rules);
+    files.insert(GITIGNORE.to_owned(), gitignore);
 
     git.run(&["add", "--all"], store, Call::CHECKED)?;
     git.run(
@@ -291,16 +284,17 @@ fn create(dir: &Dir, path: &str) -> io::Result<File> {
 /// The rules that the sidecar's root `.gitignore` does not already give:
 /// another ignore file is not shared with other clones.
 fn missing_rules(git: &Git, store: &str) -> Result<Vec<&'static str>> {
-    let found = git.ignore_rules(store, &RULES.map(|(path, _)| path))?;
+    // Each rule's directory, as the path it ignores.
+    let found = git.ignore_rules(store, &RULES.map(|rule| rule.trim_start_matches('/')))?;
     let given = |rule: &Option<IgnoreRule>| {
         rule.as_ref()
-            .is_some_and(|rule| rule.source == GITIGNORE && !rule.pattern.starts_with('!'))
+            .is_some_and(|rule| rule.source == GITIGNORE && !rule.is_negative())
     };
     Ok(RULES
-        .iter()
+        .into_iter()
         .zip(found)
         .filter(|(_, found)| !given(found))
-        .map(|((_, rule), _)| *rule)
+        .map(|(rule, _)| rule)
         .collect())
 }
 
@@ -352,11 +346,14 @@ fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
             Some((nfc(path), (mode, object)))
         })
         .collect();
-    let missing: Vec<&str> = files
-        .keys()
-        .map(String::as_str)
-        .filter(|path| !entries.contains_key(&nfc(path)))
-        .collect();
+    let (mut missing, mut odd) = (Vec::new(), Vec::new());
+    for path in files.keys().map(String::as_str) {
+        match entries.get(&nfc(path)) {
+            None => missing.push(path),
+            Some(("100644" | "100755", _)) => {}
+            Some(_) => odd.push(path),
+        }
+    }
     if !missing.is_empty() {
         let why = format!(
             "the first commit lacks {}; an ignore rule or a Git hook left them out",
@@ -364,11 +361,6 @@ fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
         );
         return Err(why.into());
     }
-    let odd: Vec<&str> = files
-        .keys()
-        .map(String::as_str)
-        .filter(|path| !["100644", "100755"].contains(&entries[&nfc(path)].0))
-        .collect();
     if !odd.is_empty() {
         let why = format!(
             "the first commit holds {} as something other than a regular file",
@@ -413,7 +405,7 @@ mod tests {
         assert_eq!(missing, ["/translations/", "__pycache__/"]);
         fs::write(fx.dir.at(".gitignore"), "").unwrap();
         let missing = missing_rules(&fx.git(), fx.path()).unwrap();
-        assert_eq!(missing, RULES.map(|(_, rule)| rule));
+        assert_eq!(missing, RULES);
     }
 
     #[test]
