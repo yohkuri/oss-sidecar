@@ -53,7 +53,8 @@ fn ctrl_c(child: &Child) {
 
 /// Asserts that `child` exits 130 soon, saying nothing.
 fn interrupted(mut child: Child) {
-    let end = Instant::now() + Duration::from_secs(5);
+    // Well before the timeout of `ssh`, which would end the wait too.
+    let end = Instant::now() + Duration::from_secs(3);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > end {
             // SAFETY: a plain system call on the group of a child not yet
@@ -87,6 +88,23 @@ fn a_child_in_a_session_of_its_own_is_stopped_with_its_own() {
         assert!(pids.into_iter().all(gone), "{closed:?}");
         assert!(!fs::exists(fx.at("foo-local")).unwrap());
     }
+}
+
+#[test]
+fn what_a_child_that_ends_with_the_command_leaves_is_stopped() {
+    let fx = checkout();
+    let below = fx.at("below");
+    // The sleep lets the command's checks on it grow far enough apart that
+    // the next one finds it ended and the SIGINT come.
+    let script = format!(
+        "exec >&- 2>&-\n/bin/sleep 30 & echo $! > '{below}'\n\
+         /bin/sleep 0.3; kill -INT $PPID"
+    );
+    ssh(&fx, &script);
+    let child = start(&mut fx.command(".", &["new", "foo"]));
+    let below = written(&below);
+    interrupted(child);
+    assert!(gone(below));
 }
 
 #[test]
