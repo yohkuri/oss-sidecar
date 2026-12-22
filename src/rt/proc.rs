@@ -1481,7 +1481,7 @@ pub(crate) mod tests {
     fn an_answer_is_kept_when_the_child_does_not_end() {
         let dir = TestDir::new();
         let pidfile = dir.at("pid");
-        let script = r#"trap '' TERM; echo $$ > "$1"; read -r _; echo answer; sleep 30; sleep 30"#;
+        let script = r#"trap '' TERM; sleep 30 & echo $! > "$1"; read -r _; echo answer; wait"#;
         let output = answer(script, &[&pidfile], LONG).unwrap();
         assert_eq!(output.stdout, b"answer\n");
         assert!(gone(written_pid(&pidfile)));

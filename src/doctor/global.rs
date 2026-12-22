@@ -3,14 +3,13 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::NAME;
 use crate::agents::Agent;
-use crate::base::posix_path::{expanduser, join, utf8};
+use crate::base::posix_path::{expanduser, isabs, join, utf8};
 use crate::base::which::which;
 use crate::base::{json, shlex, text};
 use crate::codex::{args, live, trust};
@@ -52,13 +51,18 @@ pub fn check(env: Env, report: &mut Report) -> io::Result<()> {
             },
             Agent::Antigravity => (join(&home, ".gemini/config"), "hooks.json"),
         };
-        if !Path::new(&directory).is_dir() {
-            let name = agent.name();
-            report.add(
-                "note",
-                format!("{name}: {directory} does not exist; skipped"),
-            );
-            continue;
+        let name = agent.name();
+        match std::fs::metadata(&directory) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let note = format!("{name}: {directory} does not exist; skipped");
+                report.add("note", note);
+                continue;
+            }
+            Err(e) => {
+                report.unchecked("invalid", format!("{name}: {directory}: {e}"));
+                continue;
+            }
         }
         let registered = match registered(agent, &directory, file, &home, report) {
             Ok(registered) => registered,
@@ -257,7 +261,7 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
             report.problem("duplicate", why);
         }
         for hit in hits {
-            if !prelude::executable_file(&hit.exe) {
+            if isabs(&hit.exe) && !prelude::executable_file(&hit.exe) {
                 let why = format!(
                     "{name} {event}: {} is not an executable file, so the hook does nothing",
                     hit.exe
@@ -279,8 +283,9 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
     }
 }
 
-/// Whether `hit` is what `setup` prints for its executable. Other handlers
-/// may be beside it, and an empty matcher is none.
+/// Whether `hit` is what `setup` prints for its executable, whose path is
+/// absolute there: a hook runs wherever the agent does. Other handlers may
+/// be beside it, and an empty matcher is none.
 fn as_printed(agent: Agent, hit: &Hit, home: &str) -> bool {
     let snippet = prelude::registration(agent, &prelude::word(&hit.exe, home));
     let lists = snippet
@@ -292,7 +297,7 @@ fn as_printed(agent: Agent, hit: &Hit, home: &str) -> bool {
         None => entry,
     };
     let matcher = hit.matcher.as_ref().filter(|matcher| *matcher != "");
-    hit.handler == *handler && matcher == entry.get("matcher")
+    isabs(&hit.exe) && hit.handler == *handler && matcher == entry.get("matcher")
 }
 
 /// Reports whether Codex runs each of `hits`, as Codex says itself.
@@ -340,7 +345,7 @@ fn ask_codex(hits: &[&Hit], env: Env, report: &mut Report) {
                 report.problem("disabled", format!("codex {event}: turned off in /hooks"));
             }
             (Some(true), Some("trusted" | "managed")) => {
-                report.add("ok", format!("codex {event}: Codex runs it"));
+                report.add("ok", format!("codex {event}: enabled and trusted in Codex"));
             }
             (Some(true), Some("modified")) => {
                 let why = format!(
@@ -383,11 +388,11 @@ fn snake(event: &str) -> String {
     out
 }
 
-/// Codex runs hook commands through `$SHELL -c`; anything the shell's
-/// startup prints joins the hook's output.
+/// Codex runs hook commands through the user's shell with `-c`, usually
+/// `$SHELL`; anything its startup prints joins the hook's output.
 fn check_shell(env: Env, report: &mut Report) {
     let Some(shell) = value(env, "SHELL").filter(|shell| !shell.is_empty()) else {
-        let note = "SHELL is not set; Codex then runs hooks through its default shell";
+        let note = "SHELL is not set; what the shell of Codex's hooks prints is not checked";
         report.add("note", note);
         return;
     };
@@ -405,8 +410,8 @@ fn check_shell(env: Env, report: &mut Report) {
         Ok(output) if !output.stdout.is_empty() => {
             let shown = text::repr(&start(&output.stdout));
             let why = format!(
-                "{run} printed {shown}; Codex runs hooks this way, \
-                 and the text turns their JSON into plain context"
+                "{run} printed {shown}; Codex runs hooks this way where that is your login \
+                 shell, and the text turns their JSON into plain context"
             );
             report.problem("shell", why);
         }
@@ -417,7 +422,7 @@ fn check_shell(env: Env, report: &mut Report) {
                 stderr => format!(": {stderr}"),
             };
             let why = format!(
-                "{run} exited {}{why}; Codex runs hooks this way",
+                "{run} exited {}{why}; Codex runs hooks this way where that is your login shell",
                 output.code
             );
             report.problem("shell", why);

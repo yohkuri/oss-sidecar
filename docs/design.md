@@ -602,17 +602,20 @@ config, the environment or `git -c` from being taken as a link. The prelude runs
 its lookups without the variables `git rev-parse --local-env-vars` lists, such
 as `GIT_DIR`, and the tool clears them for its own Git commands, so that an
 agent started with them reads its workspace and not the repository they name.
-The prelude drops them with `env -u` rather than `unset`, since Codex runs it
+The prelude drops them with `env -u` rather than `unset`, since Codex may run it
 through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks in the
 directory of `hooks.json` and names the workspace only in the payload, so its
 prelude always starts the tool, which reads `cwd` and `workspacePaths` and exits
 early; `python3 -I -S` reading a small JSON object took about 10 ms.
 
-Codex runs the command through `$SHELL -c`, not a login shell, so the startup
-file every shell of that kind reads, such as zsh's `.zshenv`, runs first. Text
-it printed joined the hook's stdout, and Codex then took the whole output, JSON
-included, as plain context (measured: `codex-hook-shell`). `doctor --global`
-checks that `$SHELL -c true` prints nothing.
+Codex runs the command through the user's shell with `-c`, not as a login shell,
+so the startup file every shell of that kind reads, such as zsh's `.zshenv`,
+runs first. Text it printed joined the hook's stdout, and Codex then took the
+whole output, JSON included, as plain context (measured: `codex-hook-shell`).
+That shell is usually not taken from `SHELL`: it is the account's when that is
+zsh, bash or sh, and otherwise zsh on macOS and bash elsewhere (codex-cli
+0.179.0, source). `doctor --global` checks that `$SHELL -c true` prints nothing,
+which tells of Codex's hooks only where the two are the same.
 
 ### Deadlines and failures
 
@@ -1387,16 +1390,17 @@ same path (see [Connection per agent](#connection-per-agent)).
   changed since it was last trusted until it was trusted in the TUI's `/hooks`
   (measured). A hook missing from the configuration leaves no sign.
   `doctor --global` checks that each hook is registered, in `hooks.json` or
-  `config.toml`, that the script exists, and that Codex runs the hook. A
-  registration that differs from what `setup` prints now is also reported, as is
-  a hook outside a matcher group, which Codex does not load and gives no warning
-  of (measured), and a `CODEX_HOME` that is not a directory or no home at all,
-  with either of which Codex refuses to start. The tool finds Codex's home from
-  the environment Codex starts with, as Codex does: `CODEX_HOME` unless it is
-  empty or not UTF-8, which Codex ignores (codex-cli 0.173.0, measured), and
-  otherwise `.codex` in `HOME`, or in the account's home when `HOME` is empty or
-  unset (source). Codex then loads the `.env` in that home, which can set `HOME`
-  before Codex looks for its home again; the tool does not follow that (source).
+  `config.toml`, that the script exists, and that Codex has the hook enabled and
+  trusted. A registration that differs from what `setup` prints now is also
+  reported, as is a hook outside a matcher group, which Codex does not load and
+  gives no warning of (measured), and a `CODEX_HOME` that is not a directory or
+  no home at all, with either of which Codex refuses to start. The tool finds
+  Codex's home from the environment Codex starts with, as Codex does:
+  `CODEX_HOME` unless it is empty or not UTF-8, which Codex ignores (codex-cli
+  0.173.0, measured), and otherwise `.codex` in `HOME`, or in the account's home
+  when `HOME` is empty or unset (source). Codex then loads the `.env` in that
+  home, which can set `HOME` before Codex looks for its home again; the tool
+  does not follow that (source).
 - Codex keeps a trust record for each hook, under the path of its file, its
   event and its indexes there, with a hash of the definition (source). A hook
   added or removed before another therefore moves that hook to a key with no
@@ -1409,17 +1413,20 @@ same path (see [Connection per agent](#connection-per-agent)).
   `experimentalFeature/list`, for the effective `features.hooks`, and
   `hooks/list` for the directory `/`, so that the configuration of the project
   doctor runs in does not count (measured). It reports each hook as Codex lists
-  it: run, turned off, untrusted, trusted for another definition, or not loaded,
-  and then also Codex's warnings. It stops Codex once it has answered, since
-  Codex can take up to 45 seconds to end by itself (codex-cli 0.179.0, source).
+  it: enabled and trusted, turned off, untrusted, trusted for another
+  definition, or not loaded, and then also Codex's warnings. It stops Codex once
+  it has answered, since Codex can take up to 45 seconds to end by itself
+  (codex-cli 0.179.0, source).
 - **Asking Codex writes files of Codex's own.** `app-server` writes its logs and
-  databases under Codex's home, and creates them in one that Codex has not used
-  yet; it changes neither `config.toml` nor the trust records, and
-  `--disable plugins` keeps it from syncing plugins over the network (measured).
-  The hooks are unchecked, and `doctor --global` exits 2, when `codex` is not on
-  `PATH`, cannot write its home, gives a config error, or does not answer within
-  10 seconds. `app-server` is experimental, and the reply reflects a session
-  started without a profile.
+  databases, and creates them in a home that Codex has not used yet. They are
+  under Codex's home unless `CODEX_SQLITE_HOME`, or `sqlite_home` or `log_dir`
+  in its configuration, that of a trusted project doctor runs in included, puts
+  them elsewhere (source). It changes neither `config.toml` nor the trust
+  records, and `--disable plugins` keeps it from syncing plugins over the
+  network (measured). The hooks are unchecked, and `doctor --global` exits 2,
+  when `codex` is not on `PATH`, cannot write its home, gives a config error, or
+  does not answer within 10 seconds. `app-server` is experimental, and the reply
+  reflects a session started without a profile.
 
 ## Modules
 
@@ -2204,10 +2211,10 @@ sidecar --version                                      print the version
   every event the snippet registers, its executable, and whether the handler and
   its matcher still equal what `setup` prints; Claude Code's `disableAllHooks`
   and Project instructions; a disabled Antigravity entry; for Codex the hooks in
-  `hooks.json` and in `config.toml`, and what is under [Weak
-  points](#weak-points); that `$SHELL -c true` exits 0 and prints nothing; and,
-  outside a clone the guard checks, the guard's hooks in the global and system
-  Git config. Each module adds its own checks.
+  `hooks.json` and in `config.toml`, and what is under
+  [Weak points](#weak-points); that `$SHELL -c true` exits 0 and prints nothing;
+  and, outside a clone the guard checks, the guard's hooks in the global and
+  system Git config. Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what

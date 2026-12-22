@@ -148,7 +148,7 @@ fn what_setup_prints_is_ok_for_every_agent() {
         vec!["note: claude: Project instructions is claude-md-or-agents-md (the default)".into()];
     want.extend(EVENTS.map(|event| format!("ok: claude {event}")));
     want.extend(EVENTS.map(|event| format!("ok: codex {event}")));
-    want.extend(EVENTS.map(|event| format!("ok: codex {event}: Codex runs it")));
+    want.extend(EVENTS.map(|event| format!("ok: codex {event}: enabled and trusted in Codex")));
     want.extend(
         ["SessionStart", "PreInvocation", "PostToolUse", "Stop"]
             .map(|event| format!("ok: antigravity {event}")),
@@ -225,6 +225,14 @@ fn a_registration_that_differs_is_told() {
     let want = ["SessionStart", "UserPromptSubmit"].map(differs);
     assert_eq!(found(&fx, "outdated"), want);
 
+    // A path that leads there only from some directories.
+    let settings = fs::read_to_string(&place).unwrap();
+    let relative = settings.replace(r#"\"$HOME\"/.local"#, "home/.local");
+    assert_ne!(relative, settings);
+    put(&place, relative);
+    assert_eq!(found(&fx, "outdated"), EVENTS.map(differs));
+
+    put(&place, settings);
     fs::remove_file(tool(&fx)).unwrap();
     assert_eq!(found(&fx, "missing").len(), EVENTS.len());
 }
@@ -255,6 +263,16 @@ fn hooks_that_a_setting_turns_off_are_told() {
     let want = "claude: Project instructions is claude-md-and-agents-md \
                 (pluginConfigs.agents-md@builtin)";
     assert!(found(&fx, "note").contains(&want.to_owned()));
+
+    // Also when no hook is registered.
+    register(&fx, "claude", "home/.claude/settings.json", |settings| {
+        settings["hooks"].take();
+        settings["pluginConfigs"] = json!({
+            "agents-md@builtin": {"options": {"instructionFiles": "claude-md-and-agents-md"}}
+        });
+    });
+    assert_eq!(found(&fx, "unregistered").len(), 1);
+    assert!(found(&fx, "note").contains(&want.to_owned()));
 }
 
 #[test]
@@ -268,6 +286,13 @@ fn a_configuration_that_does_not_read_is_unchecked() {
     assert!(findings[0].starts_with(&of("home/.claude/settings.json")));
     assert!(findings[1].starts_with(&of("home/.codex/config.toml")));
     assert_eq!((code, findings.len()), (2, 4), "{findings:?}");
+
+    let looped = fx.at("loop");
+    symlink("loop", &looped).unwrap();
+    let (code, findings) = doctor(&fx, &[("CLAUDE_CONFIG_DIR", &looped)]);
+    let why = format!("invalid: claude: {looped}: ");
+    assert!(findings[0].starts_with(&why), "{findings:?}");
+    assert_eq!(code, 2);
 }
 
 #[test]
@@ -284,7 +309,10 @@ fn what_the_shell_prints_is_told() {
     assert!(loud.starts_with(&of("printed 'hello\\n'; Codex")), "{loud}");
     assert_eq!(code, 1);
     let (code, failing) = says("echo why >&2; exit 3");
-    assert_eq!(failing, of("exited 3: why; Codex runs hooks this way"));
+    assert_eq!(
+        failing,
+        of("exited 3: why; Codex runs hooks this way where that is your login shell")
+    );
     assert_eq!(code, 1);
     let (code, findings) = doctor(&fx, &[("SHELL", "/nonexistent/sh")]);
     assert!(findings[3].starts_with("shell: /nonexistent/sh -c true: could not start"));
@@ -325,7 +353,7 @@ fn codex_says_which_hooks_it_runs() {
         "untrusted: codex UserPromptSubmit: not trusted, so Codex does not run it; \
          restart Codex and trust the hooks in /hooks",
         "disabled: codex PostToolUse: turned off in /hooks",
-        "ok: codex Stop: Codex runs it",
+        "ok: codex Stop: enabled and trusted in Codex",
     ];
     assert_eq!((code, asked(&findings)), (1, &want.map(str::to_owned)[..]));
 
@@ -346,7 +374,7 @@ fn codex_says_which_hooks_it_runs() {
             .to_owned(),
         odd("UserPromptSubmit", "true", "\"new\""),
         odd("PostToolUse", "\"false\"", "\"trusted\""),
-        "ok: codex Stop: Codex runs it".to_owned(),
+        "ok: codex Stop: enabled and trusted in Codex".to_owned(),
         "note: codex: Codex warns: invalid matcher".to_owned(),
         "note: codex: Codex warns: another".to_owned(),
     ];
@@ -369,7 +397,7 @@ fn hooks_in_codexs_config_toml_count() {
     codex(&fx, running(&file), &[]);
     let (code, findings) = doctor(&fx, &[]);
     assert_eq!(code, 0, "{findings:?}");
-    assert!(findings.contains(&"ok: codex Stop: Codex runs it".to_owned()));
+    assert!(findings.contains(&"ok: codex Stop: enabled and trusted in Codex".to_owned()));
 }
 
 #[test]
@@ -453,6 +481,6 @@ fn codexs_spelling_of_the_file_need_not_be_the_users() {
     for home in homes {
         let (code, findings) = doctor(&fx, &[("CODEX_HOME", &home), ("PATH", "bin")]);
         assert_eq!(code, 0, "{home}: {findings:?}");
-        assert!(findings.contains(&"ok: codex Stop: Codex runs it".to_owned()));
+        assert!(findings.contains(&"ok: codex Stop: enabled and trusted in Codex".to_owned()));
     }
 }

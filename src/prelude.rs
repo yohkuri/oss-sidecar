@@ -49,7 +49,7 @@ fn lookup() -> String {
 }
 
 /// Git without the agent's repository variables. `env -u`, not `unset`:
-/// Codex runs the command through $SHELL, which may be fish, and fish has
+/// Codex may run the command through $SHELL, which may be fish, and fish has
 /// no `unset`.
 fn git() -> String {
     let mut git = String::from("env");
