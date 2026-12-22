@@ -75,10 +75,11 @@ fn valid_component(p: &str) -> bool {
 }
 
 /// `host/owner/name`, with more path components allowed for nested groups.
-/// A URL, or a leading or trailing `/`, leaves an empty component.
+/// A URL, or a leading or trailing `/`, leaves an empty component, and a host
+/// has no port or user.
 pub fn parse_public(value: &str) -> Option<RepoId> {
     let parts: Vec<&str> = value.split('/').collect();
-    if parts.len() < 3 || !valid_components(&parts) || parts[0].contains(':') {
+    if parts.len() < 3 || !valid_components(&parts) || parts[0].contains([':', '@']) {
         return None;
     }
     Some(RepoId {
@@ -563,6 +564,7 @@ mod tests {
             "github.com/ex\u{3000}ample/foo",
             "github.com/ex\u{1}ample/foo",
             "host:22/example/foo",
+            "user@github.com/example/foo",
         ] {
             assert_eq!(parse_public(value), None, "{value:?}");
         }

@@ -1091,7 +1091,7 @@
 "test_visibility.CheckTest.test_odd_answers_show_nothing_unchecked" = "rust:oss-sidecar/lib/oss_sidecar::visibility::tests::an_answer_that_tells_nothing_is_unchecked"
 "test_visibility.CheckTest.test_private_public_and_internal" = "rust:oss-sidecar/lib/oss_sidecar::visibility::tests::public_and_internal_are_not_private"
 "test_visibility.CheckTest.test_rewrites_apply" = "rust:oss-sidecar/lib/oss_sidecar::visibility::tests::rewrites_of_push_urls_apply"
-"test_visibility.CheckTest.test_ssh_has_only_the_time_left_after_listing" = "rust:oss-sidecar/lib/oss_sidecar::visibility::tests::past_the_deadline_nothing_is_asked_and_everything_is_unchecked"
+"test_visibility.CheckTest.test_ssh_has_only_the_time_left_after_listing" = ["rust:oss-sidecar/lib/oss_sidecar::visibility::tests::past_the_deadline_nothing_is_asked_and_everything_is_unchecked", "rust:oss-sidecar/lib/oss_sidecar::rt::proc::tests::children_are_killed_at_the_deadline"]
 "test_visibility.CheckTest.test_the_store_path_selects_the_repository" = "rust:oss-sidecar/test/adopt::a_sidecar_that_is_not_private_is_refused"
 "test_visibility.CheckTest.test_unknowns_are_unchecked" = "rust:oss-sidecar/lib/oss_sidecar::visibility::tests::an_answer_that_tells_nothing_is_unchecked"
 "test_visibility.CheckTest.test_without_gh_or_time_everything_is_unchecked" = "rust:oss-sidecar/lib/oss_sidecar::visibility::tests::without_gh_everything_is_unchecked"

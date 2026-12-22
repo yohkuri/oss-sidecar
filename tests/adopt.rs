@@ -122,6 +122,9 @@ fn a_template_gives_the_modules_only() {
     let ran = adopt(&fx, &["foo-local", "foo", "--template", "mine"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &["with the mine template's modules"]);
+    // Also when this run changed no rule: they may be uncommitted.
+    let commit = "commit the changes to .gitignore and .sidecar/manifest.toml in";
+    ran.says("note", &[commit]);
     let manifest = read(&fx, ".sidecar/manifest.toml");
     assert_eq!(manifest, format!("{MANIFEST}\n{modules}"));
     assert_eq!(read(&fx, "config.md"), CONFIG.1);

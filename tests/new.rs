@@ -147,10 +147,15 @@ fn given_public_must_match_a_remote() {
     );
     let ran = new(&fx, &["foo", "--public", "nothing"]);
     failed_without_sidecar(&fx, &ran, "not host/owner/name");
-    let url = "https://user:token@github.com/example/foo.git";
-    let ran = new(&fx, &["foo", "--public", url]);
-    let why = "--public https://github.com/example/foo.git: not host/owner/name";
-    failed_without_sidecar(&fx, &ran, why);
+    for given in [
+        "https://user:token@github.com/example/foo.git",
+        "user:token@github.com/example/foo",
+        "token@github.com/example/foo",
+    ] {
+        let ran = new(&fx, &["foo", "--public", given]);
+        failed_without_sidecar(&fx, &ran, "not host/owner/name");
+        assert!(!ran.err.contains("token"), "{ran:?}");
+    }
     let ran = new(&fx, &["foo", "--public", "GitHub.com/Example/Foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
 }
