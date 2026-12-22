@@ -1,15 +1,16 @@
 //! The `oss-sidecar` command line: Python's `cli`. Only `new`, `adopt`,
-//! `link`, `unlink`, `setup`, `guard`, `where`, `handoff`, `tr` and `--version`
-//! so far.
+//! `link`, `unlink`, `setup`, `guard`, `where`, `handoff`, `tr`, `codex` and
+//! `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
 //! error, an unexpected failure (a panic) and output that cannot be written,
 //! as when whoever read it has gone. An interrupted one exits 130, saying
 //! nothing. Its own diagnostics go to stderr on one line, after the
-//! command's name.
+//! command's name. `codex` ends as Codex does once it has started it.
 
 mod adopt;
+mod codex;
 mod guard;
 mod handoff;
 mod link;
@@ -197,6 +198,10 @@ fn command() -> Command {
                 .about("Remove the translations of sets that no branch derives where another set keeps them")
                 .arg(dry_run),
         );
+    // For the help: `run` takes it before the parser.
+    let codex = Command::new("codex")
+        .about("Check .codex/, then start Codex with the sidecar writable")
+        .arg(Arg::new("args").num_args(0..).help("Codex's arguments"));
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
         .version(crate::VERSION)
@@ -221,6 +226,7 @@ fn command() -> Command {
         .subcommand(roots)
         .subcommand(handoff)
         .subcommand(tr)
+        .subcommand(codex)
 }
 
 /// Runs the command line `args`, without the program's name, and returns
@@ -236,6 +242,11 @@ fn exit_status(result: std::thread::Result<u8>) -> u8 {
 }
 
 fn run(args: Vec<OsString>) -> u8 {
+    // All that follows is Codex's, a `--` that the parser would take away
+    // included.
+    if args.first().is_some_and(|first| first == "codex") {
+        return finish("codex", codex::run(&args[1..]));
+    }
     let args = std::iter::once(OsString::from(crate::NAME)).chain(args);
     let matches = match command().try_get_matches_from(args) {
         Ok(matches) => matches,

@@ -32,6 +32,33 @@ impl Git<'_> {
     /// Git reads the whole tree of HEAD for this, and so fetches what a
     /// partial clone without trees lacks of it.
     pub fn tracked_among<'p>(&self, top: &str, paths: &[&'p str]) -> Result<Vec<&'p str>, Error> {
+        self.tracked_by(top, paths, paths, at_or_below)
+    }
+
+    /// Those of `files`, relative to the worktree's root `top` and each in
+    /// one of the directories `dirs`, that the project has as files: in the
+    /// index or at HEAD. Case counts as for [`Git::tracked_among`].
+    pub fn tracked_files<'p>(
+        &self,
+        top: &str,
+        dirs: &[&str],
+        files: &[&'p str],
+    ) -> Result<Vec<&'p str>, Error> {
+        self.tracked_by(top, dirs, files, |name, file, ignore_case| {
+            name == file || ignore_case && name.eq_ignore_ascii_case(file)
+        })
+    }
+
+    /// Those of `asked` that are `by` a name in the index or at HEAD at or
+    /// below `paths`, given the name, the one asked about and whether to
+    /// ignore case.
+    fn tracked_by<'p>(
+        &self,
+        top: &str,
+        paths: &[&str],
+        asked: &[&'p str],
+        by: impl Fn(&str, &str, bool) -> bool,
+    ) -> Result<Vec<&'p str>, Error> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -55,13 +82,9 @@ impl Git<'_> {
             return Ok(Vec::new());
         }
         let ignore_case = self.ignore_case(top)?;
-        let found: Vec<&str> = decode(&output.stdout)?.split('\0').collect();
-        let mut tracked = paths.to_vec();
-        tracked.retain(|path| {
-            found
-                .iter()
-                .any(|name| at_or_below(name, path, ignore_case))
-        });
+        let found: Vec<&str> = decode(&output.stdout)?.split_terminator('\0').collect();
+        let mut tracked = asked.to_vec();
+        tracked.retain(|path| found.iter().any(|name| by(name, path, ignore_case)));
         Ok(tracked)
     }
 

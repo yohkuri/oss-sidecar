@@ -15,16 +15,18 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
+# What the Rust sources include besides src/**/*.rs.
+RUST_DATA = {"src/codex/codex-args.json"}
 CARGO_FILES = {
     "Cargo.lock",
     "Cargo.toml",
     "Cargo.toml.orig",
     "deny.toml",
     "rust-toolchain.toml",
-}
+} | {PurePosixPath(data).name for data in RUST_DATA}
 # What the Cargo package may hold besides src/**/*.rs: its include list and
 # what `cargo package` adds.
-CARGO_METADATA = {
+CARGO_OTHERS = RUST_DATA | {
     ".cargo_vcs_info.json",
     "Cargo.lock",
     "Cargo.toml",
@@ -55,7 +57,7 @@ def foreign_cargo_files(names):
     for name in names:
         path = PurePosixPath(name)
         is_source = path.parts[:1] == ("src",) and path.suffix == ".rs"
-        if not is_source and name not in CARGO_METADATA:
+        if not is_source and name not in CARGO_OTHERS:
             found.append(name)
     return found
 
@@ -112,7 +114,7 @@ def main():
         for name in rust_files(names):
             fail(f"{package}: Rust file {name}")
     names = cargo_package()
-    for name in ("src/main.rs", "src/lib.rs"):
+    for name in ("src/main.rs", "src/lib.rs", *RUST_DATA):
         if name not in names:
             fail(f"cargo package: {name} is missing")
     for name in foreign_cargo_files(names):

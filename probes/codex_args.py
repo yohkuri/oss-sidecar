@@ -1,28 +1,31 @@
 #!/usr/bin/env python3
-"""Compare the installed Codex's `--help` with the argument tables of `sidecar codex`.
+"""Compare the installed Codex's `--help` with the argument tables of `oss-sidecar codex`.
 
     probes/codex_args.py [CODEX]
 
-Reads the help of the top level and of each subcommand `sidecar codex` reads
+Reads the help of the top level and of each subcommand `oss-sidecar codex` reads
 arguments of, and lists every subcommand, alias or option that the help shows
 and the tables lack, and every option the tables read with another number of
 values, aliases and options under any `... Options:` heading included.
+It also checks which words after `-i` Codex takes for more images, which the help does not tell.
 Exits 1 when there is any. The tables also hold hidden options and aliases
-from the source, which no help shows, so nothing is listed the other way. Run it when Codex is updated, then update the tables and KNOWN_VERSION in
-src/oss_sidecar/codex_launch.py from the help and the source.
+from the source, which no help shows, so nothing is listed the other way. Run it when Codex is updated, then update
+src/codex/codex-args.json, its version included, from the help and the source.
+The Python `sidecar codex` keeps the older tables in src/oss_sidecar/codex_launch.py.
 """
 
-import os
+import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "src")
+TABLE = json.loads(
+    (Path(__file__).parents[1] / "src/codex/codex-args.json").read_text()
 )
-
-from oss_sidecar import codex_launch as cl
-
+# The subcommands that src/codex/args.rs follows.
+FOLLOWED = {"exec", "e", "resume", "fork"}
+EXEC_SUBCOMMANDS = {"review", "resume", "fork", "help"}
 # Each level whose options apply. Only the top level and `exec` may be followed by a subcommand.
 LEVELS = [
     (),
@@ -128,18 +131,17 @@ def options(entries: list[str]) -> dict[str, str]:
     return found
 
 
-def expected(option: str) -> set[str] | None:
-    """How the tables read the option, or None when they lack it."""
+def long_name(option: str) -> str | None:
+    """The long name of the option, or None for a letter the tables lack."""
     name = option.lstrip("-")
-    if len(option) == 2:
-        if name in cl._SHORT_FLAGS:
-            return {NONE}
-        name = cl._SHORT_VALUE.get(name)
-        if name is None:
-            return None
-    if name in cl._VALUE:
+    return TABLE["short"].get(name) if len(option) == 2 else name
+
+
+def expected(name: str | None) -> set[str] | None:
+    """How the tables read the option of that name, or None when they lack it."""
+    if name in TABLE["values"]:
         return {ONE, MANY} if name == "image" else {ONE}
-    if name in cl._FLAGS:
+    if name in TABLE["flags"]:
         return {NONE, ATTACHED}  # a value given with = is never the next argument
     return None
 
@@ -149,16 +151,16 @@ def main() -> int:
     version = subprocess.run(
         [codex, "--version"], check=False, capture_output=True, text=True
     ).stdout.strip()
-    print(f"{version}; the tables follow codex-cli {cl.KNOWN_VERSION}")
+    print(f"{version}; the tables follow codex-cli {TABLE['version']}")
     problems = []
     for level in LEVELS:
         parts = sections(help_text(codex, level))
         where = " ".join(("codex", *level))
         listed = commands(parts.get("Commands", []))
         if level == ():
-            known = cl._OTHER_TOP | cl._EXEC | cl._CONTINUING
+            known = FOLLOWED | set(TABLE["subcommands"])
         elif level == ("exec",):
-            known = cl._EXEC_SUBCOMMANDS
+            known = EXEC_SUBCOMMANDS
         else:
             known = set()
         for name in sorted(listed - known):
@@ -168,13 +170,20 @@ def main() -> int:
             if heading.endswith("Options"):
                 found.update(options(entries))
         for option, kind in sorted(found.items()):
-            if option == "-C" or option[2:] in cl._ELSEWHERE:
+            name = long_name(option)
+            if name in TABLE["elsewhere"]:
                 continue
-            want = expected(option)
+            want = expected(name)
             if want is None:
                 problems.append(f"{where}: {option} is not in the tables")
             elif kind not in want:
                 problems.append(f"{where}: {option} takes {kind}, unlike the tables")
+    # Whether `exec` after an image is the subcommand, or one more image.
+    for image, inner in ((("-i", "x"), False), (("-ix",), True), (("-i=x",), True)):
+        shown = help_text(codex, (*image, "exec"))
+        if ("Usage: codex exec " in shown) != inner:
+            words = " ".join(image)
+            problems.append(f"codex {words} exec: read unlike src/codex/args.rs does")
     for problem in dict.fromkeys(problems):
         print(problem)
     return 1 if problems else 0

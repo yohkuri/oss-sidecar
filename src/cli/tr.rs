@@ -78,7 +78,7 @@ fn linked(git: &Git, dir: &str) -> Result<(String, String, Translations)> {
         let why = "tr reads the public documents of a linked checkout";
         return Err(format!("{dir} is in a sidecar; {why}").into());
     };
-    let target = checked_link(git, &linked, &top)?;
+    let target = checked_link(git, &linked, &top)?.target;
     let table = target.manifest.translations.as_ref();
     let settings = module(&target.manifest, "translations", "translations", table)?.clone();
     Ok((top, target.store, settings))
