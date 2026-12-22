@@ -109,8 +109,9 @@ fn start(
     timeout: Duration,
     discard_stdout: bool,
 ) -> Result<Output, proc::Error> {
+    let env = environment(git, host);
     let options = Options {
-        env: Some(&environment(git, host)),
+        env: Some(&env),
         timeout: Some(timeout),
         discard_stdout,
         ..Options::default()
