@@ -215,7 +215,7 @@ impl Publication<'_> {
 
         tell(&format!("{store} is made; creating {repository}"));
         let id = self.create(&branch)?;
-        let kept = |why: String| {
+        let kept = |why: String, url: &str| {
             format!(
                 "{repository} was created, but {why}; nothing was pushed to it; once that is \
                  settled, {}",
@@ -223,8 +223,8 @@ impl Publication<'_> {
             )
         };
         tell(&format!("{repository} is created; checking it"));
-        let origin = self.check(id).map_err(kept)?;
-        self.check_config().map_err(kept)?;
+        let origin = self.check(id).map_err(|why| kept(why, url))?;
+        self.check_config().map_err(|why| kept(why, &origin))?;
         tell(&format!("{repository} is private; pushing {branch} to it"));
         report.add("created", format!("{repository}, private, on GitHub"));
 
@@ -250,20 +250,23 @@ impl Publication<'_> {
         Ok(())
     }
 
-    /// How to push by hand to `url`, which also makes it the upstream. The
-    /// user's config can send the push elsewhere, which `doctor` sees.
+    /// How to push by hand to `url`, which also makes it the upstream.
     fn by_hand(&self, url: &str, branch: &str) -> String {
-        let (store, name) = (quote(self.store), crate::NAME);
+        let store = quote(self.store);
         format!(
-            "run git -C {store} remote add origin {url}, then {name} doctor there to see that it \
-             is private, then {}",
-            self.push_upstream(branch)
+            "run git -C {store} remote add origin {url}, then {}",
+            self.to_origin(branch)
         )
     }
 
-    fn push_upstream(&self, branch: &str) -> String {
-        let (store, branch) = (quote(self.store), quote(branch));
-        format!("git -C {store} push -u origin {branch}")
+    /// How to push by hand to the `origin` that is there. The user's config
+    /// can send the push elsewhere, which `doctor` sees.
+    fn to_origin(&self, branch: &str) -> String {
+        let (store, name, branch) = (quote(self.store), crate::NAME, quote(branch));
+        format!(
+            "{name} doctor in {store} to see that it is private, then git -C {store} push -u \
+             origin {branch}"
+        )
     }
 
     /// The commit of HEAD and the branch that it is on.
@@ -403,7 +406,7 @@ impl Publication<'_> {
         let upstream = format!("--set-upstream-to=origin/{branch}");
         set(&["update-ref", &tracking, commit])
             .and_then(|_| set(&["branch", "--quiet", &upstream, "--", branch]))
-            .map_err(|why| format!("{why}; run {}", self.push_upstream(branch)))?;
+            .map_err(|why| format!("{why}; run {}", self.to_origin(branch)))?;
         Ok(())
     }
 }

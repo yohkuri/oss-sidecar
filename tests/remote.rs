@@ -460,7 +460,9 @@ fn only_a_yes_at_a_terminal_starts_it() {
     // The question must be seen as well as answered.
     let asked = fx.asked().len();
     for (typed, seen) in [(false, false), (true, false), (false, true)] {
-        let (ours, its) = terminal();
+        let (mut ours, its) = terminal();
+        // An answer, should it come to ask.
+        ours.write_all(b"n\n").unwrap();
         let end = |here| match here {
             true => Stdio::from(its.try_clone().unwrap()),
             false => Stdio::null(),
@@ -538,8 +540,8 @@ fn a_refused_creation() {
         let ran = fx.run();
         let refused = format!("GitHub refused to create {NAME}: {says}");
         let by_hand = format!(
-            "run git -C {0} remote add origin <its URL>, then oss-sidecar doctor there to see \
-             that it is private, then git -C {0} push -u origin main",
+            "run git -C {0} remote add origin <its URL>, then oss-sidecar doctor in {0} to \
+             see that it is private, then git -C {0} push -u origin main",
             fx.at("foo-local")
         );
         fx.not_published(&ran, &[&refused, "create a private repository", &by_hand]);
@@ -641,6 +643,7 @@ fn a_config_that_changed_meanwhile_stops_the_push() {
     let git = fx.at("bin/git");
     let store = fx.at("foo-local");
     let set = format!("'{git}' -C '{store}' config remote.origin.pushurl /elsewhere");
+    fx.answer(PROTOCOL, "echo ssh");
     fx.answer(READ, &format!("{set}; {}", say(REPO)));
     let ran = fx.run();
     assert_eq!(ran.code, Some(1), "{ran:?}");
@@ -648,6 +651,8 @@ fn a_config_that_changed_meanwhile_stops_the_push() {
     ran.says("not-published", &why);
     assert_eq!(fx.pushed(), "");
     assert_eq!(fx.added(), ["remote.origin.pushurl"]);
+    // The URL to go on with is the one that was checked.
+    ran.says("not-published", &["add origin git@github.com:me/"]);
 }
 
 // --- the push and after it ----------------------------------------------------------
@@ -674,7 +679,7 @@ fn a_failed_push_leaves_no_origin() {
 
 #[test]
 fn what_could_not_be_set_after_the_push_is_said() {
-    let doctor = "oss-sidecar doctor";
+    let go_on = "to see that it is private, then git";
     for (failing, added) in [
         ("remote add", 0),
         ("update-ref refs/r", 2),
@@ -684,7 +689,8 @@ fn what_could_not_be_set_after_the_push_is_said() {
         let mut command = fx.command(&[]);
         // The one for the transport comes after it.
         let first = format!(
-            "case \"$*\" in *'{failing}'*) echo no >&2; exit 128;; esac\nexec '{}' \"$@\"",
+            "case \"$*\" in *'{failing}'*)\n\
+             echo 'no https://u:secret@h.example/' >&2; exit 128;;\nesac\nexec '{}' \"$@\"",
             fx.at("wrapped/git")
         );
         let broken = fx.git_after("broken", &first);
@@ -694,11 +700,12 @@ fn what_could_not_be_set_after_the_push_is_said() {
         ran.says("pushed", &[NAME]);
         ran.says(
             "not-set",
-            &["upstream of main", ": no;", "push -u origin main"],
+            &["upstream of main", "no https://h.example/;", go_on],
         );
         // `origin` is to be added only where it is missing.
         let line = ran.lines.iter().find(|(state, _)| state == "not-set");
-        assert_eq!(line.unwrap().1.contains(doctor), added == 0);
+        assert_eq!(line.unwrap().1.contains("remote add origin"), added == 0);
+        assert!(!format!("{ran:?}").contains("secret"), "{ran:?}");
         assert!(!ran.states().contains(&"not-published"), "{ran:?}");
         assert!(fx.pushed().starts_with("refs/heads/main "));
         assert_eq!(fx.added().len(), added);
