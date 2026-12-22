@@ -5,12 +5,11 @@
 //! another host. See Visibility under CLI in docs/design.md.
 
 use std::collections::HashMap;
-use std::io;
 use std::time::{Duration, Instant};
 
 use crate::base::json;
 use crate::git::{Git, SSH_PORT, SSH_TIMEOUT};
-use crate::github::{self, Repository, redact};
+use crate::github::{self, Repository, is_host, is_word, redact};
 use crate::rt::proc;
 use crate::rt::{Deadline, Expired};
 
@@ -176,11 +175,7 @@ fn ask(git: &Git, repository: &Repository) -> Result<Answer, String> {
     let host = &repository.host;
     let failed = |e| match e {
         proc::Error::Expired => LATE.to_owned(),
-        proc::Error::Timeout => "gh did not answer in time".to_owned(),
-        proc::Error::NotStarted(e) if e.kind() == io::ErrorKind::NotFound => {
-            "gh is not installed".to_owned()
-        }
-        e => format!("gh failed: {e}"),
+        e => github::unanswered(&e),
     };
     if host != github::HOST
         && let Some(why) = github::no_token(git, host).map_err(failed)?
@@ -188,7 +183,8 @@ fn ask(git: &Git, repository: &Repository) -> Result<Answer, String> {
         return Err(why);
     }
     let path = format!("repos/{}", repository.full_name);
-    let answer = github::run(git, host, &["api", "--hostname", host, &path]).map_err(failed)?;
+    let args = ["api", "--hostname", host, &path];
+    let answer = github::run(git, host, &args, github::TIMEOUT).map_err(failed)?;
     if answer.code != 0 {
         return Err(format!("gh failed: {}", github::failure(&answer)));
     }
@@ -270,18 +266,6 @@ fn is_full_name(text: &str) -> bool {
     let component = |part: &str| is_word(part) && !matches!(part, "." | "..");
     text.split_once('/')
         .is_some_and(|(owner, name)| component(owner) && component(name))
-}
-
-fn is_host(text: &str) -> bool {
-    let edge = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphanumeric);
-    let bytes = text.as_bytes();
-    is_word(text) && !text.contains('_') && edge(bytes.first()) && edge(bytes.last())
-}
-
-/// Whether `text` is of the characters that GitHub's names hold.
-fn is_word(text: &str) -> bool {
-    let known = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
-    !text.is_empty() && text.bytes().all(known)
 }
 
 #[cfg(test)]

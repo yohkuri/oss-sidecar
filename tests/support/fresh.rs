@@ -34,6 +34,11 @@ pub struct Ran {
 impl Ran {
     pub fn of(command: &mut Command) -> Ran {
         let (code, out, err) = told(command);
+        Ran::read(code, &out, err)
+    }
+
+    /// One that exited with `code` after it printed `out` and `err`.
+    pub fn read(code: Option<i32>, out: &str, err: String) -> Ran {
         let lines = out.lines().map(|line| {
             let (state, message) = line.split_once(' ').unwrap();
             (state.to_owned(), message.trim_start().to_owned())

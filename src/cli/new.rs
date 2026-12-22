@@ -7,24 +7,17 @@ use super::link::{linked, toplevel};
 use super::{Printed, Result, with_git_writing};
 use crate::base::posix_path;
 use crate::git::Git;
-use crate::link::new;
+use crate::link::new::{self, Wanted};
 use crate::manifest;
 use crate::report::Report;
 
-/// Creates the sidecar of the checkout at `checkout`, named `name`, for the
-/// public ID `public`, from the personal template `template`, when they are
-/// given.
-pub(super) fn run(
-    checkout: &str,
-    name: Option<&str>,
-    public: Option<&str>,
-    template: Option<&str>,
-) -> Result<Printed> {
+/// Creates the sidecar of the checkout at `checkout`, as `wanted`.
+pub(super) fn run(checkout: &str, wanted: Wanted) -> Result<Printed> {
     with_git_writing(|git, _| {
         let top = checkout_root(git, checkout)?;
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
-        let made = new::new(git, &home, &top, name, public, template, &mut report);
+        let made = new::new(git, &home, &top, wanted, &mut report);
         Ok(linked("new", made, report))
     })
 }

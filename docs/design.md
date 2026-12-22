@@ -2053,8 +2053,7 @@ sidecar --version                                      print the version
   letters, digits, `-`, `_` and `.`, not `.` or `..`, and not ending in `.git`
   or `.wiki` in any case. The protocol is that host's `git_protocol` in `gh`'s
   configuration, `https` when unset; any value but `ssh` or `https` is refused.
-  It shows `host/owner/name` and the account, and asks; declining writes
-  nothing.
+  It shows `host/owner/name` on stderr and asks; declining writes nothing.
 
   Once the first commit is checked, it records that commit and the branch `HEAD`
   names, and creates the repository with
@@ -2064,15 +2063,16 @@ sidecar --version                                      print the version
   `repos/<owner>/<name>` again and goes on only when the response has the same
   integer `id`, `full_name` `owner/name`, `private: true` and `visibility`
   `private`, and its `clone_url` is exactly `https://<host>/<owner>/<name>.git`.
-  It adds the remote `origin` with that URL, checks the config again, and pushes
-  the recorded commit to `refs/heads/<branch>` at that URL itself rather than
-  through the name `origin`, so that a push URL set meanwhile is not used, with
-  `--no-verify`, `--no-follow-tags` and `--recurse-submodules=no`. A creation
-  that fails with a client error (HTTP 4xx) made nothing; any other failure
-  leaves its outcome unknown. The status comes from the first nonblank line
-  `gh` writes to its error output: it ends with `(HTTP 422)` after the body's
-  message, or is `gh: HTTP 422` alone when the body has neither a message nor
-  errors, or is not sent as JSON. When the body's errors are a string, or a
+  It pushes the recorded commit to `refs/heads/<branch>` at that URL itself,
+  with `--no-verify`, `--no-follow-tags` and `--recurse-submodules=no`. The
+  sidecar has no remote until the push is done, so a push that fails leaves
+  none.
+
+  A creation that fails with a client error (HTTP 4xx) made nothing; any other
+  failure leaves its outcome unknown. The status comes from the first nonblank
+  line `gh` writes to its error output: it ends with `(HTTP 422)` after the
+  body's message, or is `gh: HTTP 422` alone when the body has neither a message
+  nor errors, or is not sent as JSON. When the body's errors are a string, or a
   list and the body has no message, `gh` gives the errors without the status,
   and a body sent as JSON that `gh` cannot read gives `gh`'s own error, so such
   a refusal is reported as unknown (gh 2.106.1, source). Every `gh` call, and
@@ -2084,8 +2084,9 @@ sidecar --version                                      print the version
   it goes or what it runs. Git gets `GIT_CONFIG_GLOBAL=/dev/null` and
   `GIT_CONFIG_NOSYSTEM=1`, and none of the `GIT_CONFIG_*` variables that add
   settings, so it reads only the sidecar's own config; that config must hold
-  only the keys `git init` wrote and `origin`, since a hook of the first commit
-  could have added others, and publication stops otherwise.
+  only the keys `git init` wrote, since a hook of the first commit could have
+  added others. It is checked before the creation and again before the push, and
+  publication stops at any other key.
 
   Hooks are off through `core.hooksPath`, redirects are off, credentials come
   from a `credential.https://<host>.helper` that runs `gh auth git-credential`,
@@ -2100,10 +2101,11 @@ sidecar --version                                      print the version
   `insteadOf`, conditional include, URL-specific `http.*` setting or transport
   override then applies, and `git push` reaches the URL that was checked.
 
-  After the push it makes sure `refs/remotes/origin/<branch>` holds the commit
-  and sets it as the branch's upstream, and, when the protocol is `ssh`, changes
-  `origin` to the response's `ssh_url` once it names the same host and
-  repository, so later pushes go as you configured; later `doctor` runs check
+  After the push it adds `origin`, sets `refs/remotes/origin/<branch>` to the
+  commit and makes that the branch's upstream. `origin` is the URL pushed to, or
+  when the protocol is `ssh`, the response's `ssh_url` if it is exactly
+  `git@<host>:<owner>/<name>.git`; for any other, `origin` keeps HTTPS and a
+  note says so. Later pushes go as you configured, and later `doctor` runs check
   that URL as below.
 
   A refusal before the local build writes nothing, and a failed build removes
@@ -2112,32 +2114,30 @@ sidecar --version                                      print the version
   needs attention and makes `new` exit 1 when linking succeeds; a failed link
   exits 2 as without `--remote`.
 
-  The report names the stage that failed and the last state confirmed. The
-  repository on the server is named when creation succeeded or its outcome is
-  unknown, as after a timeout, including one that turned out not to be private;
-  it is never deleted, since that needs a scope `gh` does not ask for by
-  default. It says whether `origin` was added, removed or left after a failed
-  removal. A failed check pushes nothing: before `origin` is added it adds none,
-  and the check after it leaves `origin` for you to inspect.
+  While it works, it writes a line to stderr before it creates the repository,
+  before it pushes and after it pushed, so that the last one tells how far a run
+  came that Ctrl-C ended, which prints no report. The report says `not-published`
+  when the first commit did not reach the server as far as is known, and why:
+  nothing was created, the repository was created but nothing was pushed to it,
+  or whether it was created, or the push reached it, is unknown. It says
+  `not-set` when the push succeeded but `origin` or the upstream could not be
+  set. A repository on the server is never deleted, since that needs a scope
+  `gh` does not ask for by default. Rerunning `new` refuses the existing
+  directory, so once it has tried to create the repository, the report gives the
+  Git commands to finish by hand: `git remote add origin` and `git push -u`.
 
-  When the push itself fails, what reached the server is unknown, and the report
-  gives the commit and branch to compare; when the push succeeded but the
-  upstream or the switch to `ssh_url` did not, it says so and what is left to
-  set. Rerunning `new` refuses the existing directory, so the report says what
-  is left to do by hand, and after a failed creation, a failed push or a missing
-  upstream, the Git commands to run. It does not show the command lines it ran.
   When a `gh` call exits with an error, the report gives the first nonblank line
   `gh` wrote to its error output, which for an HTTP error holds GitHub's
-  message, its status, or both, as above. It adds up to two later lines that
-  start with `gh: `, such as the one `gh` writes naming a scope the token lacks
+  message, its status, or both, as above. It adds the last later line that
+  starts with `gh: `, such as the one `gh` writes naming a scope the token lacks
   and the `gh auth refresh` command that requests it (gh 2.106.1, source). The
   first line need not say why, so when GitHub refuses the creation with a client
-  error, the report also adds up to three messages from the `errors` list of the
+  error, the report puts before it the first message in the `errors` list of the
   response body, such as `name already exists on this account`; `gh` prints that
-  body on its standard output. When `git remote add` or the push fails, it gives
-  the last three nonblank lines Git wrote to its error output. All of these come
-  with URL credentials removed. Every call has a time limit. The visibility is
-  as of the read just before the push.
+  body on its standard output. When the push fails, it gives the last three
+  nonblank lines Git wrote to its error output. All of these come with URL
+  credentials removed. A `gh` call may take 60 seconds and the push 300. The
+  visibility is as of the read just before the push.
 
   Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
   a run answered yes created a private repository under the name as given,
@@ -2330,11 +2330,17 @@ sidecar --version                                      print the version
   appears while it runs, where the Rust one adds the rules to it. The Python
   visibility check shows a push URL that it does not read, from which it removes
   credentials only up to the first `@`, and up to two later lines of `gh`. The
-  Python `doctor` and `tr prune` follow fetch refspecs back to the remote's
-  branches, `refs/remotes/` or not, and apply those that leave some out. The
-  Python hooks wait until the agent's timeout for a write of their output that
-  does not finish, tell a sidecar path that is not valid UTF-8 with a notice and
-  give Codex the pointer for a checkout path that is not, write such a path in a
+  Python `new --remote` adds `origin` before the push, so a failed push leaves
+  it, and then changes it to the SSH URL; an unexpected SSH URL needs attention
+  there. It prints no line while it works, shows up to three of GitHub's reasons
+  and two later lines of `gh`, limits the time of local Git commands too,
+  reports what it could not set after the push as `not-published`, and gives
+  longer steps to finish by hand, which push the recorded commit. The Python
+  `doctor` and `tr prune` follow fetch refspecs back to the remote's branches,
+  `refs/remotes/` or not, and apply those that leave some out. The Python hooks
+  wait until the agent's timeout for a write of their output that does not
+  finish, tell a sidecar path that is not valid UTF-8 with a notice and give
+  Codex the pointer for a checkout path that is not, write such a path in a
   notice with escapes where the Rust hooks write U+FFFD, take a branch that Git
   could not name for a detached HEAD, and log a failure with the name of its
   exception. They also check the translations of a worktree with a Markdown file
@@ -2456,10 +2462,7 @@ sidecar --version                                      print the version
   whether SessionStart's injection survives when a long conversation is
   summarized.
 - **`new --remote` on GitHub Enterprise Server or with `git_protocol` `ssh`**:
-  the switch of `origin` to `ssh_url` is covered only by tests with a fake
-  `gh` and a fake HTTPS transport; for GitHub Enterprise Server, the tests
-  check only how the host, owner and protocol are settled and that
-  github.com's token is dropped.
+  covered only by tests with a fake `gh` and a fake HTTPS transport.
 - **`pre-push` on long histories**: how the current hook does over the whole
   history with no public ref, and with a destination ref holding a long history
   that no public ref does.
