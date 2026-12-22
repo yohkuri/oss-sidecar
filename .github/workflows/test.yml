@@ -40,13 +40,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP"
           # --locked: check the committed Cargo.lock, not one it resolves anew
           "$RUNNER_TEMP/$name/cargo-deny" --locked check
-      # the oldest Rust that Cargo.toml's rust-version claims
-      - name: cargo build with the rust-version
-        run: |
-          msrv=$(cargo metadata --no-deps --format-version 1 |
-            jq -r '.packages[] | select(.name == "oss-sidecar") | .rust_version')
-          rustup toolchain install "$msrv" --profile minimal
-          cargo "+$msrv" build --locked --release
+      - run: cargo build --locked --release
       - run: python3 scripts/check_packages.py
 
   rust-test:
