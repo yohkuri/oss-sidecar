@@ -2,8 +2,8 @@
 name = "oss-sidecar"
 version = "0.2.0-dev"
 edition = "2024"
-# The oldest Rust that builds the release binary from Cargo.lock; CI checks it.
-rust-version = "1.88"
+# The version that rust-toolchain.toml pins, the only one CI builds with.
+rust-version = "1.93"
 description = "Link a public open source checkout to a private sidecar repository for coding agents"
 license = "MIT"
 # Distributed as prebuilt binaries, not through crates.io.

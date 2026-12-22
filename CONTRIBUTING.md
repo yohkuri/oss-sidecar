@@ -98,8 +98,7 @@ exec scripts/check --staged
 Every pull request and every push to `main` runs these jobs:
 
 - `check`: `scripts/check` on Ubuntu.
-- `rust`: on Ubuntu, `cargo deny check`, a release build with the oldest Rust
-  that `rust-version` in `Cargo.toml` claims, and
+- `rust`: on Ubuntu, `cargo deny check`, a release build and
   `scripts/check_packages.py`.
 - `rust-test (ubuntu-latest)` and `rust-test (macos-latest)`:
   `cargo test --locked`.
