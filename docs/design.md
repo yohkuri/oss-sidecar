@@ -168,8 +168,8 @@ forbid = ["handoff/"]
   SSH URL whose host matches nothing, the host that `ssh -G` reports for it is
   compared as well, so a host alias from your SSH configuration matches.
 - **Any remote may match**, so in a fork `public` can name the fork or the
-  upstream. When remotes name different repositories, `new` lists them and
-  needs `--public <id>`, and `adopt` asks which one, or takes `--public <id>`.
+  upstream. When remotes name different repositories, `new` and `adopt` list
+  them and need `--public <id>`.
 - **No remote yet.** With remotes but no match, the link fails its check. With
   no remote at all, as in a new project, an explicit `link` records the planned
   `public` as `git config --local oss-sidecar.public`, and the check compares
@@ -2212,10 +2212,13 @@ sidecar --version                                      print the version
   unknown `visibility` are unchecked. `public` and `internal` count as not
   private. Every `gh` call has a time limit, and so does the check as a whole;
   targets left when it runs out are unchecked. A finding of this check never
-  shows a URL's credentials or a command line it ran. An error from `gh` is
-  shown as in `new --remote`'s report, its first nonblank line and up to two
-  later lines that start with `gh: `, with URL credentials removed, and `gh`
-  runs, as there, without `GH_DEBUG` and `DEBUG`.
+  shows a URL's credentials or a command line it ran: a push URL in another form
+  may hold a secret anywhere, so it is told only by its remote and its place
+  among that remote's push URLs. An error from `gh` is shown as its first
+  nonblank line and the last later line that starts with `gh: `, such as the one
+  that names a scope the token lacks, without what stands in a URL between `://`
+  and the last `@` before a slash or a space. `gh` runs without `GH_DEBUG` and
+  `DEBUG`, whose log could come first.
 
   - `adopt` refuses, before it writes anything, when a push target is not
     private. When it cannot check, as when `gh` is missing or fails, it says so
@@ -2232,22 +2235,25 @@ sidecar --version                                      print the version
    finds it. Only the guard is then on. With `--template <name>`, the manifest
    also takes the template's module tables; nothing else of the template is
    copied. It needs the sidecar's own `config.md`, and refuses when a manifest
-   already exists, since `sidecar link` is then the command, or while `.state/`
-   or `translations/` is tracked in the sidecar. The visibility rules under
-   [CLI](#cli) apply before any writes. It appends `/.state/`, `/translations/`
-   and `__pycache__/` to the sidecar's root `.gitignore` where it does not
-   ignore those paths yet, and checks that Git then does. It writes the manifest
-   last, so that after a failure `adopt` can run again, and commits nothing: a
-   hand-built sidecar may hold other uncommitted work, so it lists the files to
-   commit. Allow rules already in the checkout's `settings.local.json` stay
-   there, under Claude Code's own management. Existing connection symlinks and
-   settings entries are used but not recorded, so `unlink` leaves them; a
-   `GEMINI.md` symlink counts as used only when it names the sidecar's
-   `config.md` by the absolute path `link` writes, so replace a relative one by
-   hand. State files of a hand-built guard are not read. Existing notes need the
-   header and file name under [handoff](#handoff), and existing translations go
-   into the branch's set, `translations/<name>/`; with no persistent record yet,
-   they need `tr record` before `tr status` treats them as matching.
+   already exists, since `sidecar link` is then the command, while `.state/` or
+   `translations/` is tracked in the sidecar, or while something else, such as a
+   symlink, is where it needs one of these directories, `.sidecar/` or
+   `.gitignore`. Like `new`, it also refuses, before any writes, what would stop
+   the link, and the visibility rules under [CLI](#cli) apply then. It appends
+   `/.state/`, `/translations/` and `__pycache__/` to the sidecar's root
+   `.gitignore` where it does not ignore those paths yet, and checks that Git
+   then does. It writes the manifest last, so that after a failure `adopt` can
+   run again, and commits nothing: a hand-built sidecar may hold other
+   uncommitted work, so it lists the files to commit. Allow rules already in the
+   checkout's `settings.local.json` stay there, under Claude Code's own
+   management. Existing connection symlinks and settings entries are used but
+   not recorded, so `unlink` leaves them; a `GEMINI.md` symlink counts as used
+   only when it names the sidecar's `config.md` by the absolute path `link`
+   writes, so replace a relative one by hand. State files of a hand-built guard
+   are not read. Existing notes need the header and file name under
+   [handoff](#handoff), and existing translations go into the branch's set,
+   `translations/<name>/`; with no persistent record yet, they need `tr record`
+   before `tr status` treats them as matching.
 2. Hooks move from the checkout's `settings.local.json` to the global
    dispatcher.
 3. `link` creates `.codex/config.toml` and the Claude Code deny entry for
@@ -2313,13 +2319,17 @@ sidecar --version                                      print the version
   the record, and says where former translations are kept only when the record
   could not be saved. The Python `tr prune` moves a translation aside and checks
   both copies again before it deletes it, and reports an unreadable copy
-  elsewhere as unchecked. The Python `new` asks which repository is public when
-  the remotes name several and there is a terminal, and passes over a remote
-  whose ID the manifest cannot hold. It also takes an existing link to the same
-  real path for no other link. It refuses a template manifest that starts with a
-  byte order mark, copies a template's empty directories, takes those names in a
-  template in another case, such as `.GIT`, for ordinary ones, and asks Git
-  about each private directory alone when asking about them together fails. The
+  elsewhere as unchecked. The Python `new` and `adopt` ask which repository is
+  public when the remotes name several and there is a terminal, and pass over a
+  remote whose ID the manifest cannot hold. The Python `new` also takes an
+  existing link to the same real path for no other link. It refuses a template
+  manifest that starts with a byte order mark, copies a template's empty
+  directories, takes those names in a template in another case, such as `.GIT`,
+  for ordinary ones, and asks Git about each private directory alone when asking
+  about them together fails. The Python `adopt` stops when a `.gitignore`
+  appears while it runs, where the Rust one adds the rules to it. The Python
+  visibility check shows a push URL that it does not read, from which it removes
+  credentials only up to the first `@`, and up to two later lines of `gh`. The
   Python `doctor` and `tr prune` follow fetch refspecs back to the remote's
   branches, `refs/remotes/` or not, and apply those that leave some out. The
   Python hooks wait until the agent's timeout for a write of their output that

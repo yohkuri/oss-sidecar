@@ -11,21 +11,6 @@ use std::time::{Duration, Instant};
 use support::linked::{Linked, put};
 use support::{executable, gone, written};
 
-/// The checkout `foo`, with no sidecar beside it.
-fn checkout() -> Linked {
-    let fx = Linked::unlinked();
-    fs::remove_dir_all(fx.at("foo-local")).unwrap();
-    fx
-}
-
-/// A Git config with which Git can commit, with its hooks in `hooks`.
-fn identity(fx: &Linked, hooks: &str) -> String {
-    let config = fx.at("home/.gitconfig");
-    let user = "[user]\n\tname = a\n\temail = a@example.com\n";
-    put(&config, format!("{user}[core]\n\thooksPath = {hooks}\n"));
-    config
-}
-
 /// Has the command run `ssh`, as the shell script `body`: the checkout's
 /// remote names an SSH alias.
 fn ssh(fx: &Linked, body: &str) {
@@ -74,7 +59,7 @@ fn interrupted(mut child: Child) {
 fn a_child_in_a_session_of_its_own_is_stopped_with_its_own() {
     // While its output is read, and once it has closed it.
     for closed in ["", "exec >&- 2>&-; "] {
-        let fx = checkout();
+        let fx = Linked::checkout();
         let (pid, below) = (fx.at("pid"), fx.at("below"));
         let script = format!(
             "{closed}trap '' TERM\n/bin/sleep 30 & echo $! > '{below}'\n\
@@ -92,7 +77,7 @@ fn a_child_in_a_session_of_its_own_is_stopped_with_its_own() {
 
 #[test]
 fn what_a_child_that_ends_with_the_command_leaves_is_stopped() {
-    let fx = checkout();
+    let fx = Linked::checkout();
     let below = fx.at("below");
     // The sleep lets the command's checks on it grow far enough apart that
     // the next one finds it ended and the SIGINT come.
@@ -109,13 +94,14 @@ fn what_a_child_that_ends_with_the_command_leaves_is_stopped() {
 
 #[test]
 fn a_sidecar_being_made_is_removed() {
-    let fx = checkout();
-    let (hooks, pid) = (fx.at("hooks"), fx.at("pid"));
-    fs::create_dir(&hooks).unwrap();
-    let hook = format!("#!/bin/sh\necho $$ > '{pid}'\nexec /bin/sleep 30\n");
-    executable(&format!("{hooks}/pre-commit"), &hook, 0o755);
-    let mut command = fx.command(".", &["new", "foo"]);
-    let child = start(command.env("GIT_CONFIG_GLOBAL", identity(&fx, &hooks)));
+    let fx = Linked::checkout();
+    let pid = fx.at("pid");
+    fx.identify();
+    fx.hook(
+        "pre-commit",
+        &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"),
+    );
+    let child = start(&mut fx.command(".", &["new", "foo"]));
     let hook = written(&pid);
     assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
     ctrl_c(&child);
@@ -126,7 +112,7 @@ fn a_sidecar_being_made_is_removed() {
 
 #[test]
 fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
-    let fx = checkout();
+    let fx = Linked::checkout();
     let pid = fx.at("pid");
     // Stands for a Git that holds a lock: it removes it on SIGTERM.
     let first = format!(
@@ -148,7 +134,7 @@ fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
 
 #[test]
 fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
-    let fx = checkout();
+    let fx = Linked::checkout();
     let lock = fx.at("foo/.git/oss-sidecar/lock");
     put(&lock, "");
     let held = File::open(&lock).unwrap();
@@ -160,7 +146,7 @@ fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
     );
     let git = fx.git_after("wrapped", &first);
     let mut command = fx.command(".", &["new", "foo"]);
-    command.env("GIT_CONFIG_GLOBAL", identity(&fx, "/dev/null"));
+    fx.identify();
     let child = start(command.env("PATH", format!("{git}:{}", fx.at("bin"))));
     written(&asked);
     // Time to come to the lock, though SIGINT does the same before it.
@@ -173,15 +159,32 @@ fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
 }
 
 #[test]
+fn a_visibility_check_ends_with_its_gh_and_nothing_is_written() {
+    let fx = Linked::checkout();
+    fx.clone("foo-local", Some("https://github.com/me/foo-local"));
+    put(&fx.at("foo-local/config.md"), "x\n");
+    let pid = fx.at("pid");
+    let gh = format!("#!/bin/sh\necho $$ > '{pid}'\nexec /bin/sleep 30\n");
+    executable(&fx.at("bin/gh"), &gh, 0o755);
+    let child = start(&mut fx.command(".", &["adopt", "foo-local", "foo"]));
+    let gh = written(&pid);
+    ctrl_c(&child);
+    interrupted(child);
+    assert!(gone(gh));
+    let status = fx.git(&["-C", "foo-local", "status", "--porcelain", "-uall"]);
+    assert_eq!(status, "?? config.md");
+}
+
+#[test]
 fn a_command_started_with_sigint_ignored_goes_on() {
-    let fx = checkout();
+    let fx = Linked::checkout();
     let pid = fx.at("pid");
     ssh(
         &fx,
         &format!("echo $$ > '{pid}'; /bin/sleep 0.3; printf 'hostname github.com\\n'"),
     );
     let mut command = fx.command(".", &["new", "foo"]);
-    command.env("GIT_CONFIG_GLOBAL", identity(&fx, "/dev/null"));
+    fx.identify();
     // SAFETY: signal is async-signal-safe, and nothing else runs.
     unsafe {
         command.pre_exec(|| {

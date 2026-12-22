@@ -1,0 +1,180 @@
+//! Repositories on GitHub, and the calls of `gh` about them: Python's
+//! `github`.
+
+use std::fmt;
+use std::time::Duration;
+
+use crate::base::text;
+use crate::git::Git;
+use crate::rt::proc::{self, Options, Output};
+
+pub const HOST: &str = "github.com";
+
+/// The time one call of `gh` may take.
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What keeps `gh` from asking, and from printing more than its answer.
+const QUIET: [(&str, &str); 4] = [
+    ("GH_PROMPT_DISABLED", "1"),
+    ("GH_NO_UPDATE_NOTIFIER", "1"),
+    ("GH_SPINNER_DISABLED", "1"),
+    ("NO_COLOR", "1"),
+];
+
+/// Either one can put gh's request log on its stderr before the error's
+/// line; `DEBUG` counts only while `GH_DEBUG` is unset (gh 2.106.1,
+/// `utils.IsDebugEnabled`).
+const DEBUG_VARIABLES: [&str; 2] = ["GH_DEBUG", "DEBUG"];
+
+/// What gives `gh` a token, or another host, than the host's stored one.
+pub(crate) const TOKEN_VARIABLES: [&str; 5] = [
+    "GH_HOST",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
+
+/// A repository on a GitHub host, shown as `host/owner/name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    pub host: String,
+    /// `owner/name`.
+    pub full_name: String,
+}
+
+impl Repository {
+    /// Whether `full_name` names this repository on its host, where case
+    /// does not count.
+    pub fn is_named(&self, full_name: &str) -> bool {
+        self.full_name.eq_ignore_ascii_case(full_name)
+    }
+}
+
+impl fmt::Display for Repository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.host, self.full_name)
+    }
+}
+
+/// Runs `gh` with `args`, which name `host`, in the environment and by the
+/// deadline of `git`. A host other than github.com gets only the token that
+/// `gh` has stored for it.
+pub fn run(git: &Git, host: &str, args: &[&str]) -> Result<Output, proc::Error> {
+    start(git, host, args, false)
+}
+
+/// Why `gh` has no token to use for `host`, another host than github.com, or
+/// None when it has stored one.
+pub fn no_token(git: &Git, host: &str) -> Result<Option<String>, proc::Error> {
+    // --no-refresh keeps it local: a refresh would contact the host.
+    let args = ["auth", "token", "--no-refresh", "--hostname", host];
+    // It prints the token.
+    let output = start(git, host, &args, true)?;
+    if output.code == 0 {
+        return Ok(None);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Ok(Some(if stderr.contains("unknown flag") {
+        format!(
+            "this gh has no auth token --no-refresh, so its credentials for {host} are not read"
+        )
+    } else {
+        format!("gh has no stored credentials for {host}")
+    }))
+}
+
+/// [`run`], which does not keep what `gh` prints with `discard_stdout`.
+fn start(
+    git: &Git,
+    host: &str,
+    args: &[&str],
+    discard_stdout: bool,
+) -> Result<Output, proc::Error> {
+    let mut env = git.env_with(&QUIET);
+    env.retain(|(key, _)| {
+        let any = |names: &[&str]| names.iter().any(|name| key == name);
+        !any(&DEBUG_VARIABLES) && (host == HOST || !any(&TOKEN_VARIABLES))
+    });
+    let options = Options {
+        env: Some(&env),
+        timeout: Some(TIMEOUT),
+        discard_stdout,
+        ..Options::default()
+    };
+    proc::run(git.deadline(), &[&["gh"], args].concat(), options)
+}
+
+/// What `gh` said of its failure: the first line on its stderr, and the last
+/// one after it that starts with `gh: `, such as that which names a scope the
+/// token lacks and the command that requests it (gh 2.106.1,
+/// `api.ScopesSuggestion`).
+pub fn failure(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut lines = stderr
+        .lines()
+        .map(text::strip)
+        .filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return format!("exit {}", output.code);
+    };
+    match lines.rfind(|line| line.starts_with("gh: ")) {
+        Some(hint) => redact(&format!("{first}; {hint}")),
+        None => redact(first),
+    }
+}
+
+/// `text` without the user and password of the URLs in it: what is between
+/// `://` and the last `@` before a slash or a space.
+pub fn redact(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + "://".len());
+        shown.push_str(before);
+        let end = after.find(|c| c == '/' || text::is_space(c));
+        let authority = &after[..end.unwrap_or(after.len())];
+        rest = &after[authority.rfind('@').map_or(0, |at| at + 1)..];
+    }
+    shown + rest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_are_shown_without_their_credentials() {
+        for (text, want) in [
+            (
+                "see https://u:tok@h.example/x and ssh://git@h/y",
+                "see https://h.example/x and ssh://h/y",
+            ),
+            // A password may hold an `@`, and a URL follow a word.
+            ("https://u:p@ss@h.example/x", "https://h.example/x"),
+            ("url=1https://u:tok@h.example", "url=1https://h.example"),
+            ("'https://u:tok@h.example': no", "'https://h.example': no"),
+            // An `@` in the path or in the text is no credential.
+            ("https://h.example/@me a@b", "https://h.example/@me a@b"),
+            ("a@b", "a@b"),
+        ] {
+            assert_eq!(redact(text), want);
+        }
+    }
+
+    fn failed(stderr: &str) -> String {
+        failure(&Output {
+            code: 1,
+            stdout: b"{}".to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        })
+    }
+
+    #[test]
+    fn a_failure_is_the_first_line_and_the_last_hint() {
+        assert_eq!(failed(""), "exit 1");
+        assert_eq!(failed("\n gh: Not Found\n"), "gh: Not Found");
+        assert_eq!(failed("x\ny\ngh: a\ngh: b\nz\n"), "x; gh: b");
+        assert_eq!(failed("to https://u:t@h/x\n"), "to https://h/x");
+    }
+}

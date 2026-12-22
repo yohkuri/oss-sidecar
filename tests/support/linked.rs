@@ -1,6 +1,7 @@
 //! A checkout linked to its sidecar, for the tests that run the command
 //! with the real Git.
 
+use std::io::Write;
 use std::process::Command;
 
 use oss_sidecar::base::which::which;
@@ -16,6 +17,9 @@ pub struct Linked {
     root: String,
 }
 
+/// The user's Git config, which only [`Linked::configure`] makes.
+const GLOBAL_CONFIG: &str = "home/.gitconfig";
+
 impl Linked {
     pub fn new() -> Linked {
         let fx = Linked::unlinked();
@@ -25,6 +29,15 @@ impl Linked {
 
     /// The checkout and its sidecar, with no link yet.
     pub fn unlinked() -> Linked {
+        let fx = Linked::checkout();
+        fx.git(&["init", "-q", "foo-local"]);
+        std::fs::create_dir(fx.at("foo-local/.sidecar")).unwrap();
+        fx.manifest(1, "");
+        fx
+    }
+
+    /// The checkout alone, with no sidecar beside it.
+    pub fn checkout() -> Linked {
         let dir = TestDir::new();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let root = root.to_str().unwrap().to_owned();
@@ -36,10 +49,35 @@ impl Linked {
         fx.git(&["init", "-q", "-b", "main", "foo"]);
         let origin = "https://github.com/example/foo.git";
         fx.git(&["-C", "foo", "remote", "add", "origin", origin]);
-        fx.git(&["init", "-q", "foo-local"]);
-        std::fs::create_dir(fx.at("foo-local/.sidecar")).unwrap();
-        fx.manifest(1, "");
         fx
+    }
+
+    /// Adds `lines` to the user's Git config, which is empty at first.
+    pub fn configure(&self, lines: &str) {
+        let mut options = std::fs::OpenOptions::new();
+        let config = options
+            .create(true)
+            .append(true)
+            .open(self.at(GLOBAL_CONFIG));
+        config.unwrap().write_all(lines.as_bytes()).unwrap();
+    }
+
+    /// Lets Git commit in every repository.
+    pub fn identify(&self) {
+        self.configure("[user]\n\tname = a\n\temail = a@example.com\n");
+    }
+
+    /// Makes every repository run the shell script `body` as its Git hook
+    /// `hook`.
+    pub fn hook(&self, hook: &str, body: &str) {
+        let hooks = self.at("hooks");
+        if !std::fs::exists(&hooks).unwrap() {
+            std::fs::create_dir(&hooks).unwrap();
+            self.configure(&format!("[core]\n\thooksPath = {hooks}\n"));
+        }
+        // Only `bin` is on the PATH of the tests.
+        let script = format!("#!/bin/sh\nPATH=$PATH:/bin:/usr/bin\n{body}\n");
+        executable(&format!("{hooks}/{hook}"), &script, 0o755);
     }
 
     pub fn at(&self, name: &str) -> String {
@@ -77,10 +115,20 @@ impl Linked {
         [
             ("PATH", path.to_owned()),
             ("HOME", self.at("home")),
-            ("GIT_CONFIG_GLOBAL", "/dev/null".to_owned()),
+            ("GIT_CONFIG_GLOBAL", self.at(GLOBAL_CONFIG)),
             ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
             ("GIT_CEILING_DIRECTORIES", self.root.clone()),
         ]
+    }
+
+    /// Makes the personal template `name` with `files`, by their path in it,
+    /// and returns its directory.
+    pub fn template(&self, name: &str, files: &[(&str, &str)]) -> String {
+        let root = self.at(&format!("home/.config/oss-sidecar/templates/{name}"));
+        for (path, content) in files {
+            put(&format!("{root}/{path}"), content);
+        }
+        root
     }
 
     /// What Git prints, without the line feed at its end.

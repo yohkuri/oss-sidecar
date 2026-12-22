@@ -4,64 +4,27 @@
 mod support;
 
 use std::fs;
-use std::io::Write;
-use std::process::Command;
 
 use support::executable;
 use support::fresh::Ran;
 use support::linked::{IDENTITY, Linked, put};
 
-/// The checkout `foo` of github.com/example/foo, with no sidecar beside it.
+/// The checkout `foo` of github.com/example/foo, with no sidecar beside it,
+/// and a user who can commit.
 fn checkout() -> Linked {
-    let fx = Linked::unlinked();
-    fs::remove_dir_all(fx.at("foo-local")).unwrap();
-    put(
-        &fx.at("home/.gitconfig"),
-        "[user]\n\tname = a\n\temail = a@example.com\n",
-    );
+    let fx = Linked::checkout();
+    fx.identify();
     fx
 }
 
-/// The command line of `new` with `args`, run where the checkouts are.
-fn command(fx: &Linked, args: &[&str]) -> Command {
-    let mut command = fx.command(".", &[&["new"], args].concat());
-    command.env("GIT_CONFIG_GLOBAL", fx.at("home/.gitconfig"));
-    command
-}
-
 fn new(fx: &Linked, args: &[&str]) -> Ran {
-    Ran::of(&mut command(fx, args))
-}
-
-/// Adds `lines` to the user's Git config.
-fn configure(fx: &Linked, lines: &str) {
-    let mut config = fs::OpenOptions::new()
-        .append(true)
-        .open(fx.at("home/.gitconfig"))
-        .unwrap();
-    config.write_all(lines.as_bytes()).unwrap();
+    Ran::of(&mut fx.command(".", &[&["new"], args].concat()))
 }
 
 /// Makes Git read the user's excludes file, which holds `rules`.
 fn exclude(fx: &Linked, rules: &str) {
     put(&fx.at("excludes"), rules);
-    configure(
-        fx,
-        &format!("[core]\n\texcludesFile = {}\n", fx.at("excludes")),
-    );
-}
-
-/// Makes every repository run the shell script `body` as its Git hook
-/// `hook`.
-fn hook(fx: &Linked, hook: &str, body: &str) {
-    let hooks = fx.at("hooks");
-    if !fs::exists(&hooks).unwrap() {
-        fs::create_dir(&hooks).unwrap();
-        configure(fx, &format!("[core]\n\thooksPath = {hooks}\n"));
-    }
-    // Only Git is on the PATH of the tests.
-    let script = format!("#!/bin/sh\nPATH=$PATH:/bin:/usr/bin\n{body}\n");
-    executable(&format!("{hooks}/{hook}"), &script, 0o755);
+    fx.configure(&format!("[core]\n\texcludesFile = {}\n", fx.at("excludes")));
 }
 
 /// What `git` prints in `cwd`, or its failure.
@@ -184,6 +147,15 @@ fn given_public_must_match_a_remote() {
     );
     let ran = new(&fx, &["foo", "--public", "nothing"]);
     failed_without_sidecar(&fx, &ran, "not host/owner/name");
+    for given in [
+        "https://user:token@github.com/example/foo.git",
+        "user:token@github.com/example/foo",
+        "token@github.com/example/foo",
+    ] {
+        let ran = new(&fx, &["foo", "--public", given]);
+        failed_without_sidecar(&fx, &ran, "not host/owner/name");
+        assert!(!ran.err.contains("token"), "{ran:?}");
+    }
     let ran = new(&fx, &["foo", "--public", "GitHub.com/Example/Foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
 }
@@ -254,7 +226,10 @@ fn an_ssh_alias_is_resolved_once() {
         "#!/bin/sh\necho \"$* ${{GIT_DIR-unset}}\" >> '{log}'\nprintf 'hostname github.com\\nport 22\\n'\n"
     );
     executable(&ssh, &script, 0o755);
-    let ran = Ran::of(command(&fx, &["foo"]).env("GIT_DIR", fx.at("elsewhere")));
+    let ran = Ran::of(
+        fx.command(".", &["new", "foo"])
+            .env("GIT_DIR", fx.at("elsewhere")),
+    );
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let manifest = fs::read_to_string(fx.at("foo-local/.sidecar/manifest.toml")).unwrap();
     assert!(manifest.contains("public = \"github.com/example/foo\""));
@@ -329,11 +304,11 @@ fn an_unreadable_record_stops_it_before_it_writes() {
 #[test]
 fn a_failed_commit_removes_only_what_it_made() {
     let fx = checkout();
-    hook(&fx, "pre-commit", "exit 1");
+    fx.hook("pre-commit", "exit 1");
     failed_without_sidecar(&fx, &new(&fx, &["foo"]), "commit");
     assert!(fs::exists(fx.at("foo/.git")).unwrap());
     // Nothing of the link either.
-    assert!(!git_in(&fx, "foo", &["config", "--list"]).contains("oss-sidecar"));
+    assert!(!git_in(&fx, "foo", &["config", "--local", "--list"]).contains("oss-sidecar"));
     assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
 }
 
@@ -342,8 +317,7 @@ fn a_hook_that_changes_files_after_the_commit_is_caught() {
     // A comment in .gitignore changes no ignore rule, and is caught too.
     for (file, line) in [("config.md", "more"), (".gitignore", "# changed")] {
         let fx = checkout();
-        hook(
-            &fx,
+        fx.hook(
             "post-commit",
             &format!("case $PWD in *-local) echo '{line}' >> {file};; esac"),
         );
@@ -355,8 +329,7 @@ fn a_hook_that_changes_files_after_the_commit_is_caught() {
 #[test]
 fn a_file_committed_as_a_symlink_is_caught() {
     let fx = checkout();
-    hook(
-        &fx,
+    fx.hook(
         "pre-commit",
         "rm .gitignore && ln -s target .gitignore && git add .gitignore",
     );
@@ -367,13 +340,11 @@ fn a_file_committed_as_a_symlink_is_caught() {
 #[test]
 fn a_replaced_blob_does_not_hide_what_was_committed() {
     let fx = checkout();
-    hook(
-        &fx,
+    fx.hook(
         "pre-commit",
         "cp config.md ../orig && echo changed >> config.md && git add config.md",
     );
-    hook(
-        &fx,
+    fx.hook(
         "post-commit",
         "mv ../orig config.md && git replace -f $(git rev-parse HEAD:config.md) $(git hash-object -w config.md)",
     );
@@ -390,10 +361,7 @@ fn a_git_template_directory_adds_nothing() {
         "#!/bin/sh\nexit 1\n",
         0o755,
     );
-    configure(
-        &fx,
-        &format!("[init]\n\ttemplateDir = {}\n", fx.at("template")),
-    );
+    fx.configure(&format!("[init]\n\ttemplateDir = {}\n", fx.at("template")));
     assert_eq!(new(&fx, &["foo"]).code, Some(0));
 }
 
@@ -411,8 +379,7 @@ fn global_excludes_still_get_the_rules_committed() {
 fn a_link_that_turned_up_meanwhile_keeps_the_sidecar_and_says_how_to_resume() {
     let fx = checkout();
     let top = fx.clone("my foo", Some("https://github.com/example/foo.git"));
-    hook(
-        &fx,
+    fx.hook(
         "post-commit",
         &format!("case $PWD in *-local) git -C '{top}' config oss-sidecar.store /elsewhere;; esac"),
     );
@@ -453,8 +420,7 @@ fn a_failure_removes_nothing_that_took_the_place_of_what_it_made() {
     let fx = checkout();
     let top = fx.clone("p/foo", Some("https://github.com/example/foo.git"));
     let (p, q) = (fx.at("p"), fx.at("q"));
-    hook(
-        &fx,
+    fx.hook(
         "pre-commit",
         &format!(
             "mv '{p}' '{q}' && mkdir -p '{p}/foo-local' && echo keep > '{p}/foo-local/keep'; exit 1"
@@ -468,8 +434,7 @@ fn a_failure_removes_nothing_that_took_the_place_of_what_it_made() {
 #[test]
 fn a_sidecar_directory_swapped_after_the_commit_is_caught() {
     let fx = checkout();
-    hook(
-        &fx,
+    fx.hook(
         "post-commit",
         "case $PWD in *-local) mv .sidecar old && mkdir .sidecar && \
          sed s/Done/Other/ old/manifest.toml > .sidecar/manifest.toml;; esac",
@@ -481,8 +446,7 @@ fn a_sidecar_directory_swapped_after_the_commit_is_caught() {
 #[test]
 fn a_tracked_private_directory_stops_it() {
     let fx = checkout();
-    hook(
-        &fx,
+    fx.hook(
         "pre-commit",
         "case $PWD in *-local) mkdir .state && echo x > .state/log && git add -f .state/log;; esac",
     );
@@ -528,21 +492,10 @@ fn a_remote_that_names_no_repository_says_to_add_one() {
 const JA_MANIFEST: &str = "[handoff]\nsections = [\"次にやること\", \"検討して見送ったこと\", \
                            \"済んだこと\"]\n\n[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n";
 
-/// Makes the personal template `name` with `files`, by their path in it,
-/// and returns its directory.
-fn template(fx: &Linked, name: &str, files: &[(&str, &str)]) -> String {
-    let root = fx.at(&format!("home/.config/oss-sidecar/templates/{name}"));
-    for (path, content) in files {
-        put(&format!("{root}/{path}"), content);
-    }
-    root
-}
-
 #[test]
 fn a_personal_template() {
     let fx = checkout();
-    let root = template(
-        &fx,
+    let root = fx.template(
         "ja",
         &[
             (".sidecar/manifest.toml", JA_MANIFEST),
@@ -577,8 +530,7 @@ fn a_personal_template() {
 fn rules_go_last_in_the_files_line_endings() {
     let fx = checkout();
     let ignore = ".state/\r\n!.state/\r\n*.log";
-    template(
-        &fx,
+    fx.template(
         "crlf",
         &[
             (".sidecar/manifest.toml", ""),
@@ -600,8 +552,7 @@ fn rules_the_gitignore_already_gives_are_not_added() {
     // Only rules that clones share count.
     exclude(&fx, "__pycache__/\n");
     let ignore = ".state\ntranslations/";
-    template(
-        &fx,
+    fx.template(
         "given",
         &[
             (".sidecar/manifest.toml", ""),
@@ -617,8 +568,7 @@ fn rules_the_gitignore_already_gives_are_not_added() {
 #[test]
 fn an_ignored_template_file_is_reported() {
     let fx = checkout();
-    template(
-        &fx,
+    fx.template(
         "hidden",
         &[
             (".sidecar/manifest.toml", ""),
@@ -698,13 +648,13 @@ fn bad_templates_are_refused_before_anything_is_written() {
         ),
     ];
     for (name, path, content, why) in cases {
-        let root = template(&fx, name, &good);
+        let root = fx.template(name, &good);
         put(&format!("{root}/{path}"), content);
         let ran = new(&fx, &["foo", "--template", name]);
         failed_without_sidecar(&fx, &ran, why);
     }
-    template(&fx, "missing", &good[..1]);
-    let root = template(&fx, "link", &good);
+    fx.template("missing", &good[..1]);
+    let root = fx.template("link", &good);
     std::os::unix::fs::symlink("config.md", format!("{root}/alias.md")).unwrap();
     for (name, why) in [
         ("missing", "a template needs it"),
@@ -721,8 +671,7 @@ fn a_file_named_in_nfd_is_found_in_the_commit() {
     let fx = checkout();
     // Git on macOS commits it in NFC.
     let name = "\u{30ab}\u{3099}\u{30a4}\u{30c9}.md";
-    template(
-        &fx,
+    fx.template(
         "nfd",
         &[
             (".sidecar/manifest.toml", ""),

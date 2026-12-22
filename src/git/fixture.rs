@@ -93,7 +93,7 @@ impl Fixture {
     /// PATH behind it in REAL_PATH.
     pub fn stub(&mut self, name: &str, body: &str) {
         let bin = self.dir.at("bin");
-        std::fs::create_dir(&bin).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
         let script = format!("#!/bin/sh\n{body}\n");
         executable(&join(&bin, name), &script, 0o755);
         let real = std::env::var("PATH").unwrap();

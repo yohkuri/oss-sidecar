@@ -4,6 +4,7 @@
 //! The link is the sidecar's absolute path in the clone's own Git config
 //! ([`crate::prelude::STORE_KEY`]). See "Linking" in docs/design.md.
 
+pub mod adopt;
 pub mod connect;
 pub mod new;
 pub mod template;
@@ -261,11 +262,11 @@ fn owner_problem(store: &str) -> io::Result<Option<String>> {
     Ok((!owned).then(|| format!("the sidecar {store} is not owned by you")))
 }
 
-/// Why a first link of the worktree at `top` to `store`, by `new`, would
-/// take the place of another: the clone is linked elsewhere (`linked`), its
-/// records name another sidecar (`recorded`), or it is bound to another
-/// public ID until it has a remote (`planned`, against `public`). None when
-/// it would not.
+/// Why a first link of the worktree at `top` to `store`, by `new` or
+/// `adopt`, would take the place of another: the clone is linked elsewhere
+/// (`linked`), its records name another sidecar (`recorded`), or it is bound
+/// to another public ID until it has a remote (`planned`, against `public`).
+/// None when it would not.
 fn replaces(
     top: &str,
     store: &str,
