@@ -173,7 +173,9 @@ fn what_the_tool_did_not_write_is_refused() {
     put(&fx.at(OWN), &own);
     put(&fx.at("foo/.codex/sub/config.toml"), &own);
     let err = foreign(&fx, "foo", "foo/.codex/sub/config.toml", "not written by");
-    assert!(err.contains("oss-sidecar link"), "{err}");
+    for way in ["oss-sidecar link", "run codex directly"] {
+        assert!(err.contains(way), "{err}");
+    }
 }
 
 #[test]

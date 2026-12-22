@@ -925,33 +925,34 @@ other keys, another root, `rules/`, a symlink, or any other file.
 - **`sidecar codex`** checks `.codex/` before it starts Codex. It checks every
   `.codex/` from the checkout root down to the directory it starts in, refuses
   while one holds untracked foreign content, shows it with the reason, and
-  points to `sidecar link`. It looks at what is on disk, without following
-  symlinks: anything untracked but the tool's own `config.toml` in the root's
-  `.codex/` is foreign, an empty directory included, and so is a symlink,
-  tracked or not, since Codex loads what it leads to. In a linked worktree it
-  also checks the main checkout's counterpart of each, since Codex takes the
-  worktree's project hooks from there: Codex's `hooks/list` for a worktree
-  listed the main checkout's project hook and not the worktree's own (codex-cli
-  0.173.0 and 0.174.0, measured: `codex-trust-order`; the hooks were listed, not
-  run). Codex does so only for a layer where the worktree has a `.codex/`
-  directory; with none, it listed neither (measured). The check covers the
-  counterparts either way, so on this point it can refuse more than needed. It
-  warns when the current branch tracks anything under `.codex/` but a
-  `config.toml` that is what the tool would write, since Codex loads it where it
-  trusts the checkout. It runs only in a linked checkout whose sidecar `link`
-  has verified, with a manifest this version supports, and refuses while
-  `project_root_markers` is set in the user's `config.toml`, by `-c`, or in the
-  file of a profile given with `-p` or `--profile`, since Codex may then load
-  other `.codex/` directories. Codex merges the selected profile,
-  `<CODEX_HOME>/<name>.config.toml`, before it looks for the project root: a
-  profile that set them made Codex take a directory above the checkout as the
-  root and load the `.codex/` there (codex-cli 0.173.0, measured). The wrapper
-  reads the file of every profile given, at either level, though Codex uses only
-  one (source). It refuses while it cannot read `config.toml` or one of those
-  files; the tool cannot read some TOML that Codex accepts, such as an inline
-  table over several lines (measured). It leaves to Codex a name Codex refuses
-  and a file that does not exist, which Codex ignores (measured). It does not
-  read `/etc/codex/config.toml` or managed settings. It also refuses where
+  points to `sidecar link`, or to plain `codex` for what the project needs
+  there. It looks at what is on disk, without following symlinks: anything
+  untracked but the tool's own `config.toml` in the root's `.codex/` is foreign,
+  an empty directory included, and so is a symlink, tracked or not, since Codex
+  loads what it leads to. In a linked worktree it also checks the main
+  checkout's counterpart of each, since Codex takes the worktree's project hooks
+  from there: Codex's `hooks/list` for a worktree listed the main checkout's
+  project hook and not the worktree's own (codex-cli 0.173.0 and 0.174.0,
+  measured: `codex-trust-order`; the hooks were listed, not run). Codex does so
+  only for a layer where the worktree has a `.codex/` directory; with none, it
+  listed neither (measured). The check covers the counterparts either way, so on
+  this point it can refuse more than needed. It warns when the current branch
+  tracks anything under `.codex/` but a `config.toml` that is what the tool
+  would write, since Codex loads it where it trusts the checkout. It runs only
+  in a linked checkout whose sidecar `link` has verified, with a manifest this
+  version supports, and refuses while `project_root_markers` is set in the
+  user's `config.toml`, by `-c`, or in the file of a profile given with `-p` or
+  `--profile`, since Codex may then load other `.codex/` directories. Codex
+  merges the selected profile, `<CODEX_HOME>/<name>.config.toml`, before it
+  looks for the project root: a profile that set them made Codex take a
+  directory above the checkout as the root and load the `.codex/` there
+  (codex-cli 0.173.0, measured). The wrapper reads the file of every profile
+  given, at either level, though Codex uses only one (source). It refuses while
+  it cannot read `config.toml` or one of those files; the tool cannot read some
+  TOML that Codex accepts, such as an inline table over several lines
+  (measured). It leaves to Codex a name Codex refuses and a file that does not
+  exist, which Codex ignores (measured). It does not read
+  `/etc/codex/config.toml` or managed settings. It also refuses where
   `CODEX_HOME` names no directory or Codex finds no home, since Codex refuses to
   start there too.
 - **`doctor`** also reports `.codex/` directories below the checkout root: Codex
@@ -1000,8 +1001,8 @@ other keys, another root, `rules/`, a symlink, or any other file.
   withholds the grant, even where clap would read it as something else, so that
   a misreading never grants a continued session. The check covers the checkout
   it starts in, where `exec fork` runs too (source); a session resumed or forked
-  otherwise runs where Codex's saved session says. It does not predict Codex's
-  trust decision. The same root given both ways works (measured:
+  otherwise may run where Codex's saved session says. It does not predict
+  Codex's trust decision. The same root given both ways works (measured:
   `codex-branch-replaces-config`).
 - **Codex takes the wrapper's place** in the same process, with the environment
   it was given, though the checks run Git without the variables that select
@@ -1011,9 +1012,11 @@ other keys, another root, `rules/`, a symlink, or any other file.
 - **The grant is for the checkout Codex starts in, on this machine**, and the
   wrapper can hold Codex to neither once it runs. `/cd` in the TUI takes the
   grant along to another directory (source, codex-cli 0.179.0), so for another
-  checkout quit and start Codex there. Where the user's setup runs commands on
-  another machine, as `CODEX_EXEC_SERVER_URL` does, Codex gives that one the
-  same paths (source), and nothing there is checked.
+  checkout quit and start Codex there. `/worktree` takes it along too: the new
+  worktree has the same sidecar, but nothing has checked its `.codex/`. Where
+  the user's setup runs commands on another machine, as `CODEX_EXEC_SERVER_URL`
+  does, Codex gives that one the same paths (source), and nothing there is
+  checked.
 - **Option 3 is not in effect** when the checkout is not trusted, and in the
   first session of a new worktree, because a file created at SessionStart takes
   effect only from the next session. The desktop app 26.1201.41126 was an
