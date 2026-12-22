@@ -549,8 +549,9 @@ fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Res
         Ok(Some(state).filter(|state| *state != Leader::Running || interrupt::pending()))
     });
     match state.map_err(Error::Os)? {
-        Some(Leader::Running) => Err(Error::Interrupted),
         Some(Leader::Gone) => Err(lost(child, watch)),
+        // Not reaped, so that its group can still be stopped.
+        _ if interrupt::pending() => Err(Error::Interrupted),
         Some(Leader::Exited) if Instant::now() < limit => reap(child, watch),
         _ => Err(Error::Timeout),
     }

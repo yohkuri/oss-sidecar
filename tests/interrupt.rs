@@ -35,15 +35,16 @@ fn ssh(fx: &Linked, body: &str) {
     executable(&fx.at("bin/ssh"), &format!("#!/bin/sh\n{body}\n"), 0o755);
 }
 
-/// The process ID that a script of the test writes to `pid`, once it has.
-fn written_pid(fx: &Linked) -> i32 {
+/// The number that a script of the test writes to the file `name`, once it
+/// has.
+fn written(fx: &Linked, name: &str) -> i32 {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
-        let text = fs::read_to_string(fx.at("pid")).unwrap_or_default();
-        if let Ok(pid) = text.trim().parse() {
-            return pid;
+        let text = fs::read_to_string(fx.at(name)).unwrap_or_default();
+        if let Ok(number) = text.trim().parse() {
+            return number;
         }
-        assert!(Instant::now() < end, "the child never started");
+        assert!(Instant::now() < end, "nothing written to {name}");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -79,37 +80,40 @@ fn ctrl_c(child: &Child) {
     assert_eq!(unsafe { libc::killpg(child.id() as i32, libc::SIGINT) }, 0);
 }
 
-/// Asserts that `child` exited 130 soon, saying nothing.
-fn interrupted(child: Child) {
-    let since = Instant::now();
+/// Asserts that `child` exits 130 soon, saying nothing.
+fn interrupted(mut child: Child) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > end {
+            // SAFETY: a plain system call on the group of a child not yet
+            // reaped.
+            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            child.wait().unwrap();
+            panic!("still running after SIGINT");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(130), "{out:?}");
-    assert_eq!(
-        (out.stdout.as_slice(), out.stderr.as_slice()),
-        (&b""[..], &b""[..])
-    );
-    assert!(
-        since.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        since.elapsed()
-    );
+    assert_eq!((out.stdout, out.stderr), (vec![], vec![]));
 }
 
 #[test]
-fn a_child_in_a_session_of_its_own_is_stopped() {
+fn a_child_in_a_session_of_its_own_is_stopped_with_its_own() {
     // While its output is read, and once it has closed it.
     for closed in ["", "exec >&- 2>&-; "] {
         let fx = checkout();
-        let pid = fx.at("pid");
-        ssh(
-            &fx,
-            &format!("{closed}trap '' TERM; echo $$ > '{pid}'; /bin/sleep 30; /bin/sleep 30"),
+        let (pid, below) = (fx.at("pid"), fx.at("below"));
+        let script = format!(
+            "{closed}trap '' TERM\n/bin/sleep 30 & echo $! > '{below}'\n\
+             echo $$ > '{pid}'; wait; /bin/sleep 30"
         );
+        ssh(&fx, &script);
         let child = start(&mut fx.command(".", &["new", "foo"]));
-        let ssh = written_pid(&fx);
+        let pids = ["pid", "below"].map(|name| written(&fx, name));
         ctrl_c(&child);
         interrupted(child);
-        assert!(gone(ssh), "{closed:?}");
+        assert!(pids.into_iter().all(gone), "{closed:?}");
         assert!(!fs::exists(fx.at("foo-local")).unwrap());
     }
 }
@@ -123,7 +127,7 @@ fn a_sidecar_being_made_is_removed() {
     executable(&format!("{hooks}/pre-commit"), &hook, 0o755);
     let mut command = fx.command(".", &["new", "foo"]);
     let child = start(command.env("GIT_CONFIG_GLOBAL", identity(&fx, &hooks)));
-    let hook = written_pid(&fx);
+    let hook = written(&fx, "pid");
     assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
     ctrl_c(&child);
     interrupted(child);
@@ -141,8 +145,11 @@ fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
          : > \"$0.lock\"; echo $$ > '{pid}'; while :; do /bin/sleep 0.05; done;; esac"
     );
     let git = fx.git_after("wrapped", &first);
-    let child = start(fx.command(".", &["new", "foo"]).env("PATH", &git));
-    let holder = written_pid(&fx);
+    let child = start(
+        fx.command(".", &["new", "foo"])
+            .env("PATH", format!("{git}:{}", fx.at("bin"))),
+    );
+    let holder = written(&fx, "pid");
     // SAFETY: a plain system call on a child not yet reaped.
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     interrupted(child);
@@ -151,17 +158,29 @@ fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
 }
 
 #[test]
-fn a_wait_for_a_lock_ends() {
-    let fx = Linked::new();
+fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
+    let fx = checkout();
     let lock = fx.at("foo/.git/oss-sidecar/lock");
     put(&lock, "");
     let held = File::open(&lock).unwrap();
     oss_sidecar::fsx::lock_exclusive(&held).unwrap();
-    let child = start(&mut fx.command("foo-local", &["link", "../foo"]));
-    // It has nothing left to do but wait by then.
-    std::thread::sleep(Duration::from_secs(1));
+    // The link's first question, once the sidecar has its commit.
+    let (commits, asked) = (fx.at("foo-local/.git/logs/HEAD"), fx.at("asked"));
+    let first = format!(
+        "case \"$*\" in *--git-common-dir) [ ! -f '{commits}' ] || echo 1 > '{asked}';; esac"
+    );
+    let git = fx.git_after("wrapped", &first);
+    let mut command = fx.command(".", &["new", "foo"]);
+    command.env("GIT_CONFIG_GLOBAL", identity(&fx, "/dev/null"));
+    let child = start(command.env("PATH", format!("{git}:{}", fx.at("bin"))));
+    written(&fx, "asked");
+    // Time to come to the lock, though SIGINT does the same before it.
+    std::thread::sleep(Duration::from_millis(300));
     ctrl_c(&child);
     interrupted(child);
+    let log = fx.git(&["-C", "foo-local", "log", "--format=%s"]);
+    assert_eq!(log, "chore: initialize sidecar");
+    assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
 }
 
 #[test]
@@ -182,7 +201,7 @@ fn a_command_started_with_sigint_ignored_goes_on() {
         });
     }
     let child = start(&mut command);
-    written_pid(&fx);
+    written(&fx, "pid");
     ctrl_c(&child);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
