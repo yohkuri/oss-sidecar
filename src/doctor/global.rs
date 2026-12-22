@@ -382,8 +382,8 @@ fn check_shell(env: Env, report: &mut Report) {
         Ok(output) if !output.stdout.is_empty() => {
             let shown = text::repr(&start(&output.stdout));
             let why = format!(
-                "{run} printed {shown}; Codex runs hooks this way where that is your login \
-                 shell, and the text turns their JSON into plain context"
+                "{run} printed {shown}; Codex runs hooks this way if it uses this shell, \
+                 and the text turns their JSON into plain context"
             );
             report.problem("shell", why);
         }
@@ -394,7 +394,7 @@ fn check_shell(env: Env, report: &mut Report) {
                 stderr => format!(": {stderr}"),
             };
             let why = format!(
-                "{run} exited {}{why}; Codex runs hooks this way where that is your login shell",
+                "{run} exited {}{why}; Codex runs hooks this way if it uses this shell",
                 output.code
             );
             report.problem("shell", why);

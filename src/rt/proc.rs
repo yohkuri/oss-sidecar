@@ -1430,9 +1430,17 @@ pub(crate) mod tests {
         let file = dir.at("read");
         let data = vec![b'x'; 1_000_000];
         let script = r#"exec >&- 2>&-; cat > "$1""#;
-        let output = run(&Deadline::unarmed(), &sh(script, &[&file]), input(&data)).unwrap();
-        assert_eq!(output.code, 0);
-        assert_eq!(fs::read(&file).unwrap().len(), data.len());
+        // Nor does waiting for an answer that can no longer come end it.
+        let never: fn(&[u8]) -> bool = |_| false;
+        for until in [None, Some(never)] {
+            let options = Options {
+                until,
+                ..input(&data)
+            };
+            let output = run(&Deadline::unarmed(), &sh(script, &[&file]), options).unwrap();
+            assert_eq!(output.code, 0);
+            assert_eq!(fs::read(&file).unwrap().len(), data.len());
+        }
     }
 
     #[test]

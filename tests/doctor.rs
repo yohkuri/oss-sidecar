@@ -317,7 +317,7 @@ fn what_the_shell_prints_is_told() {
     let (code, failing) = says("echo why >&2; exit 3");
     assert_eq!(
         failing,
-        of("exited 3: why; Codex runs hooks this way where that is your login shell")
+        of("exited 3: why; Codex runs hooks this way if it uses this shell")
     );
     assert_eq!(code, 1);
     let (code, missing) = with("/nonexistent/sh");
