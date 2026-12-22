@@ -41,9 +41,18 @@ enum Level {
     Inner,
 }
 
+/// The codex-cli version whose options are known here.
+pub fn version() -> String {
+    Table::known().version().to_owned()
+}
+
 struct Table(Value);
 
 impl Table {
+    fn known() -> Table {
+        Table(loads_text(TABLE).expect("the table is JSON"))
+    }
+
     fn has(&self, list: &str, name: &str) -> bool {
         let names = self.0[list].as_array();
         names.is_some_and(|names| names.iter().any(|known| known == name))
@@ -63,7 +72,7 @@ impl Table {
 /// a word `resume` or `fork` counts as the subcommand wherever it is before
 /// `--`.
 pub fn parse(args: &[impl AsRef<str>]) -> Result<Launch, String> {
-    let table = Table(loads_text(TABLE).expect("the table is JSON"));
+    let table = Table::known();
     // Codex takes no `--` for the value of an option.
     let args = args
         .split(|arg| arg.as_ref() == "--")

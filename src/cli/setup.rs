@@ -6,7 +6,7 @@ use std::env;
 use std::ffi::OsStr;
 
 use super::{Printed, Result, Target};
-use crate::agents::{self, Agent};
+use crate::agents::Agent;
 use crate::base::posix_path;
 use crate::base::which::which;
 use crate::git::Git;
@@ -70,14 +70,7 @@ fn executable(exe: Option<&str>, home: Option<&OsStr>, path: Option<&OsStr>) -> 
 /// The JSON for `agent`, with `exe` the executable as `prelude::word` writes
 /// it.
 pub fn snippet(agent: Agent, exe: &str) -> String {
-    let snippet = agent.snippet(|event| {
-        serde_json::json!({
-            "type": "command",
-            "command": prelude::agent(agent, event, exe),
-            "timeout": agents::timeout(event),
-        })
-    });
-    format!("{snippet:#}")
+    format!("{:#}", prelude::registration(agent, exe))
 }
 
 /// `value` quoted for a Git config file, where `;` and `#` would start a

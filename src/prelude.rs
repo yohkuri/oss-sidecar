@@ -10,9 +10,10 @@
 use std::fs;
 
 use rustix::fs::Access;
+use serde_json::{Value, json};
 
-use crate::agents::Agent;
-use crate::base::posix_path::below;
+use crate::agents::{self, Agent};
+use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
 
 /// Git's variables that choose the repository, the config or the objects
@@ -66,6 +67,13 @@ pub fn executable_file(path: &str) -> bool {
         && rustix::fs::access(path, Access::EXEC_OK).is_ok()
 }
 
+/// `word`, a path, as the shell expands the home directory at its start.
+pub fn expand_home(word: &str, home: &str) -> String {
+    let starts = ["$HOME/", "${HOME}/", "~/"];
+    let rest = starts.iter().find_map(|start| word.strip_prefix(start));
+    rest.map_or_else(|| word.to_owned(), |rest| join(home, rest))
+}
+
 /// `exe` as one shell word. A path under `home`, the home directory, is
 /// written from $HOME, so the same snippet works for any user name.
 pub fn word(exe: &str, home: &str) -> String {
@@ -102,6 +110,18 @@ pub fn agent(agent: Agent, event: &str, exe: &str) -> String {
         Agent::Codex => format!("{git} {lookup} || exit 0; {run}"),
         Agent::Antigravity => run,
     }
+}
+
+/// What to merge into the user configuration of `agent`, with `exe` the
+/// executable as [`word`] writes it.
+pub fn registration(agent: Agent, exe: &str) -> Value {
+    agent.snippet(|event| {
+        json!({
+            "type": "command",
+            "command": self::agent(agent, event, exe),
+            "timeout": agents::timeout(event),
+        })
+    })
 }
 
 /// The command for a config-based Git hook (`hook.<name>.command`), with

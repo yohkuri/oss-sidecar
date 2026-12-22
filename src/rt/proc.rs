@@ -9,7 +9,8 @@
 //! only then is the child waited for, as Python's `communicate` does. Input
 //! given is written meanwhile, as the child reads it; one that stops
 //! reading gets no more, which needs SIGPIPE ignored, as Rust's runtime
-//! leaves it.
+//! leaves it. A server, which answers and stays, is stopped once it has
+//! answered ([`Options::until`]).
 //!
 //! Unlike Python, the leader is not reaped before the last signal goes to
 //! its group, so that the group's id cannot have passed to another process.
@@ -72,6 +73,11 @@ pub struct Options<'a> {
     /// What it reads on its stdin, which is closed at its end. Without it,
     /// its stdin is `/dev/null`.
     pub input: Option<&'a [u8]>,
+    /// Whether its stdout so far holds all that is wanted. The child's stdin
+    /// stays open until it does, and then the child is stopped, not waited
+    /// for, so [`Output::code`] says nothing of it. One whose stdout ends
+    /// before that is waited for as any other.
+    pub until: Option<fn(&[u8]) -> bool>,
     /// Whether its stdout goes to `/dev/null`, for one that prints a secret,
     /// instead of into [`Output::stdout`].
     pub discard_stdout: bool,
@@ -145,7 +151,7 @@ pub fn run<S: AsRef<OsStr>>(
     deadline.check()?;
     let _held = interrupt::hold();
     check_interrupt()?;
-    let own_session = deadline.is_armed() || options.timeout.is_some();
+    let own_session = deadline.is_armed() || options.timeout.is_some() || options.until.is_some();
     let watch = deadline.watch();
     let spawned = match watch {
         Some(watch) => watch.spawn(|pid| spawn(argv, options, true, Some(pid)), Child::id)?,
@@ -161,9 +167,9 @@ pub fn run<S: AsRef<OsStr>>(
     #[cfg(test)]
     tests::event(tests::Event::Spawned(child.id()));
     // A deadline that passed while the child started ends the first wait.
-    let until = options.timeout.map(|timeout| Instant::now() + timeout);
-    let limit = earliest(deadline.limit(), until);
-    let finished = communicate(&mut child, options.input, limit, watch);
+    let timeout = options.timeout.map(|timeout| Instant::now() + timeout);
+    let limit = earliest(deadline.limit(), timeout);
+    let finished = communicate(&mut child, options, limit, watch);
     // An expired watch leaves the child to its watchdog.
     if finished
         .as_ref()
@@ -382,16 +388,21 @@ impl CStrings {
     }
 }
 
-/// The child's output and status, once both pipes end and it exits;
+/// The child's output and status, once both pipes end and it exits, or once
+/// it is stopped for having said all that [`Options::until`] wants;
 /// `Timeout` when `limit` comes first.
 fn communicate(
     child: &mut Child,
-    input: Option<&[u8]>,
+    options: Options<'_>,
     limit: Option<Instant>,
     watch: Option<&Watch>,
 ) -> Result<Output, Error> {
-    let (stdout, stderr) = read_all(child, input.unwrap_or_default(), limit)?;
-    let code = wait(child, limit, watch)?;
+    let input = options.input.unwrap_or_default();
+    let (stdout, stderr, said) = read_all(child, input, options.until, limit)?;
+    let code = match said {
+        true => stop(child, true, watch).map_or(-libc::SIGKILL, code),
+        false => wait(child, limit, watch)?,
+    };
     Ok(Output {
         code,
         stdout,
@@ -417,13 +428,15 @@ fn code(status: ExitStatus) -> i32 {
 
 /// Both of the child's pipes to their end, each closed there, with `input`
 /// written to its stdin meanwhile, which is closed once all of it is
-/// written or the child stops reading it. `Timeout` when `limit` comes
-/// first.
+/// written or the child stops reading it. With `until`, its stdin stays open
+/// while its stdout does, and the reading ends early, with true, once `until`
+/// holds. `Timeout` when `limit` comes first.
 fn read_all(
     child: &mut Child,
     mut input: &[u8],
+    until: Option<fn(&[u8]) -> bool>,
     limit: Option<Instant>,
-) -> Result<(Vec<u8>, Vec<u8>), Error> {
+) -> Result<(Vec<u8>, Vec<u8>, bool), Error> {
     let mut stdin = child.stdin.take().filter(|_| !input.is_empty());
     if let Some(pipe) = &stdin {
         // Else a write larger than the room in the pipe would wait for it.
@@ -434,24 +447,37 @@ fn read_all(
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let mut buf = vec![0; READ_SIZE];
     while child.stdout.is_some() || child.stderr.is_some() || stdin.is_some() {
+        // With nothing left to write it is only held open, and always ready.
+        let writing = stdin.as_ref().filter(|_| !input.is_empty());
         // poll ignores the entry of a closed pipe, whose fd is negative.
         let mut fds = [
             pollfd(child.stdout.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
             pollfd(child.stderr.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
-            pollfd(stdin.as_ref().map(AsRawFd::as_raw_fd), libc::POLLOUT),
+            pollfd(writing.map(AsRawFd::as_raw_fd), libc::POLLOUT),
         ];
         poll(&mut fds, limit)?;
         if fds[0].revents != 0 {
             drain(&mut child.stdout, &mut buf, &mut stdout)?;
+            if let Some(until) = until {
+                if until(&stdout) {
+                    return Ok((stdout, stderr, true));
+                }
+                if child.stdout.is_none() {
+                    stdin = None;
+                }
+            }
         }
         if fds[1].revents != 0 {
             drain(&mut child.stderr, &mut buf, &mut stderr)?;
         }
         if fds[2].revents != 0 {
             feed(&mut stdin, &mut input)?;
+            if input.is_empty() && until.is_none() {
+                stdin = None;
+            }
         }
     }
-    Ok((stdout, stderr))
+    Ok((stdout, stderr, false))
 }
 
 /// The entry of `poll` that waits for `events` on `fd`, or none.
@@ -512,20 +538,14 @@ fn drain(pipe: &mut Option<impl Read>, buf: &mut [u8], out: &mut Vec<u8>) -> Res
     Ok(())
 }
 
-/// One write to a ready stdin, which is dropped once all of the input is
-/// written. A child that stops reading gets no more, as Python's
-/// `communicate` gives it.
+/// One write to a ready stdin. A child that stops reading gets no more, as
+/// Python's `communicate` gives it: the pipe is dropped.
 fn feed(pipe: &mut Option<ChildStdin>, input: &mut &[u8]) -> Result<(), Error> {
     let Some(writer) = pipe else {
         return Ok(());
     };
     match writer.write(input) {
-        Ok(n) => {
-            *input = &input[n..];
-            if input.is_empty() {
-                *pipe = None;
-            }
-        }
+        Ok(n) => *input = &input[n..],
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => *pipe = None,
         Err(e)
             if matches!(
@@ -1430,5 +1450,59 @@ pub(crate) mod tests {
         let result = run(&Deadline::unarmed(), &sh("sleep 30", &[]), options);
         assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
         assert!(began.elapsed() < Duration::from_secs(5));
+    }
+
+    /// What `script` leaves, asked `question` until it prints `answer`.
+    fn answer(script: &str, args: &[&str], limit: Duration) -> Result<Output, Error> {
+        let options = Options {
+            input: Some(b"question\n"),
+            until: Some(|stdout| stdout.ends_with(b"answer\n")),
+            ..timeout(limit)
+        };
+        run(&Deadline::unarmed(), &sh(script, args), options)
+    }
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn stdin_stays_open_until_the_answer() {
+        let dir = TestDir::new();
+        // A shell gives what it runs in the background no stdin of its own.
+        let script = r#"exec 3<&0
+            { cat <&3 >/dev/null; echo > "$1"; } &
+            sleep 0.3
+            [ -e "$1" ] && exit 1
+            echo answer"#;
+        let output = answer(script, &[&dir.at("closed")], LONG).unwrap();
+        assert_eq!(output.stdout, b"answer\n");
+    }
+
+    #[test]
+    fn an_answer_is_kept_when_the_child_does_not_end() {
+        let dir = TestDir::new();
+        let pidfile = dir.at("pid");
+        let script = r#"trap '' TERM; echo $$ > "$1"; read -r _; echo answer; sleep 30; sleep 30"#;
+        let output = answer(script, &[&pidfile], LONG).unwrap();
+        assert_eq!(output.stdout, b"answer\n");
+        assert!(gone(written_pid(&pidfile)));
+    }
+
+    #[test]
+    fn a_child_that_ends_without_the_answer_is_not_waited_out() {
+        for script in [
+            "read -r _; echo why >&2; exit 3",
+            // It reads to the end of its stdin, but can say nothing more.
+            "exec >&-; cat >/dev/null; echo why >&2; exit 3",
+        ] {
+            let output = answer(script, &[], LONG).unwrap();
+            assert_eq!((output.code, &output.stderr[..]), (3, &b"why\n"[..]));
+        }
+    }
+
+    #[test]
+    fn a_child_that_never_answers_times_out() {
+        let script = "echo no; cat >/dev/null";
+        let result = answer(script, &[], Duration::from_millis(300));
+        assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
     }
 }

@@ -995,8 +995,8 @@ other keys, another root, `rules/`, a symlink, or any other file.
   still be misread through a new subcommand that continues a session, or a known
   option whose number of values changed, either way. It does not look at the
   version when it starts Codex, since a warning would not stop such a session
-  and Codex changes its version often; `doctor --global` is to tell of a version
-  other than the tables'. `probes/codex_args.py` compares an installed Codex's
+  and Codex changes its version often; `doctor --global` notes a version other
+  than the tables'. `probes/codex_args.py` compares an installed Codex's
   `--help` with the tables. Any argument `resume` or `fork` before `--`
   withholds the grant, even where clap would read it as something else, so that
   a misreading never grants a continued session. The check covers the checkout
@@ -1386,39 +1386,40 @@ same path (see [Connection per agent](#connection-per-agent)).
   need review (docs); the desktop app 26.1201.41126 did not, and skipped a hook
   changed since it was last trusted until it was trusted in the TUI's `/hooks`
   (measured). A hook missing from the configuration leaves no sign.
-  `doctor --global` checks the effective `features.hooks` (from
-  `codex features list`, or else `config.toml`, where `codex_hooks` is its
-  alias), that each hook is registered, in `hooks.json` or `config.toml`, not
-  turned off in `/hooks` and has a trust record, and that the script exists; a
+  `doctor --global` checks that each hook is registered, in `hooks.json` or
+  `config.toml`, that the script exists, and that Codex runs the hook. A
   registration that differs from what `setup` prints now is also reported, as is
-  a hook outside a matcher group, which Codex does not load, and a `CODEX_HOME`
-  that is not a directory or no home at all, with either of which Codex refuses
-  to start. The tool finds Codex's home from the environment Codex starts with,
-  as Codex does: `CODEX_HOME` unless it is empty or not UTF-8, which Codex
-  ignores (codex-cli 0.173.0, measured), and otherwise `.codex` in `HOME`, or in
-  the account's home when `HOME` is empty or unset (source). Codex then loads
-  the `.env` in that home, which can set `HOME` before Codex looks for its home
-  again; the tool does not follow that (source). Codex keys a record by the
-  file's path under its home, `CODEX_HOME` canonicalized or else `.codex` in the
-  user's home made absolute and normalized lexically, symlinks not resolved,
-  with the event and the hook's indexes, and stores a hash of the definition in
-  it (source). A hook added or removed before another therefore moves that hook
-  to a key with no record or with the record of another definition, and Codex
-  stops running it until it is trusted again; hooks of other tools in the file
-  move the same way (measured). A record alone does not show that Codex runs the
-  hook, and how Codex parses and hashes hooks changes with its version, so
-  doctor does not reimplement it. `doctor --global --codex-live` asks Codex
-  instead: it starts `codex app-server --disable plugins`, sends `hooks/list`
-  for a new directory from Python's temporary directory, usually under `TMPDIR`,
-  where it also reads `features.hooks`, so that the configuration of the project
-  doctor runs in does not count (if that directory lies inside a project, that
-  project's does), and reports each sidecar hook as Codex lists it: run, turned
-  off, untrusted, trusted for another definition, or not loaded, with Codex's
-  warnings about the file. Codex then writes its own logs and databases under
-  its home; `--disable plugins` keeps it from syncing plugins over the network
-  (measured). It is unchecked when Codex is missing, gives a config error, or
-  does not answer within 10 seconds. `app-server` is experimental, and the reply
-  reflects a session started without a profile.
+  a hook outside a matcher group, which Codex does not load and gives no warning
+  of (measured), and a `CODEX_HOME` that is not a directory or no home at all,
+  with either of which Codex refuses to start. The tool finds Codex's home from
+  the environment Codex starts with, as Codex does: `CODEX_HOME` unless it is
+  empty or not UTF-8, which Codex ignores (codex-cli 0.173.0, measured), and
+  otherwise `.codex` in `HOME`, or in the account's home when `HOME` is empty or
+  unset (source). Codex then loads the `.env` in that home, which can set `HOME`
+  before Codex looks for its home again; the tool does not follow that (source).
+- Codex keeps a trust record for each hook, under the path of its file, its
+  event and its indexes there, with a hash of the definition (source). A hook
+  added or removed before another therefore moves that hook to a key with no
+  record or with the record of another definition, and Codex stops running it
+  until it is trusted again; hooks of other tools in the file move the same way
+  (measured). A record alone does not show that Codex runs the hook, and how
+  Codex parses and hashes hooks changes with its version, so `doctor --global`
+  reads no record but asks Codex, where one of the tool's hooks is registered
+  with it. It starts `codex app-server --disable plugins` and sends
+  `experimentalFeature/list`, for the effective `features.hooks`, and
+  `hooks/list` for the directory `/`, so that the configuration of the project
+  doctor runs in does not count (measured). It reports each hook as Codex lists
+  it: run, turned off, untrusted, trusted for another definition, or not loaded,
+  and then also Codex's warnings. It stops Codex once it has answered, since
+  Codex can take up to 45 seconds to end by itself (codex-cli 0.179.0, source).
+- **Asking Codex writes files of Codex's own.** `app-server` writes its logs and
+  databases under Codex's home, and creates them in one that Codex has not used
+  yet; it changes neither `config.toml` nor the trust records, and
+  `--disable plugins` keeps it from syncing plugins over the network (measured).
+  The hooks are unchecked, and `doctor --global` exits 2, when `codex` is not on
+  `PATH`, cannot write its home, gives a config error, or does not answer within
+  10 seconds. `app-server` is experimental, and the reply reflects a session
+  started without a profile.
 
 ## Modules
 
@@ -1944,7 +1945,7 @@ sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]
                                                        add a manifest to an existing sidecar and link it
 sidecar link [<checkout>] [--allow-name]               create or repair the connection (idempotent)
 sidecar unlink [--dry-run]                             remove the clone's link and the items the tool owns
-sidecar doctor [--global [--codex-live]]               check the manifest, link, ignore rules, ownership records,
+sidecar doctor [--global]                              check the manifest, link, ignore rules, ownership records,
                                                        unfinished unlinks, the sidecar's own ignore rules and visibility,
                                                        hook registration, Codex write access, handoff and translations
 sidecar hook <agent> <event>                           entrypoint for the hooks
@@ -2179,33 +2180,34 @@ sidecar --version                                      print the version
   hand with a name already taken.
 
 - **`doctor`** changes nothing of the tool's, of the checkout or of the sidecar;
-  the programs it runs, such as `codex features list`, `$SHELL -c true` and
-  `ssh -G`, still do what they do, and `--codex-live` starts `codex app-server`,
-  which writes Codex's own files. Like a hook, it lets no partial clone fetch
-  missing objects; `link` and `unlink`, which write anyway, let Git fetch. Its
-  advice follows what `link` would do, and a path `link` cannot act on, such as
-  one a `.gitignore` negation un-ignores, is reported as such. Run in a linked
-  checkout, it checks the link and, when the link checks out, the sidecar, each
-  reachable worktree's connection items against the ownership records, the
-  settings file Claude Code reads, whether Git runs the guard's hooks there, and
-  every ownership record, those of worktrees it cannot reach included, since
-  `unlink` stops short of them. A connection item the tool made that is tracked
-  is reported: the index or a commit then holds the sidecar's path. From a
-  linked worktree of a clone with a separate Git directory, the main checkout's
-  settings cannot be checked, which counts as not checked. Run in the sidecar,
-  it checks the sidecar alone: the manifest, `config.md`, that `.state/` is an
-  ignored and untracked directory, uncommitted changes to `config.md` or the
-  manifest, and failures in `.state/hook-errors.log`, one per line, which you
-  delete once read. In a clone with no link but ownership records, it reports
-  the unfinished `unlink` and checks the guard's hooks. Elsewhere it fails,
-  unless `--global` asks only for the hook registration: for each agent whose
-  configuration directory exists, every event the snippet registers, its
-  executable, and whether the handler and its matcher still equal what `setup`
-  prints; Claude Code's `disableAllHooks` and Project instructions; a disabled
-  Antigravity entry; for Codex the hooks in `hooks.json` and in `config.toml`,
-  and what is under [Weak points](#weak-points); that `$SHELL -c true` exits 0
-  and prints nothing; and, outside a clone the guard checks, the guard's hooks
-  in the global and system Git config. Each module adds its own checks.
+  the programs it runs, such as `$SHELL -c true` and `ssh -G`, still do what
+  they do, and with `--global` it starts `codex app-server`, which writes
+  Codex's own files (see [Weak points](#weak-points)). Like a hook, it lets no
+  partial clone fetch missing objects; `link` and `unlink`, which write anyway,
+  let Git fetch. Its advice follows what `link` would do, and a path `link`
+  cannot act on, such as one a `.gitignore` negation un-ignores, is reported as
+  such. Run in a linked checkout, it checks the link and, when the link checks
+  out, the sidecar, each reachable worktree's connection items against the
+  ownership records, the settings file Claude Code reads, whether Git runs the
+  guard's hooks there, and every ownership record, those of worktrees it cannot
+  reach included, since `unlink` stops short of them. A connection item the tool
+  made that is tracked is reported: the index or a commit then holds the
+  sidecar's path. From a linked worktree of a clone with a separate Git
+  directory, the main checkout's settings cannot be checked, which counts as not
+  checked. Run in the sidecar, it checks the sidecar alone: the manifest,
+  `config.md`, that `.state/` is an ignored and untracked directory, uncommitted
+  changes to `config.md` or the manifest, and failures in
+  `.state/hook-errors.log`, one per line, which you delete once read. In a clone
+  with no link but ownership records, it reports the unfinished `unlink` and
+  checks the guard's hooks. Elsewhere it fails, unless `--global` asks only for
+  the hook registration: for each agent whose configuration directory exists,
+  every event the snippet registers, its executable, and whether the handler and
+  its matcher still equal what `setup` prints; Claude Code's `disableAllHooks`
+  and Project instructions; a disabled Antigravity entry; for Codex the hooks in
+  `hooks.json` and in `config.toml`, and what is under [Weak
+  points](#weak-points); that `$SHELL -c true` exits 0 and prints nothing; and,
+  outside a clone the guard checks, the guard's hooks in the global and system
+  Git config. Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what
@@ -2378,7 +2380,13 @@ sidecar --version                                      print the version
   version or remember it. It passes over a `.codex` symlink that leads to no
   directory, tells of a tracked `config.toml` also when it is what the tool
   would write, does not start a `codex` script without a `#!` line, and leaves
-  SIGPIPE and SIGCHLD to Codex as it has them.
+  SIGPIPE and SIGCHLD to Codex as it has them. The Python `doctor --global` asks
+  Codex for its hooks only with `--codex-live`, in a new temporary directory,
+  and otherwise looks for a trust record of each. It reads `features.hooks` from
+  `codex features list`, or else from `config.toml`, notes when it cannot tell,
+  and then still checks each hook. It shows only the warnings of Codex that name
+  the hook's file, says nothing of Codex's version, and takes a hook of Claude
+  Code outside a matcher group for a registered one.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes

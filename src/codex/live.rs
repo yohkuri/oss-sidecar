@@ -1,0 +1,238 @@
+//! What Codex itself says of the user's hooks, asked through the JSON-RPC of
+//! `codex app-server`. See "Weak points" in docs/design.md.
+//!
+//! Codex reads the requests in the order they come, so all of them go at
+//! once, and the answer to the last is the one to wait for. It answers
+//! nothing more once its stdin ends, and may then take long to exit, so it
+//! is stopped when it has answered (source, codex-cli 0.179.0).
+
+use std::ffi::OsString;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::rt::Deadline;
+use crate::rt::proc::{self, Options};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The ids of the requests, in the order they go.
+const INITIALIZE: u8 = 1;
+const FEATURES: u8 = 2;
+const HOOKS: u8 = 3;
+
+/// A hook as Codex lists it.
+#[derive(Debug, PartialEq)]
+pub struct Hook {
+    /// The path of its file, its event and its indexes there.
+    pub key: String,
+    pub path: String,
+    /// Whether it is on, a boolean in the versions known.
+    pub enabled: Value,
+    /// Whether Codex trusts it, a word in the versions known.
+    pub trust: Value,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Answer {
+    /// Codex's version, when it says it as expected.
+    pub version: Option<String>,
+    /// `features.hooks`, when Codex tells.
+    pub feature: Option<bool>,
+    /// The hooks it loaded, whether it runs them or not.
+    pub hooks: Vec<Hook>,
+    pub warnings: Vec<String>,
+}
+
+/// Asks the Codex at `exe`, started with `env`, for the hooks of a session
+/// outside any project; or says why it did not tell.
+pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
+    let client = json!({"name": crate::NAME, "version": crate::VERSION});
+    let input: String = [
+        json!({"id": INITIALIZE, "method": "initialize", "params": {"clientInfo": client}}),
+        json!({"method": "initialized"}),
+        json!({"id": FEATURES, "method": "experimentalFeature/list", "params": {}}),
+        // No project's configuration counts at the root.
+        json!({"id": HOOKS, "method": "hooks/list", "params": {"cwds": ["/"]}}),
+    ]
+    .iter()
+    .map(|message| format!("{message}\n"))
+    .collect();
+    let options = Options {
+        env: Some(env),
+        timeout: Some(TIMEOUT),
+        input: Some(input.as_bytes()),
+        until: Some(|stdout| reply(stdout, HOOKS).is_some()),
+        ..Options::default()
+    };
+    // Without plugins, it syncs none over the network.
+    let argv = [exe, "app-server", "--disable", "plugins"];
+    let output = proc::run(&Deadline::unarmed(), &argv, options).map_err(|e| match e {
+        proc::Error::Timeout => format!("no answer within {} seconds", TIMEOUT.as_secs()),
+        e => e.to_string(),
+    })?;
+    let Some(listed) = reply(&output.stdout, HOOKS) else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let why = format!("it exited {} without an answer: {stderr}", output.code);
+        return Err(why.trim_end_matches([':', ' ', '\n']).to_owned());
+    };
+    if let Some(error) = listed.get("error") {
+        return Err(format!("hooks/list: {}", message(error)));
+    }
+    let entry = &listed["result"]["data"][0];
+    let texts = |key: &str| entry[key].as_array().into_iter().flatten().map(message);
+    let errors: Vec<String> = texts("errors").collect();
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    let Some(hooks) = entry["hooks"].as_array() else {
+        return Err("hooks/list gave a reply of an unknown shape".to_owned());
+    };
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let hooks = hooks.iter().map(|hook| Hook {
+        key: text(&hook["key"]),
+        path: text(&hook["sourcePath"]),
+        enabled: hook["enabled"].clone(),
+        trust: hook["trustStatus"].clone(),
+    });
+    let result = |id| reply(&output.stdout, id).map(|mut reply| reply["result"].take());
+    Ok(Answer {
+        version: result(INITIALIZE).and_then(|result| version(result["userAgent"].as_str()?)),
+        feature: result(FEATURES).and_then(|result| {
+            let mut features = result["data"].as_array()?.iter();
+            features.find(|feature| feature["name"] == "hooks")?["enabled"].as_bool()
+        }),
+        hooks: hooks.collect(),
+        warnings: texts("warnings").collect(),
+    })
+}
+
+/// The response to the request `id` among the complete lines of `stdout`. A
+/// request of Codex's own may have the same id.
+fn reply(stdout: &[u8], id: u8) -> Option<Value> {
+    let lines = stdout.split_inclusive(|&byte| byte == b'\n');
+    lines
+        .filter(|line| line.ends_with(b"\n"))
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find(|message| message["id"] == id && message.get("method").is_none())
+}
+
+/// What an error or a warning says: its `message`, or the text it is.
+fn message(value: &Value) -> String {
+    let text = value.get("message").unwrap_or(value);
+    text.as_str()
+        .map_or_else(|| text.to_string(), str::to_owned)
+}
+
+/// The version in `oss-sidecar/0.179.0 (Mac OS 27.2.0; arm64) ...`.
+fn version(user_agent: &str) -> Option<String> {
+    let (_, rest) = user_agent.split_once('/')?;
+    let version = rest.split_whitespace().next()?;
+    version
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then(|| version.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::testdir::{TestDir, executable};
+
+    /// What `ask` makes of a Codex that is the shell script `body`.
+    fn asked(dir: &TestDir, body: &str) -> Result<Answer, String> {
+        let exe = dir.at("codex");
+        executable(&exe, &format!("#!/bin/sh\n{body}\n"), 0o755);
+        let env: Vec<_> = std::env::vars_os().collect();
+        ask(&exe, &env)
+    }
+
+    #[test]
+    fn it_sends_every_request_and_reads_the_answers() {
+        let dir = TestDir::new();
+        let log = dir.at("log");
+        let body = format!(
+            r#"echo "$*" > '{log}'
+while read -r line; do
+    printf '%s\n' "$line" >> '{log}'
+    case $line in
+    *'"initialize"'*) echo '{{"id":1,"result":{{"userAgent":"oss-sidecar/1.2.3 (x) y"}}}}' ;;
+    *experimentalFeature/list*)
+        echo '{{"id":2,"result":{{"data":[{{"name":"a"}},{{"name":"hooks","enabled":true}}]}}}}' ;;
+    *hooks/list*)
+        echo '{{"id":3,"method":"a/request","params":{{}}}}'
+        echo '{{"method":"a/notice"}}'
+        echo '{{"id":3,"result":{{"data":[{{"warnings":["w"],"errors":[],"hooks":[{{"key":"/h:stop:0:0","sourcePath":"/h","enabled":true,"trustStatus":"trusted"}}]}}]}}}}' ;;
+    esac
+done"#
+        );
+        let hook = Hook {
+            key: "/h:stop:0:0".into(),
+            path: "/h".into(),
+            enabled: true.into(),
+            trust: "trusted".into(),
+        };
+        let want = Answer {
+            version: Some("1.2.3".into()),
+            feature: Some(true),
+            hooks: vec![hook],
+            warnings: vec!["w".into()],
+        };
+        assert_eq!(asked(&dir, &body), Ok(want));
+        let log = std::fs::read_to_string(&log).unwrap();
+        let (args, sent) = log.split_once('\n').unwrap();
+        assert_eq!(args, "app-server --disable plugins");
+        let sent: Vec<Value> = sent
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let methods: Vec<_> = sent.iter().map(|message| &message["method"]).collect();
+        let want = [
+            "initialize",
+            "initialized",
+            "experimentalFeature/list",
+            "hooks/list",
+        ];
+        assert_eq!(methods, want);
+        assert_eq!(sent[0]["params"]["clientInfo"]["name"], "oss-sidecar");
+        assert_eq!(sent[3]["params"], json!({"cwds": ["/"]}));
+    }
+
+    #[test]
+    fn what_codex_leaves_out_is_not_told() {
+        let dir = TestDir::new();
+        let bare = r#"echo '{"id":3,"result":{"data":[{"hooks":[]}]}}'"#;
+        let want = Answer {
+            version: None,
+            feature: None,
+            hooks: Vec::new(),
+            warnings: Vec::new(),
+        };
+        assert_eq!(asked(&dir, bare), Ok(want));
+    }
+
+    #[test]
+    fn without_a_list_it_says_why() {
+        let dir = TestDir::new();
+        for (body, why) in [
+            (
+                "echo 'error: unexpected argument' >&2; echo tip >&2; exit 2",
+                "it exited 2 without an answer: error: unexpected argument\ntip",
+            ),
+            ("echo garbage", "it exited 0 without an answer"),
+            (
+                r#"echo '{"id":3,"error":{"code":-1,"message":"no such method"}}'"#,
+                "hooks/list: no such method",
+            ),
+            (
+                r#"echo '{"id":3,"result":{"data":[{"hooks":[],"errors":[{"path":"p","message":"bad"}]}]}}'"#,
+                "bad",
+            ),
+            (
+                r#"echo '{"id":3,"result":{}}'"#,
+                "hooks/list gave a reply of an unknown shape",
+            ),
+        ] {
+            assert_eq!(asked(&dir, body), Err(why.to_owned()), "{body}");
+        }
+    }
+}

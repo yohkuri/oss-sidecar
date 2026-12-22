@@ -86,7 +86,7 @@ pub fn load(env: &[(OsString, OsString)]) -> Result<Option<Config>, Error> {
 }
 
 /// The TOML file at `path`, empty when there is none.
-fn read(path: &str) -> Result<Table, Error> {
+pub fn read(path: &str) -> Result<Table, Error> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -118,7 +118,7 @@ pub fn check_markers(env: &[(OsString, OsString)], profiles: &[String]) -> Resul
 
 /// Codex's home directory. An empty CODEX_HOME, or one that is not UTF-8,
 /// counts as unset (source, codex-cli 0.173.0).
-fn home(env: &[(OsString, OsString)]) -> Result<String, Error> {
+pub fn home(env: &[(OsString, OsString)]) -> Result<String, Error> {
     let value = |name: &str| {
         let found = env.iter().find(|(key, _)| key == name);
         found.map(|(_, value)| value.as_os_str())
