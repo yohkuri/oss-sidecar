@@ -14,7 +14,7 @@
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-use super::watch::{exit_now, sigint_ignored};
+use super::sigint::{self, exit_now};
 
 /// The exit status of an interrupted command.
 const STATUS: i32 = 130;
@@ -26,17 +26,12 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 /// Makes SIGINT exit 130 from now on, unless this process started out
 /// ignoring it, as its children then do too.
 pub fn take_over() {
-    if sigint_ignored() {
+    if sigint::ignored() {
         return;
     }
     // SAFETY: the handler only uses atomics and _exit, both
     // async-signal-safe.
-    unsafe {
-        libc::signal(
-            libc::SIGINT,
-            on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t,
-        );
-    }
+    unsafe { sigint::handle(on_sigint) };
     TAKEN_OVER.store(true, SeqCst);
 }
 

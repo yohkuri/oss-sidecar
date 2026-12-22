@@ -141,9 +141,7 @@ pub fn run<S: AsRef<OsStr>>(
 ) -> Result<Output, Error> {
     deadline.check()?;
     let _held = interrupt::hold();
-    if interrupt::pending() {
-        return Err(Error::Interrupted);
-    }
+    check_interrupt()?;
     let own_session = deadline.is_armed() || options.timeout.is_some();
     let watch = deadline.watch();
     let spawned = match watch {
@@ -173,10 +171,16 @@ pub fn run<S: AsRef<OsStr>>(
         drop(child);
     }
     deadline.check()?;
+    check_interrupt()?;
+    finished
+}
+
+/// `Interrupted` once a SIGINT is pending.
+fn check_interrupt() -> Result<(), Error> {
     if interrupt::pending() {
         return Err(Error::Interrupted);
     }
-    finished
+    Ok(())
 }
 
 /// The PATH of a child whose environment has none: Python's `os.defpath`.
@@ -460,23 +464,19 @@ pub(super) fn pollfd(fd: Option<i32>, events: libc::c_short) -> libc::pollfd {
 /// their end, is caught by [`wait`].
 fn poll(fds: &mut [libc::pollfd], limit: Option<Instant>) -> Result<(), Error> {
     loop {
-        if interrupt::pending() {
-            return Err(Error::Interrupted);
+        check_interrupt()?;
+        let mut left = limit.map(|limit| limit.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            return Err(Error::Timeout);
         }
         // A SIGINT ends the wait, but not one that came just before it.
-        let pause = interrupt::taken_over().then(|| Instant::now() + LONGEST_PAUSE);
-        let millis = match earliest(limit, pause) {
-            None => -1,
-            Some(until) => {
-                let now = Instant::now();
-                if limit.is_some_and(|limit| now >= limit) {
-                    return Err(Error::Timeout);
-                }
-                let left = until.saturating_duration_since(now);
-                // Rounded up, so that the wait does not end short of the limit.
-                i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
-            }
-        };
+        if interrupt::taken_over() {
+            left = Some(left.map_or(LONGEST_PAUSE, |left| left.min(LONGEST_PAUSE)));
+        }
+        // Rounded up, so that the wait does not end short of the limit.
+        let millis = left.map_or(-1, |left| {
+            i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
+        });
         // SAFETY: the array outlives the call, and its length is the one given.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
         if ready < 0 {

@@ -8,17 +8,13 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use support::executable;
 use support::linked::{Linked, put};
+use support::{executable, gone, written};
 
-/// The checkout `foo`, with no sidecar beside it, whose remote names the
-/// SSH alias `gh`.
+/// The checkout `foo`, with no sidecar beside it.
 fn checkout() -> Linked {
     let fx = Linked::unlinked();
     fs::remove_dir_all(fx.at("foo-local")).unwrap();
-    let url = "gh:example/foo.git";
-    fx.git(&["-C", "foo", "remote", "set-url", "origin", url]);
-    ssh(&fx, "printf 'hostname github.com\\nport 22\\n'");
     fx
 }
 
@@ -30,37 +26,12 @@ fn identity(fx: &Linked, hooks: &str) -> String {
     config
 }
 
-/// Makes `ssh` the shell script `body`.
+/// Has the command run `ssh`, as the shell script `body`: the checkout's
+/// remote names an SSH alias.
 fn ssh(fx: &Linked, body: &str) {
+    let url = "gh:example/foo.git";
+    fx.git(&["-C", "foo", "remote", "set-url", "origin", url]);
     executable(&fx.at("bin/ssh"), &format!("#!/bin/sh\n{body}\n"), 0o755);
-}
-
-/// The number that a script of the test writes to the file `name`, once it
-/// has.
-fn written(fx: &Linked, name: &str) -> i32 {
-    let end = Instant::now() + Duration::from_secs(20);
-    loop {
-        let text = fs::read_to_string(fx.at(name)).unwrap_or_default();
-        if let Ok(number) = text.trim().parse() {
-            return number;
-        }
-        assert!(Instant::now() < end, "nothing written to {name}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn gone(pid: i32) -> bool {
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        // SAFETY: a plain system call; signal 0 only checks.
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            return true;
-        }
-        if Instant::now() > end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// Starts `command` as a shell starts a job: in a process group of its own.
@@ -110,7 +81,7 @@ fn a_child_in_a_session_of_its_own_is_stopped_with_its_own() {
         );
         ssh(&fx, &script);
         let child = start(&mut fx.command(".", &["new", "foo"]));
-        let pids = ["pid", "below"].map(|name| written(&fx, name));
+        let pids = [&pid, &below].map(|file| written(file));
         ctrl_c(&child);
         interrupted(child);
         assert!(pids.into_iter().all(gone), "{closed:?}");
@@ -127,7 +98,7 @@ fn a_sidecar_being_made_is_removed() {
     executable(&format!("{hooks}/pre-commit"), &hook, 0o755);
     let mut command = fx.command(".", &["new", "foo"]);
     let child = start(command.env("GIT_CONFIG_GLOBAL", identity(&fx, &hooks)));
-    let hook = written(&fx, "pid");
+    let hook = written(&pid);
     assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
     ctrl_c(&child);
     interrupted(child);
@@ -149,7 +120,7 @@ fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
         fx.command(".", &["new", "foo"])
             .env("PATH", format!("{git}:{}", fx.at("bin"))),
     );
-    let holder = written(&fx, "pid");
+    let holder = written(&pid);
     // SAFETY: a plain system call on a child not yet reaped.
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     interrupted(child);
@@ -173,7 +144,7 @@ fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
     let mut command = fx.command(".", &["new", "foo"]);
     command.env("GIT_CONFIG_GLOBAL", identity(&fx, "/dev/null"));
     let child = start(command.env("PATH", format!("{git}:{}", fx.at("bin"))));
-    written(&fx, "asked");
+    written(&asked);
     // Time to come to the lock, though SIGINT does the same before it.
     std::thread::sleep(Duration::from_millis(300));
     ctrl_c(&child);
@@ -201,7 +172,7 @@ fn a_command_started_with_sigint_ignored_goes_on() {
         });
     }
     let child = start(&mut command);
-    written(&fx, "pid");
+    written(&pid);
     ctrl_c(&child);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");

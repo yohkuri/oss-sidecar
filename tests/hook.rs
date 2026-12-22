@@ -7,15 +7,15 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oss_sidecar::agents::{Agent, CODEX_GRANT};
 use oss_sidecar::base::digest::sha256;
 use oss_sidecar::prelude;
 use serde_json::json;
-use support::TestDir;
 use support::hook::{FAIL_SYMBOLIC_REF, Fx, HANDOFF, Out, ROOMY, run, trust};
 use support::linked::{IDENTITY, oss_sidecar, put};
+use support::{TestDir, gone, written};
 
 #[test]
 fn session_start_points_at_config_and_note() {
@@ -624,25 +624,6 @@ fn the_registered_command_starts_codex_sessions() {
 
 // --- the watchdog ---------------------------------------------------------------
 
-/// Whether the process `pid` is gone, waiting a while for it to go.
-fn gone(pid: i32) -> bool {
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        // SAFETY: a plain system call; signal 0 only checks.
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            return true;
-        }
-        if Instant::now() > end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-fn written_pid(fx: &Fx, name: &str) -> i32 {
-    fx.read(name).trim().parse().unwrap()
-}
-
 #[test]
 fn a_child_that_ignores_sigterm_is_killed_and_the_call_answers() {
     let fx = Fx::new();
@@ -660,7 +641,7 @@ fn a_child_that_ignores_sigterm_is_killed_and_the_call_answers() {
         "{:?}",
         out.took
     );
-    assert!(gone(written_pid(&fx, "pid")));
+    assert!(gone(written(&pidfile)));
 }
 
 #[test]
@@ -674,7 +655,7 @@ fn a_descendant_that_holds_the_pipe_is_stopped_with_its_group() {
     let out = fx.start_with("claude", &first, "2000");
     assert_eq!(out.code, Some(0));
     out.assert_timed_out();
-    assert!(gone(written_pid(&fx, "pid")));
+    assert!(gone(written(&pidfile)));
 }
 
 #[test]
@@ -729,16 +710,12 @@ fn sigint_stops_the_child_and_ends_the_call_with_it() {
         .unwrap()
         .write_all(payload.as_bytes())
         .unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    while !fx.exists("pid") || fx.read("pid").trim().is_empty() {
-        assert!(Instant::now() < end, "Git never started");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let git = written(&pidfile);
     // SAFETY: a plain system call to the child this test started.
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let out = child.wait_with_output().unwrap();
     use std::os::unix::process::ExitStatusExt;
     assert_eq!(out.status.signal(), Some(libc::SIGINT));
     assert_eq!(out.stdout, b"");
-    assert!(gone(written_pid(&fx, "pid")));
+    assert!(gone(git));
 }

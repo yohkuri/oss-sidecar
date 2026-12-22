@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use super::deadline::Expired;
 use super::proc::{GRACE, Leader, leader, pollfd, signal_group};
+use super::sigint::{self, exit_now};
 
 /// How long the watchdog waits for a child being started to be registered,
 /// before it reads the child's id from the pipe.
@@ -102,16 +103,11 @@ impl Watch {
         // Open for as long as the process lives, so that the watchdog's
         // wait does not end at its end.
         let write = write.into_raw_fd();
-        if !sigint_ignored() {
+        if !sigint::ignored() {
             WAKE.store(write, SeqCst);
             // SAFETY: the handler only stores to an atomic and writes to a
             // pipe, both async-signal-safe.
-            unsafe {
-                libc::signal(
-                    libc::SIGINT,
-                    on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t,
-                );
-            }
+            unsafe { sigint::handle(on_sigint) };
         }
         // The hard limit holds whatever the watchdog is doing.
         let hard = self.hard();
@@ -353,14 +349,6 @@ extern "C" fn on_sigint(_: libc::c_int) {
     }
 }
 
-pub(super) fn sigint_ignored() -> bool {
-    // SAFETY: an all-zero sigaction is valid, and sigaction only writes it
-    // when the new action is null.
-    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-    let queried = unsafe { libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old) };
-    queried == 0 && old.sa_sigaction == libc::SIG_IGN
-}
-
 /// A pipe whose ends are closed on exec.
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let (read, write) = io::pipe()?;
@@ -424,12 +412,6 @@ fn lock_within<T>(mutex: &Mutex<T>, wait: Duration) -> Option<MutexGuard<'_, T>>
             Err(TryLockError::WouldBlock) => return None,
         }
     }
-}
-
-/// Ends the process at once, running nothing more of it.
-pub(super) fn exit_now(status: i32) -> ! {
-    // SAFETY: _exit ends the process; nothing after it runs.
-    unsafe { libc::_exit(status) }
 }
 
 /// Waits for another thread to end the process.

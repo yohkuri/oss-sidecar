@@ -4,6 +4,7 @@
 pub mod deadline;
 pub mod interrupt;
 pub mod proc;
+mod sigint;
 pub mod watch;
 
 pub use deadline::{Deadline, Expired};
