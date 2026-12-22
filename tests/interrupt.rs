@@ -182,3 +182,18 @@ fn a_command_started_with_sigint_ignored_goes_on() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(fs::exists(fx.at("foo-local")).unwrap());
 }
+
+#[test]
+fn codex_is_not_started_after_an_interrupted_check() {
+    let fx = Linked::new();
+    let (pid, started) = (fx.at("pid"), fx.at("started"));
+    ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
+    let codex = format!("#!/bin/sh\n: > '{started}'\n");
+    executable(&fx.at("bin/codex"), &codex, 0o755);
+    let child = start(&mut fx.command("foo", &["codex"]));
+    let ssh = written(&pid);
+    ctrl_c(&child);
+    interrupted(child);
+    assert!(gone(ssh));
+    assert!(!fs::exists(started).unwrap());
+}

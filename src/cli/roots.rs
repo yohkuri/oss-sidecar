@@ -101,7 +101,7 @@ fn store_of(git: &Git, cwd: &str) -> Result<String> {
 /// The root of the sidecar that the link of the worktree at `top` leads to,
 /// which has to be in order: a script goes on to use it.
 fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
-    let target = checked_link(git, linked, top)?;
+    let target = checked_link(git, linked, top)?.target;
     let problems = target.manifest.problems();
     if !problems.is_empty() {
         return Err(link::broken(&problems.join("; ")).into());
@@ -123,9 +123,9 @@ pub(super) fn place(git: &Git, cwd: &str) -> Result<Place> {
 }
 
 /// The checked link of the worktree at `top`.
-pub(super) fn checked_link(git: &Git, linked: &str, top: &str) -> Result<link::Target> {
+pub(super) fn checked_link(git: &Git, linked: &str, top: &str) -> Result<link::Linked> {
     let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
-    link::resolve(git, &home, linked, top).map_err(|e| match e {
+    link::resolve_linked(git, &home, linked, top).map_err(|e| match e {
         link::Error::Git(e) => e.into(),
         e => link::broken(&e.to_string()).into(),
     })

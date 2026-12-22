@@ -947,12 +947,12 @@ other keys, another root, `rules/`, a symlink, or any other file.
   root and load the `.codex/` there (codex-cli 0.173.0, measured). The wrapper
   reads the file of every profile given, at either level, though Codex uses only
   one (source). It refuses while it cannot read `config.toml` or one of those
-  files; the Python version cannot read some TOML that Codex accepts, such as an
-  inline table over several lines (measured). It leaves to Codex a name
-  Codex refuses and a file that does not exist, which Codex ignores (measured).
-  It does not read `/etc/codex/config.toml` or managed settings. It also refuses
-  where `CODEX_HOME` names no directory or Codex finds no home, since Codex
-  refuses to start there too.
+  files; the tool cannot read some TOML that Codex accepts, such as an inline
+  table over several lines (measured). It leaves to Codex a name Codex refuses
+  and a file that does not exist, which Codex ignores (measured). It does not
+  read `/etc/codex/config.toml` or managed settings. It also refuses where
+  `CODEX_HOME` names no directory or Codex finds no home, since Codex refuses to
+  start there too.
 - **`doctor`** also reports `.codex/` directories below the checkout root: Codex
   loads one from each directory between the project root and its working
   directory (source). It walks ignored directories too, since Codex loads a
@@ -971,29 +971,40 @@ other keys, another root, `rules/`, a symlink, or any other file.
   `resume` or `fork`, whether or not option 3 is in effect. `--add-dir` adds a
   writable root; whether a session writes at all follows its sandbox, so one in
   a read-only profile, as an undecided checkout gets by default, writes nowhere.
-  It passes `resume`, `fork`, `exec resume` and `exec fork` through without
-  adding `--add-dir`, since the session they continue may belong to another
-  checkout. It refuses `-C` and `--cd` in every form, such as `-C<dir>` and
-  `--cd=<dir>`, which would start the session in another directory, and any
+  It comes before the other arguments: `exec` and `exec review` take it from the
+  top level too, and keep the user's own `--add-dir` (codex-cli 0.179.0,
+  measured). It passes `resume`, `fork`, `exec resume` and `exec fork` through
+  without adding `--add-dir`, since the session they continue may belong to
+  another checkout. It refuses `-C` and `--cd` in every form, such as `-C<dir>`
+  and `--cd=<dir>`, which would start the session in another directory, and any
   other subcommand. It also refuses `--worktree`, which starts the session in a
-  checkout Codex creates or picks from the saved session, and `--remote`, which
-  runs it on an app server whose files the wrapper cannot check. `exec review`
-  is a new session and gets the grant. It reads the arguments by the options and
-  subcommands of codex-cli 0.173.0, hidden ones and aliases included, as clap
-  does: a subcommand may follow the prompt, and `-i` takes values up to the next
-  option. It refuses an option it does not know, unless given as `--name=value`,
-  since it cannot tell whether the next argument is that option's value. So a
+  checkout Codex creates or picks from the saved session, `--remote`, which runs
+  it on an app server whose files the wrapper cannot check, and `--cloud`, which
+  runs it on Codex Cloud. `exec review` is a new session and gets the grant. It
+  reads the arguments by the options and subcommands of codex-cli 0.179.0,
+  hidden ones and aliases included, as clap does: a subcommand may follow the
+  prompt, and `-i` or `--image` takes values up to the next option, but only one
+  when the value comes with it, as in `-i<file>` (measured). `apply` and
+  `cloud`, which 0.179.0 no longer has, are still refused for an older Codex.
+  The tables are in `src/codex/codex-args.json`. It refuses an option it does
+  not know, unless given as `--name=value`, since it cannot tell whether the
+  next argument is that option's value, and says which version it knows. So a
   newer Codex can still be misread through a new subcommand that continues a
-  session, or a known option whose number of values changed, either way: it
-  warns once for each other version, remembering the last one in the sidecar's
-  `.state/`, and every time when it cannot read the version or remember it.
-  `probes/codex_args.py` compares an installed Codex's `--help` with the tables.
-  Any argument `resume` or `fork` before `--` withholds the grant, even where
-  clap would read it as something else, so that a misreading never grants a
-  continued session. The check covers the checkout it starts in; a resumed or
-  forked session runs where Codex's saved session says. It does not predict
-  Codex's trust decision. The same root given both ways works (measured:
-  `codex-branch-replaces-config`).
+  session, or a known option whose number of values changed, either way. It does
+  not look at the version when it starts Codex, since a warning would not stop
+  such a session and Codex changes its version often; `doctor --global` is to
+  tell of a version other than the tables'. `probes/codex_args.py` compares an
+  installed Codex's `--help` with the tables. Any argument `resume` or `fork`
+  before `--` withholds the grant, even where clap would read it as something
+  else, so that a misreading never grants a continued session. The check covers
+  the checkout it starts in; a resumed or forked session runs where Codex's
+  saved session says. It does not predict Codex's trust decision. The same root
+  given both ways works (measured: `codex-branch-replaces-config`).
+- **Codex takes the wrapper's place** in the same process, with the environment
+  it was given, though the checks run Git without the variables that select
+  another repository. It finds SIGCHLD and SIGPIPE at their defaults, as a shell
+  leaves them, also when the wrapper was started with them ignored. An ignored
+  SIGINT, blocked signals and inherited descriptors pass on (measured).
 - **Option 3 is not in effect** when the checkout is not trusted, and in the
   first session of a new worktree, because a file created at SessionStart takes
   effect only from the next session. The desktop app 26.1201.41126 was an
@@ -2348,7 +2359,14 @@ sidecar --version                                      print the version
   exception. They also check the translations of a worktree with a Markdown file
   whose name is not valid UTF-8, where the Rust hooks tell that they could not
   be checked and, while such a file is changed, keep no record of the turn's
-  start for Stop.
+  start for Stop. The Python `codex` reads arguments by the tables of codex-cli
+  0.173.0, takes `-i<file>` for the start of more values, and puts `--add-dir`
+  after `exec`. It warns once for each other version of Codex, remembering the
+  last one in the sidecar's `.state/`, and every time when it cannot read the
+  version or remember it. It passes over a `.codex` symlink that leads to no
+  directory, tells of a tracked `config.toml` also when it is what the tool
+  would write, does not start a `codex` script without a `#!` line, and leaves
+  SIGPIPE and SIGCHLD to Codex as it has them.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes
@@ -2416,9 +2434,9 @@ sidecar --version                                      print the version
     lists the scenarios to run again; see
     [Running the probes](#running-the-probes).
   - `probes/codex_args.py` lists what an installed Codex's `--help` shows and
-    the argument tables of `sidecar codex` lack or read with another number of
-    values. Run it when Codex is updated, then update the tables and
-    `KNOWN_VERSION` from the help and the source.
+    the argument tables of the Rust `sidecar codex`, `src/codex/codex-args.json`,
+    lack or read with another number of values. Run it when Codex is updated,
+    then update the file, its version included, from the help and the source.
 
 ## Not measured yet
 

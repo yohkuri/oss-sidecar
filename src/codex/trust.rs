@@ -77,18 +77,43 @@ pub fn load(env: &[(OsString, OsString)]) -> Result<Option<Config>, Error> {
         return Ok(None);
     }
     let path = join(&home, "config.toml");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(Error::Config(format!("{path}: {e}"))),
-    };
-    let refused = |why| Error::Config(format!("{path}: {why}"));
-    let data = base::toml::parse(&text).map_err(refused)?;
-    let projects = projects(&data).map_err(refused)?;
+    let data = read(&path)?;
+    let projects = projects(&data).map_err(|why| Error::Config(format!("{path}: {why}")))?;
     if data.contains_key(MARKERS) {
         return Err(Error::Markers(path));
     }
     Ok(Some(Config { path, projects }))
+}
+
+/// The TOML file at `path`, empty when there is none.
+fn read(path: &str) -> Result<Table, Error> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(Error::Config(format!("{path}: {e}"))),
+    };
+    base::toml::parse(&text).map_err(|why| Error::Config(format!("{path}: {why}")))
+}
+
+/// Fails with [`Error::Markers`] when the user's `config.toml`, or the file
+/// of one of `profiles`, sets them: Codex adds the profile's before it looks
+/// for the project root (measured, codex-cli 0.173.0). It uses one of them,
+/// refuses a name that is not plain, and passes over a file that is missing.
+pub fn check_markers(env: &[(OsString, OsString)], profiles: &[String]) -> Result<(), Error> {
+    let home = home(env)?;
+    let plain = |name: &&String| {
+        let word = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+        !name.is_empty() && name.bytes().all(word)
+    };
+    let profiles = profiles.iter().filter(plain);
+    let files = profiles.map(|name| format!("{name}.config.toml"));
+    for file in std::iter::once("config.toml".to_owned()).chain(files) {
+        let path = join(&home, &file);
+        if read(&path)?.contains_key(MARKERS) {
+            return Err(Error::Markers(path));
+        }
+    }
+    Ok(())
 }
 
 /// Codex's home directory. An empty CODEX_HOME, or one that is not UTF-8,
@@ -204,7 +229,7 @@ fn canonical(path: &str) -> String {
 /// leads to and back from. None for a worktree that is not linked, and where
 /// Codex finds none, as after the worktree was moved. Git answers otherwise
 /// there, so it is not asked.
-fn main_root(worktree: &str) -> Option<String> {
+pub(super) fn main_root(worktree: &str) -> Option<String> {
     let git_dir = marked(worktree)?;
     if path_kind(&git_dir).ok()? != Some(FileType::Directory) {
         return None;

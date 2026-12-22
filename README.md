@@ -245,12 +245,13 @@ sidecar needs a grant.
 - **`sidecar codex [args...]`** starts Codex with `--add-dir <sidecar>` for a
   new session. Use it in place of `codex`. It passes `resume` and `fork`
   through without the grant, since the session they continue may belong to
-  another checkout. It refuses `-C`, `--cd`, `--worktree`, `--remote`, other
-  subcommands such as `login`, and an option it does not know unless given as
-  `--name=value`. It also refuses while a `.codex/` there holds untracked
-  files other than the tool's, and says why.
-- **It reads Codex's arguments as one Codex version does**, and warns once
-  for each other version it meets.
+  another checkout. It refuses `-C`, `--cd`, `--worktree`, `--remote`,
+  `--cloud`, other subcommands such as `login`, and an option it does not know
+  unless given as `--name=value`. It also refuses while a `.codex/` there
+  holds untracked files other than the tool's, and says why.
+- **It reads Codex's arguments as one Codex version does.** The Python version
+  warns once for each other version it meets. The Rust one names the version
+  when it refuses an option it does not know.
 - **A checkout you trust** also grants the sidecar to sessions started without
   the wrapper, such as from the desktop app, through `.codex/config.toml`. The
   tool never asks you to trust a checkout. Codex reads the file when a session

@@ -14,7 +14,7 @@ pub(super) fn check() -> Result<Report> {
                 "handoff check compares a note with a worktree; run it in a linked checkout".into(),
             );
         };
-        let target = checked_link(git, &linked, &top)?;
+        let target = checked_link(git, &linked, &top)?.target;
         settings(&target.manifest)?;
         let mut report = Report::new();
         handoff::check(git, &top, &target.store, &mut report)?;
@@ -32,7 +32,7 @@ pub(super) fn lint() -> Result<Report> {
                 (top, manifest)
             }
             Place::Checkout { top, linked } => {
-                let target = checked_link(git, &linked, &top)?;
+                let target = checked_link(git, &linked, &top)?.target;
                 (target.store, target.manifest)
             }
         };
