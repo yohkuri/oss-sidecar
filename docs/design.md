@@ -1993,8 +1993,11 @@ sidecar --version                                      print the version
   something does, and 2 when it could not do its work, for example on a link
   that fails its check; 2 wins when both apply, and every finding is still
   printed. An unexpected error also exits 2, and so does a command whose stdout
-  or stderr has lost its reader, as under `| head`. An interrupted command
-  exits 130.
+  or stderr has lost its reader, as under `| head`. A command interrupted with
+  Ctrl-C exits 130 and prints nothing more. It first stops the program it was
+  waiting for, which may run in a session of its own that Ctrl-C does not reach,
+  and `new` removes a sidecar whose first commit is not checked yet; what a
+  command had finished stays. One started with SIGINT ignored goes on.
   `doctor`, `tr status`, `handoff check` and `handoff lint` print one line per
   finding, starting with its state. `--dry-run` prints the actions without
   taking them. `guard` exits 1 to stop the Git command, `hook` always exits 0,
@@ -2312,17 +2315,16 @@ sidecar --version                                      print the version
   both copies again before it deletes it, and reports an unreadable copy
   elsewhere as unchecked. The Python `new` asks which repository is public when
   the remotes name several and there is a terminal, and passes over a remote
-  whose ID the manifest cannot hold. It also removes the sidecar it was making
-  when it is interrupted, and takes an existing link to the same real path for
-  no other link. It refuses a template manifest that starts with a byte order
-  mark, copies a template's empty directories, takes those names in a template
-  in another case, such as `.GIT`, for ordinary ones, and asks Git about each
-  private directory alone when asking about them together fails. The Python
-  `doctor` and `tr prune` follow fetch refspecs back to the remote's branches,
-  `refs/remotes/` or not, and apply those that leave some out. The Python hooks
-  wait until the agent's timeout for a write of their output that does not
-  finish, tell a sidecar path that is not valid UTF-8 with a notice and give
-  Codex the pointer for a checkout path that is not, write such a path in a
+  whose ID the manifest cannot hold. It also takes an existing link to the same
+  real path for no other link. It refuses a template manifest that starts with a
+  byte order mark, copies a template's empty directories, takes those names in a
+  template in another case, such as `.GIT`, for ordinary ones, and asks Git
+  about each private directory alone when asking about them together fails. The
+  Python `doctor` and `tr prune` follow fetch refspecs back to the remote's
+  branches, `refs/remotes/` or not, and apply those that leave some out. The
+  Python hooks wait until the agent's timeout for a write of their output that
+  does not finish, tell a sidecar path that is not valid UTF-8 with a notice and
+  give Codex the pointer for a checkout path that is not, write such a path in a
   notice with escapes where the Rust hooks write U+FFFD, take a branch that Git
   could not name for a detached HEAD, and log a failure with the name of its
   exception. They also check the translations of a worktree with a Markdown file

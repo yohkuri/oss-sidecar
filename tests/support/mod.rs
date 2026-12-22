@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use oss_sidecar::base::json::{self, Value};
 
@@ -17,6 +18,34 @@ pub mod translated;
 
 #[allow(unused_imports)]
 pub use testdir::{TestDir, executable, fifo, file, mode, names};
+
+/// The number that a script of the test writes to `file`, once it has.
+pub fn written(file: &str) -> i32 {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        if let Ok(number) = text.trim().parse() {
+            return number;
+        }
+        assert!(Instant::now() < end, "nothing written to {file}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether the process `pid` is gone, waiting a while for it to go.
+pub fn gone(pid: i32) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: a plain system call; signal 0 only checks.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 /// The cases of a file in tests/vectors, by name.
 pub fn rows(file: &str) -> json::Map<String, Value> {
