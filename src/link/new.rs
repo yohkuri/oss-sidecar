@@ -35,7 +35,7 @@ pub const COMMIT_MESSAGE: &str = "chore: initialize sidecar";
 /// directories that hold per-machine files, and for Python's caches.
 const RULES: [&str; 3] = ["/.state/", "/translations/", "__pycache__/"];
 
-const GITIGNORE: &str = ".gitignore";
+pub(super) const GITIGNORE: &str = ".gitignore";
 
 /// The files whose content HEAD and the disk have to hold as written: those
 /// the tool reads.
@@ -75,7 +75,9 @@ pub fn new(
     let parent = dirname(main);
     let store = join(parent, store_name);
     if path_kind(&store)?.is_some() {
-        return Err(format!("{store} already exists").into());
+        let name = crate::NAME;
+        let why = format!("{store} already exists; {name} adopt takes a sidecar built by hand");
+        return Err(why.into());
     }
     let (public, provisional) = find_public(git, top, public)?;
     let parent = realpath(parent)?;
@@ -111,17 +113,10 @@ pub fn new(
             template.name
         ),
     );
-    Ok(
-        match connect::link(git, home, Some(&real), top, false, true, report) {
-            Ok(worktrees) => Outcome::Linked(worktrees),
-            Err(why) => {
-                let (name, top) = (crate::NAME, quote(top));
-                let resume =
-                    format!("the sidecar {real} stays, and {name} link {top} run there resumes");
-                Outcome::Unlinked(format!("{why}; {resume}").into())
-            }
-        },
-    )
+    Ok(match link_first(git, home, &real, top, report) {
+        Ok(worktrees) => Outcome::Linked(worktrees),
+        Err(why) => Outcome::Unlinked(why),
+    })
 }
 
 /// How `new` ended once the sidecar was made.
@@ -133,11 +128,27 @@ pub enum Outcome {
     Unlinked(Box<dyn std::error::Error>),
 }
 
+/// Links the clone of the worktree at `top` to the finished sidecar at
+/// `store`, and returns the roots of the worktrees that it reached. An error
+/// says how to resume.
+pub(super) fn link_first(
+    git: &Git,
+    home: &str,
+    store: &str,
+    top: &str,
+    report: &mut Report,
+) -> Result<Vec<String>> {
+    connect::link(git, home, Some(store), top, false, true, report).map_err(|why| {
+        let (name, top) = (crate::NAME, quote(top));
+        format!("{why}; the sidecar {store} stays, and {name} link {top} run there resumes").into()
+    })
+}
+
 /// The public ID of the checkout at `top`, and whether it has no remote,
 /// so that the link records the ID until it has one. A `given` ID must be
 /// named by a remote; without one, the remotes must name a single
 /// repository.
-fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, bool)> {
+pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, bool)> {
     let public = given
         .map(|given| match parse_public(given) {
             Some(public) => Ok((given, public)),
@@ -199,7 +210,7 @@ fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, boo
 /// another link, records that name another sidecar, another provisional
 /// public ID (`provisional`, when the checkout has no remote), or records
 /// that cannot be read. It takes no lock, which would write.
-fn check_first(
+pub(super) fn check_first(
     git: &Git,
     checkout: &Checkout,
     store: &str,
@@ -287,7 +298,7 @@ fn create(dir: &Dir, path: &str) -> io::Result<File> {
 
 /// The rules that the sidecar's root `.gitignore` does not already give:
 /// another ignore file is not shared with other clones.
-fn missing_rules(git: &Git, store: &str) -> Result<Vec<&'static str>> {
+pub(super) fn missing_rules(git: &Git, store: &str) -> Result<Vec<&'static str>> {
     // Each rule's directory, as the path it ignores.
     let found = git.ignore_rules(store, &RULES.map(|rule| rule.trim_start_matches('/')))?;
     let given = |rule: &Option<IgnoreRule>| {
@@ -304,7 +315,7 @@ fn missing_rules(git: &Git, store: &str) -> Result<Vec<&'static str>> {
 
 /// What to append to the `.gitignore` that holds `content` so that `rules`
 /// come last, in its own line endings.
-fn with_rules(content: &[u8], rules: &[&str]) -> Vec<u8> {
+pub(super) fn with_rules(content: &[u8], rules: &[&str]) -> Vec<u8> {
     if rules.is_empty() {
         return Vec::new();
     }

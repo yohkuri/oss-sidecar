@@ -46,6 +46,16 @@ impl Git<'_> {
         Ok((!url.contains('\n')).then_some(url))
     }
 
+    /// Every URL that Git pushes to through the remote, with
+    /// `url.<base>.insteadOf` and `pushInsteadOf` applied; None when Git
+    /// names none, as for a remote that only the user's config names,
+    /// without a URL. A line feed in a URL ends it here.
+    pub fn remote_push_urls(&self, cwd: &str, name: &str) -> Result<Option<Vec<String>>, Error> {
+        let args = ["remote", "get-url", "--push", "--all", "--", name];
+        let urls = self.find_text(&args, cwd)?;
+        Ok(urls.map(|urls| urls.split('\n').map(str::to_owned).collect()))
+    }
+
     /// A value from the repository's own config only (`--local`); None
     /// when it is not set there. Git's other failures, such as a config it
     /// cannot read, are errors, where Python takes them for an unset value:
@@ -94,20 +104,37 @@ impl Git<'_> {
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves
-    /// within `timeout`. `ssh -G` runs in the runner's environment, so that
-    /// a `Match exec` sees what Git would. Only the deadline's passing is
-    /// an error.
+    /// within `timeout`. Only the deadline's passing is an error.
     pub fn ssh_hostname(
         &self,
         alias: &str,
         timeout: Duration,
     ) -> Result<Option<(String, u16)>, Expired> {
+        self.ssh_destination(None, alias, None, timeout)
+    }
+
+    /// [`Git::ssh_hostname`] for a URL that also names `user` or `port`,
+    /// which the user's ssh config can go by. `ssh -G` runs in the runner's
+    /// environment, so that a `Match exec` sees what Git would.
+    pub fn ssh_destination(
+        &self,
+        user: Option<&str>,
+        alias: &str,
+        port: Option<u16>,
+        timeout: Duration,
+    ) -> Result<Option<(String, u16)>, Expired> {
+        let port = port.map(|port| port.to_string());
+        let mut args = vec!["ssh", "-G"];
+        for (option, value) in [("-l", user), ("-p", port.as_deref())] {
+            args.extend(value.into_iter().flat_map(|value| [option, value]));
+        }
+        args.extend(["--", alias]);
         let options = Options {
             env: Some(self.env),
             timeout: Some(timeout),
             ..Options::default()
         };
-        let output = match proc::run(self.deadline, &["ssh", "-G", "--", alias], options) {
+        let output = match proc::run(self.deadline, &args, options) {
             Ok(output) if output.code == 0 => output,
             Err(proc::Error::Expired) => return Err(Expired),
             Ok(_) | Err(_) => return Ok(None),

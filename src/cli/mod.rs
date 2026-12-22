@@ -1,5 +1,6 @@
-//! The `oss-sidecar` command line: Python's `cli`. Only `new`, `link`,
-//! `unlink`, `setup`, `guard`, `where`, `handoff`, `tr` and `--version` so far.
+//! The `oss-sidecar` command line: Python's `cli`. Only `new`, `adopt`,
+//! `link`, `unlink`, `setup`, `guard`, `where`, `handoff`, `tr` and `--version`
+//! so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -8,6 +9,7 @@
 //! nothing. Its own diagnostics go to stderr on one line, after the
 //! command's name.
 
+mod adopt;
 mod guard;
 mod handoff;
 mod link;
@@ -82,31 +84,40 @@ fn command() -> Command {
                 .value_parser(value_parser!(OsString))
                 .help("What Git passes the hook"),
         );
-    let new = Command::new("new")
-        .about("Create a sidecar from a template beside the checkout, and link it")
+    let checkout = Arg::new("checkout")
+        .required(true)
+        .help("The public checkout");
+    let public = Arg::new("public")
+        .long("public")
+        .value_name("id")
+        .help("The public repository as host/owner/name");
+    let template = Arg::new("template").long("template").value_name("name");
+    let new =
+        Command::new("new")
+            .about("Create a sidecar from a template beside the checkout, and link it")
+            .arg(checkout.clone())
+            .arg(public.clone())
+            .arg(
+                Arg::new("name")
+                    .long("name")
+                    .value_name("dir")
+                    .help("The sidecar's directory name (default: the checkout's, with -local)"),
+            )
+            .arg(template.clone().help(
+                "A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)",
+            ));
+    let adopt = Command::new("adopt")
+        .about("Add a manifest to a sidecar built by hand, and link it")
         .arg(
-            Arg::new("checkout")
+            Arg::new("sidecar")
                 .required(true)
-                .help("The public checkout"),
+                .help("The root of the private repository"),
         )
-        .arg(
-            Arg::new("public")
-                .long("public")
-                .value_name("id")
-                .help("The public repository as host/owner/name"),
-        )
-        .arg(
-            Arg::new("name")
-                .long("name")
-                .value_name("dir")
-                .help("The sidecar's directory name (default: the checkout's, with -local)"),
-        )
-        .arg(
-            Arg::new("template")
-                .long("template")
-                .value_name("name")
-                .help("A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)"),
-        );
+        .arg(checkout)
+        .arg(public)
+        .arg(template.help(
+            "A template in ~/.config/oss-sidecar/templates/ whose modules to turn on (default: none)",
+        ));
     let link = Command::new("link")
         .about("Create or repair the connection between a checkout and its sidecar")
         .arg(Arg::new("checkout").help(
@@ -194,6 +205,7 @@ fn command() -> Command {
                 .help("Print version"),
         )
         .subcommand(new)
+        .subcommand(adopt)
         .subcommand(link)
         .subcommand(unlink)
         .subcommand(setup)
@@ -238,6 +250,15 @@ fn run(args: Vec<OsString>) -> u8 {
             finish(
                 "new",
                 new::run(checkout, arg("name"), arg("public"), arg("template")),
+            )
+        }
+        Some(("adopt", adopt)) => {
+            let arg = |name: &str| adopt.get_one::<String>(name).map(String::as_str);
+            let sidecar = arg("sidecar").expect("required");
+            let checkout = arg("checkout").expect("required");
+            finish(
+                "adopt",
+                adopt::run(sidecar, checkout, arg("public"), arg("template")),
             )
         }
         Some(("link", link)) => {

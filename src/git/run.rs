@@ -143,6 +143,14 @@ impl<'c> Git<'c> {
         env
     }
 
+    /// This runner with commands that end by `deadline` instead.
+    pub fn by<'d>(&self, deadline: &'d Deadline) -> Git<'d>
+    where
+        'c: 'd,
+    {
+        Git::new(deadline, self.env)
+    }
+
     /// The deadline that its commands end by.
     pub fn deadline(&self) -> &'c Deadline {
         self.deadline
@@ -171,6 +179,7 @@ impl<'c> Git<'c> {
             env: Some(&env),
             timeout: call.timeout,
             input: call.input,
+            ..proc::Options::default()
         };
         let output = proc::run(self.deadline, &argv, options).map_err(|e| match e {
             proc::Error::Expired => Error::Expired,

@@ -72,6 +72,9 @@ pub struct Options<'a> {
     /// What it reads on its stdin, which is closed at its end. Without it,
     /// its stdin is `/dev/null`.
     pub input: Option<&'a [u8]>,
+    /// Whether its stdout goes to `/dev/null`, for one that prints a secret,
+    /// instead of into [`Output::stdout`].
+    pub discard_stdout: bool,
 }
 
 /// What a child left: Python's `CompletedProcess`.
@@ -212,10 +215,11 @@ fn spawn<S: AsRef<OsStr>>(
         Some(_) => Stdio::piped(),
         None => Stdio::null(),
     };
-    command
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let stdout = match options.discard_stdout {
+        true => Stdio::null(),
+        false => Stdio::piped(),
+    };
+    command.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
     // The directory is changed here, after the id is written, rather than by
     // std before: a directory that is slow to reach would otherwise keep a
     // started child from the watchdog.
@@ -1222,6 +1226,18 @@ pub(crate) mod tests {
             .collect();
         lines.sort_unstable();
         assert_eq!(lines, ["ONE=last".to_owned(), format!("PATH={good}")]);
+    }
+
+    #[test]
+    fn a_discarded_stdout_is_not_kept() {
+        let options = Options {
+            discard_stdout: true,
+            ..Options::default()
+        };
+        let script = sh("echo secret; echo why >&2; exit 3", &[]);
+        let output = run(&Deadline::unarmed(), &script, options).unwrap();
+        assert_eq!((output.code, output.stdout), (3, vec![]));
+        assert_eq!(output.stderr, b"why\n");
     }
 
     #[test]

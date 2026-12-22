@@ -6,6 +6,7 @@ use std::env;
 use super::link::{note_trust, toplevel};
 use super::{Printed, Result, with_git_writing};
 use crate::base::posix_path;
+use crate::git::Git;
 use crate::link::new::{self, Outcome};
 use crate::manifest;
 use crate::report::Report;
@@ -20,11 +21,7 @@ pub(super) fn run(
     template: Option<&str>,
 ) -> Result<Printed> {
     with_git_writing(|git, _| {
-        let top = toplevel(git, checkout)?;
-        if manifest::present(&top) {
-            let why = format!("{top} is a sidecar, not a checkout");
-            return Err(why.into());
-        }
+        let top = checkout_root(git, checkout)?;
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
         Ok(
@@ -38,4 +35,13 @@ pub(super) fn run(
             },
         )
     })
+}
+
+/// The root of the checkout at `start`, which must not be a sidecar.
+pub(super) fn checkout_root(git: &Git, start: &str) -> Result<String> {
+    let top = toplevel(git, start)?;
+    if manifest::present(&top) {
+        return Err(format!("{top} is a sidecar, not a checkout").into());
+    }
+    Ok(top)
 }

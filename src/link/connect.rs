@@ -61,8 +61,8 @@ struct Worktree {
 /// What was done goes to `report`, also before an error stops it. Running
 /// it again goes on from there.
 ///
-/// A `first` link, by `new`, refuses to take the place of another link
-/// instead, also one that turned up since `new` checked.
+/// A `first` link, by `new` or `adopt`, refuses to take the place of another
+/// link instead, also one that turned up since they checked.
 pub fn link(
     git: &Git,
     home: &str,
