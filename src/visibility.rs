@@ -7,10 +7,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::base::json;
 use crate::git::{Git, SSH_PORT, SSH_TIMEOUT};
-use crate::github::{self, Repository, is_host, is_word, redact};
-use crate::rt::proc;
+use crate::github::{self, LATE, Repository, is_host, is_word, redact};
 use crate::rt::{Deadline, Expired};
 
 /// The time the whole check may take.
@@ -18,8 +16,6 @@ const TIMEOUT: Duration = Duration::from_secs(45);
 
 /// GitHub's documented SSH route over the HTTPS port.
 const SSH_OVER_HTTPS: (&str, u16) = ("ssh.github.com", 443);
-
-const LATE: &str = "the check did not finish in time";
 
 /// What the check found of one push URL, or why it could not look.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,24 +169,14 @@ fn look_up(git: &Git, repository: &Repository) -> Answer {
 /// [`look_up`], with why there is no answer as the error.
 fn ask(git: &Git, repository: &Repository) -> Result<Answer, String> {
     let host = &repository.host;
-    let failed = |e| match e {
-        proc::Error::Expired => LATE.to_owned(),
-        e => github::unanswered(&e),
-    };
     if host != github::HOST
-        && let Some(why) = github::no_token(git, host).map_err(failed)?
+        && let Some(why) = github::no_token(git, host).map_err(|e| github::unanswered(&e))?
     {
         return Err(why);
     }
     let path = format!("repos/{}", repository.full_name);
     let args = ["api", "--hostname", host, &path];
-    let answer = github::run(git, host, &args, github::TIMEOUT).map_err(failed)?;
-    if answer.code != 0 {
-        return Err(format!("gh failed: {}", github::failure(&answer)));
-    }
-    let Ok(answer) = json::loads_bytes(&answer.stdout) else {
-        return Err("gh's answer could not be read".to_owned());
-    };
+    let answer = github::read(git, host, &args, github::TIMEOUT)?;
     let full_name = answer["full_name"].as_str().unwrap_or_default();
     if !repository.is_named(full_name) {
         // Anything but a name may hold anything.

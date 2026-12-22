@@ -6,6 +6,7 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
+use crate::base::json::{self, Value};
 use crate::base::text;
 use crate::git::Git;
 use crate::rt::proc::{self, Options, Output};
@@ -14,6 +15,9 @@ pub const HOST: &str = "github.com";
 
 /// The time a call of `gh` that only looks something up may take.
 pub const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Why nothing is asked once the deadline of a check has passed.
+pub const LATE: &str = "the check did not finish in time";
 
 /// What keeps `gh` from asking, and from printing more than its answer.
 const QUIET: [(&str, &str); 4] = [
@@ -114,9 +118,26 @@ fn start(
     proc::run(git.deadline(), &[&["gh"], args].concat(), options)
 }
 
+/// What `gh` prints for `args`, run as [`run`] does, or why there is
+/// nothing.
+pub fn print(git: &Git, host: &str, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> {
+    let output = run(git, host, args, timeout).map_err(|e| unanswered(&e))?;
+    match output.code {
+        0 => Ok(output.stdout),
+        _ => Err(format!("gh failed: {}", failure(&output))),
+    }
+}
+
+/// [`print`] for an answer in JSON.
+pub fn read(git: &Git, host: &str, args: &[&str], timeout: Duration) -> Result<Value, String> {
+    json::loads_bytes(&print(git, host, args, timeout)?)
+        .map_err(|_| "gh's answer could not be read".to_owned())
+}
+
 /// Why there is no [`Output`] of `gh`.
 pub fn unanswered(e: &proc::Error) -> String {
     match e {
+        proc::Error::Expired => LATE.to_owned(),
         proc::Error::Timeout => "gh did not answer in time".to_owned(),
         proc::Error::NotStarted(e) if e.kind() == io::ErrorKind::NotFound => {
             "gh is not installed".to_owned()

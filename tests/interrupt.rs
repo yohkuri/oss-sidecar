@@ -6,10 +6,10 @@ mod support;
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use support::linked::{Linked, put};
-use support::{executable, gone, written};
+use support::{ctrl_c, ended, executable, gone, written};
 
 /// Has the command run `ssh`, as the shell script `body`: the checkout's
 /// remote names an SSH alias.
@@ -30,27 +30,10 @@ fn start(command: &mut Command) -> Child {
         .unwrap()
 }
 
-/// Sends SIGINT as a terminal does, to the whole group of `child`.
-fn ctrl_c(child: &Child) {
-    // SAFETY: a plain system call on the group of a child not yet reaped.
-    assert_eq!(unsafe { libc::killpg(child.id() as i32, libc::SIGINT) }, 0);
-}
-
 /// Asserts that `child` exits 130 soon, saying nothing.
-fn interrupted(mut child: Child) {
+fn interrupted(child: Child) {
     // Well before the timeout of `ssh`, which would end the wait too.
-    let end = Instant::now() + Duration::from_secs(3);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > end {
-            // SAFETY: a plain system call on the group of a child not yet
-            // reaped.
-            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
-            child.wait().unwrap();
-            panic!("still running after SIGINT");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let out = child.wait_with_output().unwrap();
+    let out = ended(child, Duration::from_secs(3));
     assert_eq!(out.status.code(), Some(130), "{out:?}");
     assert_eq!((out.stdout, out.stderr), (vec![], vec![]));
 }

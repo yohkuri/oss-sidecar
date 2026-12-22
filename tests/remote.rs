@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use oss_sidecar::base::shlex::quote;
 use support::fresh::Ran;
 use support::linked::{Linked, put};
-use support::{executable, gone, written};
+use support::{ctrl_c, ended, executable, gone, written};
 
 const URL: &str = "https://github.com/me/foo-local.git";
 const NAME: &str = "github.com/me/foo-local";
@@ -47,7 +48,7 @@ impl std::ops::Deref for Remote {
 
 /// A shell command that prints `text`.
 fn say(text: &str) -> String {
-    format!("printf '%s\\n' '{text}'")
+    format!("printf '%s\\n' {}", quote(text))
 }
 
 /// One that fails with `stderr` and, on stdout, `body`.
@@ -164,8 +165,15 @@ impl Remote {
     /// The names of the keys that the sidecar's config has besides those of
     /// `git init`.
     fn added(&self) -> Vec<String> {
-        let args = ["-C", "foo-local", "config", "--local", "--name-only"];
-        let keys = self.git(&[&args[..], &["--list"]].concat());
+        let args = [
+            "-C",
+            "foo-local",
+            "config",
+            "--local",
+            "--name-only",
+            "--list",
+        ];
+        let keys = self.git(&args);
         let added = keys.lines().filter(|key| !key.starts_with("core."));
         added.map(str::to_owned).collect()
     }
@@ -178,6 +186,11 @@ impl Remote {
         assert_eq!(self.pushed(), "");
         assert_eq!(self.added(), Vec::<String>::new());
         self.is_linked();
+    }
+
+    /// The URL of the sidecar's `origin`.
+    fn origin(&self) -> String {
+        self.git(&["-C", "foo-local", "remote", "get-url", "origin"])
     }
 
     fn is_linked(&self) {
@@ -231,16 +244,19 @@ impl Said {
     }
 
     fn so_far(&self) -> String {
-        let text = self.text.lock().unwrap().clone();
-        String::from_utf8(text).unwrap().replace("\r\n", "\n")
+        shown(&self.text)
     }
 
     fn at_the_end(self) -> String {
-        while !self.reader.is_finished() {
-            std::thread::sleep(PAUSE);
-        }
-        self.so_far()
+        self.reader.join().unwrap();
+        shown(&self.text)
     }
+}
+
+/// What a terminal was given, with the line ends that it was given.
+fn shown(text: &Mutex<Vec<u8>>) -> String {
+    let text = text.lock().unwrap().clone();
+    String::from_utf8(text).unwrap().replace("\r\n", "\n")
 }
 
 const PAUSE: Duration = Duration::from_millis(10);
@@ -257,7 +273,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 /// Starts `command` in a process group of its own at a terminal, on which
 /// `typed` was typed. What it says on stderr is read there, with what was
 /// typed.
-fn start(command: &mut Command, typed: &str) -> (Child, File, Said) {
+fn start(mut command: Command, typed: &str) -> (Child, Said) {
     let (mut ours, its) = terminal();
     ours.write_all(typed.as_bytes()).unwrap();
     let child = command
@@ -267,15 +283,13 @@ fn start(command: &mut Command, typed: &str) -> (Child, File, Said) {
         .stderr(its)
         .spawn()
         .unwrap();
-    // It holds the ends of the terminal that the child has.
-    command.stdin(Stdio::null()).stderr(Stdio::null());
-    let said = Said::on(ours.try_clone().unwrap());
-    (child, ours, said)
+    // The command, which goes here, holds the child's end of the terminal.
+    (child, Said::on(ours))
 }
 
 /// Runs `command` at a terminal on which `typed` was typed.
-fn run(mut command: Command, typed: &str) -> Ran {
-    let (child, _terminal, said) = start(&mut command, typed);
+fn run(command: Command, typed: &str) -> Ran {
+    let (child, said) = start(command, typed);
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     Ran::read(out.status.code(), &text, said.at_the_end())
@@ -289,7 +303,8 @@ fn creates_pushes_and_links() {
     let ran = fx.run();
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let store = fx.at("foo-local");
-    assert_eq!(fx.pushed(), format!("refs/heads/main {}", fx.head()));
+    let head = fx.head();
+    assert_eq!(fx.pushed(), format!("refs/heads/main {head}"));
     ran.says("created", &[&format!("{NAME}, private, on GitHub")]);
     ran.says("pushed", &[&format!("main to {NAME}")]);
     ran.says("set", &[&format!("origin of {store}"), "main, to", URL]);
@@ -309,7 +324,7 @@ fn creates_pushes_and_links() {
     let asked = [USER, PROTOCOL, CREATE, READ, "auth git-credential get"];
     assert_eq!(fx.asked(), asked);
     let of = |args: &[&str]| fx.git(&[&["-C", "foo-local"], args].concat());
-    assert_eq!(of(&["rev-parse", "origin/main"]), fx.head());
+    assert_eq!(of(&["rev-parse", "origin/main"]), head);
     assert_eq!(of(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/main");
     let added = [
         "remote.origin.url",
@@ -382,8 +397,7 @@ fn ssh_is_set_for_origin_after_the_push() {
     let ran = fx.run();
     assert_eq!(ran.code, Some(0), "{ran:?}");
     assert!(fx.pushed().starts_with("refs/heads/main "));
-    let origin = ["-C", "foo-local", "remote", "get-url", "origin"];
-    assert_eq!(fx.git(&origin), "git@github.com:me/foo-local.git");
+    assert_eq!(fx.origin(), "git@github.com:me/foo-local.git");
 
     let mut fx = Remote::new();
     fx.answer(PROTOCOL, "echo ssh");
@@ -391,7 +405,7 @@ fn ssh_is_set_for_origin_after_the_push() {
     let ran = fx.run();
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("note", &["origin uses HTTPS"]);
-    assert_eq!(fx.git(&origin), URL);
+    assert_eq!(fx.origin(), URL);
 }
 
 #[test]
@@ -414,8 +428,7 @@ fn another_host_gets_its_own_token_alone() {
     let ran = run(command, "Y\n");
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &["ghe.example/me_co/foo-local, private"]);
-    let origin = ["-C", "foo-local", "remote", "get-url", "origin"];
-    assert_eq!(fx.git(&origin), "git@ghe.example:me_co/foo-local.git");
+    assert_eq!(fx.origin(), "git@ghe.example:me_co/foo-local.git");
     let calls = fs::read_to_string(fx.at("gh.log")).unwrap();
     assert!(!calls.contains("token"), "{calls}");
     let log = fs::read_to_string(fx.at("transport.log")).unwrap();
@@ -669,12 +682,12 @@ fn what_could_not_be_set_after_the_push_is_said() {
     ] {
         let fx = Remote::new();
         let mut command = fx.command(&[]);
-        let first = format!("case \"$*\" in *'{failing}'*) echo no >&2; exit 128;; esac");
+        // The one for the transport comes after it.
+        let first = format!(
+            "case \"$*\" in *'{failing}'*) echo no >&2; exit 128;; esac\nexec '{}' \"$@\"",
+            fx.at("wrapped/git")
+        );
         let broken = fx.git_after("broken", &first);
-        // The one that stops comes first, the one for the transport next.
-        let script = fs::read_to_string(format!("{broken}/git")).unwrap();
-        let script = script.replace(&fx.at("bin/git"), &fx.at("wrapped/git"));
-        executable(&format!("{broken}/git"), &script, 0o755);
         command.env("PATH", format!("{broken}:{}", fx.at("bin")));
         let ran = run(command, "y\n");
         assert_eq!(ran.code, Some(1), "{ran:?}");
@@ -684,8 +697,8 @@ fn what_could_not_be_set_after_the_push_is_said() {
             &["upstream of main", ": no;", "push -u origin main"],
         );
         // `origin` is to be added only where it is missing.
-        let mut lines = ran.lines.iter().filter(|(state, _)| state == "not-set");
-        assert_eq!(lines.next().unwrap().1.contains(doctor), added == 0);
+        let line = ran.lines.iter().find(|(state, _)| state == "not-set");
+        assert_eq!(line.unwrap().1.contains(doctor), added == 0);
         assert!(!ran.states().contains(&"not-published"), "{ran:?}");
         assert!(fx.pushed().starts_with("refs/heads/main "));
         assert_eq!(fx.added().len(), added);
@@ -713,21 +726,9 @@ fn a_failed_link_exits_2_and_keeps_what_was_found() {
 
 /// Sends SIGINT as a terminal does, and returns the status and what was
 /// said by then.
-fn interrupt(mut child: Child, said: Said) -> (Option<i32>, String) {
-    // SAFETY: a plain system call on the group of a child not yet reaped.
-    let signal = |signal| unsafe { libc::killpg(child.id() as i32, signal) };
-    assert_eq!(signal(libc::SIGINT), 0);
-    let end = Instant::now() + Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > end {
-            // SAFETY: as above.
-            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
-            child.wait().unwrap();
-            panic!("still running after SIGINT");
-        }
-        std::thread::sleep(PAUSE);
-    }
-    let out = child.wait_with_output().unwrap();
+fn interrupt(child: Child, said: Said) -> (Option<i32>, String) {
+    ctrl_c(&child);
+    let out = ended(child, Duration::from_secs(20));
     assert!(out.stdout.is_empty(), "{out:?}");
     (out.status.code(), said.at_the_end())
 }
@@ -737,7 +738,7 @@ fn an_interrupted_push_tells_how_far_it_came() {
     let fx = Remote::new();
     let pid = fx.at("pid");
     fx.transport(&format!("echo $$ > '{pid}'; exec sleep 30"));
-    let (child, _terminal, said) = start(&mut fx.command(&[]), "y\n");
+    let (child, said) = start(fx.command(&[]), "y\n");
     let transport = written(&pid);
     let (code, said) = interrupt(child, said);
     assert_eq!(code, Some(130), "{said}");
@@ -750,7 +751,7 @@ fn an_interrupted_push_tells_how_far_it_came() {
 #[test]
 fn an_interrupted_question_writes_nothing() {
     let fx = Remote::new();
-    let (child, _terminal, said) = start(&mut fx.command(&[]), "");
+    let (child, said) = start(fx.command(&[]), "");
     wait_until("no question", || said.so_far().contains("[y/N] "));
     let (code, said) = interrupt(child, said);
     assert_eq!(code, Some(130), "{said}");

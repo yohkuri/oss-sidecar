@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::base::json::{self, Value};
+use crate::base::json;
 use crate::base::shlex::quote;
 use crate::base::text;
 use crate::git::{self, Call, Git};
@@ -82,8 +82,6 @@ fn tell(what: &str) {
 #[derive(Debug)]
 pub(super) struct Plan {
     repository: Repository,
-    /// The URL to push to.
-    url: String,
     /// Whether `gh` is set to use SSH for the host.
     ssh: bool,
 }
@@ -128,22 +126,23 @@ impl Plan {
         }
         let failed = |what, why| format!("--remote: {what} on {host} is not known: {why}");
         let args = ["api", "--hostname", &host, "user"];
-        let user = read(git, &host, &args).map_err(|why| failed("your account", why))?;
+        let user = github::read(git, &host, &args, GH_TIMEOUT)
+            .map_err(|why| failed("your account", why))?;
         let login = user["login"].as_str().filter(|login| is_word(login));
         let owner = login.ok_or_else(|| failed("your account", "gh gave no login".to_owned()))?;
         let args = ["config", "get", "git_protocol", "--host", &host];
-        let protocol = call(git, &host, &args).map_err(|why| failed("gh's git_protocol", why))?;
+        let protocol = github::print(git, &host, &args, GH_TIMEOUT)
+            .map_err(|why| failed("gh's git_protocol", why))?;
         let ssh = match text::strip(&String::from_utf8_lossy(&protocol)) {
             "" | "https" => false,
             "ssh" => true,
             _ => {
-                let why = "it is neither https nor ssh".to_owned();
+                let why = "it is neither https nor ssh";
                 return Err(format!("--remote: gh's git_protocol for {host}: {why}"));
             }
         };
         let full_name = format!("{owner}/{name}");
         Ok(Plan {
-            url: format!("https://{host}/{full_name}.git"),
             repository: Repository { host, full_name },
             ssh,
         })
@@ -159,6 +158,7 @@ impl Plan {
             gh: git,
             git: Git::new(git.deadline(), &env),
             store,
+            url: format!("https://{}.git", self.repository),
         };
         if let Err(why) = publication.run(report) {
             report.problem("not-published", why);
@@ -182,48 +182,16 @@ impl Plan {
         env.extend(set.map(|(key, value)| (key.into(), value.into())));
         env
     }
-
-    /// The options of Git for the push: no hooks, no redirects, and the
-    /// credentials that `gh` has, for the host alone.
-    fn transport(&self) -> Vec<String> {
-        let host = &self.repository.host;
-        let config = [
-            "core.hooksPath=/dev/null",
-            "http.followRedirects=false",
-            "credential.helper=",
-            &format!("credential.https://{host}.helper=!gh auth git-credential"),
-        ];
-        let options = config.iter().flat_map(|set| ["-c", set]);
-        options.map(str::to_owned).collect()
-    }
 }
 
 /// What GitHub keeps of a name as it is, when `name` is not such a one.
 fn name_problem(name: &str) -> Option<&'static str> {
-    let ends = |end: &str| name.to_lowercase().ends_with(end);
     if !is_word(name) || name.len() > 100 || matches!(name, "." | "..") {
-        Some("keeps only names of 1 to 100 ASCII letters, digits, -, _ and .")
-    } else if ends(".git") || ends(".wiki") {
-        Some("keeps no name that ends in .git or .wiki")
-    } else {
-        None
+        return Some("keeps only names of 1 to 100 ASCII letters, digits, -, _ and .");
     }
-}
-
-/// What `gh` prints for `args`, or why there is nothing.
-fn call(git: &Git, host: &str, args: &[&str]) -> Result<Vec<u8>> {
-    let output = github::run(git, host, args, GH_TIMEOUT);
-    let output = output.map_err(|e| github::unanswered(&e))?;
-    match output.code {
-        0 => Ok(output.stdout),
-        _ => Err(format!("gh failed: {}", github::failure(&output))),
-    }
-}
-
-/// [`call`] for an answer in JSON.
-fn read(git: &Git, host: &str, args: &[&str]) -> Result<Value> {
-    json::loads_bytes(&call(git, host, args)?)
-        .map_err(|_| "gh's answer could not be read".to_owned())
+    let lower = name.to_ascii_lowercase();
+    (lower.ends_with(".git") || lower.ends_with(".wiki"))
+        .then_some("keeps no name that ends in .git or .wiki")
 }
 
 struct Publication<'p> {
@@ -233,16 +201,14 @@ struct Publication<'p> {
     /// Apart from the user's configuration.
     git: Git<'p>,
     store: &'p str,
+    /// The URL to push to.
+    url: String,
 }
 
 impl Publication<'_> {
     fn run(&self, report: &mut Report) -> Result<()> {
-        let Plan {
-            repository,
-            url,
-            ssh,
-        } = self.plan;
-        let store = self.store;
+        let Plan { repository, ssh } = self.plan;
+        let (store, url) = (self.store, &self.url);
         let nothing = |why: String| format!("{why}, so {repository} was not created");
         let (commit, branch) = self.head().map_err(nothing)?;
         self.check_config().map_err(nothing)?;
@@ -304,9 +270,9 @@ impl Publication<'_> {
     fn head(&self) -> Result<(String, String)> {
         let args = ["rev-parse", "--verify", "HEAD^{commit}"];
         let commit = self.git.out(&args, self.store, Call::CHECKED);
+        let commit = commit.map_err(shown)?;
         let args = ["symbolic-ref", "--quiet", "HEAD"];
-        let on = self.git.ask_text(&args, self.store);
-        let (commit, on) = (commit.map_err(shown)?, on.map_err(shown)?);
+        let on = self.git.ask_text(&args, self.store).map_err(shown)?;
         match on.as_deref().and_then(|on| on.strip_prefix("refs/heads/")) {
             Some(branch) => Ok((commit, branch.to_owned())),
             None => Err(format!("HEAD of {} is on no branch", self.store)),
@@ -336,17 +302,18 @@ impl Publication<'_> {
         let Repository { host, full_name } = repository;
         let name = full_name.split_once('/').map_or("", |(_, name)| name);
         let name = format!("name={name}");
+        #[rustfmt::skip]
         let args = [
-            &["api", "--hostname", host, "--method", "POST", "user/repos"][..],
-            &["-f", &name, "-F", "private=true", "-F", "auto_init=false"],
+            "api", "--hostname", host, "--method", "POST", "user/repos",
+            "-f", &name, "-F", "private=true", "-F", "auto_init=false",
         ];
         let unknown = |why: &str| {
             format!(
                 "whether {repository} was created is unknown: {why}; once it is there, {}",
-                self.by_hand(&self.plan.url, branch)
+                self.by_hand(&self.url, branch)
             )
         };
-        let output = github::run(self.gh, host, &args.concat(), GH_TIMEOUT)
+        let output = github::run(self.gh, host, &args, GH_TIMEOUT)
             .map_err(|e| unknown(&github::unanswered(&e)))?;
         if output.code != 0 {
             let why = github::failure(&output);
@@ -376,20 +343,18 @@ impl Publication<'_> {
     /// returns the URL for `origin`: over SSH when `gh` uses that and GitHub
     /// gives the URL that is expected.
     fn check(&self, id: u64) -> Result<String> {
-        let Plan {
-            repository,
-            url,
-            ssh,
-        } = self.plan;
+        let Plan { repository, ssh } = self.plan;
         let Repository { host, full_name } = repository;
         let path = format!("repos/{full_name}");
-        let found = read(self.gh, host, &["api", "--hostname", host, &path])?;
+        let args = ["api", "--hostname", host, &path];
+        let found = github::read(self.gh, host, &args, GH_TIMEOUT)?;
         if found["id"].as_u64() != Some(id) || found["full_name"] != full_name.as_str() {
             return Err("GitHub answered for another repository".to_owned());
         }
         if found["private"] != true || found["visibility"] != "private" {
             return Err("GitHub does not say that it is private".to_owned());
         }
+        let url = &self.url;
         if found["clone_url"] != url.as_str() {
             return Err(format!("GitHub gave another URL for it than {url}"));
         }
@@ -400,20 +365,22 @@ impl Publication<'_> {
         })
     }
 
-    /// Pushes `commit` as `branch`, to the checked URL itself.
+    /// Pushes `commit` as `branch` to the checked URL itself: with no hooks
+    /// and no redirects, and the credentials that `gh` has, for the host
+    /// alone.
     fn push(&self, commit: &str, branch: &str) -> Result<()> {
-        let mut args = self.plan.transport();
+        let host = &self.plan.repository.host;
+        let helper = format!("credential.https://{host}.helper=!gh auth git-credential");
         let refspec = format!("{commit}:refs/heads/{branch}");
-        let push = [
-            "push",
-            "--no-verify",
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-            "--quiet",
-            &self.plan.url,
-            &refspec,
+        #[rustfmt::skip]
+        let args = [
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "http.followRedirects=false",
+            "-c", "credential.helper=",
+            "-c", &helper,
+            "push", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "--quiet",
+            &self.url, &refspec,
         ];
-        args.extend(push.map(str::to_owned));
         let call = Call {
             timeout: Some(PUSH_TIMEOUT),
             ..Call::UNCHECKED
@@ -450,11 +417,14 @@ fn shown(e: git::Error) -> String {
 /// leaves in the errors of the body that it prints on stdout.
 fn reason(output: &Output) -> Option<String> {
     let body = json::loads_bytes(&output.stdout).ok()?;
-    let mut said = body["errors"].as_array()?.iter().filter_map(|error| {
-        let text = error.as_str().or_else(|| error["message"].as_str())?;
-        Some(text::strip(text)).filter(|text| !text.is_empty())
-    });
-    said.next().map(redact)
+    body["errors"]
+        .as_array()?
+        .iter()
+        .find_map(|error| {
+            let text = error.as_str().or_else(|| error["message"].as_str())?;
+            Some(text::strip(text)).filter(|text| !text.is_empty())
+        })
+        .map(redact)
 }
 
 /// The last lines on the stderr of a Git that failed.
@@ -552,9 +522,10 @@ mod tests {
             gh: &git,
             git,
             store: "/s",
+            url: String::new(),
         };
         let why = publication.create("main").unwrap_err();
-        let unknown = "whether github.com/me/foo was created is unknown: gh failed: ";
+        let unknown = "whether github.com/me/foo was created is unknown: ";
         assert!(why.starts_with(unknown), "{why}");
     }
 
@@ -564,7 +535,6 @@ mod tests {
                 host: host.to_owned(),
                 full_name: "me/foo".to_owned(),
             },
-            url: format!("https://{host}/me/foo.git"),
             ssh: false,
         }
     }
@@ -600,12 +570,12 @@ mod tests {
         for (host, token) in [("github.com", true), ("ghe.example", false)] {
             let plan = plan(host);
             let env = plan.push_env(&fx.git());
-            let value = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+            let git = Git::new(&fx.deadline, &env);
             for name in github::TOKEN_VARIABLES {
-                assert_eq!(value(name).is_some(), token, "{host} {name}");
+                assert_eq!(git.var(name).is_some(), token, "{host} {name}");
             }
             for name in REMOVED {
-                assert_eq!(value(name), None, "{name}");
+                assert_eq!(git.var(name), None, "{name}");
             }
             let of_git = |(key, value): &(OsString, OsString)| {
                 let key = key.to_str().filter(|key| key.starts_with("GIT_"))?;
@@ -619,7 +589,7 @@ mod tests {
                 "GIT_TERMINAL_PROMPT=0",
             ];
             assert_eq!(of_git, want);
-            assert!(value("GH_DEBUG").or(value("DEBUG")).is_none());
+            assert!(git.var("GH_DEBUG").or(git.var("DEBUG")).is_none());
         }
     }
 }
