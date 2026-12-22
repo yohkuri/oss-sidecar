@@ -46,9 +46,9 @@ fn refused(fx: &Fresh, cwd: &str, args: &[&str]) -> String {
 }
 
 /// Asserts that the one thing in the way in `cwd` is `path`, for this
-/// reason.
+/// reason, and returns all that `codex` says.
 #[track_caller]
-fn foreign(fx: &Fresh, cwd: &str, path: &str, why: &str) {
+fn foreign(fx: &Fresh, cwd: &str, path: &str, why: &str) -> String {
     let err = refused(fx, cwd, &[]);
     let lines: Vec<&str> = err.lines().filter(|line| line.starts_with("  ")).collect();
     let [line] = lines[..] else {
@@ -56,6 +56,7 @@ fn foreign(fx: &Fresh, cwd: &str, path: &str, why: &str) {
     };
     let path = format!("  {}: ", fx.at(path));
     assert!(line.starts_with(&path) && line.contains(why), "{err}");
+    err
 }
 
 /// The path of the user's Codex file `name`, with `text`.
@@ -91,7 +92,7 @@ fn a_new_session_gets_the_sidecar_and_a_continued_one_does_not() {
 
 #[test]
 fn codex_is_started_once_in_place_of_the_command() {
-    let fx = ready();
+    let fx = Fresh::linked();
     // It gets the environment as it was, and dies of a SIGPIPE.
     let log = fx.at("log");
     let body = format!("echo \"$$ $GIT_DIR ${{GIT_NO_LAZY_FETCH-unset}}\" >> '{log}'\nexit 7");
@@ -104,7 +105,7 @@ fn codex_is_started_once_in_place_of_the_command() {
         }
         let mut child = command.spawn().unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(7));
-        let calls = fs::read_to_string(&log).unwrap();
+        let calls = fx.read("log");
         assert_eq!(calls, format!("{} /elsewhere {lazy}\n", child.id()));
         fs::remove_file(&log).unwrap();
     }
@@ -125,7 +126,7 @@ fn an_argument_that_is_not_utf8_reaches_codex() {
 
 #[test]
 fn what_cannot_be_started_exits_2() {
-    let fx = ready();
+    let fx = Fresh::linked();
     executable(&fx.at("bin/codex"), "#!/nonexistent/sh\n", 0o755);
     assert!(refused(&fx, "foo", &[]).contains(&fx.at("bin/codex")));
     fs::remove_file(fx.at("bin/codex")).unwrap();
@@ -171,8 +172,7 @@ fn what_the_tool_did_not_write_is_refused() {
     // The same content where the tool does not write it.
     put(&fx.at(OWN), &own);
     put(&fx.at("foo/.codex/sub/config.toml"), &own);
-    foreign(&fx, "foo", "foo/.codex/sub/config.toml", "not written by");
-    let err = refused(&fx, "foo", &[]);
+    let err = foreign(&fx, "foo", "foo/.codex/sub/config.toml", "not written by");
     assert!(err.contains("oss-sidecar link"), "{err}");
 }
 

@@ -32,18 +32,7 @@ impl Git<'_> {
     /// Git reads the whole tree of HEAD for this, and so fetches what a
     /// partial clone without trees lacks of it.
     pub fn tracked_among<'p>(&self, top: &str, paths: &[&'p str]) -> Result<Vec<&'p str>, Error> {
-        let found = self.names_among(top, paths)?;
-        if found.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ignore_case = self.ignore_case(top)?;
-        let mut tracked = paths.to_vec();
-        tracked.retain(|path| {
-            found
-                .iter()
-                .any(|name| at_or_below(name, path, ignore_case))
-        });
-        Ok(tracked)
+        self.tracked_by(top, paths, paths, at_or_below)
     }
 
     /// Those of `files`, relative to the worktree's root `top` and each in
@@ -55,27 +44,25 @@ impl Git<'_> {
         dirs: &[&str],
         files: &[&'p str],
     ) -> Result<Vec<&'p str>, Error> {
-        let found = self.names_among(top, dirs)?;
-        if found.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ignore_case = self.ignore_case(top)?;
-        let mut tracked = files.to_vec();
-        tracked.retain(|file| {
-            found.iter().any(|name| match ignore_case {
-                true => name.eq_ignore_ascii_case(file),
-                false => name == file,
-            })
-        });
-        Ok(tracked)
+        self.tracked_by(top, dirs, files, |name, file, ignore_case| {
+            name == file || ignore_case && name.eq_ignore_ascii_case(file)
+        })
     }
 
-    /// The names that the index or HEAD has at or below `paths`, in any
-    /// case.
-    fn names_among(&self, top: &str, paths: &[&str]) -> Result<Vec<String>, Error> {
+    /// Those of `asked` that are `by` a name in the index or at HEAD at or
+    /// below `paths`, given the name, the one asked about and whether to
+    /// ignore case.
+    fn tracked_by<'p>(
+        &self,
+        top: &str,
+        paths: &[&str],
+        asked: &[&'p str],
+        by: impl Fn(&str, &str, bool) -> bool,
+    ) -> Result<Vec<&'p str>, Error> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
+        // In any case: which case counts is asked only where a name is found.
         // With a slash at its end, a path matches no file or symlink there.
         let spec = |path: &&str| format!(":(icase){}", path.trim_end_matches('/'));
         let specs: Vec<String> = paths.iter().map(spec).collect();
@@ -91,8 +78,14 @@ impl Git<'_> {
             Err(Error::Failed(_)) if !self.has_head(top)? => list(&[]),
             output => output,
         }?;
-        let names = decode(&output.stdout)?.split_terminator('\0');
-        Ok(names.map(str::to_owned).collect())
+        if output.stdout.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ignore_case = self.ignore_case(top)?;
+        let found: Vec<&str> = decode(&output.stdout)?.split_terminator('\0').collect();
+        let mut tracked = asked.to_vec();
+        tracked.retain(|path| found.iter().any(|name| by(name, path, ignore_case)));
+        Ok(tracked)
     }
 
     /// Those of `paths`, relative to `top`, that Git ignores. A path ending

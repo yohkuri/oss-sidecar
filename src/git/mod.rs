@@ -22,5 +22,5 @@ pub use marker::{git_dir_from_marker, nearest_dot_git};
 pub use paths::{IgnoreRule, status_paths};
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
 pub use repo::is_object_id;
-pub use run::{Call, Error, Git, decode};
+pub use run::{Call, Error, Git, decode, environment};
 pub use worktree::{NoWorktree, Worktree};

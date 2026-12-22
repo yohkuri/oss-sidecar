@@ -131,11 +131,14 @@ def options(entries: list[str]) -> dict[str, str]:
     return found
 
 
-def expected(option: str) -> set[str] | None:
-    """How the tables read the option, or None when they lack it."""
+def long_name(option: str) -> str | None:
+    """The long name of the option, or None for a letter the tables lack."""
     name = option.lstrip("-")
-    if len(option) == 2:
-        name = TABLE["short"].get(name)
+    return TABLE["short"].get(name) if len(option) == 2 else name
+
+
+def expected(name: str | None) -> set[str] | None:
+    """How the tables read the option of that name, or None when they lack it."""
     if name in TABLE["values"]:
         return {ONE, MANY} if name == "image" else {ONE}
     if name in TABLE["flags"]:
@@ -167,9 +170,10 @@ def main() -> int:
             if heading.endswith("Options"):
                 found.update(options(entries))
         for option, kind in sorted(found.items()):
-            if option == "-C" or option[2:] in TABLE["elsewhere"]:
+            name = long_name(option)
+            if name in TABLE["elsewhere"]:
                 continue
-            want = expected(option)
+            want = expected(name)
             if want is None:
                 problems.append(f"{where}: {option} is not in the tables")
             elif kind not in want:

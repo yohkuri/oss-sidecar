@@ -20,6 +20,7 @@ use std::str;
 use std::time::Duration;
 
 use crate::base::text;
+use crate::prelude::REPO_ENV;
 use crate::rt::proc::{self, Output};
 use crate::rt::{Deadline, Expired};
 
@@ -34,6 +35,17 @@ pub(super) const PATHSPEC_MODES: [&str; 4] = [
     "GIT_NOGLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
 ];
+
+/// The environment for checks of the repository that a directory is in: this
+/// process's, without what would choose another one, and with Git kept from
+/// fetching what a partial clone lacks.
+pub fn environment() -> Vec<(OsString, OsString)> {
+    let mut env: Vec<_> = std::env::vars_os()
+        .filter(|(key, _)| !REPO_ENV.iter().any(|name| key == name))
+        .collect();
+    env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
+    env
+}
 
 /// Starts Git under one deadline, in one environment.
 #[derive(Debug, Clone, Copy)]

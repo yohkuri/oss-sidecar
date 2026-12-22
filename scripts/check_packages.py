@@ -23,10 +23,10 @@ CARGO_FILES = {
     "Cargo.toml.orig",
     "deny.toml",
     "rust-toolchain.toml",
-}
+} | {PurePosixPath(data).name for data in RUST_DATA}
 # What the Cargo package may hold besides src/**/*.rs: its include list and
 # what `cargo package` adds.
-CARGO_METADATA = {
+CARGO_OTHERS = RUST_DATA | {
     ".cargo_vcs_info.json",
     "Cargo.lock",
     "Cargo.toml",
@@ -43,7 +43,6 @@ def rust_files(names):
         path = PurePosixPath(name)
         if (
             path.suffix == ".rs"
-            or path.name in {PurePosixPath(data).name for data in RUST_DATA}
             or path.name in CARGO_FILES
             or ".cargo" in path.parts
             or path.parts[:1] == ("target",)
@@ -58,7 +57,7 @@ def foreign_cargo_files(names):
     for name in names:
         path = PurePosixPath(name)
         is_source = path.parts[:1] == ("src",) and path.suffix == ".rs"
-        if not is_source and name not in CARGO_METADATA | RUST_DATA:
+        if not is_source and name not in CARGO_OTHERS:
             found.append(name)
     return found
 

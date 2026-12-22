@@ -30,8 +30,7 @@ use crate::base::json::loads_payload;
 use crate::base::posix_path;
 use crate::base::text::one_line;
 use crate::fsx::{self, Component, Dir, FileType, Mode};
-use crate::git::Git;
-use crate::prelude::REPO_ENV;
+use crate::git::{Git, environment};
 use crate::rt::Deadline;
 use crate::rt::watch::{self, Watch};
 use session::STATE;
@@ -211,17 +210,6 @@ fn budget(event: &str) -> Duration {
         return Duration::from_millis(millis);
     }
     agents::budget(event)
-}
-
-/// What Git and the rest of the call run with: this process's environment,
-/// without what would choose another repository than the one asked about,
-/// and with Git kept from fetching what a partial clone lacks.
-fn environment() -> Vec<(OsString, OsString)> {
-    let mut env: Vec<_> = std::env::vars_os()
-        .filter(|(key, _)| !REPO_ENV.iter().any(|name| key == name))
-        .collect();
-    env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
-    env
 }
 
 fn dispatch(call: &mut Call, git: &Git, env: &[(OsString, OsString)]) -> Result<()> {

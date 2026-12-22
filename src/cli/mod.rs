@@ -363,15 +363,9 @@ fn with_git<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
 /// which Git fetches what it needs. The environment does not choose another
 /// repository or index, in which what the project tracks would not show.
 fn with_git_writing<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
-    run_with_git(outside_repository(), command)
-}
-
-/// The environment without what makes Git work on another repository or
-/// index than those of the directory it runs in.
-fn outside_repository() -> Vec<(OsString, OsString)> {
     let mut env: Vec<_> = env::vars_os().collect();
     env.retain(|(key, _)| !REPO_ENV.iter().any(|name| key == name));
-    env
+    run_with_git(env, command)
 }
 
 fn run_with_git<T>(

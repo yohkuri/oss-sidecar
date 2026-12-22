@@ -33,7 +33,7 @@ pub struct Launch {
 }
 
 /// Where in the command line the next word is.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Level {
     Top,
     Exec,
@@ -62,41 +62,41 @@ impl Table {
 /// a subcommand. So that no misreading grants a continued session anything,
 /// a word `resume` or `fork` counts as the subcommand wherever it is before
 /// `--`.
-pub fn parse(args: &[String]) -> Result<Launch, String> {
+pub fn parse(args: &[impl AsRef<str>]) -> Result<Launch, String> {
     let table = Table(loads_text(TABLE).expect("the table is JSON"));
     // Codex takes no `--` for the value of an option.
-    let args = args.split(|arg| arg == "--").next().unwrap_or_default();
+    let args = args
+        .split(|arg| arg.as_ref() == "--")
+        .next()
+        .unwrap_or_default();
     let mut launch = Launch {
-        new: !args.iter().any(|arg| arg == "resume" || arg == "fork"),
+        new: !args
+            .iter()
+            .any(|arg| matches!(arg.as_ref(), "resume" | "fork")),
         markers: false,
         profiles: Vec::new(),
     };
     let mut level = Level::Top;
     // Whether the words up to the next option are more values of --image.
     let mut images = false;
-    let mut words = args.iter().map(String::as_str);
+    let mut words = args.iter().map(AsRef::as_ref);
     while let Some(word) = words.next() {
         if let Some(option) = word.strip_prefix("--") {
             let (name, value) = match option.split_once('=') {
                 Some((name, value)) => (name, Some(value)),
                 None => (option, None),
             };
-            // One that is unknown, but has its value with it, is no riddle.
-            if value.is_none() || table.has("elsewhere", name) {
-                known(&table, name, word)?;
-            }
-            images = launch.option(&table, name, value, &mut words);
+            images = takes_value(&table, name, word)? && launch.option(name, value, &mut words);
         } else if let Some(letters) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) {
             images = false;
             for (at, letter) in letters.char_indices() {
                 let long = &table.0["short"][letter.to_string()];
                 let name = long.as_str().unwrap_or_default();
-                known(&table, name, &format!("-{letter}"))?;
-                if table.has("values", name) {
+                if takes_value(&table, name, &format!("-{letter}"))? {
                     let rest = &letters[at + letter.len_utf8()..];
                     let value = Some(rest).filter(|rest| !rest.is_empty());
                     let value = value.map(|value| value.strip_prefix('=').unwrap_or(value));
-                    images = launch.option(&table, name, value, &mut words);
+                    images = launch.option(name, value, &mut words);
                     break;
                 }
             }
@@ -108,19 +108,15 @@ pub fn parse(args: &[String]) -> Result<Launch, String> {
 }
 
 impl Launch {
-    /// Takes in the option `name`, with the value it came with or, when it
-    /// takes one, the next of `words`. Returns whether words that follow are
-    /// values of it too, as with `--image` when none came with it.
+    /// Takes in the option `name` with its value: the one it came with, or
+    /// the next of `words`. Returns whether words that follow are values of
+    /// it too, as with `--image` when none came with it.
     fn option<'a>(
         &mut self,
-        table: &Table,
         name: &str,
         with: Option<&'a str>,
         words: &mut impl Iterator<Item = &'a str>,
     ) -> bool {
-        if with.is_none() && !table.has("values", name) {
-            return false;
-        }
         let value = with.or_else(|| words.next()).unwrap_or_default();
         match name {
             "config" => {
@@ -134,9 +130,10 @@ impl Launch {
     }
 }
 
-/// Refuses the option `name`, given as `shown`, unless Codex has it and
-/// stays in the checkout with it.
-fn known(table: &Table, name: &str, shown: &str) -> Result<(), String> {
+/// Whether the option `name`, given as `shown`, takes a value. Refuses one
+/// that starts the session elsewhere, and one that Codex does not have,
+/// unless its value comes with it: then the next word is none.
+fn takes_value(table: &Table, name: &str, shown: &str) -> Result<bool, String> {
     if table.has("elsewhere", name) {
         return Err(match name {
             "cd" => format!(
@@ -153,11 +150,15 @@ fn known(table: &Table, name: &str, shown: &str) -> Result<(), String> {
             ),
         });
     }
-    if table.has("values", name) || table.has("flags", name) {
-        return Ok(());
+    if table.has("values", name) {
+        return Ok(true);
+    }
+    let long = shown.starts_with("--");
+    if table.has("flags", name) || long && shown.contains('=') {
+        return Ok(false);
     }
     let version = table.version();
-    let advice = match shown.starts_with("--") {
+    let advice = match long {
         true => format!("; give it as {shown}=<value> if it takes one"),
         false => String::new(),
     };
@@ -184,10 +185,12 @@ fn subcommand(table: &Table, level: Level, word: &str) -> Result<Level, String> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     fn read(args: &[&str]) -> Result<Launch, String> {
-        parse(&args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>())
+        parse(args)
     }
 
     #[track_caller]
@@ -328,10 +331,13 @@ mod tests {
 
     #[test]
     fn an_unknown_option_is_refused_without_its_value() {
-        refused(&["--new-flag", "go"], "--new-flag=<value>");
-        refused(&["--new-flag", "go"], "codex-cli 0.");
+        let error = read(&["--new-flag", "go"]).unwrap_err();
+        for part in ["--new-flag=<value>", "codex-cli 0."] {
+            assert!(error.contains(part), "{error}");
+        }
         refused(&["-x"], "-x is no option");
         refused(&["-é"], "-é is no option");
+        refused(&["-=x"], "-= is no option");
         is_new(true, &["--new=1", "go"]);
         // Hidden aliases, and options newer than the Python version's table.
         is_new(true, &["--yolo", "--not-so-yolo", "go"]);
@@ -341,13 +347,14 @@ mod tests {
     #[test]
     fn the_table_names_each_option_once() {
         let table: Value = loads_text(TABLE).unwrap();
-        let names = |list: &str| table[list].as_array().unwrap().clone();
-        let options = [names("values"), names("flags"), names("elsewhere")].concat();
-        for (at, name) in options.iter().enumerate() {
-            assert!(!options[..at].contains(name), "{name}");
+        let mut options = HashSet::new();
+        for list in ["values", "flags", "elsewhere"] {
+            for name in table[list].as_array().unwrap() {
+                assert!(options.insert(name.as_str().unwrap()), "{name}");
+            }
         }
         for name in table["short"].as_object().unwrap().values() {
-            assert!(options.contains(name), "{name}");
+            assert!(options.contains(name.as_str().unwrap()), "{name}");
         }
     }
 }
