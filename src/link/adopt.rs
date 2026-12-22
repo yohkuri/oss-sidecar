@@ -52,7 +52,6 @@ pub fn adopt(
     check_visibility(git, &store, report)?;
 
     let dir = Dir::open(&store)?;
-    let mut changed = Vec::new();
     let rules = missing_rules(git, &store)?;
     if !rules.is_empty() {
         let path = join(&store, GITIGNORE);
@@ -63,7 +62,6 @@ pub fn adopt(
         })
         .map_err(|e| format!("{path}: {e}"))?;
         report.add("updated", format!("{path}: {}", rules.join(", ")));
-        changed.push(GITIGNORE);
     }
     if let Some(why) = translations::unusable(git, &store)? {
         return Err(why.into());
@@ -71,9 +69,10 @@ pub fn adopt(
     let path = join(&store, MANIFEST_PATH);
     write_manifest(&dir, manifest.as_bytes()).map_err(|e| format!("{path}: {e}"))?;
     report.add("created", format!("{path}{modules}"));
-    changed.push(MANIFEST_PATH);
-    let changed = changed.join(" and ");
-    let note = format!("adopt commits nothing; commit {changed} in {store}");
+    // The rules may be from before this run.
+    let note = format!(
+        "adopt commits nothing; commit the changes to {GITIGNORE} and {MANIFEST_PATH} in {store}"
+    );
     report.add("note", note);
     link_first(git, home, &store, top, report)
 }

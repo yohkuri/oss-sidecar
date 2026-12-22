@@ -97,7 +97,7 @@ fn adds_a_manifest_and_ignore_rules_and_commits_nothing() {
         )],
     );
     ran.says("created", &[&format!("{store}/.sidecar/manifest.toml")]);
-    let commit = "adopt commits nothing; commit .gitignore and .sidecar/manifest.toml in";
+    let commit = "commit the changes to .gitignore and .sidecar/manifest.toml in";
     ran.says("note", &[commit, &store]);
     ran.says("set", &[&format!("oss-sidecar.store = {store}")]);
     assert_eq!(read(&fx, ".sidecar/manifest.toml"), MANIFEST);
@@ -131,7 +131,6 @@ fn a_template_gives_the_modules_only() {
     let ran = adopt(&fx, &["foo-local", "foo", "--template", "mine"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &["with the mine template's modules"]);
-    ran.says("note", &["commit .sidecar/manifest.toml in"]);
     let manifest = read(&fx, ".sidecar/manifest.toml");
     assert_eq!(manifest, format!("{MANIFEST}\n{modules}"));
     assert_eq!(read(&fx, "config.md"), CONFIG.1);

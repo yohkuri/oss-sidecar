@@ -17,6 +17,7 @@ use crate::base::text::nfc;
 use crate::connection::gemini::CONFIG_MD;
 use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
 use crate::git::{self, Call, Git, IgnoreRule, SSH_TIMEOUT};
+use crate::github::redact;
 use crate::manifest::MANIFEST_PATH;
 use crate::modules::translations;
 use crate::ownership::Records;
@@ -152,7 +153,8 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
     let public = given
         .map(|given| match parse_public(given) {
             Some(public) => Ok((given, public)),
-            None => Err(format!("--public {given}: not host/owner/name")),
+            // It may be a remote's URL with a password.
+            None => Err(format!("--public {}: not host/owner/name", redact(given))),
         })
         .transpose()?;
     let names = git.remotes(top)?;

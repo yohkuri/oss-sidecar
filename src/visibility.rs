@@ -248,7 +248,8 @@ impl PushUrl<'_> {
                 Some((user, host)) => (Some(user), host),
                 None => (None, authority),
             };
-            (is_host(host) && user.is_none_or(is_word))
+            // An alias in the user's ssh config may hold a `_`.
+            (is_word(host) && !host.starts_with('-') && user.is_none_or(is_word))
                 .then(|| Route::Ssh((user.map(str::to_owned), host.to_owned(), port)))
         };
         let (route, path) = if let Some(rest) = url.strip_prefix("https://") {
@@ -392,13 +393,18 @@ mod tests {
             };
             assert_eq!(PushUrl::parse(url), Some(read), "{url}");
         }
-        for (url, user, port) in [
-            ("git@work:me/foo.git", Some("git"), None),
-            ("work:me/foo", None, None),
-            ("ssh://git@work:2222/me/foo.git", Some("git"), Some(2222)),
-            ("ssh://work/me/foo", None, None),
+        for (url, user, host, port) in [
+            ("git@work:me/foo.git", Some("git"), "work", None),
+            ("my_work:me/foo", None, "my_work", None),
+            (
+                "ssh://git@work:2222/me/foo.git",
+                Some("git"),
+                "work",
+                Some(2222),
+            ),
+            ("ssh://my_work/me/foo", None, "my_work", None),
         ] {
-            let destination = (user.map(str::to_owned), "work".to_owned(), port);
+            let destination = (user.map(str::to_owned), host.to_owned(), port);
             let read = PushUrl {
                 route: Route::Ssh(destination),
                 full_name: "me/foo",
@@ -417,6 +423,7 @@ mod tests {
             "https://github.com/me/.git",
             "https://github.com/me/foo?x",
             "https://-github.com/me/foo",
+            "https://my_host/me/foo",
             "http://github.com/me/foo",
             "git://github.com/me/foo",
             "file:///srv/foo",
@@ -638,17 +645,25 @@ mod tests {
     }
 
     #[test]
-    fn ssh_has_only_the_time_left_and_nothing_is_asked_after_it() {
-        let mut sidecar = Sidecar::new(&["one:me/foo", "two:me/foo"]);
-        sidecar.ssh("exec sleep 30");
-        // Less than ssh alone may take.
-        let deadline = Deadline::armed_now(Duration::from_secs(2));
-        let findings = check_by(&sidecar.0.git().by(&deadline), sidecar.0.path());
-        assert_eq!(findings.len(), 2);
-        assert_eq!(findings[0].state, State::Unchecked);
-        assert!(findings[0].message.ends_with(LATE), "{findings:?}");
-        assert_eq!(findings[1].state, State::Unchecked);
-        assert_eq!(sidecar.calls("ssh"), ["-G -- one"]);
+    fn past_the_deadline_nothing_is_asked_and_everything_is_unchecked() {
+        let sidecar = Sidecar::new(&["work:me/foo", URL]);
+        let deadline = Deadline::passed();
+        let git = sidecar.0.git().by(&deadline);
+        let findings = check_by(&git, sidecar.0.path());
+        assert!(findings.iter().all(|found| found.state == State::Unchecked));
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        // Once the push URLs are known, too.
+        let mut checker = Checker {
+            git: &git,
+            destinations: HashMap::new(),
+            answers: HashMap::new(),
+        };
+        for url in ["work:me/foo", URL] {
+            let (state, what) = checker.check(&PushUrl::parse(url).unwrap());
+            assert_eq!(state, State::Unchecked, "{url}");
+            assert!(what.ends_with(LATE), "{url}: {what}");
+        }
+        assert!(sidecar.calls("ssh").is_empty());
         assert!(sidecar.calls("gh").is_empty());
     }
 
