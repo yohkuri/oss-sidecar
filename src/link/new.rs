@@ -18,7 +18,7 @@ use crate::base::text::nfc;
 use crate::connection::gemini::CONFIG_MD;
 use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
 use crate::git::{self, Call, Git, IgnoreRule, SSH_TIMEOUT};
-use crate::manifest::MANIFEST_PATH;
+use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
 use crate::ownership::Records;
 use crate::prelude::STORE_KEY;
@@ -93,8 +93,16 @@ pub fn new(
     let store = join(parent, store_name);
     if path_kind(&store)?.is_some() {
         let name = crate::NAME;
-        let why = format!("{store} already exists; {name} adopt takes a sidecar built by hand");
-        return Err(why.into());
+        // As one that Ctrl-C kept from its link.
+        let why = if manifest::present(&store) {
+            format!(
+                "is a sidecar already; {name} link {} run there links it",
+                quote(top)
+            )
+        } else {
+            format!("already exists; {name} adopt takes a sidecar built by hand")
+        };
+        return Err(format!("{store} {why}").into());
     }
     let (public, provisional) = find_public(git, top, wanted.public)?;
     let parent = realpath(parent)?;

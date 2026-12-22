@@ -2115,16 +2115,18 @@ sidecar --version                                      print the version
   exits 2 as without `--remote`.
 
   While it works, it writes a line to stderr before it creates the repository,
-  before it pushes and after it pushed, so that the last one tells how far a run
-  came that Ctrl-C ended, which prints no report. The report says `not-published`
-  when the first commit did not reach the server as far as is known, and why:
-  nothing was created, the repository was created but nothing was pushed to it,
-  or whether it was created, or the push reached it, is unknown. It says
-  `not-set` when the push succeeded but `origin` or the upstream could not be
-  set. A repository on the server is never deleted, since that needs a scope
-  `gh` does not ask for by default. Rerunning `new` refuses the existing
-  directory, so once it has tried to create the repository, the report gives the
-  Git commands to finish by hand: `git remote add origin` and `git push -u`.
+  once that is created, before it pushes and after it pushed, so that the last
+  one tells how far a run came that Ctrl-C ended, which prints no report. The
+  report says `not-published` when the first commit did not reach the server as
+  far as is known, and why: nothing was created, the repository was created but
+  nothing was pushed to it, or whether it was created, or the push reached it,
+  is unknown. It says `not-set` when the push succeeded but `origin` or the
+  upstream could not be set. A repository on the server is never deleted, since
+  that needs a scope `gh` does not ask for by default. Rerunning `new` refuses
+  the existing directory, so once it has tried to create the repository, the
+  report gives the commands to finish by hand: `git remote add origin`,
+  `doctor`, since your own configuration can send the push elsewhere, and
+  `git push -u`.
 
   When a `gh` call exits with an error, the report gives the first nonblank line
   `gh` wrote to its error output, which for an HTTP error holds GitHub's
@@ -2136,8 +2138,8 @@ sidecar --version                                      print the version
   response body, such as `name already exists on this account`; `gh` prints that
   body on its standard output. When the push fails, it gives the last three
   nonblank lines Git wrote to its error output. All of these come with URL
-  credentials removed. A `gh` call may take 60 seconds and the push 300. The
-  visibility is as of the read just before the push.
+  credentials removed. A `gh` call may take 60 seconds, and the push 300 with
+  its credential helper. The visibility is as of the read just before the push.
 
   Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
   a run answered yes created a private repository under the name as given,

@@ -99,6 +99,11 @@ fn an_existing_path_is_refused() {
     fs::create_dir(fx.at("foo-local")).unwrap();
     failed(&new(&fx, &["foo"]), "foo-local already exists");
     assert!(fs::read_dir(fx.at("foo-local")).unwrap().next().is_none());
+
+    // One that Ctrl-C kept from its link.
+    let fx = Linked::unlinked();
+    let link = format!("oss-sidecar link {} run there", fx.at("foo"));
+    failed(&new(&fx, &["foo"]), &link);
 }
 
 #[test]

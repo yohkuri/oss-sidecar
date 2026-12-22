@@ -8,7 +8,9 @@ use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use support::fresh::Ran;
 use support::linked::{Linked, put};
@@ -83,7 +85,7 @@ impl Remote {
              {{ echo \"remote $1\"; echo \"url $2\"\n\
              git config --list --show-scope | grep -v '^local'\n\
              env | grep -E '^(GIT_ASKPASS|SSH_ASKPASS|GIT_TRACE|GIT_CURL|GH_|DEBUG)' | \
-             sed 's/^/env /'\n\
+             sed 's/^/env /; s/=.*//'\n\
              for host in github.com ghe.example github.com:8443; do\n\
              printf 'protocol=https\\nhost=%s\\n\\n' $host | git credential fill 2>&1 | \
              sed -n \"s/^password=/password for $host: /p\"\n\
@@ -193,10 +195,8 @@ impl Remote {
     }
 }
 
-/// Starts `command` in a process group of its own at a terminal, on which
-/// `typed` was typed. What it says on stderr is read there, with what was
-/// typed.
-fn start(command: &mut Command, typed: &str) -> (Child, File, JoinHandle<String>) {
+/// The two ends of a new terminal: ours and the command's.
+fn terminal() -> (File, OwnedFd) {
     let (mut ours, mut its) = (0, 0);
     let null = std::ptr::null_mut();
     // SAFETY: both numbers are written before they are read.
@@ -207,7 +207,58 @@ fn start(command: &mut Command, typed: &str) -> (Child, File, JoinHandle<String>
     for fd in [&ours, &its] {
         rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC).unwrap();
     }
-    let mut ours = File::from(ours);
+    (File::from(ours), its)
+}
+
+/// What is said on a terminal, as it comes, and that it ended.
+struct Said {
+    text: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
+}
+
+impl Said {
+    fn on(mut terminal: File) -> Said {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&text);
+        let reader = std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            // Linux ends it with an error once the command has gone.
+            while let Ok(read @ 1..) = terminal.read(&mut buffer) {
+                kept.lock().unwrap().extend(&buffer[..read]);
+            }
+        });
+        Said { text, reader }
+    }
+
+    fn so_far(&self) -> String {
+        let text = self.text.lock().unwrap().clone();
+        String::from_utf8(text).unwrap().replace("\r\n", "\n")
+    }
+
+    fn at_the_end(self) -> String {
+        while !self.reader.is_finished() {
+            std::thread::sleep(PAUSE);
+        }
+        self.so_far()
+    }
+}
+
+const PAUSE: Duration = Duration::from_millis(10);
+
+/// Waits for `done`, which must come well before the time a test has.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// Starts `command` in a process group of its own at a terminal, on which
+/// `typed` was typed. What it says on stderr is read there, with what was
+/// typed.
+fn start(command: &mut Command, typed: &str) -> (Child, File, Said) {
+    let (mut ours, its) = terminal();
     ours.write_all(typed.as_bytes()).unwrap();
     let child = command
         .process_group(0)
@@ -218,13 +269,7 @@ fn start(command: &mut Command, typed: &str) -> (Child, File, JoinHandle<String>
         .unwrap();
     // It holds the ends of the terminal that the child has.
     command.stdin(Stdio::null()).stderr(Stdio::null());
-    let mut reader = ours.try_clone().unwrap();
-    let said = std::thread::spawn(move || {
-        let mut said = Vec::new();
-        // Linux ends it with an error once the child has gone.
-        let _ = reader.read_to_end(&mut said);
-        String::from_utf8(said).unwrap().replace("\r\n", "\n")
-    });
+    let said = Said::on(ours.try_clone().unwrap());
     (child, ours, said)
 }
 
@@ -233,7 +278,7 @@ fn run(mut command: Command, typed: &str) -> Ran {
     let (child, _terminal, said) = start(&mut command, typed);
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    Ran::read(out.status.code(), &text, said.join().unwrap())
+    Ran::read(out.status.code(), &text, said.at_the_end())
 }
 
 // --- ordinary use -------------------------------------------------------------
@@ -247,7 +292,7 @@ fn creates_pushes_and_links() {
     assert_eq!(fx.pushed(), format!("refs/heads/main {}", fx.head()));
     ran.says("created", &[&format!("{NAME}, private, on GitHub")]);
     ran.says("pushed", &[&format!("main to {NAME}")]);
-    ran.says("set", &[&format!("origin of {store} to {URL}")]);
+    ran.says("set", &[&format!("origin of {store}"), "main, to", URL]);
     fx.is_linked();
 
     // The question, and how far it is.
@@ -255,7 +300,8 @@ fn creates_pushes_and_links() {
     assert!(ran.err.contains(&question), "{ran:?}");
     let told = format!(
         "oss-sidecar new: {store} is made; creating {NAME}\n\
-         oss-sidecar new: {NAME}, private, is created; pushing main to it\n\
+         oss-sidecar new: {NAME} is created; checking it\n\
+         oss-sidecar new: {NAME} is private; pushing main to it\n\
          oss-sidecar new: main is pushed to {NAME}\n"
     );
     assert!(ran.err.ends_with(&told), "{ran:?}");
@@ -398,9 +444,20 @@ fn only_a_yes_at_a_terminal_starts_it() {
         let ran = run(fx.command(&[]), typed);
         fx.refused(&ran, "was not confirmed; nothing was written");
     }
+    // The question must be seen as well as answered.
     let asked = fx.asked().len();
-    let mut command = fx.command(&[]);
-    fx.refused(&Ran::of(command.stdin(Stdio::null())), "no terminal");
+    for (typed, seen) in [(false, false), (true, false), (false, true)] {
+        let (ours, its) = terminal();
+        let end = |here| match here {
+            true => Stdio::from(its.try_clone().unwrap()),
+            false => Stdio::null(),
+        };
+        let mut command = fx.command(&[]);
+        let ran = command.stdin(end(typed)).stderr(end(seen)).output();
+        assert_eq!(ran.unwrap().status.code(), Some(2), "{typed} {seen}");
+        assert!(!fs::exists(fx.at("foo-local")).unwrap());
+        drop(ours);
+    }
     assert_eq!(fx.asked().len(), asked);
 }
 
@@ -468,7 +525,8 @@ fn a_refused_creation() {
         let ran = fx.run();
         let refused = format!("GitHub refused to create {NAME}: {says}");
         let by_hand = format!(
-            "run git -C {0} remote add origin <its URL>, then git -C {0} push -u origin main",
+            "run git -C {0} remote add origin <its URL>, then oss-sidecar doctor there to see \
+             that it is private, then git -C {0} push -u origin main",
             fx.at("foo-local")
         );
         fx.not_published(&ran, &[&refused, "create a private repository", &by_hand]);
@@ -502,9 +560,9 @@ fn a_creation_that_may_have_happened() {
         let mut fx = Remote::new();
         fx.answer(CREATE, &body);
         let ran = fx.run();
-        let by_hand = format!("remote add origin {URL}, then git");
+        let by_hand = format!("remote add origin {URL}, then oss-sidecar doctor");
         let unknown = format!("whether {NAME} was created is unknown: ");
-        fx.not_published(&ran, &[&unknown, why, "there and private", &by_hand]);
+        fx.not_published(&ran, &[&unknown, why, "once it is there", &by_hand]);
         assert!(!format!("{ran:?}").contains("already exists"), "{ran:?}");
         assert!(!fx.asked().contains(&READ.to_owned()));
     }
@@ -588,15 +646,27 @@ fn a_failed_push_leaves_no_origin() {
     let ran = fx.run();
     let failed = format!("the push to {NAME} failed: ");
     let why = "unable to access 'https://h.example/': no";
-    let by_hand = format!("remote add origin {URL}, then git");
+    let by_hand = format!("remote add origin {URL}, then oss-sidecar doctor");
     fx.not_published(&ran, &[&failed, why, "is unknown", &by_hand]);
     ran.says("created", &[NAME, "private"]);
     assert!(!ran.err.contains("is pushed"), "{ran:?}");
+
+    // To go on over SSH, which `gh` is set to use.
+    let mut fx = Remote::new();
+    fx.answer(PROTOCOL, "echo ssh");
+    fx.transport("exit 1");
+    let ssh = "remote add origin git@github.com:me/foo-local.git,";
+    fx.not_published(&fx.run(), &[&failed, ssh]);
 }
 
 #[test]
 fn what_could_not_be_set_after_the_push_is_said() {
-    for (failing, added) in [("remote add", 0), ("branch --quiet", 2)] {
+    let doctor = "oss-sidecar doctor";
+    for (failing, added) in [
+        ("remote add", 0),
+        ("update-ref refs/r", 2),
+        ("branch --q", 2),
+    ] {
         let fx = Remote::new();
         let mut command = fx.command(&[]);
         let first = format!("case \"$*\" in *'{failing}'*) echo no >&2; exit 128;; esac");
@@ -613,6 +683,9 @@ fn what_could_not_be_set_after_the_push_is_said() {
             "not-set",
             &["upstream of main", ": no;", "push -u origin main"],
         );
+        // `origin` is to be added only where it is missing.
+        let mut lines = ran.lines.iter().filter(|(state, _)| state == "not-set");
+        assert_eq!(lines.next().unwrap().1.contains(doctor), added == 0);
         assert!(!ran.states().contains(&"not-published"), "{ran:?}");
         assert!(fx.pushed().starts_with("refs/heads/main "));
         assert_eq!(fx.added().len(), added);
@@ -640,12 +713,23 @@ fn a_failed_link_exits_2_and_keeps_what_was_found() {
 
 /// Sends SIGINT as a terminal does, and returns the status and what was
 /// said by then.
-fn interrupt(child: Child, said: JoinHandle<String>) -> (Option<i32>, String) {
+fn interrupt(mut child: Child, said: Said) -> (Option<i32>, String) {
     // SAFETY: a plain system call on the group of a child not yet reaped.
-    assert_eq!(unsafe { libc::killpg(child.id() as i32, libc::SIGINT) }, 0);
+    let signal = |signal| unsafe { libc::killpg(child.id() as i32, signal) };
+    assert_eq!(signal(libc::SIGINT), 0);
+    let end = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > end {
+            // SAFETY: as above.
+            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            child.wait().unwrap();
+            panic!("still running after SIGINT");
+        }
+        std::thread::sleep(PAUSE);
+    }
     let out = child.wait_with_output().unwrap();
     assert!(out.stdout.is_empty(), "{out:?}");
-    (out.status.code(), said.join().unwrap())
+    (out.status.code(), said.at_the_end())
 }
 
 #[test]
@@ -657,7 +741,7 @@ fn an_interrupted_push_tells_how_far_it_came() {
     let transport = written(&pid);
     let (code, said) = interrupt(child, said);
     assert_eq!(code, Some(130), "{said}");
-    let last = format!("{NAME}, private, is created; pushing main to it\n");
+    let last = format!("{NAME} is private; pushing main to it\n");
     assert!(said.ends_with(&last), "{said}");
     assert!(gone(transport));
     assert_eq!(fx.added(), Vec::<String>::new());
@@ -665,13 +749,9 @@ fn an_interrupted_push_tells_how_far_it_came() {
 
 #[test]
 fn an_interrupted_question_writes_nothing() {
-    let mut fx = Remote::new();
-    let asked = fx.at("asked");
-    fx.answer(PROTOCOL, &format!("echo 1 > '{asked}'"));
+    let fx = Remote::new();
     let (child, _terminal, said) = start(&mut fx.command(&[]), "");
-    written(&asked);
-    // Time to come to the question, though SIGINT does the same before it.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait_until("no question", || said.so_far().contains("[y/N] "));
     let (code, said) = interrupt(child, said);
     assert_eq!(code, Some(130), "{said}");
     assert!(!fs::exists(fx.at("foo-local")).unwrap());

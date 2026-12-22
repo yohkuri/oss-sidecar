@@ -252,53 +252,52 @@ impl Publication<'_> {
         let kept = |why: String| {
             format!(
                 "{repository} was created, but {why}; nothing was pushed to it; once that is \
-                 settled and it is private, {}",
+                 settled, {}",
                 self.by_hand(url, &branch)
             )
         };
+        tell(&format!("{repository} is created; checking it"));
         let origin = self.check(id).map_err(kept)?;
         self.check_config().map_err(kept)?;
-        let created = format!("{repository}, private");
-        tell(&format!("{created}, is created; pushing {branch} to it"));
-        report.add("created", format!("{created}, on GitHub"));
+        tell(&format!("{repository} is private; pushing {branch} to it"));
+        report.add("created", format!("{repository}, private, on GitHub"));
 
         self.push(&commit, &branch).map_err(|why| {
             format!(
                 "the push to {repository} {why}; whether it reached it is unknown; to push again, {}",
-                self.by_hand(url, &branch)
+                self.by_hand(&origin, &branch)
             )
         })?;
         tell(&format!("{branch} is pushed to {repository}"));
         report.add("pushed", format!("{branch} to {repository}"));
 
+        let what = format!("origin of {store}, as the upstream of {branch}");
+        if let Err(why) = self.set_origin(&origin, &commit, &branch) {
+            report.problem("not-set", format!("{what}: {why}"));
+            return Ok(());
+        }
+        report.add("set", format!("{what}, to {origin}"));
         if *ssh && origin == *url {
             let why = format!("GitHub gave no SSH URL of the expected form for {repository}");
             report.add("note", format!("origin uses HTTPS: {why}"));
         }
-
-        match self.set_origin(&origin, &commit, &branch) {
-            Ok(()) => report.add(
-                "set",
-                format!("origin of {store} to {origin}, as the upstream of {branch}"),
-            ),
-            Err(why) => report.problem(
-                "not-set",
-                format!(
-                    "origin of {store}, as the upstream of {branch}: {why}; to set what is \
-                     missing, {}",
-                    self.by_hand(&origin, &branch)
-                ),
-            ),
-        }
         Ok(())
     }
 
-    /// How to push by hand to `url`, which also makes it the upstream.
+    /// How to push by hand to `url`, which also makes it the upstream. The
+    /// user's config can send the push elsewhere, which `doctor` sees.
     fn by_hand(&self, url: &str, branch: &str) -> String {
-        let (store, branch) = (quote(self.store), quote(branch));
+        let (store, name) = (quote(self.store), crate::NAME);
         format!(
-            "run git -C {store} remote add origin {url}, then git -C {store} push -u origin {branch}"
+            "run git -C {store} remote add origin {url}, then {name} doctor there to see that it \
+             is private, then {}",
+            self.push_upstream(branch)
         )
+    }
+
+    fn push_upstream(&self, branch: &str) -> String {
+        let (store, branch) = (quote(self.store), quote(branch));
+        format!("git -C {store} push -u origin {branch}")
     }
 
     /// The commit of HEAD and the branch that it is on.
@@ -307,8 +306,7 @@ impl Publication<'_> {
         let commit = self.git.out(&args, self.store, Call::CHECKED);
         let args = ["symbolic-ref", "--quiet", "HEAD"];
         let on = self.git.ask_text(&args, self.store);
-        let unread = |e: git::Error| e.to_string();
-        let (commit, on) = (commit.map_err(unread)?, on.map_err(unread)?);
+        let (commit, on) = (commit.map_err(shown)?, on.map_err(shown)?);
         match on.as_deref().and_then(|on| on.strip_prefix("refs/heads/")) {
             Some(branch) => Ok((commit, branch.to_owned())),
             None => Err(format!("HEAD of {} is on no branch", self.store)),
@@ -319,7 +317,7 @@ impl Publication<'_> {
     /// where the push goes.
     fn check_config(&self) -> Result<()> {
         let keys = self.git.config_names(self.store, ".");
-        let mut keys = keys.map_err(|e| e.to_string())?;
+        let mut keys = keys.map_err(shown)?;
         keys.retain(|key| !INIT_KEYS.contains(&key.to_lowercase().as_str()));
         if keys.is_empty() {
             return Ok(());
@@ -344,7 +342,7 @@ impl Publication<'_> {
         ];
         let unknown = |why: &str| {
             format!(
-                "whether {repository} was created is unknown: {why}; once it is there and private, {}",
+                "whether {repository} was created is unknown: {why}; once it is there, {}",
                 self.by_hand(&self.plan.url, branch)
             )
         };
@@ -424,25 +422,28 @@ impl Publication<'_> {
             Ok(output) if output.code == 0 => Ok(()),
             Ok(output) => Err(format!("failed: {}", last_lines(&output))),
             Err(git::Error::Timeout) => Err("did not finish in time".to_owned()),
-            Err(e) => Err(format!("failed: {}", redact(&e.to_string()))),
+            Err(e) => Err(format!("failed: {}", shown(e))),
         }
     }
 
     /// Adds `origin`, with `commit` as what it has of `branch`, and makes
-    /// that the branch's upstream.
+    /// that the branch's upstream. The error says how to go on.
     fn set_origin(&self, url: &str, commit: &str, branch: &str) -> Result<()> {
+        let set = |args: &[&str]| self.git.run(args, self.store, Call::CHECKED).map_err(shown);
+        set(&["remote", "add", "origin", url])
+            .map_err(|why| format!("{why}; {}", self.by_hand(url, branch)))?;
         let tracking = format!("refs/remotes/origin/{branch}");
         let upstream = format!("--set-upstream-to=origin/{branch}");
-        for args in [
-            &["remote", "add", "origin", url][..],
-            &["update-ref", &tracking, commit],
-            &["branch", "--quiet", &upstream, "--", branch],
-        ] {
-            let done = self.git.run(args, self.store, Call::CHECKED);
-            done.map_err(|e| e.to_string())?;
-        }
+        set(&["update-ref", &tracking, commit])
+            .and_then(|_| set(&["branch", "--quiet", &upstream, "--", branch]))
+            .map_err(|why| format!("{why}; run {}", self.push_upstream(branch)))?;
         Ok(())
     }
+}
+
+/// A failure of Git for the user, without the credentials of a URL in it.
+fn shown(e: git::Error) -> String {
+    redact(&e.to_string())
 }
 
 /// GitHub's reason for a refusal, such as a name already taken, which `gh`
