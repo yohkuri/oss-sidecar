@@ -4,8 +4,9 @@
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
 //! error, an unexpected failure (a panic) and output that cannot be written,
-//! as when whoever read it has gone. Its own diagnostics go to stderr on one
-//! line, after the command's name.
+//! as when whoever read it has gone. An interrupted one exits 130, saying
+//! nothing. Its own diagnostics go to stderr on one line, after the
+//! command's name.
 
 mod guard;
 mod handoff;
@@ -32,7 +33,7 @@ use crate::manifest::Manifest;
 use crate::modules::guard::EVENTS;
 use crate::prelude::REPO_ENV;
 use crate::report::Report;
-use crate::rt::Deadline;
+use crate::rt::{Deadline, interrupt};
 
 /// A command's result; its error is what stopped it, to be told on stderr.
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -205,6 +206,7 @@ fn command() -> Command {
 /// Runs the command line `args`, without the program's name, and returns
 /// its exit status.
 pub fn main(args: Vec<OsString>) -> u8 {
+    interrupt::take_over();
     exit_status(panic::catch_unwind(|| run(args)))
 }
 

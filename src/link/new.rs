@@ -25,6 +25,7 @@ use crate::public::{
     PROVISIONAL_KEY, RepoId, Resolved, matching_remote, parse_public, portable_id,
 };
 use crate::report::Report;
+use crate::rt::interrupt;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -46,8 +47,9 @@ const READ: [&str; 3] = [GITIGNORE, MANIFEST_PATH, CONFIG_MD];
 /// `home` is the user's home directory.
 ///
 /// What would stop it before the link stops it before it writes anything,
-/// and a sidecar left half made is removed. What the link did goes to
-/// `report`; a link that fails leaves the sidecar, and says how to resume.
+/// and a sidecar left half made is removed, after Ctrl-C too. What the link
+/// did goes to `report`; a link that fails leaves the sidecar, and says how
+/// to resume.
 pub fn new(
     git: &Git,
     home: &str,
@@ -91,6 +93,7 @@ pub fn new(
     files.insert(MANIFEST_PATH.to_owned(), manifest.into_bytes());
 
     let parent = Dir::open(&parent)?;
+    let making = interrupt::hold();
     let made = parent.make(component, Mode::from(0o777))?;
     let identity = fstat(&made)?;
     if let Err(why) = build(git, &real, &made, files) {
@@ -100,6 +103,7 @@ pub fn new(
             Err(e) => format!("{why}; could not remove {real}: {e}").into(),
         });
     }
+    drop(making);
     report.add(
         "created",
         format!(

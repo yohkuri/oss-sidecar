@@ -2,6 +2,7 @@
 //! child processes it bounds.
 
 pub mod deadline;
+pub mod interrupt;
 pub mod proc;
 pub mod watch;
 

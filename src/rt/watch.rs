@@ -353,7 +353,7 @@ extern "C" fn on_sigint(_: libc::c_int) {
     }
 }
 
-fn sigint_ignored() -> bool {
+pub(super) fn sigint_ignored() -> bool {
     // SAFETY: an all-zero sigaction is valid, and sigaction only writes it
     // when the new action is null.
     let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -427,7 +427,7 @@ fn lock_within<T>(mutex: &Mutex<T>, wait: Duration) -> Option<MutexGuard<'_, T>>
 }
 
 /// Ends the process at once, running nothing more of it.
-fn exit_now(status: i32) -> ! {
+pub(super) fn exit_now(status: i32) -> ! {
     // SAFETY: _exit ends the process; nothing after it runs.
     unsafe { libc::_exit(status) }
 }

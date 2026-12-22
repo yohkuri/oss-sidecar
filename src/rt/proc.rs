@@ -28,6 +28,10 @@
 //! last. The child does that itself, after the fork, so every child is
 //! forked rather than spawned with `posix_spawn`.
 //!
+//! Ctrl-C during a command stops the child too, as [`super::interrupt`]
+//! says. One that shares the terminal's session has had its own SIGINT, and
+//! gets SIGTERM before SIGKILL as well, so that Git removes its lock files.
+//!
 //! Under a [`Watch`], the child starts through it and is registered there,
 //! and the watchdog stops it at the deadline. The leader is then reaped only
 //! once it is off the register before the deadline, as [`Watch`] says.
@@ -44,6 +48,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::deadline::{Deadline, Expired};
+use super::interrupt;
 use super::watch::Watch;
 
 /// The time between SIGTERM and SIGKILL to a child's group.
@@ -86,6 +91,8 @@ pub enum Error {
     Expired,
     /// The child took longer than its timeout: Python's `TimeoutExpired`.
     Timeout,
+    /// A SIGINT came, which ends the command once [`interrupt::hold`] does.
+    Interrupted,
     /// It could not start.
     NotStarted(io::Error),
     /// Reading its pipes or waiting for it failed once it had started.
@@ -107,6 +114,7 @@ impl fmt::Display for Error {
         match self {
             Error::Expired => Expired.fmt(f),
             Error::Timeout => f.write_str("the child timed out"),
+            Error::Interrupted => f.write_str("interrupted"),
             Error::NotStarted(e) => write!(f, "could not start: {e}"),
             Error::Os(e) => e.fmt(f),
             Error::Lost => f.write_str("the child was reaped elsewhere; how it ended is unknown"),
@@ -132,6 +140,10 @@ pub fn run<S: AsRef<OsStr>>(
     options: Options<'_>,
 ) -> Result<Output, Error> {
     deadline.check()?;
+    let _held = interrupt::hold();
+    if interrupt::pending() {
+        return Err(Error::Interrupted);
+    }
     let own_session = deadline.is_armed() || options.timeout.is_some();
     let watch = deadline.watch();
     let spawned = match watch {
@@ -161,6 +173,9 @@ pub fn run<S: AsRef<OsStr>>(
         drop(child);
     }
     deadline.check()?;
+    if interrupt::pending() {
+        return Err(Error::Interrupted);
+    }
     finished
 }
 
@@ -440,17 +455,24 @@ pub(super) fn pollfd(fd: Option<i32>, events: libc::c_short) -> libc::pollfd {
     }
 }
 
-/// Waits until a pipe is ready; `Timeout` once `limit` has passed. A wait
-/// that returns late, with the pipes at their end, is caught by [`wait`].
+/// Waits until a pipe is ready; `Timeout` once `limit` has passed, and
+/// `Interrupted` after a SIGINT. A wait that returns late, with the pipes at
+/// their end, is caught by [`wait`].
 fn poll(fds: &mut [libc::pollfd], limit: Option<Instant>) -> Result<(), Error> {
     loop {
-        let millis = match limit {
+        if interrupt::pending() {
+            return Err(Error::Interrupted);
+        }
+        // A SIGINT ends the wait, but not one that came just before it.
+        let pause = interrupt::taken_over().then(|| Instant::now() + LONGEST_PAUSE);
+        let millis = match earliest(limit, pause) {
             None => -1,
-            Some(limit) => {
-                let left = limit.saturating_duration_since(Instant::now());
-                if left.is_zero() {
+            Some(until) => {
+                let now = Instant::now();
+                if limit.is_some_and(|limit| now >= limit) {
                     return Err(Error::Timeout);
                 }
+                let left = until.saturating_duration_since(now);
                 // Rounded up, so that the wait does not end short of the limit.
                 i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
             }
@@ -513,13 +535,21 @@ fn feed(pipe: &mut Option<ChildStdin>, input: &mut &[u8]) -> Result<(), Error> {
 
 /// The child's exit code once it exits, reaped; `Timeout` when `limit`
 /// comes first, as Python's `communicate` checks its timeout after each
-/// wait. A leader found exited only after the limit is left to [`stop`],
-/// which can still reach the descendants it may have left.
+/// wait, and `Interrupted` after a SIGINT. Without a limit a SIGINT does not
+/// end the wait: from a terminal, the child had it too. A leader found
+/// exited only after the limit is left to [`stop`], which can still reach
+/// the descendants it may have left.
 fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Result<i32, Error> {
     let Some(limit) = limit else {
         return reap(child, watch);
     };
-    match settled(child.id() as libc::pid_t, limit).map_err(Error::Os)? {
+    let pid = child.id() as libc::pid_t;
+    let state = pause_until(limit, || {
+        let state = leader(pid, false)?;
+        Ok(Some(state).filter(|state| *state != Leader::Running || interrupt::pending()))
+    });
+    match state.map_err(Error::Os)? {
+        Some(Leader::Running) => Err(Error::Interrupted),
         Some(Leader::Gone) => Err(lost(child, watch)),
         Some(Leader::Exited) if Instant::now() < limit => reap(child, watch),
         _ => Err(Error::Timeout),
@@ -601,6 +631,12 @@ fn stop(child: &mut Child, own_session: bool, watch: Option<&Watch>) -> Option<E
     } else if own_session {
         stop_group(child, watch)
     } else {
+        if interrupt::pending() {
+            let pid = child.id() as libc::pid_t;
+            // SAFETY: a plain system call on a child not yet reaped.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            let _ = settled(pid, Instant::now() + GRACE);
+        }
         #[cfg(test)]
         tests::event(tests::Event::Signal(libc::SIGKILL));
         let _ = child.kill();
