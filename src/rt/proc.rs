@@ -458,13 +458,8 @@ fn read_all(
         poll(&mut fds, limit)?;
         if fds[0].revents != 0 {
             drain(&mut child.stdout, &mut buf, &mut stdout)?;
-            if let Some(until) = until {
-                if until(&stdout) {
-                    return Ok((stdout, stderr, true));
-                }
-                if child.stdout.is_none() {
-                    stdin = None;
-                }
+            if until.is_some_and(|until| until(&stdout)) {
+                return Ok((stdout, stderr, true));
             }
         }
         if fds[1].revents != 0 {
@@ -472,9 +467,10 @@ fn read_all(
         }
         if fds[2].revents != 0 {
             feed(&mut stdin, &mut input)?;
-            if input.is_empty() && until.is_none() {
-                stdin = None;
-            }
+        }
+        // Once all is written, it is held open only for an answer to come.
+        if input.is_empty() && (until.is_none() || child.stdout.is_none()) {
+            stdin = None;
         }
     }
     Ok((stdout, stderr, false))

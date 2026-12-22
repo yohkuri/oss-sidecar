@@ -234,7 +234,7 @@
 "test_doctor.GlobalDoctorTest.test_missing_agent_directory_is_skipped" = "rust:oss-sidecar/test/doctor::an_agent_that_is_not_there_is_skipped"
 "test_doctor.GlobalDoctorTest.test_missing_executable" = "rust:oss-sidecar/test/doctor::a_registration_that_differs_is_told"
 "test_doctor.GlobalDoctorTest.test_project_instructions_without_registration" = "rust:oss-sidecar/test/doctor::hooks_that_a_setting_turns_off_are_told"
-"test_doctor.GlobalDoctorTest.test_registered_exe_reads_the_prelude" = "rust:oss-sidecar/lib/oss_sidecar::doctor::global::tests::a_registered_command_names_its_executable"
+"test_doctor.GlobalDoctorTest.test_registered_exe_reads_the_prelude" = "rust:oss-sidecar/lib/oss_sidecar::prelude::tests::a_registered_command_names_its_executable"
 "test_doctor.GlobalDoctorTest.test_registered_hooks_are_ok" = "rust:oss-sidecar/test/doctor::what_setup_prints_is_ok_for_every_agent"
 "test_doctor.GlobalDoctorTest.test_shell_that_prints" = "rust:oss-sidecar/test/doctor::what_the_shell_prints_is_told"
 "test_doctor.GlobalDoctorTest.test_unregistered_and_outdated" = "rust:oss-sidecar/test/doctor::a_registration_that_differs_is_told"

@@ -6,6 +6,7 @@ mod support;
 use std::fs;
 use std::os::unix::fs::symlink;
 
+use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
 use support::linked::{Linked, put, told};
@@ -68,8 +69,8 @@ fn found(fx: &Linked, state: &str) -> Vec<String> {
 }
 
 /// What came of asking Codex, where it is the only agent: the findings after
-/// Claude Code's and those of Codex's events, before Antigravity's and the
-/// shell's.
+/// Claude Code's and those of Codex's events, before the shell's and
+/// Antigravity's.
 fn asked(findings: &[String]) -> &[String] {
     &findings[1 + EVENTS.len()..findings.len() - 2]
 }
@@ -90,16 +91,9 @@ fn running(file: &str) -> Vec<Value> {
         "post_tool_use",
         "stop",
     ];
-    let rows = places.iter().map(|place| (file, format!("{place}:0:0")));
-    rows.map(|(file, place)| row(file, &place, true.into(), "trusted"))
-        .collect()
-}
-
-/// The version of Codex whose options the tool knows.
-fn known() -> String {
-    let table = include_str!("../src/codex/codex-args.json");
-    let table: Value = serde_json::from_str(table).unwrap();
-    table["version"].as_str().unwrap().to_owned()
+    places
+        .map(|place| row(file, &format!("{place}:0:0"), true.into(), "trusted"))
+        .to_vec()
 }
 
 /// A Codex of the version known, with hooks on, that lists `hooks` and gives
@@ -149,11 +143,11 @@ fn what_setup_prints_is_ok_for_every_agent() {
     want.extend(EVENTS.map(|event| format!("ok: claude {event}")));
     want.extend(EVENTS.map(|event| format!("ok: codex {event}")));
     want.extend(EVENTS.map(|event| format!("ok: codex {event}: enabled and trusted in Codex")));
+    want.push("ok: /bin/sh -c true prints nothing".into());
     want.extend(
         ["SessionStart", "PreInvocation", "PostToolUse", "Stop"]
             .map(|event| format!("ok: antigravity {event}")),
     );
-    want.push("ok: /bin/sh -c true prints nothing".into());
     assert_eq!((code, findings), (0, want));
 }
 
@@ -170,7 +164,8 @@ fn an_agent_that_is_not_there_is_skipped() {
             "{finding}"
         );
     }
-    assert_eq!((code, findings.len()), (0, 4));
+    // Nor is the shell of Codex's hooks checked.
+    assert_eq!((code, findings.len()), (0, 3));
 
     // One that is, but without the hooks, is not. Codex is not asked then.
     fs::create_dir(fx.at("home/.codex")).unwrap();
@@ -281,11 +276,16 @@ fn a_configuration_that_does_not_read_is_unchecked() {
     put(&fx.at("home/.claude/settings.json"), "[]");
     register(&fx, "codex", CODEX, same);
     put(&fx.at("home/.codex/config.toml"), "[features\n");
+    let hooks = fx.at("home/.gemini/config/hooks.json");
+    put(&hooks, "");
+    fs::remove_file(&hooks).unwrap();
+    symlink("missing", &hooks).unwrap();
     let (code, findings) = doctor(&fx, &[]);
     let of = |file: &str| format!("invalid: {}: ", fx.at(file));
     assert!(findings[0].starts_with(&of("home/.claude/settings.json")));
     assert!(findings[1].starts_with(&of("home/.codex/config.toml")));
-    assert_eq!((code, findings.len()), (2, 4), "{findings:?}");
+    assert!(findings[2].starts_with(&of("home/.gemini/config/hooks.json")));
+    assert_eq!((code, findings.len()), (2, 3), "{findings:?}");
 
     let looped = fx.at("loop");
     symlink("loop", &looped).unwrap();
@@ -298,11 +298,17 @@ fn a_configuration_that_does_not_read_is_unchecked() {
 #[test]
 fn what_the_shell_prints_is_told() {
     let fx = home();
+    register(&fx, "codex", CODEX, same);
+    codex(&fx, running(&fx.at(CODEX)), &[]);
     let shell = fx.at("sh");
+    let with = |shell: &str| {
+        let (code, mut findings) = doctor(&fx, &[("SHELL", shell)]);
+        // Before Antigravity's.
+        (code, findings.remove(findings.len() - 2))
+    };
     let says = |body: &str| {
         executable(&shell, &format!("#!/bin/sh\n{body}\n"), 0o755);
-        let (code, findings) = doctor(&fx, &[("SHELL", &shell)]);
-        (code, findings.last().unwrap().clone())
+        with(&shell)
     };
     let of = |rest: &str| format!("shell: {} -c true {rest}", fx.at("sh"));
     let (code, loud) = says("echo hello");
@@ -314,18 +320,17 @@ fn what_the_shell_prints_is_told() {
         of("exited 3: why; Codex runs hooks this way where that is your login shell")
     );
     assert_eq!(code, 1);
-    let (code, findings) = doctor(&fx, &[("SHELL", "/nonexistent/sh")]);
-    assert!(findings[3].starts_with("shell: /nonexistent/sh -c true: could not start"));
+    let (code, missing) = with("/nonexistent/sh");
+    assert!(missing.starts_with("shell: /nonexistent/sh -c true: could not start"));
     assert_eq!(code, 2);
-    let (code, findings) = doctor(&fx, &[("SHELL", "")]);
-    assert!(findings[3].starts_with("note: SHELL is not set"));
+    let (code, unset) = with("");
+    assert!(unset.starts_with("note: SHELL is not set"));
     assert_eq!(code, 0);
 }
 
 #[test]
 fn codex_says_which_hooks_it_runs() {
     let fx = home();
-    let mut last = String::new();
     register(&fx, "codex", CODEX, |snippet| {
         // The last hook is second in its group, and in the second group.
         let other = json!({"type": "command", "command": "other"});
@@ -335,7 +340,6 @@ fn codex_says_which_hooks_it_runs() {
             .unwrap()
             .insert(0, other.clone());
         stop.insert(0, json!({"hooks": [other]}));
-        last.push_str("stop:1:1");
     });
     let file = fx.at(CODEX);
     let of = |place: &str, enabled: Value, trust: &str| row(&file, place, enabled, trust);
@@ -343,7 +347,7 @@ fn codex_says_which_hooks_it_runs() {
         of("session_start:0:0", true.into(), "modified"),
         of("user_prompt_submit:0:0", true.into(), "untrusted"),
         of("post_tool_use:0:0", false.into(), "trusted"),
-        of(&last, true.into(), "managed"),
+        of("stop:1:1", true.into(), "managed"),
     ];
     codex(&fx, hooks.clone(), &["not about a hook that is missing"]);
     let (code, findings) = doctor(&fx, &[]);

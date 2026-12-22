@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::base::env::var;
+
 /// The agents whose hooks the tool answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {
@@ -78,8 +80,7 @@ impl Agent {
                 add(Some(
                     text("cwd").filter(|given| !given.is_empty()).unwrap_or(cwd),
                 ));
-                let project = env.iter().rfind(|(key, _)| key == "CLAUDE_PROJECT_DIR");
-                add(project.and_then(|(_, value)| value.to_str()));
+                add(var(env, "CLAUDE_PROJECT_DIR").and_then(OsStr::to_str));
             }
             Agent::Codex => add(Some(cwd)),
             Agent::Antigravity => {
@@ -291,34 +292,31 @@ impl Agent {
         }
     }
 
-    /// The object to merge into the agent's user configuration, with
-    /// `handler(event)` as each event's hook.
+    /// What the agent's user configuration holds for `event` with `handler`
+    /// as its hook: a matcher group, or the handler itself.
     ///
     /// Claude Code's PostToolUse runs only for the tools whose writes count;
     /// its SessionStart has no matcher, so it also runs on resume, clear and
     /// compact. Codex hashes the timeout into the hook's identity, so
-    /// changing it means reviewing the hook again. Antigravity's entry is
-    /// named, and only its PostToolUse takes a matcher.
-    pub fn snippet(self, handler: impl Fn(&str) -> Value) -> Value {
-        // An entry of a matcher, when there is one, and the hooks, in this
-        // order.
-        let entry = |matcher: Option<&str>, hooks: Value| {
-            let mut entry = Map::new();
-            if let Some(matcher) = matcher {
-                entry.insert("matcher".into(), matcher.into());
+    /// changing it means reviewing the hook again. Of Antigravity's events
+    /// only PostToolUse takes a matcher.
+    pub fn entry(self, event: &str, handler: Value) -> Value {
+        match (self, event) {
+            (Agent::Claude, "PostToolUse") => {
+                json!({"matcher": "Write|Edit|Bash", "hooks": [handler]})
             }
-            entry.insert("hooks".into(), hooks);
-            Value::Array(vec![Value::Object(entry)])
-        };
+            (Agent::Claude | Agent::Codex, _) => json!({"hooks": [handler]}),
+            (Agent::Antigravity, "PostToolUse") => json!({"matcher": "*", "hooks": [handler]}),
+            (Agent::Antigravity, _) => handler,
+        }
+    }
+
+    /// The object to merge into the agent's user configuration, with
+    /// `handler(event)` as each event's hook. Antigravity's has a name.
+    pub fn snippet(self, handler: impl Fn(&str) -> Value) -> Value {
         let hooks = self.events().into_iter().map(|event| {
-            let hooks = Value::Array(vec![handler(event)]);
-            let entries = match (self, event) {
-                (Agent::Claude, "PostToolUse") => entry(Some("Write|Edit|Bash"), hooks),
-                (Agent::Claude | Agent::Codex, _) => entry(None, hooks),
-                (Agent::Antigravity, "PostToolUse") => entry(Some("*"), hooks),
-                (Agent::Antigravity, _) => hooks,
-            };
-            (event.to_owned(), entries)
+            let entry = self.entry(event, handler(event));
+            (event.to_owned(), json!([entry]))
         });
         let name = match self {
             Agent::Claude | Agent::Codex => "hooks",

@@ -70,7 +70,8 @@ fn executable(exe: Option<&str>, home: Option<&OsStr>, path: Option<&OsStr>) -> 
 /// The JSON for `agent`, with `exe` the executable as `prelude::word` writes
 /// it.
 pub fn snippet(agent: Agent, exe: &str) -> String {
-    format!("{:#}", prelude::registration(agent, exe))
+    let snippet = agent.snippet(|event| prelude::handler(agent, event, exe));
+    format!("{snippet:#}")
 }
 
 /// `value` quoted for a Git config file, where `;` and `#` would start a

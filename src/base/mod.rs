@@ -5,6 +5,7 @@
 //! callers report such a path as an error before it gets this far.
 
 pub mod digest;
+pub mod env;
 pub mod json;
 pub mod posix_path;
 pub mod shlex;

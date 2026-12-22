@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::{Call, PREFIX, Result};
 use crate::NAME;
+use crate::base::env::var;
 use crate::base::posix_path::{self, join};
 use crate::codex::trust::{self, Level};
 use crate::connection::codex;
@@ -19,11 +20,7 @@ pub(super) const TRACKED_TOLD: &str = "codex-tracked";
 
 /// The user's home directory, as `HOME` in `env` gives it.
 pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
-    let home = env.iter().rfind(|(key, _)| key == "HOME");
-    Ok(posix_path::expanduser(
-        "~",
-        home.map(|(_, value)| value.as_os_str()),
-    )?)
+    Ok(posix_path::expanduser("~", var(env, "HOME"))?)
 }
 
 /// The first of `candidates` inside a worktree whose clone has a link of

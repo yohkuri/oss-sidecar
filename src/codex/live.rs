@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::fsx::same_path;
 use crate::rt::Deadline;
 use crate::rt::proc::{self, Options};
 
@@ -21,16 +22,29 @@ const INITIALIZE: u8 = 1;
 const FEATURES: u8 = 2;
 const HOOKS: u8 = 3;
 
+/// Whether Codex runs a hook it loaded.
+#[derive(Debug, PartialEq)]
+pub enum Status {
+    Trusted,
+    /// Turned off by the user.
+    Off,
+    /// Trusted, but for another definition.
+    Modified,
+    Untrusted,
+    /// What no version known says.
+    Unknown {
+        enabled: Value,
+        trust: Value,
+    },
+}
+
 /// A hook as Codex lists it.
 #[derive(Debug, PartialEq)]
-pub struct Hook {
+struct Hook {
     /// The path of its file, its event and its indexes there.
-    pub key: String,
-    pub path: String,
-    /// Whether it is on, a boolean in the versions known.
-    pub enabled: Value,
-    /// Whether Codex trusts it, a word in the versions known.
-    pub trust: Value,
+    key: String,
+    path: String,
+    status: Status,
 }
 
 #[derive(Debug, PartialEq)]
@@ -40,8 +54,22 @@ pub struct Answer {
     /// `features.hooks`, when Codex tells.
     pub feature: Option<bool>,
     /// The hooks it loaded, whether it runs them or not.
-    pub hooks: Vec<Hook>,
+    hooks: Vec<Hook>,
     pub warnings: Vec<String>,
+}
+
+impl Answer {
+    /// What Codex says of the hook at `index` in the matcher group `group`
+    /// of `event` in `file`, or None when it did not load it. Codex may spell
+    /// the file's path in another way.
+    pub fn status(&self, file: &str, event: &str, group: usize, index: usize) -> Option<&Status> {
+        let place = format!("{}:{group}:{index}", snake(event));
+        let hook = self.hooks.iter().find(|hook| {
+            hook.key == format!("{}:{place}", hook.path)
+                && same_path(&hook.path, file).unwrap_or(false)
+        });
+        hook.map(|hook| &hook.status)
+    }
 }
 
 /// Asks the Codex at `exe`, started with `env`, for the hooks of a session
@@ -92,8 +120,7 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
     let hooks = hooks.iter().map(|hook| Hook {
         key: text(&hook["key"]),
         path: text(&hook["sourcePath"]),
-        enabled: hook["enabled"].clone(),
-        trust: hook["trustStatus"].clone(),
+        status: status(&hook["enabled"], &hook["trustStatus"]),
     });
     let result = |id| reply(&output.stdout, id).map(|mut reply| reply["result"].take());
     Ok(Answer {
@@ -107,12 +134,36 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
     })
 }
 
-/// The response to the request `id` among the complete lines of `stdout`. A
-/// request of Codex's own may have the same id.
+fn status(enabled: &Value, trust: &Value) -> Status {
+    match (enabled.as_bool(), trust.as_str()) {
+        (Some(false), _) => Status::Off,
+        (Some(true), Some("trusted" | "managed")) => Status::Trusted,
+        (Some(true), Some("modified")) => Status::Modified,
+        (Some(true), Some("untrusted")) => Status::Untrusted,
+        _ => Status::Unknown {
+            enabled: enabled.clone(),
+            trust: trust.clone(),
+        },
+    }
+}
+
+/// `SessionStart` as `session_start`, as Codex writes an event in a key.
+fn snake(event: &str) -> String {
+    let mut out = String::new();
+    for c in event.chars() {
+        if c.is_ascii_uppercase() && !out.is_empty() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// The response to the request `id` among the lines of `stdout`. A request
+/// of Codex's own may have the same id.
 fn reply(stdout: &[u8], id: u8) -> Option<Value> {
-    let lines = stdout.split_inclusive(|&byte| byte == b'\n');
+    let lines = stdout.split(|&byte| byte == b'\n');
     lines
-        .filter(|line| line.ends_with(b"\n"))
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .find(|message| message["id"] == id && message.get("method").is_none())
 }
@@ -168,8 +219,7 @@ done"#
         let hook = Hook {
             key: "/h:stop:0:0".into(),
             path: "/h".into(),
-            enabled: true.into(),
-            trust: "trusted".into(),
+            status: Status::Trusted,
         };
         let want = Answer {
             version: Some("1.2.3".into()),

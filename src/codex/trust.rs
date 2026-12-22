@@ -16,6 +16,7 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
+use crate::base::env::var;
 use crate::base::posix_path::{abspath, basename, dirname, join, normpath, user_home};
 use crate::base::{self, text};
 use crate::fsx::{FileType, Found, path_kind, read_regular};
@@ -119,11 +120,7 @@ pub fn check_markers(env: &[(OsString, OsString)], profiles: &[String]) -> Resul
 /// Codex's home directory. An empty CODEX_HOME, or one that is not UTF-8,
 /// counts as unset (source, codex-cli 0.173.0).
 pub fn home(env: &[(OsString, OsString)]) -> Result<String, Error> {
-    let value = |name: &str| {
-        let found = env.iter().find(|(key, _)| key == name);
-        found.map(|(_, value)| value.as_os_str())
-    };
-    let explicit = value("CODEX_HOME").and_then(OsStr::to_str);
+    let explicit = var(env, "CODEX_HOME").and_then(OsStr::to_str);
     if let Some(home) = explicit.filter(|home| !home.is_empty()) {
         if !Path::new(home).is_dir() {
             let why = format!("CODEX_HOME={home} is not a directory");
@@ -131,7 +128,7 @@ pub fn home(env: &[(OsString, OsString)]) -> Result<String, Error> {
         }
         return Ok(home.to_owned());
     }
-    let home = user_home(value("HOME")).and_then(|home| home.map(|h| abspath(&h)).transpose());
+    let home = user_home(var(env, "HOME")).and_then(|home| home.map(|h| abspath(&h)).transpose());
     match home {
         Ok(Some(home)) => Ok(join(&home, ".codex")),
         Ok(None) => Err(Error::NoHome(

@@ -614,8 +614,9 @@ runs first. Text it printed joined the hook's stdout, and Codex then took the
 whole output, JSON included, as plain context (measured: `codex-hook-shell`).
 That shell is usually not taken from `SHELL`: it is the account's when that is
 zsh, bash or sh, and otherwise zsh on macOS and bash elsewhere (codex-cli
-0.179.0, source). `doctor --global` checks that `$SHELL -c true` prints nothing,
-which tells of Codex's hooks only where the two are the same.
+0.179.0, source). Where a hook is registered with Codex, `doctor --global`
+checks that `$SHELL -c true` prints nothing, which tells of Codex's hooks only
+where the two are the same.
 
 ### Deadlines and failures
 
@@ -2211,10 +2212,10 @@ sidecar --version                                      print the version
   every event the snippet registers, its executable, and whether the handler and
   its matcher still equal what `setup` prints; Claude Code's `disableAllHooks`
   and Project instructions; a disabled Antigravity entry; for Codex the hooks in
-  `hooks.json` and in `config.toml`, and what is under
-  [Weak points](#weak-points); that `$SHELL -c true` exits 0 and prints nothing;
-  and, outside a clone the guard checks, the guard's hooks in the global and
-  system Git config. Each module adds its own checks.
+  `hooks.json` and in `config.toml`, what is under [Weak points](#weak-points)
+  and, where one is registered, that `$SHELL -c true` exits 0 and prints
+  nothing; and, outside a clone the guard checks, the guard's hooks in the
+  global and system Git config. Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what
@@ -2392,8 +2393,10 @@ sidecar --version                                      print the version
   and otherwise looks for a trust record of each. It reads `features.hooks` from
   `codex features list`, or else from `config.toml`, notes when it cannot tell,
   and then still checks each hook. It shows only the warnings of Codex that name
-  the hook's file, says nothing of Codex's version, and takes a hook of Claude
-  Code outside a matcher group for a registered one.
+  the hook's file, says nothing of Codex's version, takes a hook of Claude Code
+  outside a matcher group for a registered one and a settings file that is a
+  broken symlink for a missing one, and runs `$SHELL -c true` without a hook of
+  Codex too.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes
