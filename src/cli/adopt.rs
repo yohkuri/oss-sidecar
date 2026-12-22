@@ -2,7 +2,7 @@
 
 use std::env;
 
-use super::link::note_trust;
+use super::link::linked;
 use super::new::checkout_root;
 use super::{Printed, Result, with_git_writing};
 use crate::base::posix_path;
@@ -22,15 +22,7 @@ pub(super) fn run(
         let top = checkout_root(git, checkout)?;
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
-        Ok(
-            match adopt::adopt(git, &home, store, &top, public, template, &mut report) {
-                Ok(worktrees) => {
-                    note_trust(&worktrees, &mut report);
-                    report.into()
-                }
-                // After what was done until then.
-                Err(why) => Printed::failed("adopt", report, &*why),
-            },
-        )
+        let adopted = adopt::adopt(git, &home, store, &top, public, template, &mut report);
+        Ok(linked("adopt", adopted, report))
     })
 }

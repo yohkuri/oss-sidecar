@@ -121,6 +121,16 @@ impl Linked {
         ]
     }
 
+    /// Makes the personal template `name` with `files`, by their path in it,
+    /// and returns its directory.
+    pub fn template(&self, name: &str, files: &[(&str, &str)]) -> String {
+        let root = self.at(&format!("home/.config/oss-sidecar/templates/{name}"));
+        for (path, content) in files {
+            put(&format!("{root}/{path}"), content);
+        }
+        root
+    }
+
     /// What Git prints, without the line feed at its end.
     pub fn git(&self, args: &[&str]) -> String {
         let mut git = self.isolated(Command::new("git"));

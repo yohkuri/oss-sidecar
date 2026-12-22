@@ -487,21 +487,10 @@ fn a_remote_that_names_no_repository_says_to_add_one() {
 const JA_MANIFEST: &str = "[handoff]\nsections = [\"次にやること\", \"検討して見送ったこと\", \
                            \"済んだこと\"]\n\n[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n";
 
-/// Makes the personal template `name` with `files`, by their path in it,
-/// and returns its directory.
-fn template(fx: &Linked, name: &str, files: &[(&str, &str)]) -> String {
-    let root = fx.at(&format!("home/.config/oss-sidecar/templates/{name}"));
-    for (path, content) in files {
-        put(&format!("{root}/{path}"), content);
-    }
-    root
-}
-
 #[test]
 fn a_personal_template() {
     let fx = checkout();
-    let root = template(
-        &fx,
+    let root = fx.template(
         "ja",
         &[
             (".sidecar/manifest.toml", JA_MANIFEST),
@@ -536,8 +525,7 @@ fn a_personal_template() {
 fn rules_go_last_in_the_files_line_endings() {
     let fx = checkout();
     let ignore = ".state/\r\n!.state/\r\n*.log";
-    template(
-        &fx,
+    fx.template(
         "crlf",
         &[
             (".sidecar/manifest.toml", ""),
@@ -559,8 +547,7 @@ fn rules_the_gitignore_already_gives_are_not_added() {
     // Only rules that clones share count.
     exclude(&fx, "__pycache__/\n");
     let ignore = ".state\ntranslations/";
-    template(
-        &fx,
+    fx.template(
         "given",
         &[
             (".sidecar/manifest.toml", ""),
@@ -576,8 +563,7 @@ fn rules_the_gitignore_already_gives_are_not_added() {
 #[test]
 fn an_ignored_template_file_is_reported() {
     let fx = checkout();
-    template(
-        &fx,
+    fx.template(
         "hidden",
         &[
             (".sidecar/manifest.toml", ""),
@@ -657,13 +643,13 @@ fn bad_templates_are_refused_before_anything_is_written() {
         ),
     ];
     for (name, path, content, why) in cases {
-        let root = template(&fx, name, &good);
+        let root = fx.template(name, &good);
         put(&format!("{root}/{path}"), content);
         let ran = new(&fx, &["foo", "--template", name]);
         failed_without_sidecar(&fx, &ran, why);
     }
-    template(&fx, "missing", &good[..1]);
-    let root = template(&fx, "link", &good);
+    fx.template("missing", &good[..1]);
+    let root = fx.template("link", &good);
     std::os::unix::fs::symlink("config.md", format!("{root}/alias.md")).unwrap();
     for (name, why) in [
         ("missing", "a template needs it"),
@@ -680,8 +666,7 @@ fn a_file_named_in_nfd_is_found_in_the_commit() {
     let fx = checkout();
     // Git on macOS commits it in NFC.
     let name = "\u{30ab}\u{3099}\u{30a4}\u{30c9}.md";
-    template(
-        &fx,
+    fx.template(
         "nfd",
         &[
             (".sidecar/manifest.toml", ""),

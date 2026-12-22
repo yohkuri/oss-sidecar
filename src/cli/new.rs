@@ -3,11 +3,11 @@
 
 use std::env;
 
-use super::link::{note_trust, toplevel};
+use super::link::{linked, toplevel};
 use super::{Printed, Result, with_git_writing};
 use crate::base::posix_path;
 use crate::git::Git;
-use crate::link::new::{self, Outcome};
+use crate::link::new;
 use crate::manifest;
 use crate::report::Report;
 
@@ -24,16 +24,8 @@ pub(super) fn run(
         let top = checkout_root(git, checkout)?;
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
-        Ok(
-            match new::new(git, &home, &top, name, public, template, &mut report)? {
-                Outcome::Linked(worktrees) => {
-                    note_trust(&worktrees, &mut report);
-                    report.into()
-                }
-                // After what was done until then.
-                Outcome::Unlinked(why) => Printed::failed("new", report, &*why),
-            },
-        )
+        let made = new::new(git, &home, &top, name, public, template, &mut report);
+        Ok(linked("new", made, report))
     })
 }
 

@@ -48,9 +48,10 @@ const READ: [&str; 3] = [GITIGNORE, MANIFEST_PATH, CONFIG_MD];
 /// `home` is the user's home directory.
 ///
 /// What would stop it before the link stops it before it writes anything,
-/// and a sidecar left half made is removed, after Ctrl-C too. What the link
-/// did goes to `report`; a link that fails leaves the sidecar, and says how
-/// to resume.
+/// and a sidecar left half made is removed, after Ctrl-C too. What was done
+/// goes to `report`, also before an error stops it; a link that fails leaves
+/// the sidecar, and says how to resume. Returns the roots of the worktrees
+/// that the link reached.
 pub fn new(
     git: &Git,
     home: &str,
@@ -59,7 +60,7 @@ pub fn new(
     public: Option<&str>,
     template: Option<&str>,
     report: &mut Report,
-) -> Result<Outcome> {
+) -> Result<Vec<String>> {
     let checkout = Checkout::find(git, top)?;
     let Some(main) = checkout.main.as_deref() else {
         let why = format!(
@@ -114,19 +115,7 @@ pub fn new(
             template.name
         ),
     );
-    Ok(match link_first(git, home, &real, top, report) {
-        Ok(worktrees) => Outcome::Linked(worktrees),
-        Err(why) => Outcome::Unlinked(why),
-    })
-}
-
-/// How `new` ended once the sidecar was made.
-#[derive(Debug)]
-pub enum Outcome {
-    /// The roots of the worktrees the link reached.
-    Linked(Vec<String>),
-    /// Why the link failed, and how to resume it.
-    Unlinked(Box<dyn std::error::Error>),
+    link_first(git, home, &real, top, report)
 }
 
 /// Links the clone of the worktree at `top` to the finished sidecar at

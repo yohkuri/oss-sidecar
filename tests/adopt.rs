@@ -5,6 +5,7 @@ mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 
 use support::executable;
 use support::fresh::Ran;
@@ -19,18 +20,13 @@ const CONFIG: (&str, &str) = ("config.md", "# mine\n");
 fn built(files: &[(&str, &str)]) -> Linked {
     let fx = Linked::checkout();
     fx.identify();
-    build(&fx, "foo-local", files);
-    fx
-}
-
-/// Makes the repository `name`, whose first commit holds `files`.
-fn build(fx: &Linked, name: &str, files: &[(&str, &str)]) {
-    fx.git(&["init", "-q", "-b", "main", name]);
+    fx.git(&["init", "-q", "-b", "main", "foo-local"]);
     for (path, content) in files {
-        put(&fx.at(&format!("{name}/{path}")), content);
+        put(&fx.at(&format!("foo-local/{path}")), content);
     }
-    fx.git(&["-C", name, "add", "-A", "-f"]);
-    fx.git(&["-C", name, "commit", "-qm", "built by hand"]);
+    fx.git(&["-C", "foo-local", "add", "-A", "-f"]);
+    fx.git(&["-C", "foo-local", "commit", "-qm", "built by hand"]);
+    fx
 }
 
 fn adopt(fx: &Linked, args: &[&str]) -> Ran {
@@ -44,8 +40,7 @@ fn read(fx: &Linked, path: &str) -> String {
 
 /// The files of the repository `name` that are not committed as they are.
 fn status(fx: &Linked, name: &str) -> String {
-    let args = ["status", "--porcelain", "-uall", "--ignored"];
-    fx.git(&[&["-C", name], &args[..]].concat())
+    fx.git(&["-C", name, "status", "--porcelain", "-uall", "--ignored"])
 }
 
 /// Asserts that `args` are refused with `why`, and that nothing was
@@ -61,19 +56,15 @@ fn refused(fx: &Linked, args: &[&str], why: &str) {
     assert!(!config.contains("oss-sidecar.store"), "{config}");
 }
 
-/// Makes the personal template `name` with `files`.
-fn template(fx: &Linked, name: &str, files: &[(&str, &str)]) {
-    for (path, content) in files {
-        let root = format!("home/.config/oss-sidecar/templates/{name}");
-        put(&fx.at(&format!("{root}/{path}")), content);
-    }
-}
-
-/// Gives `foo-local` the remote github.com/me/foo-local, whose visibility
-/// `gh` tells.
-fn published(fx: &Linked, visibility: &str) {
+/// Gives `foo-local` the remote github.com/me/foo-local.
+fn publish(fx: &Linked) {
     let url = "https://github.com/me/foo-local";
     fx.git(&["-C", "foo-local", "remote", "add", "origin", url]);
+}
+
+/// [`publish`], with a `gh` that tells its visibility.
+fn published(fx: &Linked, visibility: &str) {
+    publish(fx);
     let answer = format!("{{\"full_name\": \"me/foo-local\", \"visibility\": \"{visibility}\"}}");
     let script = format!(
         "#!/bin/sh\n[ \"$*\" = 'api --hostname github.com repos/me/foo-local' ] || exit 9\n\
@@ -127,7 +118,7 @@ fn a_template_gives_the_modules_only() {
         ("config.md", "# the template's\n"),
         ("extra.md", "x\n"),
     ];
-    template(&fx, "mine", &files);
+    fx.template("mine", &files);
     let ran = adopt(&fx, &["foo-local", "foo", "--template", "mine"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &["with the mine template's modules"]);
@@ -164,8 +155,8 @@ fn without_a_remote_the_public_id_is_given_and_recorded() {
     let fx = built(&[CONFIG]);
     fx.git(&["-C", "foo", "remote", "remove", "origin"]);
     refused(&fx, &["foo-local", "foo"], "has no remote; pass --public");
-    let public = ["--public", "github.com/example/bare"];
-    let ran = adopt(&fx, &[&["foo-local", "foo"], &public[..]].concat());
+    let args = ["foo-local", "foo", "--public", "github.com/example/bare"];
+    let ran = adopt(&fx, &args);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let bound = fx.git(&["-C", "foo", "config", "oss-sidecar.public"]);
     assert_eq!(bound, "github.com/example/bare");
@@ -217,11 +208,9 @@ fn a_symlink_where_it_would_write_is_refused() {
         (".sidecar/manifest.toml", "already has"),
         (".state", ".state: not a directory"),
     ] {
-        let fx = built(&[CONFIG, (".sidecar/notes.md", "x\n")]);
+        let fx = built(&[CONFIG]);
         let at = fx.at(&format!("foo-local/{path}"));
-        if path == ".sidecar" {
-            fs::remove_dir_all(&at).unwrap();
-        }
+        fs::create_dir_all(Path::new(&at).parent().unwrap()).unwrap();
         symlink("../elsewhere", &at).unwrap();
         refused(&fx, &["foo-local", "foo"], why);
     }
@@ -237,12 +226,11 @@ fn what_new_or_link_would_refuse_is_refused() {
         "github.com/example/foo",
     ];
     refused(&fx, &itself, "contain one another");
-    let public = ["--public", "github.com/example/other"];
-    let other = [&["foo-local", "foo"], &public[..]].concat();
+    let other = ["foo-local", "foo", "--public", "github.com/example/other"];
     refused(&fx, &other, "no remote of");
     let big = "x".repeat(24_001);
     let files = [(".sidecar/manifest.toml", ""), ("config.md", &big)];
-    template(&fx, "big", &files);
+    fx.template("big", &files);
     let args = ["foo-local", "foo", "--template", "big"];
     refused(&fx, &args, "24001 bytes");
     let up = "https://github.com/other/foo.git";
@@ -284,8 +272,7 @@ fn a_private_sidecar_is_said_to_be() {
 #[test]
 fn an_unknown_visibility_is_a_note() {
     let fx = built(&[CONFIG]);
-    published(&fx, "private");
-    fs::remove_file(fx.at("bin/gh")).unwrap();
+    publish(&fx);
     let ran = adopt(&fx, &["foo-local", "foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let why = "whether it is private is unknown; gh is not installed";

@@ -126,7 +126,9 @@ impl Git<'_> {
         let port = port.map(|port| port.to_string());
         let mut args = vec!["ssh", "-G"];
         for (option, value) in [("-l", user), ("-p", port.as_deref())] {
-            args.extend(value.into_iter().flat_map(|value| [option, value]));
+            if let Some(value) = value {
+                args.extend([option, value]);
+            }
         }
         args.extend(["--", alias]);
         let options = Options {

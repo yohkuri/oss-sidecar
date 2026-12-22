@@ -37,23 +37,22 @@ pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
         let store = here.filter(|_| in_sidecar);
         let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
-        match connect::link(
-            git,
-            &home,
-            store.as_deref(),
-            &top,
-            allow_name,
-            false,
-            &mut report,
-        ) {
-            Ok(worktrees) => {
-                note_trust(&worktrees, &mut report);
-                Ok(report.into())
-            }
-            // After what was done until then.
-            Err(why) => Ok(Printed::failed("link", report, &*why)),
-        }
+        let store = store.as_deref();
+        let done = connect::link(git, &home, store, &top, allow_name, false, &mut report);
+        Ok(linked("link", done, report))
     })
+}
+
+/// What `command` prints once it linked `worktrees`, or once an error stopped
+/// it after what `report` holds.
+pub(super) fn linked(command: &str, worktrees: Result<Vec<String>>, mut report: Report) -> Printed {
+    match worktrees {
+        Ok(worktrees) => {
+            note_trust(&worktrees, &mut report);
+            report.into()
+        }
+        Err(why) => Printed::failed(command, report, &*why),
+    }
 }
 
 /// The root of the working tree at `start`. The system follows a `..` after
@@ -97,7 +96,7 @@ fn search(git: &Git, store: &str) -> Result<std::result::Result<String, Printed>
 
 /// Whether Codex trusts each worktree, and what that enables. The tool never
 /// grants trust, nor asks for it.
-pub(super) fn note_trust(worktrees: &[String], report: &mut Report) {
+fn note_trust(worktrees: &[String], report: &mut Report) {
     let env: Vec<_> = env::vars_os().collect();
     let config = match trust::load(&env) {
         // Codex does not start there either.

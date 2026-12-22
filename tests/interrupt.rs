@@ -161,10 +161,8 @@ fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
 #[test]
 fn a_visibility_check_ends_with_its_gh_and_nothing_is_written() {
     let fx = Linked::checkout();
-    fx.git(&["init", "-q", "foo-local"]);
+    fx.clone("foo-local", Some("https://github.com/me/foo-local"));
     put(&fx.at("foo-local/config.md"), "x\n");
-    let url = "https://github.com/me/foo-local";
-    fx.git(&["-C", "foo-local", "remote", "add", "origin", url]);
     let pid = fx.at("pid");
     let gh = format!("#!/bin/sh\necho $$ > '{pid}'\nexec /bin/sleep 30\n");
     executable(&fx.at("bin/gh"), &gh, 0o755);

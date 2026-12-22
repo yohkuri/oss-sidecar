@@ -64,11 +64,7 @@ fn check_by(git: &Git, store: &str) -> Vec<Finding> {
     let Ok(names) = git.remotes(store) else {
         return vec![unlisted(format!("{store}: the remotes"))];
     };
-    let mut checker = Checker {
-        git,
-        destinations: HashMap::new(),
-        answers: HashMap::new(),
-    };
+    let mut checker = Checker::new(git);
     let mut findings = Vec::new();
     for name in &names {
         let remote = format!("{store}: remote {name}");
@@ -106,7 +102,15 @@ struct Checker<'g> {
 /// The user, the host and the port that an SSH URL gives ssh.
 type Destination = (Option<String>, String, Option<u16>);
 
-impl Checker<'_> {
+impl<'g> Checker<'g> {
+    fn new(git: &'g Git<'g>) -> Checker<'g> {
+        Checker {
+            git,
+            destinations: HashMap::new(),
+            answers: HashMap::new(),
+        }
+    }
+
     /// What is known of the repository that `url` names, and how to say so.
     fn check(&mut self, url: &PushUrl) -> Answer {
         let host = match &url.route {
@@ -170,35 +174,21 @@ fn look_up(git: &Git, repository: &Repository) -> Answer {
 /// [`look_up`], with why there is no answer as the error.
 fn ask(git: &Git, repository: &Repository) -> Result<Answer, String> {
     let host = &repository.host;
-    let gh = |args: &[&str], discard_stdout| {
-        github::run(git, host, args, discard_stdout).map_err(|e| match e {
-            proc::Error::Expired => LATE.to_owned(),
-            proc::Error::Timeout => "gh did not answer in time".to_owned(),
-            proc::Error::NotStarted(e) if e.kind() == io::ErrorKind::NotFound => {
-                "gh is not installed".to_owned()
-            }
-            e => format!("gh failed: {e}"),
-        })
+    let failed = |e| match e {
+        proc::Error::Expired => LATE.to_owned(),
+        proc::Error::Timeout => "gh did not answer in time".to_owned(),
+        proc::Error::NotStarted(e) if e.kind() == io::ErrorKind::NotFound => {
+            "gh is not installed".to_owned()
+        }
+        e => format!("gh failed: {e}"),
     };
-    if host != github::HOST {
-        // --no-refresh keeps it local: a refresh would contact the host.
-        let token = gh(
-            &["auth", "token", "--no-refresh", "--hostname", host],
-            // The token itself.
-            true,
-        )?;
-        if String::from_utf8_lossy(&token.stderr).contains("unknown flag") {
-            return Err(format!(
-                "this gh has no auth token --no-refresh, so its credentials for {host} are not \
-                 read"
-            ));
-        }
-        if token.code != 0 {
-            return Err(format!("gh has no stored credentials for {host}"));
-        }
+    if host != github::HOST
+        && let Some(why) = github::no_token(git, host).map_err(failed)?
+    {
+        return Err(why);
     }
     let path = format!("repos/{}", repository.full_name);
-    let answer = gh(&["api", "--hostname", host, &path], false)?;
+    let answer = github::run(git, host, &["api", "--hostname", host, &path]).map_err(failed)?;
     if answer.code != 0 {
         return Err(format!("gh failed: {}", github::failure(&answer)));
     }
@@ -259,10 +249,9 @@ impl PushUrl<'_> {
             let (authority, path) = rest.split_once('/')?;
             let route = match authority.rsplit_once(':') {
                 None => ssh(authority, None),
-                Some((authority, port)) => {
-                    let digits = port.bytes().all(|b| b.is_ascii_digit());
-                    ssh(authority, Some(port.parse().ok().filter(|_| digits)?))
-                }
+                // A number can also be read from `+22`.
+                Some((_, port)) if !port.bytes().all(|b| b.is_ascii_digit()) => return None,
+                Some((authority, port)) => ssh(authority, Some(port.parse().ok()?)),
             };
             (route, path)
         } else {
@@ -442,6 +431,7 @@ mod tests {
 
     #[test]
     fn ssh_must_reach_port_22_or_githubs_route_over_443() {
+        let mut fx = Fixture::new();
         for (ssh, host) in [
             ("hostname GitHub.com\\nport 22\\n", Some("github.com")),
             ("hostname ghe.example\\nport 22\\n", Some("ghe.example")),
@@ -450,10 +440,9 @@ mod tests {
             ("hostname other.example\\nport 443\\n", None),
             ("", None),
         ] {
-            let mut sidecar = Sidecar::new(&[]);
-            sidecar.ssh(&format!("printf '{ssh}'"));
+            fx.stub("ssh", &format!("printf '{ssh}'"));
             let destination = (None, "work".to_owned(), None);
-            let found = ssh_host(&sidecar.0.git(), &destination).ok();
+            let found = ssh_host(&fx.git(), &destination).ok();
             assert_eq!(found.as_deref(), host, "{ssh}");
         }
     }
@@ -465,7 +454,6 @@ mod tests {
             "ssh://git@work:2222/me/bar.git",
             "work:me/foo",
         ]);
-        sidecar.ssh("printf 'hostname github.com\\nport 22\\n'");
         sidecar.gh("*repos/me/foo) repo me/foo private;;\n*repos/me/bar) repo me/bar public;;");
         let states = [State::Private, State::NotPrivate, State::Private];
         assert_eq!(sidecar.states(), states);
@@ -582,6 +570,7 @@ mod tests {
 
     #[test]
     fn an_answer_that_tells_nothing_is_unchecked() {
+        let mut sidecar = Sidecar::new(&[URL]);
         let deep = "[".repeat(100_000);
         for (answer, why) in [
             (
@@ -600,7 +589,6 @@ mod tests {
             ("echo '{'", "could not be read"),
             (&format!("echo '{deep}'"), "could not be read"),
         ] {
-            let mut sidecar = Sidecar::new(&[URL]);
             sidecar.gh(&format!("*) {answer}; exit 0;;"));
             let message = sidecar.unchecked();
             assert!(message.contains(why), "no {why:?} in {message}");
@@ -653,11 +641,7 @@ mod tests {
         assert!(findings.iter().all(|found| found.state == State::Unchecked));
         assert_eq!(findings.len(), 1, "{findings:?}");
         // Once the push URLs are known, too.
-        let mut checker = Checker {
-            git: &git,
-            destinations: HashMap::new(),
-            answers: HashMap::new(),
-        };
+        let mut checker = Checker::new(&git);
         for url in ["work:me/foo", URL] {
             let (state, what) = checker.check(&PushUrl::parse(url).unwrap());
             assert_eq!(state, State::Unchecked, "{url}");

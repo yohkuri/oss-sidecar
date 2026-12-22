@@ -5,7 +5,7 @@
 use super::Checkout;
 use super::new::{GITIGNORE, check_first, find_public, link_first, missing_rules, with_rules};
 use super::template::{Template, bare_manifest};
-use crate::base::posix_path::{join, realpath};
+use crate::base::posix_path::{join, realpath, split};
 use crate::connection::gemini::CONFIG_MD;
 use crate::fsx::{Component, Dir, Edit, FileType, Mode, path_kind, same_path};
 use crate::git::Git;
@@ -155,6 +155,6 @@ fn write_manifest(dir: &Dir, content: &[u8]) -> std::io::Result<()> {
 
 /// The directory of the manifest in a sidecar, and its name there.
 fn manifest_parts() -> (Component<'static>, Component<'static>) {
-    let (parent, name) = MANIFEST_PATH.split_once('/').expect("a path with a slash");
+    let (parent, name) = split(MANIFEST_PATH);
     (Component::of(parent), Component::of(name))
 }

@@ -59,8 +59,33 @@ impl fmt::Display for Repository {
 
 /// Runs `gh` with `args`, which name `host`, in the environment and by the
 /// deadline of `git`. A host other than github.com gets only the token that
-/// `gh` has stored for it. What it prints is not kept with `discard_stdout`.
-pub fn run(
+/// `gh` has stored for it.
+pub fn run(git: &Git, host: &str, args: &[&str]) -> Result<Output, proc::Error> {
+    start(git, host, args, false)
+}
+
+/// Why `gh` has no token to use for `host`, another host than github.com, or
+/// None when it has stored one.
+pub fn no_token(git: &Git, host: &str) -> Result<Option<String>, proc::Error> {
+    // --no-refresh keeps it local: a refresh would contact the host.
+    let args = ["auth", "token", "--no-refresh", "--hostname", host];
+    // It prints the token.
+    let output = start(git, host, &args, true)?;
+    if output.code == 0 {
+        return Ok(None);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Ok(Some(if stderr.contains("unknown flag") {
+        format!(
+            "this gh has no auth token --no-refresh, so its credentials for {host} are not read"
+        )
+    } else {
+        format!("gh has no stored credentials for {host}")
+    }))
+}
+
+/// [`run`], which does not keep what `gh` prints with `discard_stdout`.
+fn start(
     git: &Git,
     host: &str,
     args: &[&str],
