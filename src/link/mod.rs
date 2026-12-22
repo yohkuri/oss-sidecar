@@ -7,6 +7,7 @@
 pub mod adopt;
 pub mod connect;
 pub mod new;
+mod publish;
 pub mod template;
 pub mod unlink;
 

@@ -5,13 +5,10 @@
 //! another host. See Visibility under CLI in docs/design.md.
 
 use std::collections::HashMap;
-use std::io;
 use std::time::{Duration, Instant};
 
-use crate::base::json;
 use crate::git::{Git, SSH_PORT, SSH_TIMEOUT};
-use crate::github::{self, Repository, redact};
-use crate::rt::proc;
+use crate::github::{self, LATE, Repository, is_host, is_word, redact};
 use crate::rt::{Deadline, Expired};
 
 /// The time the whole check may take.
@@ -19,8 +16,6 @@ const TIMEOUT: Duration = Duration::from_secs(45);
 
 /// GitHub's documented SSH route over the HTTPS port.
 const SSH_OVER_HTTPS: (&str, u16) = ("ssh.github.com", 443);
-
-const LATE: &str = "the check did not finish in time";
 
 /// What the check found of one push URL, or why it could not look.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,27 +169,14 @@ fn look_up(git: &Git, repository: &Repository) -> Answer {
 /// [`look_up`], with why there is no answer as the error.
 fn ask(git: &Git, repository: &Repository) -> Result<Answer, String> {
     let host = &repository.host;
-    let failed = |e| match e {
-        proc::Error::Expired => LATE.to_owned(),
-        proc::Error::Timeout => "gh did not answer in time".to_owned(),
-        proc::Error::NotStarted(e) if e.kind() == io::ErrorKind::NotFound => {
-            "gh is not installed".to_owned()
-        }
-        e => format!("gh failed: {e}"),
-    };
     if host != github::HOST
-        && let Some(why) = github::no_token(git, host).map_err(failed)?
+        && let Some(why) = github::no_token(git, host).map_err(|e| github::unanswered(&e))?
     {
         return Err(why);
     }
     let path = format!("repos/{}", repository.full_name);
-    let answer = github::run(git, host, &["api", "--hostname", host, &path]).map_err(failed)?;
-    if answer.code != 0 {
-        return Err(format!("gh failed: {}", github::failure(&answer)));
-    }
-    let Ok(answer) = json::loads_bytes(&answer.stdout) else {
-        return Err("gh's answer could not be read".to_owned());
-    };
+    let args = ["api", "--hostname", host, &path];
+    let answer = github::read(git, host, &args, github::TIMEOUT)?;
     let full_name = answer["full_name"].as_str().unwrap_or_default();
     if !repository.is_named(full_name) {
         // Anything but a name may hold anything.
@@ -270,18 +252,6 @@ fn is_full_name(text: &str) -> bool {
     let component = |part: &str| is_word(part) && !matches!(part, "." | "..");
     text.split_once('/')
         .is_some_and(|(owner, name)| component(owner) && component(name))
-}
-
-fn is_host(text: &str) -> bool {
-    let edge = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphanumeric);
-    let bytes = text.as_bytes();
-    is_word(text) && !text.contains('_') && edge(bytes.first()) && edge(bytes.last())
-}
-
-/// Whether `text` is of the characters that GitHub's names hold.
-fn is_word(text: &str) -> bool {
-    let known = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
-    !text.is_empty() && text.bytes().all(known)
 }
 
 #[cfg(test)]

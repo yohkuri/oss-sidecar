@@ -143,6 +143,12 @@ impl<'c> Git<'c> {
         env
     }
 
+    /// The value of `name` in the environment of its commands.
+    pub fn var(&self, name: &str) -> Option<&'c OsStr> {
+        let found = self.env.iter().rfind(|(key, _)| key == name);
+        found.map(|(_, value)| value.as_os_str())
+    }
+
     /// This runner with commands that end by `deadline` instead.
     pub fn by<'d>(&self, deadline: &'d Deadline) -> Git<'d>
     where

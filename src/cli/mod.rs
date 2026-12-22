@@ -31,6 +31,7 @@ use clap::{Arg, ArgAction, Command, value_parser};
 use crate::agents::Agent;
 use crate::base::{posix_path, text};
 use crate::git::Git;
+use crate::link::new::Wanted;
 use crate::manifest::Manifest;
 use crate::modules::guard::EVENTS;
 use crate::prelude::REPO_ENV;
@@ -92,20 +93,27 @@ fn command() -> Command {
         .value_name("id")
         .help("The public repository as host/owner/name");
     let template = Arg::new("template").long("template").value_name("name");
-    let new =
-        Command::new("new")
-            .about("Create a sidecar from a template beside the checkout, and link it")
-            .arg(checkout.clone())
-            .arg(public.clone())
-            .arg(
-                Arg::new("name")
-                    .long("name")
-                    .value_name("dir")
-                    .help("The sidecar's directory name (default: the checkout's, with -local)"),
-            )
-            .arg(template.clone().help(
-                "A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)",
-            ));
+    let new = Command::new("new")
+        .about("Create a sidecar from a template beside the checkout, and link it")
+        .arg(checkout.clone())
+        .arg(public.clone())
+        .arg(
+            Arg::new("name")
+                .long("name")
+                .value_name("dir")
+                .help("The sidecar's directory name (default: the checkout's, with -local)"),
+        )
+        .arg(
+            template
+                .clone()
+                .help("A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)"),
+        )
+        .arg(
+            Arg::new("remote")
+                .long("remote")
+                .action(ArgAction::SetTrue)
+                .help("Also create its private repository on GitHub with gh, and push to it"),
+        );
     let adopt = Command::new("adopt")
         .about("Add a manifest to a sidecar built by hand, and link it")
         .arg(
@@ -247,10 +255,13 @@ fn run(args: Vec<OsString>) -> u8 {
         Some(("new", new)) => {
             let arg = |name: &str| new.get_one::<String>(name).map(String::as_str);
             let checkout = arg("checkout").expect("required");
-            finish(
-                "new",
-                new::run(checkout, arg("name"), arg("public"), arg("template")),
-            )
+            let wanted = Wanted {
+                name: arg("name"),
+                public: arg("public"),
+                template: arg("template"),
+                remote: new.get_flag("remote"),
+            };
+            finish("new", new::run(checkout, wanted))
         }
         Some(("adopt", adopt)) => {
             let arg = |name: &str| adopt.get_one::<String>(name).map(String::as_str);

@@ -135,7 +135,7 @@ names; with no remote, pass `--public github.com/owner/name`.
 - `--template <name>` copies your own template instead of the built-in one
   (see [Templates](#templates)).
 - `--remote` also creates the sidecar's repository on GitHub, private, and
-  pushes the first commit. It shows the repository and the account it will use
+  pushes the first commit. It shows the repository, under the account `gh` uses,
   and asks first. It needs `gh`, logged in.
 
 Then edit `config.md` in the sidecar and commit it. The built-in one already

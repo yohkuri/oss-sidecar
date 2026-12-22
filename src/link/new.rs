@@ -9,6 +9,7 @@ use std::io::{self, Write};
 
 use rustix::fs::Mode;
 
+use super::publish::{self, Plan};
 use super::template::Template;
 use super::{Checkout, Reach, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
@@ -17,7 +18,7 @@ use crate::base::text::nfc;
 use crate::connection::gemini::CONFIG_MD;
 use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
 use crate::git::{self, Call, Git, IgnoreRule, SSH_TIMEOUT};
-use crate::manifest::MANIFEST_PATH;
+use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
 use crate::ownership::Records;
 use crate::prelude::STORE_KEY;
@@ -41,25 +42,40 @@ pub(super) const GITIGNORE: &str = ".gitignore";
 /// the tool reads.
 const READ: [&str; 3] = [GITIGNORE, MANIFEST_PATH, CONFIG_MD];
 
-/// Creates a sidecar beside the main checkout of the worktree at `top`, and
-/// links that clone to it. `name` is its directory name, `public` the
-/// public ID and `template` the personal template, when they are given.
-/// `home` is the user's home directory.
+/// What the user asks of [`new`].
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted<'a> {
+    /// The sidecar's directory name.
+    pub name: Option<&'a str>,
+    /// The public ID.
+    pub public: Option<&'a str>,
+    /// The personal template.
+    pub template: Option<&'a str>,
+    /// Whether to create the sidecar's repository on GitHub too, and to push
+    /// the first commit to it.
+    pub remote: bool,
+}
+
+/// Creates a sidecar beside the main checkout of the worktree at `top`, as
+/// `wanted`, and links that clone to it. `home` is the user's home
+/// directory.
 ///
 /// What would stop it before the link stops it before it writes anything,
 /// and a sidecar left half made is removed, after Ctrl-C too. What was done
 /// goes to `report`, also before an error stops it; a link that fails leaves
-/// the sidecar, and says how to resume. Returns the roots of the worktrees
-/// that the link reached.
+/// the sidecar, and says how to resume. So does a repository on GitHub that
+/// could not be made or pushed to, which does not stop the link. Returns the
+/// roots of the worktrees that the link reached.
 pub fn new(
     git: &Git,
     home: &str,
     top: &str,
-    name: Option<&str>,
-    public: Option<&str>,
-    template: Option<&str>,
+    wanted: Wanted,
     report: &mut Report,
 ) -> Result<Vec<String>> {
+    if wanted.remote {
+        publish::require_terminal()?;
+    }
     let checkout = Checkout::find(git, top)?;
     let Some(main) = checkout.main.as_deref() else {
         let why = format!(
@@ -69,7 +85,7 @@ pub fn new(
         return Err(why.into());
     };
     let default = format!("{}-local", basename(main));
-    let store_name = name.unwrap_or(&default);
+    let store_name = wanted.name.unwrap_or(&default);
     let Some(component) = Component::new(store_name) else {
         return Err(format!("--name {}: not one directory name", quote(store_name)).into());
     };
@@ -77,23 +93,35 @@ pub fn new(
     let store = join(parent, store_name);
     if path_kind(&store)?.is_some() {
         let name = crate::NAME;
-        let why = format!("{store} already exists; {name} adopt takes a sidecar built by hand");
-        return Err(why.into());
+        // As one that Ctrl-C kept from its link.
+        let why = if manifest::present(&store) {
+            format!(
+                "is a sidecar already; {name} link {} run there links it",
+                quote(top)
+            )
+        } else {
+            format!("already exists; {name} adopt takes a sidecar built by hand")
+        };
+        return Err(format!("{store} {why}").into());
     }
-    let (public, provisional) = find_public(git, top, public)?;
+    let (public, provisional) = find_public(git, top, wanted.public)?;
     let parent = realpath(parent)?;
     let real = join(&parent, store_name);
     if let Some(why) = checkout.overlap(&real, home)? {
         return Err(why.into());
     }
     check_first(git, &checkout, &real, provisional.then_some(&public))?;
-    let template = match template {
+    let template = match wanted.template {
         Some(name) => Template::load(home, name)?,
         None => Template::builtin(),
     };
     let manifest = template.manifest(&public)?;
     let mut files = template.files;
     files.insert(MANIFEST_PATH.to_owned(), manifest.into_bytes());
+    let plan = match wanted.remote {
+        true => Some(Plan::confirmed(git, store_name)?),
+        false => None,
+    };
 
     let parent = Dir::open(&parent)?;
     let making = interrupt::hold();
@@ -114,6 +142,9 @@ pub fn new(
             template.name
         ),
     );
+    if let Some(plan) = plan {
+        plan.publish(git, &real, report);
+    }
     link_first(git, home, &real, top, report)
 }
 

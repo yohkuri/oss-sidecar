@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use std::path::Path;
+use std::process::{Child, Output};
 use std::time::{Duration, Instant};
 
 use oss_sidecar::base::json::{self, Value};
@@ -45,6 +46,33 @@ pub fn gone(pid: i32) -> bool {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Sends SIGINT as a terminal does, to the whole group of `child`, which it
+/// leads.
+pub fn ctrl_c(child: &Child) {
+    kill(child, libc::SIGINT);
+}
+
+/// Sends `signal` to the group that `child` leads.
+fn kill(child: &Child, signal: i32) {
+    // SAFETY: a plain system call on the group of a child not yet reaped.
+    assert_eq!(unsafe { libc::killpg(child.id() as i32, signal) }, 0);
+}
+
+/// What `child`, which leads its group, left once it ended, which must be
+/// `within` that time.
+pub fn ended(mut child: Child, within: Duration) -> Output {
+    let end = Instant::now() + within;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > end {
+            kill(&child, libc::SIGKILL);
+            child.wait().unwrap();
+            panic!("still running after {within:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
 }
 
 /// The cases of a file in tests/vectors, by name.
