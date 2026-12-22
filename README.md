@@ -252,6 +252,8 @@ sidecar needs a grant.
 - **It reads Codex's arguments as one Codex version does.** The Python version
   warns once for each other version it meets. The Rust one names the version
   when it refuses an option it does not know.
+- **`/cd` in Codex takes the grant along** to another checkout. Quit and run
+  `sidecar codex` there instead.
 - **A checkout you trust** also grants the sidecar to sessions started without
   the wrapper, such as from the desktop app, through `.codex/config.toml`. The
   tool never asks you to trust a checkout. Codex reads the file when a session

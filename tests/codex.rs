@@ -96,13 +96,18 @@ fn codex_is_started_once_in_place_of_the_command() {
     let log = fx.at("log");
     let body = format!("echo \"$$ $GIT_DIR ${{GIT_NO_LAZY_FETCH-unset}}\" >> '{log}'\nexit 7");
     codex(&fx, &body);
-    let mut command = fx.command("foo", &["codex"]);
-    let child = command.env("GIT_DIR", "/elsewhere").spawn().unwrap();
-    let pid = child.id();
-    let status = child.wait_with_output().unwrap().status;
-    assert_eq!(status.code(), Some(7));
-    let calls = fs::read_to_string(&log).unwrap();
-    assert_eq!(calls, format!("{pid} /elsewhere unset\n"));
+    for lazy in ["unset", "0"] {
+        let mut command = fx.command("foo", &["codex"]);
+        command.env("GIT_DIR", "/elsewhere");
+        if lazy != "unset" {
+            command.env("GIT_NO_LAZY_FETCH", lazy);
+        }
+        let mut child = command.spawn().unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls, format!("{} /elsewhere {lazy}\n", child.id()));
+        fs::remove_file(&log).unwrap();
+    }
 
     codex(&fx, "kill -PIPE $$\nexit 0");
     let status = fx.command("foo", &["codex"]).status().unwrap();
@@ -218,6 +223,9 @@ fn each_layer_down_to_the_working_directory_is_checked() {
 #[test]
 fn what_the_branch_tracks_is_told_and_starts() {
     let fx = ready();
+    // What the tool would write is nothing to tell of.
+    fx.git(&["-C", "foo", "add", "-f", ".codex/config.toml"]);
+    starts(&fx, "foo", &[]);
     put(&fx.at("foo/.codex/rules/a.rules"), "");
     fx.git(&["-C", "foo", "add", "-f", ".codex/rules/a.rules"]);
     let (code, out, err) = fx.run("foo", &["codex", "exec", "go"]);

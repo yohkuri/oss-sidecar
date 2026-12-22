@@ -936,12 +936,13 @@ other keys, another root, `rules/`, a symlink, or any other file.
   run). Codex does so only for a layer where the worktree has a `.codex/`
   directory; with none, it listed neither (measured). The check covers the
   counterparts either way, so on this point it can refuse more than needed. It
-  warns when the current branch tracks anything under `.codex/`, since Codex
-  loads it where it trusts the checkout. It runs only in a linked checkout whose
-  sidecar `link` has verified, with a manifest this version supports, and
-  refuses while `project_root_markers` is set in the user's `config.toml`, by
-  `-c`, or in the file of a profile given with `-p` or `--profile`, since Codex
-  may then load other `.codex/` directories. Codex merges the selected profile,
+  warns when the current branch tracks anything under `.codex/` but a
+  `config.toml` that is what the tool would write, since Codex loads it where it
+  trusts the checkout. It runs only in a linked checkout whose sidecar `link`
+  has verified, with a manifest this version supports, and refuses while
+  `project_root_markers` is set in the user's `config.toml`, by `-c`, or in the
+  file of a profile given with `-p` or `--profile`, since Codex may then load
+  other `.codex/` directories. Codex merges the selected profile,
   `<CODEX_HOME>/<name>.config.toml`, before it looks for the project root: a
   profile that set them made Codex take a directory above the checkout as the
   root and load the `.codex/` there (codex-cli 0.173.0, measured). The wrapper
@@ -984,27 +985,35 @@ other keys, another root, `rules/`, a symlink, or any other file.
   reads the arguments by the options and subcommands of codex-cli 0.179.0,
   hidden ones and aliases included, as clap does: a subcommand may follow the
   prompt, and `-i` or `--image` takes values up to the next option, but only one
-  when the value comes with it, as in `-i<file>` (measured). `apply` and
-  `cloud`, which 0.179.0 no longer has, are still refused for an older Codex.
-  The tables are in `src/codex/codex-args.json`. It refuses an option it does
-  not know, unless given as `--name=value`, since it cannot tell whether the
-  next argument is that option's value, and says which version it knows. So a
-  newer Codex can still be misread through a new subcommand that continues a
-  session, or a known option whose number of values changed, either way. It does
-  not look at the version when it starts Codex, since a warning would not stop
-  such a session and Codex changes its version often; `doctor --global` is to
-  tell of a version other than the tables'. `probes/codex_args.py` compares an
-  installed Codex's `--help` with the tables. Any argument `resume` or `fork`
-  before `--` withholds the grant, even where clap would read it as something
-  else, so that a misreading never grants a continued session. The check covers
-  the checkout it starts in; a resumed or forked session runs where Codex's
-  saved session says. It does not predict Codex's trust decision. The same root
-  given both ways works (measured: `codex-branch-replaces-config`).
+  when the value comes with it, as in `-i<file>`, or after `exec resume` and
+  `exec fork` (measured). `apply` and `cloud`, which 0.179.0 no longer has, are
+  still refused for an older Codex. The tables are in
+  `src/codex/codex-args.json`. It refuses an option it does not know, unless
+  given as `--name=value`, since it cannot tell whether the next argument is
+  that option's value, and says which version it knows. So a newer Codex can
+  still be misread through a new subcommand that continues a session, or a known
+  option whose number of values changed, either way. It does not look at the
+  version when it starts Codex, since a warning would not stop such a session
+  and Codex changes its version often; `doctor --global` is to tell of a version
+  other than the tables'. `probes/codex_args.py` compares an installed Codex's
+  `--help` with the tables. Any argument `resume` or `fork` before `--`
+  withholds the grant, even where clap would read it as something else, so that
+  a misreading never grants a continued session. The check covers the checkout
+  it starts in, where `exec fork` runs too (source); a session resumed or forked
+  otherwise runs where Codex's saved session says. It does not predict Codex's
+  trust decision. The same root given both ways works (measured:
+  `codex-branch-replaces-config`).
 - **Codex takes the wrapper's place** in the same process, with the environment
   it was given, though the checks run Git without the variables that select
   another repository. It finds SIGCHLD and SIGPIPE at their defaults, as a shell
   leaves them, also when the wrapper was started with them ignored. An ignored
   SIGINT, blocked signals and inherited descriptors pass on (measured).
+- **The grant is for the checkout Codex starts in, on this machine**, and the
+  wrapper can hold Codex to neither once it runs. `/cd` in the TUI takes the
+  grant along to another directory (source, codex-cli 0.179.0), so for another
+  checkout quit and start Codex there. Where the user's setup runs commands on
+  another machine, as `CODEX_EXEC_SERVER_URL` does, Codex gives that one the
+  same paths (source), and nothing there is checked.
 - **Option 3 is not in effect** when the checkout is not trusted, and in the
   first session of a new worktree, because a file created at SessionStart takes
   effect only from the next session. The desktop app 26.1201.41126 was an

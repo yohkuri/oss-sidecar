@@ -8,6 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use support::fresh::Fresh;
 use support::linked::{Linked, put};
 use support::{ctrl_c, ended, executable, gone, written};
 
@@ -185,11 +186,16 @@ fn a_command_started_with_sigint_ignored_goes_on() {
 
 #[test]
 fn codex_is_not_started_after_an_interrupted_check() {
-    let fx = Linked::new();
+    let fx = Fresh::linked();
     let (pid, started) = (fx.at("pid"), fx.at("started"));
-    ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
     let codex = format!("#!/bin/sh\n: > '{started}'\n");
     executable(&fx.at("bin/codex"), &codex, 0o755);
+    ssh(&fx, "echo hostname github.com");
+    let status = fx.command("foo", &["codex"]).status().unwrap();
+    assert!(status.success());
+    fs::remove_file(&started).unwrap();
+
+    ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
     let child = start(&mut fx.command("foo", &["codex"]));
     let ssh = written(&pid);
     ctrl_c(&child);

@@ -135,10 +135,8 @@ impl Loaded {
     ) -> io::Result<()> {
         let names = dir.names()?;
         if names.is_empty() {
-            self.foreign.push(format!(
-                "{}/: an empty directory; Codex still takes it as part of a layer{why}",
-                join(root, path)
-            ));
+            self.foreign
+                .push(format!("{}/: an empty directory{why}", join(root, path)));
         }
         for name in &names {
             let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
@@ -156,7 +154,7 @@ impl Loaded {
 
     fn symlink(&mut self, path: &str, why: &str) {
         self.foreign.push(format!(
-            "{path}: a symlink; Codex loads what it leads to, which {NAME} codex cannot check{why}"
+            "{path}: a symlink, and {NAME} codex does not check what it leads to{why}"
         ));
     }
 }

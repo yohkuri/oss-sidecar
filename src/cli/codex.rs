@@ -103,16 +103,17 @@ fn check_markers(launch: &Launch) -> Result<()> {
     })
 }
 
-/// What Codex would load that is `foreign`, a line each.
+/// Says what is `foreign` in `.codex/`, a line each.
 fn refused(foreign: &[String]) -> Printed {
     let mut stderr = line(&format!(
-        "{NAME} codex: Codex would load content in .codex/ that is not the tool's:"
+        "{NAME} codex: the tool did not write all there is in .codex/, which Codex may load:"
     ));
     for why in foreign {
         stderr += &line(&format!("  {why}"));
     }
     stderr += &line(&format!(
-        "Move it out; {NAME} link moves foreign files out of the tool's own .codex/"
+        "Move it out, which {NAME} link does in the tool's own .codex/, \
+         or run codex directly if the project needs it there"
     ));
     Printed {
         stderr,
