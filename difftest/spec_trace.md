@@ -73,7 +73,7 @@ not a requirement. Check both sides of each boundary.
 | [Mechanism](../docs/design.md#mechanism) | Register without a matcher. Repeat idempotent `additionalContext` on startup, resume, clear, compact and fork. | `repeated_start` |
 | [Rejected alternatives](../docs/design.md#rejected-alternatives) | Leave user base instructions and project instruction files alone. | `no_overrides` |
 | [Weak points](../docs/design.md#weak-points) | Prefer nonempty UTF-8 `CODEX_HOME`, else `.codex` under `HOME` or account home. Distinguish canonical explicit and lexical default hook paths. | `codex_home` |
-| [Weak points](../docs/design.md#weak-points) | Query `hooks/list` with plugins disabled in a temporary directory. Report missing, failed or timed-out checks as unchecked. `codex_live.py` shares 10 s and caps lines at 16 MiB. `doctor.py` allows 20 s for features and 10 s for the shell. | `live_doctor` |
+| [Weak points](../docs/design.md#weak-points) | Where a hook is registered with Codex, always query `hooks/list` for `/` with plugins disabled, and stop Codex once it has answered. Report missing, failed or timed-out checks as unchecked. Allow 10 s for Codex and 10 s for the shell. | `live_doctor` |
 
 ## Modules
 

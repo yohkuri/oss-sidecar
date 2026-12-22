@@ -1,6 +1,6 @@
 //! The `oss-sidecar` command line: Python's `cli`. Only `new`, `adopt`,
-//! `link`, `unlink`, `setup`, `guard`, `where`, `handoff`, `tr`, `codex` and
-//! `--version` so far.
+//! `link`, `unlink`, `setup`, `guard`, `where`, `handoff`, `tr`, `codex`,
+//! `doctor --global` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -11,6 +11,7 @@
 
 mod adopt;
 mod codex;
+mod doctor;
 mod guard;
 mod handoff;
 mod link;
@@ -202,6 +203,15 @@ fn command() -> Command {
     let codex = Command::new("codex")
         .about("Check .codex/, then start Codex with the sidecar writable")
         .arg(Arg::new("args").num_args(0..).help("Codex's arguments"));
+    let doctor = Command::new("doctor")
+        .about("Check that each agent runs the global hooks")
+        .arg(
+            Arg::new("global")
+                .long("global")
+                .action(ArgAction::SetTrue)
+                .required(true)
+                .help("Check the hook registration, asking Codex which hooks it runs"),
+        );
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
         .version(crate::VERSION)
@@ -227,6 +237,7 @@ fn command() -> Command {
         .subcommand(handoff)
         .subcommand(tr)
         .subcommand(codex)
+        .subcommand(doctor)
 }
 
 /// Runs the command line `args`, without the program's name, and returns
@@ -340,6 +351,7 @@ fn run(args: Vec<OsString>) -> u8 {
             };
             finish("tr", result)
         }
+        Some(("doctor", _)) => finish("doctor", doctor::run()),
         _ => unreachable!("clap requires a known subcommand"),
     }
 }

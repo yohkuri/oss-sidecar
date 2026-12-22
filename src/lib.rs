@@ -12,6 +12,7 @@ pub mod base;
 pub mod cli;
 pub mod codex;
 pub mod connection;
+pub mod doctor;
 pub mod fsx;
 pub mod git;
 pub mod github;

@@ -19,7 +19,7 @@ use std::path::Path;
 use std::str;
 use std::time::Duration;
 
-use crate::base::text;
+use crate::base::{env, text};
 use crate::prelude::REPO_ENV;
 use crate::rt::proc::{self, Output};
 use crate::rt::{Deadline, Expired};
@@ -157,8 +157,7 @@ impl<'c> Git<'c> {
 
     /// The value of `name` in the environment of its commands.
     pub fn var(&self, name: &str) -> Option<&'c OsStr> {
-        let found = self.env.iter().rfind(|(key, _)| key == name);
-        found.map(|(_, value)| value.as_os_str())
+        env::var(self.env, name)
     }
 
     /// This runner with commands that end by `deadline` instead.

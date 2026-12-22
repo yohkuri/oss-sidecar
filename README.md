@@ -377,7 +377,7 @@ not fetched the public repository, the first push checks the whole history.
 | `sidecar link [<checkout>] [--allow-name]` | From the sidecar, links the checkout; from a linked checkout, repairs every worktree of the clone. Safe to run again. `--allow-name` lets the guard pass the sidecar's directory name in this clone (see [The guard](#the-guard)) |
 | `sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays. `--dry-run` prints the actions without taking them |
 | `sidecar doctor` | Says what is wrong with the link, the connection and the sidecar; changes nothing |
-| `sidecar doctor --global [--codex-live]` | Checks the hook registration of each agent and of Git. `--codex-live` also asks Codex whether it runs the hooks, and Codex then writes its own logs and databases |
+| `sidecar doctor --global [--codex-live]` | Checks the hook registration of each agent and of Git. `--codex-live` also asks Codex whether it runs the hooks; the Rust version always asks, and has no such option. Codex then writes logs and databases of its own, in its home unless configured otherwise |
 | `sidecar codex [args...]` | Checks `.codex/`, then starts Codex with the sidecar writable (see [Codex](#codex)) |
 | `sidecar handoff check` / `lint` | Checks the current branch's note, or every note (see [Handoff notes](#handoff-notes)) |
 | `sidecar tr status` / `record` / `promote` / `prune` | Manages translations (see [Translations](#translations)) |

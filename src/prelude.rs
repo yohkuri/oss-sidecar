@@ -10,10 +10,11 @@
 use std::fs;
 
 use rustix::fs::Access;
+use serde_json::{Value, json};
 
-use crate::agents::Agent;
-use crate::base::posix_path::below;
-use crate::base::shlex::quote;
+use crate::agents::{self, Agent};
+use crate::base::posix_path::{below, join};
+use crate::base::shlex::{quote, split};
 
 /// Git's variables that choose the repository, the config or the objects
 /// it reads: Python's `git_env.REPO_ENV`. The agent's environment must not
@@ -48,7 +49,7 @@ fn lookup() -> String {
 }
 
 /// Git without the agent's repository variables. `env -u`, not `unset`:
-/// Codex runs the command through $SHELL, which may be fish, and fish has
+/// Codex may run the command through $SHELL, which may be fish, and fish has
 /// no `unset`.
 fn git() -> String {
     let mut git = String::from("env");
@@ -64,6 +65,13 @@ fn git() -> String {
 pub fn executable_file(path: &str) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file())
         && rustix::fs::access(path, Access::EXEC_OK).is_ok()
+}
+
+/// `word`, a path, as the shell expands the home directory at its start.
+fn expand_home(word: &str, home: &str) -> String {
+    let starts = ["$HOME/", "${HOME}/", "~/"];
+    let rest = starts.iter().find_map(|start| word.strip_prefix(start));
+    rest.map_or_else(|| word.to_owned(), |rest| join(home, rest))
 }
 
 /// `exe` as one shell word. A path under `home`, the home directory, is
@@ -102,6 +110,28 @@ pub fn agent(agent: Agent, event: &str, exe: &str) -> String {
         Agent::Codex => format!("{git} {lookup} || exit 0; {run}"),
         Agent::Antigravity => run,
     }
+}
+
+/// The hook to register for one agent event, with `exe` the executable as
+/// [`word`] writes it.
+pub fn handler(agent: Agent, event: &str, exe: &str) -> Value {
+    json!({
+        "type": "command",
+        "command": self::agent(agent, event, exe),
+        "timeout": agents::timeout(event),
+    })
+}
+
+/// The executable that `command`, registered for one agent event, runs as
+/// [`agent`] writes it: `<exe> hook <agent> <event>` at its end. None when it
+/// is not that hook.
+pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
+    let words = split(command).ok()?;
+    let [.., exe, hook, name, last] = &words[..] else {
+        return None;
+    };
+    let ours = hook == "hook" && name == agent.name() && last == event;
+    ours.then(|| expand_home(exe, home))
 }
 
 /// The command for a config-based Git hook (`hook.<name>.command`), with
@@ -218,6 +248,29 @@ mod tests {
 
         fn hook(&self, command: &str, cwd: &str, env: &[(&str, &str)]) -> Output {
             self.run("-c", command, cwd, env)
+        }
+    }
+
+    #[test]
+    fn a_registered_command_names_its_executable() {
+        let exe = |command: &str| agent_exe(command, Agent::Codex, "Stop", "/home/me");
+        let mine = Some("/home/me/bin/x y".to_owned());
+        for word in [
+            word("/home/me/bin/x y", "/home/me"),
+            "'/home/me/bin/x y'".to_owned(),
+            "~/'bin/x y'".to_owned(),
+            "${HOME}/'bin/x y'".to_owned(),
+        ] {
+            assert_eq!(exe(&agent(Agent::Codex, "Stop", &word)), mine);
+        }
+        for command in [
+            "/x hook claude Stop",
+            "/x hook codex PostToolUse",
+            "/x hook codex Stop more",
+            "hook codex Stop",
+            "echo 'unbalanced",
+        ] {
+            assert_eq!(exe(command), None, "{command}");
         }
     }
 
