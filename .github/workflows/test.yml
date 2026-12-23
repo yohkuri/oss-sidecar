@@ -75,7 +75,7 @@ jobs:
       # trace.py lists the Rust tests with cargo
       - run: rustup toolchain install
       # Lower this ceiling as tests move. Remove the flag for final acceptance.
-      - run: python difftest/trace.py --check --max-pending 93
+      - run: python difftest/trace.py --check --max-pending 92
       - uses: actions/checkout@v7
         with:
           ref: f76fb6b617fd01e2f48ea76b766ca43e1635ed99
@@ -84,10 +84,11 @@ jobs:
           persist-credentials: false
       - run: python difftest/run.py --reference-src .difftest-reference/src --candidate-src src
 
-  # The Git versions the tool's behaviour turns on: the oldest it supports
-  # (MIN_VERSION in src/oss_sidecar/git.py), which reaches the guard through
-  # hook scripts, and the first that runs config-based hooks. The runners'
-  # own Git is whatever the image ships.
+  # The Git versions the tool's behaviour turns on: the oldest the Python
+  # version supports (MIN_VERSION in src/oss_sidecar/git.py), which reaches the
+  # guard through hook scripts, and the first that runs config-based hooks, the
+  # oldest the Rust version supports (MIN_VERSION in src/git/repo.rs). The
+  # runners' own Git is whatever the image ships.
   git-versions:
     strategy:
       fail-fast: false
@@ -97,7 +98,8 @@ jobs:
             sha256: 93f82ed1cab772acf3167db3be2bd2e54876e0ab53c6a9af744940752b961d88
           - git: 2.54.1
             sha256: ca988eb9af7d8770339df7cdc38106fec8244664ff886840767cb9be3ef0e16c
-            # tests that need config-based hooks fail here instead of skipping
+            # The Rust tests run here, and the Python tests that need
+            # config-based hooks fail instead of skipping.
             require-config-hooks: "1"
     runs-on: ubuntu-latest
     env:
@@ -131,5 +133,7 @@ jobs:
       - name: the tests run the pinned Git
         run: test "$(git --version)" = "git version ${{ matrix.git }}"
       - run: python tests/run.py -v
-      - run: rustup toolchain install
-      - run: cargo test --locked
+      - if: matrix.require-config-hooks
+        run: rustup toolchain install
+      - if: matrix.require-config-hooks
+        run: cargo test --locked

@@ -416,7 +416,7 @@
 "test_guard.DoctorGuardTest.test_blob_head_of_a_missing_object" = "pending"
 "test_guard.DoctorGuardTest.test_global_hook_scripts_outside_a_repository" = "pending"
 "test_guard.DoctorGuardTest.test_hooks_are_checked_when_the_link_fails" = "pending"
-"test_guard.DoctorGuardTest.test_old_git_with_the_repositorys_own_hooks_path" = "pending"
+"test_guard.DoctorGuardTest.test_old_git_with_the_repositorys_own_hooks_path" = "n/a:for a Git before 2.54, which the Rust version refuses"
 "test_guard.DoctorGuardTest.test_the_global_view_ignores_the_repository_the_environment_names" = "pending"
 "test_guard.DoctorGuardTest.test_the_name_exception_is_noted" = "pending"
 "test_guard.DoctorGuardTest.test_unregistered_outdated_disabled_and_missing" = "pending"
@@ -518,10 +518,11 @@
 # An intended difference: Rust reads no refspec.
 "test_guard.PushTest.test_tracking_refs_are_read_as_refspecs" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
 "test_guard.PushTest.test_what_the_destination_has_is_skipped" = "rust:oss-sidecar/test/guard::what_is_published_or_at_the_destination_is_skipped"
-"test_guard.ScriptHooksTest.test_pre_push_beside_a_hook_already_there" = "rust:oss-sidecar/test/guard::a_pre_push_hook_already_there_gets_the_refs_too"
-"test_guard.ScriptHooksTest.test_the_scripts_pass_the_message_file_on" = "rust:oss-sidecar/test/guard::a_message_is_checked_without_its_comments"
+"test_guard.ScriptHooksTest.test_pre_push_beside_a_hook_already_there" = "n/a:for a Git before 2.54, which the Rust version refuses"
+"test_guard.ScriptHooksTest.test_the_scripts_pass_the_message_file_on" = "n/a:for a Git before 2.54, which the Rust version refuses"
 "test_guard.SetupGitTest.test_config_that_git_reads_back" = "rust:oss-sidecar/lib/oss_sidecar::cli::setup::tests::git_reads_the_config_back_as_the_guards_commands"
-"test_guard.SetupGitTest.test_the_form_follows_the_git_version" = ["rust:oss-sidecar/test/cli::setup_git_follows_the_git_version", "vectors:registration.json#old_git"]
+# An intended difference: Rust refuses a Git before 2.54.
+"test_guard.SetupGitTest.test_the_form_follows_the_git_version" = ["rust:oss-sidecar/test/cli::setup_prints_what_python_prints", "rust:oss-sidecar/test/cli::setup_git_needs_a_git_that_runs_the_config"]
 "test_guard.VerifyTest.test_a_link_whose_public_no_longer_matches_stops" = "rust:oss-sidecar/test/guard::a_link_that_cannot_be_verified_stops"
 "test_guard.VerifyTest.test_a_readable_manifest_with_an_invalid_public_stops" = "rust:oss-sidecar/test/guard::a_link_that_cannot_be_verified_stops"
 "test_guard.VerifyTest.test_a_worktree_inside_the_sidecar_stops" = "pending"

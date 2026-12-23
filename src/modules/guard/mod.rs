@@ -36,14 +36,6 @@ pub const EVENTS: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-msg", "
 /// The start of the name of each config-based hook the guard registers.
 pub const HOOK_PREFIX: &str = "oss-sidecar-";
 
-/// The first Git that runs hooks named in its config.
-pub const CONFIG_HOOKS: (u32, u32) = (2, 54);
-
-/// Whether a Git of `version` runs hooks named in its config.
-pub fn supports_config_hooks((major, minor, _): (u32, u32, u32)) -> bool {
-    (major, minor) >= CONFIG_HOOKS
-}
-
 /// Why the guard cannot check a command, which stops it.
 #[derive(Debug)]
 pub struct Stop(String);

@@ -6,8 +6,9 @@ use regex::Regex;
 use super::run::{Call, Error, Git};
 use crate::base::text;
 
-/// The oldest Git the tool works with, as major and minor.
-const MIN_VERSION: (u32, u32) = (2, 45);
+/// The oldest Git the tool works with, as major and minor: the first that
+/// runs hooks named in its config, as the guard is registered.
+const MIN_VERSION: (u32, u32) = (2, 54);
 
 /// Whether `text` is a full object id: 40 or 64 lowercase hex digits.
 pub fn is_object_id(text: &str) -> bool {
@@ -29,7 +30,7 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 impl Git<'_> {
     /// The version of Git, asked from `/` so that no repository's config
     /// is read.
-    pub fn version(&self) -> Result<(u32, u32, u32), Error> {
+    fn version(&self) -> Result<(u32, u32, u32), Error> {
         let text = self.out(&["--version"], "/", Call::CHECKED)?;
         parse_version(&text).ok_or_else(|| {
             Error::Failed(format!(
@@ -133,10 +134,10 @@ mod tests {
 
     #[test]
     fn an_old_git_is_refused() {
-        for (version, old) in [("2.44.1", true), ("2.45.0", false), ("3.0.0", false)] {
+        for (version, old) in [("2.53.1", true), ("2.54.0", false), ("3.0.0", false)] {
             let body = format!("#!/bin/sh\necho 'git version {version}'\n");
             let required = Fixture::with_program("git", Some(&body)).git().require();
-            let want = format!("Git {version} is too old; oss-sidecar needs Git 2.45 or later");
+            let want = format!("Git {version} is too old; oss-sidecar needs Git 2.54 or later");
             let why = required.err().map(|e| e.to_string());
             assert_eq!(why, old.then_some(want));
         }

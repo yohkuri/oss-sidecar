@@ -7,9 +7,10 @@ This guide is for working on oss-sidecar itself. To use the tool, see the
 ## Setup
 
 - Python 3.14 or later and Git, as in the README's
-  [Requirements](README.md#requirements). With Git older than 2.54, the tests
-  of config-based hooks are skipped. The Python version and its tests need
-  nothing else: it has no runtime dependencies.
+  [Requirements](README.md#requirements). With Git older than 2.54, the Python
+  tests of config-based hooks are skipped, and the Rust version and its tests do
+  not run. The Python version and its tests need nothing else: it has no runtime
+  dependencies.
 - [uv](https://docs.astral.sh/uv/) for the checks. `scripts/check` installs the
   versions of ruff and ty that `uv.lock` pins.
 - Node 22 or later, for the Markdown check, which runs markdownlint-cli2
@@ -105,10 +106,11 @@ Every pull request and every push to `main` runs these jobs:
 - `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
   with Python 3.14.
 - `git-versions (2.45.4, …)` and `git-versions (2.54.1, …)`: on Ubuntu, the
-  Python and Rust tests with Git built from source, at the oldest version the
-  tool supports and at the first that runs config-based hooks. With 2.54.1,
-  `REQUIRE_CONFIG_HOOKS` makes the tests of config-based hooks fail instead of
-  skipping.
+  Python tests with Git built from source, at the oldest version the Python
+  version supports and at the first that runs config-based hooks, the oldest
+  that the Rust version supports. With 2.54.1, the Rust tests run too, and
+  `REQUIRE_CONFIG_HOOKS` makes the Python tests of config-based hooks fail
+  instead of skipping.
 
 ## Pull requests
 

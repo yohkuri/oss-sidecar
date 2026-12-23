@@ -95,7 +95,7 @@ not a requirement. Check both sides of each boundary.
 | [translations](../docs/design.md#translations) | Count file-tool writes including rename destinations and in-turn changes. Block once per write only for unchanged written bytes with a completed check and no matching translation. Never block on excluded or detached documents. | `block_once` |
 | [translations](../docs/design.md#translations) | Hold facts for documents Stop could not continue for. Never hold a repeated request after continuation. Deduplicate file notices per document per turn or per session without turn IDs. | `deferred_notice` |
 | [guard](../docs/design.md#guard) | A link or remaining owned entries activate the guard. Require an absolute `oss-sidecar.store` when linked. Its real path must match the last explicit `link` in the common ownership record. Reject even an otherwise valid different store. Fail closed on unverifiable links or invalid rules. An unreadable manifest omits forbidden words. Without a link check paths and names only. | `guard_activation` |
-| [guard](../docs/design.md#guard) | Register pre-commit, pre-merge-commit, commit-msg and pre-push via config from Git 2.54, otherwise chain scripts preserving failure and push stdin. Skip unlinked clones without records. | `guard_registration` |
+| [guard](../docs/design.md#guard) | Register pre-commit, pre-merge-commit, commit-msg and pre-push via config. Skip unlinked clones without records. | `guard_registration` |
 | [guard](../docs/design.md#guard) | Check absolute, home-relative and escaped paths, directory name and case-sensitive forbidden words. Only explicit linking can change the name exception. Preserve it on missing objects. | `match_literals` |
 | [guard](../docs/design.md#guard) | Honor `GIT_INDEX_FILE`. Check added lines, new paths, symlink targets and owned copies by mode and content. Distinguish renames from copies. Recheck at commit-msg. | `staged_delta` |
 | [guard](../docs/design.md#guard) | Treat NUL in the first 8,000 bytes as binary regardless of attributes. Re-read forced binary diffs as text when needed. | `binary_boundary` |
@@ -119,7 +119,7 @@ not a requirement. Check both sides of each boundary.
 | [CLI](../docs/design.md#cli) | Check push targets only on github.com or hosts with stored credentials. Isolate other hosts from token variables and redact credentials. `visibility.py` limits gh to 15 s and the check to 45 s. | `visibility_scope` |
 | [CLI](../docs/design.md#cli) | Public or internal blocks adoption and needs attention in doctor. Unchecked permits adoption with notice and gives doctor 2. Skip lookup when there are no targets. | `visibility_result` |
 | [Adopting a hand-built sidecar](../docs/design.md#adopting-a-hand-built-sidecar) | Require existing config, absent manifest and untracked state and translations. Add missing ignores, verify, then write manifest last without committing. Import only template module tables. Leave preexisting connections unowned. | `adopt_last` |
-| [Implementation](../docs/design.md#implementation) | Require Git 2.45 or later. Exclude bare repositories with worktrees. Keep gh optional except for publication. | `platform_floor` |
+| [Implementation](../docs/design.md#implementation) | Require Git 2.54 or later. Exclude bare repositories with worktrees. Keep gh optional except for publication. | `platform_floor` |
 
 ## Evidence outside the test table
 

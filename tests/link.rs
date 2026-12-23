@@ -307,9 +307,9 @@ fn what_is_no_checkout_of_the_sidecars_is_refused_untouched() {
 #[test]
 fn it_refuses_an_old_git() {
     let fx = Fresh::new();
-    let ran = fx.link_with("foo-local", &[], "echo git version 2.44.1; exit");
+    let ran = fx.link_with("foo-local", &[], "echo git version 2.53.1; exit");
     assert_eq!(ran.code, Some(2));
-    assert!(ran.err.contains("needs Git 2.45"), "{}", ran.err);
+    assert!(ran.err.contains("needs Git 2.54"), "{}", ran.err);
 }
 
 // --- what is not the tool's -----------------------------------------------------
