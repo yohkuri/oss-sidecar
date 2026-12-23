@@ -96,13 +96,17 @@ exec scripts/check --staged
 
 ## CI
 
-Every pull request and every push to `main` runs these jobs:
+Every pull request runs these jobs. A push to `main` does not run them again:
+the pull request held the same tree. To run them on `main` by hand, use
+`gh workflow run test.yml`.
 
 - `check`: `scripts/check` on Ubuntu.
 - `rust`: on Ubuntu, `cargo deny check`, a release build and
   `scripts/check_packages.py`.
-- `rust-test (ubuntu-latest)` and `rust-test (macos-latest)`:
-  `cargo test --locked`.
+- `rust-test (ubuntu-latest, …)` and `rust-test (macos-latest, …)`:
+  `cargo test --locked` for two of the three targets that releases ship,
+  x86-64 Linux with musl and macOS on Apple silicon. The third, Linux on arm64,
+  is only built and started, by `release.yml`.
 - `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
   with Python 3.14.
 - `git-versions (2.45.4, …)` and `git-versions (2.54.1, …)`: on Ubuntu, the
@@ -111,6 +115,17 @@ Every pull request and every push to `main` runs these jobs:
   that the Rust version supports. With 2.54.1, the Rust tests run too, and
   `REQUIRE_CONFIG_HOOKS` makes the Python tests of config-based hooks fail
   instead of skipping.
+
+A pull request that changes how releases are built, or `Cargo.toml` or
+`Cargo.lock`, also runs the `build` jobs of `release.yml`; see
+[Releases](#releases).
+
+When GitHub has no macOS runner free, it cancels the job after about 15 minutes
+without starting it, and the run counts as failed. Run only those jobs again
+with `gh run rerun <run id> --failed`. If they still get no runner, the
+maintainer may run these on a Mac instead, with the pull request's head checked
+out and nothing changed: `python3 tests/run.py`, `cargo test --locked` and, for
+a `build` job, `scripts/package`, then the packed executable with `--version`.
 
 ## Pull requests
 
@@ -124,10 +139,48 @@ Every pull request and every push to `main` runs these jobs:
   one commit uses it as the subject, followed by ` (#<number>)`.
 - When a change alters what the tool does, update `docs/design.md` and, where
   users see it, `README.md`, in the same pull request.
-- The maintainer squash-merges a pull request once CI passes on its head
-  commit, with
+- The maintainer squash-merges a pull request once its branch holds the latest
+  `main` and CI, or what may replace a macOS job (see [CI](#ci)), passes on its
+  head commit, with
   `gh pr merge <number> --squash --delete-branch --match-head-commit <sha>`, so
-  that the commit that passed is the one merged.
+  that `main` gets the tree that passed.
+
+## Releases
+
+A release holds one archive each for macOS on Apple silicon and for Linux on
+x86-64 and arm64. `scripts/package` builds the one for the machine it runs on,
+`dist/oss-sidecar-<uname -s>-<uname -m>.tar.gz`: the executable, the license
+and the notices of what is linked into it. It needs `jq`.
+
+The maintainer makes a release:
+
+1. Set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and
+   merge that as a pull request.
+2. Tag the merged commit with `v` and that version, and push the tag:
+
+   ```sh
+   git tag v<version> <commit>
+   git push origin v<version>
+   ```
+
+   `release.yml` builds the archives, checks that each executable reports that
+   version, and drafts a release with them, a prerelease if the version has a
+   `-`.
+3. Edit the draft's notes, check that it has the three archives, and publish it
+   on GitHub.
+
+If a job fails for a passing reason, run it again with
+`gh run rerun <run id> --failed`. A `release` job that fails can leave a draft
+without all its archives, and running it again makes another: first delete each
+draft of that version with `gh release delete v<version>`.
+
+If the commit has to change, delete those drafts too, then the tag, with
+`git push --delete origin v<version>` and `git tag -d v<version>`, and start
+again.
+
+A published release is not replaced: the repository's setting for immutable
+releases, which must be on before publishing, keeps its tag and archives as they
+are. Fix it with a new version.
 
 ## Probes
 

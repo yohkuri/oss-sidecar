@@ -1,0 +1,53 @@
+#!/bin/sh
+# Build the archive that a release ships for the machine this runs on:
+# dist/oss-sidecar-<uname -s>-<uname -m>.tar.gz, with the executable and the
+# notices its licenses ask a copy to carry. The name holds no version, so that
+# releases/latest/download/<name> works for every release. Needs jq.
+set -eu
+CDPATH= cd -- "$(dirname -- "$0")/.."
+platform=$(uname -s)-$(uname -m)
+case $platform in
+Darwin-arm64) target=aarch64-apple-darwin musl= ;;
+# musl is linked into the executable, and the Rust toolchain that brings it
+# ships no notice of it. The one here is musl's own COPYRIGHT.
+Linux-aarch64 | Linux-x86_64)
+    target=$(uname -m)-unknown-linux-musl musl=licenses/musl.txt ;;
+*) echo "scripts/package: no release is built for $platform" >&2; exit 1 ;;
+esac
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+rustup target add "$target"
+cargo build --locked --release --target "$target" --target-dir target
+cp "target/$target/release/oss-sidecar" LICENSE "$tmp"
+# what the Rust toolchain ships for the standard library and its dependencies
+docs=$(rustc --print sysroot)/share/doc/rust
+cp "$docs/COPYRIGHT-library.html" "$tmp"
+
+notice() {
+    printf '==== %s\n\n' "$1"
+    cat "$2"
+    printf '\n'
+}
+# Each step writes a file, since sh does not see a failure inside a pipeline.
+cargo metadata --locked --format-version 1 --filter-platform "$target" >"$tmp/metadata"
+jq -r '.packages[] | select(.source) | .manifest_path' "$tmp/metadata" >"$tmp/manifests"
+while read -r manifest; do
+    crate=${manifest%/*} found=
+    for file in "$crate"/LICENSE-MIT* "$crate"/LICENSE "$crate"/COPYRIGHT; do
+        [ -f "$file" ] || continue
+        notice "${crate##*/}: ${file##*/}" "$file"
+        found=1
+    done
+    [ -n "$found" ] || { echo "scripts/package: no license file in $crate" >&2; exit 1; }
+done <"$tmp/manifests" >"$tmp/THIRD-PARTY-LICENSES"
+# COPYRIGHT-library.html only names this license, of the tables in the standard
+# library. The crates' tables come from the same data.
+notice "Unicode data: Unicode-3.0" "$docs/licenses/Unicode-3.0.txt" >>"$tmp/THIRD-PARTY-LICENSES"
+[ -z "$musl" ] || notice "musl: COPYRIGHT" "$musl" >>"$tmp/THIRD-PARTY-LICENSES"
+
+mkdir -p dist
+tar -czf "dist/oss-sidecar-$platform.tar.gz" -C "$tmp" \
+    oss-sidecar LICENSE THIRD-PARTY-LICENSES COPYRIGHT-library.html
+echo "dist/oss-sidecar-$platform.tar.gz"

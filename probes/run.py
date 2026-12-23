@@ -2399,14 +2399,14 @@ class AppServer:
 
 def linked_workspace(out, name, config):
     """A throwaway checkout linked to a sidecar made with the installed
-    `sidecar new`, whose committed config.md is config; the output of
-    `sidecar new` is kept in new.txt. notes.md, the file the requests
+    `oss-sidecar new`, whose committed config.md is config; the output of
+    `oss-sidecar new` is kept in new.txt. notes.md, the file the requests
     name, is excluded in the checkout."""
     work, public = public_checkout(out, name)
     exclude(public, "notes.md")
     made = subprocess.run(
         [
-            "sidecar",
+            "oss-sidecar",
             "new",
             str(public),
             "--public",
@@ -2421,7 +2421,7 @@ def linked_workspace(out, name, config):
     )
     (work / "new.txt").write_text(made.stdout + made.stderr)
     if made.returncode:
-        raise SystemExit(f"{name}: sidecar new failed: {made.stderr}")
+        raise SystemExit(f"{name}: oss-sidecar new failed: {made.stderr}")
     store = work / "public-local"
     (store / "config.md").write_text(config)
     git("add", "config.md", cwd=store)
@@ -2449,8 +2449,8 @@ def codex_config_app(out, name, then):
     compacts with thread/compact/start, as /compact does, and runs another.
     App-server ignores --dangerously-bypass-hook-trust and the hooks given
     with -c are not trusted, so this relies on the user's own global hooks
-    from `sidecar setup codex`: the throwaway checkout is linked to a sidecar
-    made with `sidecar new`, whose config.md is probes/synthetic-config.md,
+    from `oss-sidecar setup codex`: the throwaway checkout is linked to a sidecar
+    made with `oss-sidecar new`, whose config.md is probes/synthetic-config.md,
     and the production hook injects it. The hook events Codex ran in each
     turn come from its hook/started notifications. Each turn's final reply is
     judged as codex_config_route judges it, at reasoning effort high.
@@ -2570,7 +2570,7 @@ def registered_hooks(cwd, event):
 
 
 def doctor_reports(output, status, path):
-    """Whether `sidecar doctor` printed a line with this status about path."""
+    """Whether `oss-sidecar doctor` printed a line with this status about path."""
     return any(
         len(parts := line.split(None, 1)) == 2
         and parts[0] == status
@@ -2584,12 +2584,12 @@ def codex_config_hook(out, name):
 
     The other codex-config-* scenarios over `codex exec` plan the hook's text
     with the package and inject it through a probe hook. Here the throwaway
-    checkout is linked to a sidecar made with `sidecar new`, as in
+    checkout is linked to a sidecar made with `oss-sidecar new`, as in
     codex_config_app, and Codex runs the user's own global hooks from
-    `sidecar setup codex`, so the installed package decides what reaches the
+    `oss-sidecar setup codex`, so the installed package decides what reaches the
     model. config.md is synthetic-config-long.md with its Replies section
     replaced by RULES_SECTION, which takes it past codex.INLINE_LIMIT; the
-    probe stops before calling the model unless `sidecar doctor` reports
+    probe stops before calling the model unless `oss-sidecar doctor` reports
     path-only for that file. Two turns at reasoning effort high, start and
     resume, with the requests of codex_config_rules and judged as it judges
     them. Each hook-injected message in the transcript is labelled with its
@@ -2597,7 +2597,7 @@ def codex_config_hook(out, name):
     words it, for RULES_OWNER, a line only the content carries, and for the
     INSTRUCTIONS tag the content is wrapped in. The SessionStart commands in
     the Codex home's hooks.json, read after the turns, and the version of the
-    sidecar on PATH are recorded; they need not be what ran, and a sidecar
+    oss-sidecar on PATH are recorded; they need not be what ran, and one
     older than this checkout may word the pointer differently.
     """
     _, session_start, codex = production_modules()
@@ -2610,7 +2610,7 @@ def codex_config_hook(out, name):
     work, public, store = linked_workspace(out, name, text)
     config = store / "config.md"
     doctor = subprocess.run(
-        ["sidecar", "doctor"],
+        ["oss-sidecar", "doctor"],
         check=False,
         cwd=public,
         env=clean_env(),
@@ -2620,10 +2620,10 @@ def codex_config_hook(out, name):
     (work / "doctor.txt").write_text(doctor.stdout + doctor.stderr)
     if not doctor_reports(doctor.stdout, "path-only", config):
         raise SystemExit(
-            f"{name}: sidecar doctor does not report path-only; see {work / 'doctor.txt'}"
+            f"{name}: oss-sidecar doctor does not report path-only; see {work / 'doctor.txt'}"
         )
     installed = subprocess.run(
-        ["sidecar", "--version"], check=False, capture_output=True, text=True
+        ["oss-sidecar", "--version"], check=False, capture_output=True, text=True
     )
     runs, steps, thread = codex_rules_turns(
         work, public, codex_exec_args("workspace-write"), config
