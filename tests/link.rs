@@ -390,7 +390,7 @@ fn a_path_that_a_gitignore_shows_is_not_written() {
     put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(1));
-    ran.says("skipped", &["GEMINI.md", ".gitignore"]);
+    ran.says("skipped", &["GEMINI.md", "another rule"]);
     assert!(!fx.exists("foo/GEMINI.md"));
     assert!(fx.exists("foo/.codex/config.toml"));
 }
@@ -711,7 +711,7 @@ fn a_path_that_becomes_the_projects_right_before_the_write_is_not_written() {
     let rules = before_writing(SETTINGS, "printf '!settings.local.json\\n' > .gitignore");
     let ran = fx.link_with("foo-local", &[], &rules);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("skipped", &[SETTINGS, ".gitignore"]);
+    ran.says("skipped", &[SETTINGS, "another rule"]);
     assert!(!fx.exists("foo/.claude"));
 }
 

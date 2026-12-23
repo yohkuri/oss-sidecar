@@ -30,6 +30,8 @@ pub use prune::prune;
 pub use record::{is_source, set_dir, set_path};
 pub use write::record;
 
+use std::collections::{BTreeMap, HashSet};
+
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
 use crate::connection::standing::{STATE, Standing, TRANSLATIONS, each};
@@ -116,15 +118,7 @@ pub fn status(
         let why = "translations are recorded per branch, so none is written here";
         report.add("detached", format!("{top}: HEAD is detached; {why}"));
     }
-    for (_, record) in &catalog.sets {
-        if let Err(why) = record {
-            let why = format!("{why}; its translations were not checked");
-            report.unchecked("unreadable", why);
-        }
-    }
-    for why in &catalog.unreadable {
-        report.unchecked("unreadable", why);
-    }
+    report_unread(&catalog, report);
     let shown = Shown {
         catalog: &catalog,
         top,
@@ -158,6 +152,81 @@ pub fn status(
         }
     }
     Ok(())
+}
+
+/// Reports the sets and the translations that could not be read.
+fn report_unread(catalog: &Catalog, report: &mut Report) {
+    for (_, record) in &catalog.sets {
+        if let Err(why) = record {
+            let why = format!("{why}; its translations were not checked");
+            report.unchecked("unreadable", why);
+        }
+    }
+    for why in &catalog.unreadable {
+        report.unchecked("unreadable", why);
+    }
+}
+
+/// What `doctor` says of the translations: how many documents of the worktree
+/// at `top` need one, and the sets with no name in `live`, those that the
+/// clone's branches derive, unless these are not known.
+pub fn check(
+    git: &Git,
+    top: &str,
+    store: &str,
+    settings: &Translations,
+    live: Option<&HashSet<String>>,
+    report: &mut Report,
+) {
+    let catalog = match listed(git, top)
+        .and_then(|listed| catalog::catalog(git, top, store, settings, &listed, None))
+    {
+        Ok(catalog) => catalog,
+        Err(Error::Git(e)) => return report.unchecked("unchecked", format!("translations: {e}")),
+        Err(Error::Unreadable(why)) => return report.unchecked("unreadable", why),
+    };
+    report_unread(&catalog, report);
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut read = catalog.sets_read();
+    for doc in &catalog.docs {
+        match &doc.state {
+            State::Unreadable(why) => {
+                read = false;
+                report.unchecked("unreadable", format!("{}: {why}", doc.source));
+            }
+            State::Read { status, edited, .. } => {
+                if !matches!(status, Status::Matching { .. } | Status::Excluded) {
+                    *counts.entry(status.name()).or_default() += 1;
+                }
+                if edited.is_some() {
+                    *counts.entry("modified").or_default() += 1;
+                }
+            }
+        }
+    }
+    if !counts.is_empty() {
+        let counts: Vec<_> = counts
+            .iter()
+            .map(|(state, n)| format!("{n} {state}"))
+            .collect();
+        let why = format!(
+            "{top}: {}; {} tr status lists them",
+            counts.join(", "),
+            crate::NAME
+        );
+        report.problem("translations", why);
+    } else if read {
+        let why = "every public document has a matching translation or is excluded";
+        report.add("ok", format!("{top}: {why}"));
+    }
+    let Some(live) = live else { return };
+    let names: Vec<String> = catalog.sets.iter().map(|(name, _)| name.clone()).collect();
+    for name in record::unmatched_sets(store, &names, live) {
+        let why = "no branch of this clone has this set, as after one was renamed or deleted";
+        let then = "tr prune removes what other sets keep, and lists the rest";
+        let why = format!("{}/: {why}; {} {then}", set_dir(store, name), crate::NAME);
+        report.problem("unmatched", why);
+    }
 }
 
 /// What the lines of `tr status` need besides the document.

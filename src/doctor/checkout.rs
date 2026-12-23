@@ -1,16 +1,19 @@
 //! Whether a checkout is connected to its sidecar.
 
-use super::sidecar;
+use super::{connection, sidecar};
 use crate::git::Git;
 use crate::link::{self, connect::ALLOW_KEY};
+use crate::manifest::{Handoff, Manifest};
 use crate::modules::guard::directory_name;
+use crate::modules::{handoff, translations};
+use crate::public::PROVISIONAL_KEY;
 use crate::report::Report;
 
 /// Checks the worktree at `top`, whose link is `linked`, and the sidecar
 /// that it leads to. `home` is the user's home directory.
 pub fn check(git: &Git, top: &str, linked: &str, home: &str, report: &mut Report) {
-    let store = match link::resolve_linked(git, home, linked, top) {
-        Ok(found) => found.target.store,
+    let link::Target { store, manifest } = match link::resolve(git, home, linked, top) {
+        Ok(found) => found,
         Err(why) => {
             let why = format!(
                 "the link does not check out: {why}; hooks inject nothing and repair nothing \
@@ -20,8 +23,57 @@ pub fn check(git: &Git, top: &str, linked: &str, home: &str, report: &mut Report
         }
     };
     report.add("ok", format!("the link to {store}"));
+    check_provisional(git, top, report);
     check_allowed_name(git, top, [&store, linked], report);
+    if let Err(why) = connection::check(git, home, top, &store, report) {
+        let why = format!("{top}: the rest of the connection is not checked; {why}");
+        report.unchecked("unchecked", why);
+    }
     sidecar::check(git, &store, report);
+    check_branches(git, top, &store, &manifest, report);
+}
+
+/// Notes a link that holds, without a remote to compare, by what `link` was
+/// told of the checkout.
+fn check_provisional(git: &Git, top: &str, report: &mut Report) {
+    match git.remotes(top) {
+        Ok(remotes) if remotes.is_empty() => {
+            let why = format!(
+                "{top}: no remote yet, so the link holds by {PROVISIONAL_KEY}; once there is \
+                 one, a remote has to match"
+            );
+            report.add("provisional", why);
+        }
+        Ok(_) => {}
+        Err(why) => {
+            let why = format!("{top}: whether it has a remote is unknown; {why}");
+            report.unchecked("unchecked", why);
+        }
+    }
+}
+
+/// Checks what the sidecar keeps for each branch of the clone, as its
+/// `manifest` says.
+fn check_branches(git: &Git, top: &str, store: &str, manifest: &Manifest, report: &mut Report) {
+    let notes = matches!(manifest.handoff, Handoff::On(_));
+    let settings = manifest.translations.as_ref();
+    if !notes && settings.is_none() {
+        return;
+    }
+    let live = match handoff::branch_note_names(git, top) {
+        Ok(live) => Some(live),
+        Err(why) => {
+            let why = format!("{store}: whether each note and set has a branch is unknown; {why}");
+            report.unchecked("unchecked", why);
+            None
+        }
+    };
+    if notes && let Some(live) = &live {
+        handoff::report_unmatched(store, live, report);
+    }
+    if let Some(settings) = settings {
+        translations::check(git, top, store, settings, live.as_ref(), report);
+    }
 }
 
 /// Notes a name of the sidecar's directory, which the guard has from

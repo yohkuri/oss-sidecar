@@ -719,6 +719,33 @@ pub fn lint_all(git: &Git, store: &str, settings: &HandoffSettings, report: &mut
     }
 }
 
+/// Reports each note of the sidecar `store` whose name is not in `live`, those
+/// that the clone's branches derive, with the branch that its header names.
+pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report) {
+    let paths = match notes(store) {
+        Ok(paths) => paths,
+        Err(e) => return report.unchecked("unreadable", format!("{}/: {e}", join(store, DIR))),
+    };
+    for path in paths {
+        let name = basename(&path).strip_suffix(".md");
+        if name.is_some_and(|name| live.contains(name)) {
+            continue;
+        }
+        let named = match read_header(&path) {
+            Ok(Some(Header {
+                branch: Some(branch),
+                ..
+            })) => format!("its header names {branch}"),
+            Ok(_) => "it names no branch".to_owned(),
+            Err(e) => format!("its header cannot be read: {e}"),
+        };
+        let why = "no branch of this clone has this note";
+        let then = "it may be another clone's, or that of a branch renamed or deleted; remove it \
+                    by hand once you are done with it";
+        report.problem("unmatched", format!("{path}: {why}, and {named}; {then}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

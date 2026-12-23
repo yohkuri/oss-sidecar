@@ -237,7 +237,7 @@ impl Unlinking<'_> {
         let why = match standing(self.git, top, paths) {
             Ok(Standing::Ignored) => return true,
             Ok(Standing::Tracked) => "the project tracks it now",
-            Ok(Standing::Shown) => "a .gitignore rule keeps Git from ignoring it now",
+            Ok(Standing::Shown) => "Git does not ignore it now",
             Ok(Standing::Blocked) => "something else is in the way now",
             Err(e) => {
                 self.report.unchecked("error", format!("{path}: {e}"));

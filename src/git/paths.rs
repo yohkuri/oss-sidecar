@@ -104,6 +104,21 @@ impl Git<'_> {
     }
 }
 
+impl Git<'_> {
+    /// Whether the file at `path` in the index or at HEAD of the worktree at
+    /// `top` holds `text`, or the symlink there leads to it.
+    pub fn committed_holds(&self, top: &str, path: &str, text: &str) -> Result<bool, Error> {
+        // One that is not there is told as missing.
+        let input = format!(":{path}\nHEAD:{path}\n");
+        let call = Call {
+            input: Some(input.as_bytes()),
+            ..Call::CHECKED
+        };
+        let held = self.run(&["cat-file", "--batch"], top, call)?.stdout;
+        Ok(held.windows(text.len()).any(|part| part == text.as_bytes()))
+    }
+}
+
 /// The rule that decides whether Git ignores a path: the file it is in,
 /// relative to the worktree for the worktree's own `.gitignore` files, and
 /// its pattern, which starts with `!` when it keeps the path from being

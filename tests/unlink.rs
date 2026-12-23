@@ -576,7 +576,7 @@ fn a_sidecar_that_a_first_link_was_cut_off_writing_for_stays_known() {
     put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &["GEMINI.md", "a .gitignore rule"]);
+    ran.says("kept", &["GEMINI.md", "does not ignore"]);
     let old = fx.at("foo-local");
     fx.move_sidecar("elsewhere");
     fx.link("elsewhere", &["../foo"]);
