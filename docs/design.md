@@ -2439,7 +2439,9 @@ sidecar --version                                      print the version
   - `modules/{handoff,translations,guard}.py`
 - **Git**: 2.54 or later, the first to run hooks named in its config, as the
   guard's are (see [guard](#guard)); an older one passes over them without a
-  word. The tool's commands, `setup git` included, refuse an older Git. Of what
+  word. The tool's commands, `setup git` included, refuse an older Git, except
+  `setup` for an agent, which runs no Git, and `guard`, which checks what it is
+  given all the same. Agent hooks do not look at the version either. Of what
   else the tool uses, `core.commentString` needs 2.45, and an older Git may not
   know `GIT_NO_LAZY_FETCH`, without which a partial clone fetches the objects a
   hook or `doctor` reads (seen with Git 2.36.6).

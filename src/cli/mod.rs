@@ -471,8 +471,8 @@ fn line(text: &str) -> String {
     text::one_line(text) + "\n"
 }
 
-/// Writes both streams, the second even when the first fails, as Python
-/// does: what `setup git` says on stderr is no less needed.
+/// Writes both streams, the second even when the first fails: why a command
+/// stopped is no less needed than what it found.
 fn write_all(printed: &Printed) -> io::Result<()> {
     let stdout = io::stdout().write_all(printed.stdout.as_bytes());
     let stderr = io::stderr().write_all(printed.stderr.as_bytes());

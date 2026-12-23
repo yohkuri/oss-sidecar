@@ -464,8 +464,11 @@ fn commit_all_is_checked_in_its_temporary_index() {
 #[test]
 fn what_a_later_pre_commit_hook_stages_is_checked() {
     let fx = Guarded::new();
+    // The guard runs too where a repository has a hook directory of its own.
+    fx.git(&["config", "core.hooksPath", ".husky"]);
+    fs::create_dir(fx.0.at("foo/.husky")).unwrap();
     executable(
-        &fx.0.at("foo/.git/hooks/pre-commit"),
+        &fx.0.at("foo/.husky/pre-commit"),
         "#!/bin/sh\necho foo-local > late.txt\ngit add late.txt\n",
         0o755,
     );
