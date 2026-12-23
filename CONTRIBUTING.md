@@ -123,9 +123,9 @@ A pull request that changes how releases are built, or `Cargo.toml` or
 When GitHub has no macOS runner free, it cancels the job after about 15 minutes
 without starting it, and the run counts as failed. Run only those jobs again
 with `gh run rerun <run id> --failed`. If they still get no runner, the
-maintainer may instead run what they run on a Mac, with the pull request's head
-checked out and nothing changed: `python3 tests/run.py`, `cargo test --locked`
-and, for a `build` job, `scripts/package`.
+maintainer may run these on a Mac instead, with the pull request's head checked
+out and nothing changed: `python3 tests/run.py`, `cargo test --locked` and, for
+a `build` job, `scripts/package`, then the packed executable with `--version`.
 
 ## Pull requests
 
@@ -140,7 +140,8 @@ and, for a `build` job, `scripts/package`.
 - When a change alters what the tool does, update `docs/design.md` and, where
   users see it, `README.md`, in the same pull request.
 - The maintainer squash-merges a pull request once its branch holds the latest
-  `main` and CI passes on its head commit, with
+  `main` and CI, or what may replace a macOS job (see [CI](#ci)), passes on its
+  head commit, with
   `gh pr merge <number> --squash --delete-branch --match-head-commit <sha>`, so
   that `main` gets the tree that passed.
 
@@ -169,10 +170,13 @@ The maintainer makes a release:
    on GitHub.
 
 If a job fails for a passing reason, run it again with
-`gh run rerun <run id> --failed`. If the commit has to change, remove the tag
-and start again: with `gh release delete v<version> --cleanup-tag` when there is
-a draft, or else with `git push --delete origin v<version>`, and then with
-`git tag -d v<version>` in your clone.
+`gh run rerun <run id> --failed`. A `release` job that fails can leave a draft
+without all its archives, and running it again makes another: first delete each
+draft of that version with `gh release delete v<version>`.
+
+If the commit has to change, delete those drafts too, then the tag, with
+`git push --delete origin v<version>` and `git tag -d v<version>`, and start
+again.
 
 A published release is not replaced: the repository's setting for immutable
 releases, which must be on before publishing, keeps its tag and archives as they
