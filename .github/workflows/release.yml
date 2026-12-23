@@ -1,0 +1,66 @@
+name: release
+
+# A pushed version tag builds the archives and drafts a release with them, which
+# the maintainer reads and publishes by hand (CONTRIBUTING.md, Releases).
+on:
+  push:
+    tags: ["v*"]
+  # A change to how the archives are built builds them, and drafts nothing.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package
+      - licenses/**
+      - rust-toolchain.toml
+
+permissions:
+  contents: read
+
+jobs:
+  # Each archive is built on the platform it is for, so that what is shipped
+  # has started there. The tests run in test.yml, on the pull request.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # no ubuntu-latest for arm64
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: scripts/package
+      - name: the packed executable starts, as the version of the tag
+        run: |
+          mkdir "$RUNNER_TEMP/packed"
+          tar -xzf dist/oss-sidecar-*.tar.gz -C "$RUNNER_TEMP/packed"
+          version=$(env -i "$RUNNER_TEMP/packed/oss-sidecar" --version)
+          echo "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$version" = "oss-sidecar ${GITHUB_REF_NAME#v}"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          path: dist/oss-sidecar-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=false
+          case $GITHUB_REF_NAME in *-*) prerelease=true ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+            --prerelease="$prerelease" --generate-notes dist/*.tar.gz

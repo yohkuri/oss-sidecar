@@ -1,6 +1,6 @@
 [package]
 name = "oss-sidecar"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 edition = "2024"
 # The version that rust-toolchain.toml pins, the only one CI builds with.
 rust-version = "1.93"

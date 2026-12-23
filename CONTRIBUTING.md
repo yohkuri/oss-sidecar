@@ -96,13 +96,15 @@ exec scripts/check --staged
 
 ## CI
 
-Every pull request and every push to `main` runs these jobs:
+Every pull request runs these jobs. A push to `main` does not run them again:
+the pull request held the same tree. To run them on `main` by hand, use
+`gh workflow run test.yml`.
 
 - `check`: `scripts/check` on Ubuntu.
 - `rust`: on Ubuntu, `cargo deny check`, a release build and
   `scripts/check_packages.py`.
-- `rust-test (ubuntu-latest)` and `rust-test (macos-latest)`:
-  `cargo test --locked`.
+- `rust-test (ubuntu-latest, …)` and `rust-test (macos-latest, …)`:
+  `cargo test --locked` for the targets that releases ship, musl's on Linux.
 - `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
   with Python 3.14.
 - `git-versions (2.45.4, …)` and `git-versions (2.54.1, …)`: on Ubuntu, the
@@ -111,6 +113,13 @@ Every pull request and every push to `main` runs these jobs:
   that the Rust version supports. With 2.54.1, the Rust tests run too, and
   `REQUIRE_CONFIG_HOOKS` makes the Python tests of config-based hooks fail
   instead of skipping.
+
+A pull request that changes how releases are built also runs the `build` jobs
+of `release.yml`; see [Releases](#releases).
+
+When GitHub has no macOS runner free, it cancels the job after about 15 minutes
+without starting it, and the run counts as failed. Run only those jobs again
+with `gh run rerun <run id> --failed`.
 
 ## Pull requests
 
@@ -124,10 +133,40 @@ Every pull request and every push to `main` runs these jobs:
   one commit uses it as the subject, followed by ` (#<number>)`.
 - When a change alters what the tool does, update `docs/design.md` and, where
   users see it, `README.md`, in the same pull request.
-- The maintainer squash-merges a pull request once CI passes on its head
-  commit, with
+- The maintainer squash-merges a pull request once its branch holds the latest
+  `main` and CI passes on its head commit, with
   `gh pr merge <number> --squash --delete-branch --match-head-commit <sha>`, so
-  that the commit that passed is the one merged.
+  that `main` gets the tree that passed.
+
+## Releases
+
+A release holds one archive each for macOS on Apple silicon and for Linux on
+x86-64 and arm64. `scripts/package` builds the one for the machine it runs on,
+`dist/oss-sidecar-<uname -s>-<uname -m>.tar.gz`: the executable, the license
+and the notices of what is linked into it. It needs `jq`.
+
+The maintainer makes a release:
+
+1. Set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and
+   merge that as a pull request.
+2. Tag the merged commit with `v` and that version, and push the tag:
+
+   ```sh
+   git tag v<version> <commit>
+   git push origin v<version>
+   ```
+
+   `release.yml` builds the archives, checks that each executable reports that
+   version, and drafts a release with them, a prerelease if the version has a
+   `-`.
+3. Edit the draft's notes, check that it has the three archives, and publish it
+   on GitHub.
+
+If the draft is wrong, delete it with its tag, with
+`gh release delete v<version> --cleanup-tag`, and start again. A published
+release is not replaced: the repository's setting for immutable releases, which
+must be on before publishing, keeps its tag and archives as they are. Fix it
+with a new version.
 
 ## Probes
 

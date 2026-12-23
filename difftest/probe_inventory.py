@@ -43,13 +43,13 @@ PROBE = "probe_hook.py"
 
 def route(name):
     if name in ("codex-config-app-clear", "codex-config-app-compact"):
-        return Route("global SessionStart", "installed hook", cli="sidecar new")
+        return Route("global SessionStart", "installed hook", cli="oss-sidecar new")
     if name == "codex-config-hook-path":
         return Route(
             "global SessionStart",
             "installed hook",
             "markdown, codex.INLINE_LIMIT, session_start.POINTER (judge), codex_access.home",
-            "sidecar new, doctor, --version",
+            "oss-sidecar new, doctor, --version",
         )
     if name.startswith(("codex-config-route-", "codex-config-rules-")):
         parts = ["session_start.NOTE", "codex.GRANT", "codex.render"]

@@ -42,9 +42,9 @@ claude-worktree-local-none	A	reach	-	-	-	-	-	-
 claude-worktree-local-worktree	A	reach	-	-	-	-	-	-
 codex-branch-replaces-config	C	on-disk	yes	-	-	-	-	codex_access.home if thread ID
 codex-compact	C	reach	-	-	probe_hook.py	probe	-	codex_access.home if thread ID
-codex-config-app-clear	B	compliance	-	sidecar new	global SessionStart	installed hook	-	-
-codex-config-app-compact	B	compliance	-	sidecar new	global SessionStart	installed hook	-	-
-codex-config-hook-path	B+C	compliance	-	sidecar new, doctor, --version	global SessionStart	installed hook	markdown, codex.INLINE_LIMIT, session_start.POINTER (judge), codex_access.home	codex_access.home if thread ID
+codex-config-app-clear	B	compliance	-	oss-sidecar new	global SessionStart	installed hook	-	-
+codex-config-app-compact	B	compliance	-	oss-sidecar new	global SessionStart	installed hook	-	-
+codex-config-hook-path	B+C	compliance	-	oss-sidecar new, doctor, --version	global SessionStart	installed hook	markdown, codex.INLINE_LIMIT, session_start.POINTER (judge), codex_access.home	codex_access.home if thread ID
 codex-config-route-agents	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER (unused)	codex_access.home if thread ID
 codex-config-route-framed	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER (unused)	codex_access.home if thread ID
 codex-config-route-inline	C	compliance	-	-	probe_hook.py	checkout + probe	session_start.NOTE, codex.GRANT, codex.render, session_start.POINTER (unused)	codex_access.home if thread ID
