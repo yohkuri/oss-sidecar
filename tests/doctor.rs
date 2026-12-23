@@ -1264,6 +1264,8 @@ fn nothing_is_written() {
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at(SETTINGS), "{}");
     put(&fx.at("foo-local/config.md"), "changed\n");
+    put(&fx.at(CONFIG), project(&fx, "foo", "trusted"));
+    put(&fx.at("foo/pkg/.codex/config.toml"), "");
     fn all(directory: &str, found: &mut Vec<String>) {
         for entry in fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -1278,7 +1280,7 @@ fn nothing_is_written() {
     }
     let state = || {
         let mut found = Vec::new();
-        for root in ["foo", "foo-local"] {
+        for root in ["foo", "foo-local", "home"] {
             all(&fx.at(root), &mut found);
         }
         found.sort();
@@ -1361,8 +1363,8 @@ fn a_codex_directory_below_the_root_is_told() {
     finds(&fx, 0, &[]);
     let nested = |state: &str, dir: &str| {
         format!(
-            "{state}: {foo}/{dir}/.codex/: not tracked, so oss-sidecar codex refuses to start in \
-             {foo}/{dir} or below; "
+            "{state}: {foo}/{dir}/.codex/config.toml: not tracked, so oss-sidecar codex refuses \
+             to start in {foo}/{dir} or below, and Codex without it loads what is there"
         )
     };
     let [x, pkg] = ["node_modules/x", "pkg"].map(|dir| nested("note", dir));
@@ -1409,7 +1411,6 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     put(&fx.at(CONFIG), "");
     let untrusted = format!("note: codex: {foo}: not trusted");
     finds(&fx, 0, &[&kept, &untrusted]);
-    // Whether it takes the place of the user's roots is not known then.
     let roots = "[sandbox_workspace_write]\nwritable_roots = [\"/cache\"]\n";
     let config = format!("{roots}{}", project(&fx, "foo", "trusted"));
     put(&fx.at(CONFIG), config);
@@ -1420,11 +1421,35 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
         )
     };
     let [root, pkg] = [foo.clone(), format!("{foo}/pkg")].map(|dir| loaded(&dir));
-    finds(&fx, 0, &[&kept, &trusted(&fx), &root, &pkg]);
-    // Beside a file of the branch's, one that is not.
+    // The tool's file is still there, and so takes the place of the roots.
+    let replaced = "note: codex: where it is trusted, .codex/config.toml takes the place of";
+    finds(&fx, 0, &[&kept, &trusted(&fx), &root, &pkg, replaced]);
+    // Files that are not the branch's, beside those that are.
+    for file in ["rules/b.rules", "rules/c.rules"] {
+        put(&fx.at(&format!("foo/.codex/{file}")), "");
+    }
     put(&fx.at("foo/pkg/.codex/hooks.json"), "{}");
-    let nested = format!("nested: {foo}/pkg/.codex/: not tracked");
-    finds(&fx, 1, &[&kept, &trusted(&fx), &root, &nested]);
+    let foreign = format!(
+        "foreign: {foo}/.codex/rules/b.rules and 1 more there: not tracked, so oss-sidecar codex \
+         refuses to start in {foo} or below"
+    );
+    let nested = format!("nested: {foo}/pkg/.codex/hooks.json: not tracked");
+    let want = [
+        &kept,
+        &trusted(&fx),
+        &root,
+        &foreign,
+        &pkg,
+        &nested,
+        replaced,
+    ];
+    finds(&fx, 1, &want);
+    // A config.toml of someone else's is told of, too, and not taken for one
+    // that grants.
+    put(&fx.at("foo/.codex/config.toml"), "");
+    let foreign = format!("foreign: {foo}/.codex/config.toml and 2 more there: not tracked");
+    let want = [&kept, &trusted(&fx), &root, &foreign, &pkg, &nested];
+    finds(&fx, 1, &want.map(String::as_str));
 }
 
 #[test]
@@ -1439,10 +1464,10 @@ fn a_worktree_that_git_does_not_list_leaves_the_others_checked() {
     let path = format!("{}:{}", fx.git_after("broken", failing), fx.at("bin"));
     let (code, found) = findings(command.env("PATH", path));
     let unknown = format!(
-        "unchecked: {}: where it has a .codex/ is not known; git ",
+        "unchecked: {}: what Codex loads there is not known; git ",
         fx.at("foo")
     );
-    let nested = format!("nested: {}/pkg/.codex/: ", fx.at("wt"));
+    let nested = format!("nested: {}/pkg/.codex/config.toml: ", fx.at("wt"));
     for want in [unknown, nested] {
         let told = found.iter().any(|line| line.starts_with(&want));
         assert!(told, "{want}: {found:?}");

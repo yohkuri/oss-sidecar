@@ -973,13 +973,13 @@ other keys, another root, `rules/`, a symlink, or any other file.
   directory (source). It lists them with `git ls-files`, also in directories
   that Git ignores, since Codex loads a `.codex/` regardless of ignore rules,
   but not in another repository or worktree below the root, nor one without a
-  file in it. A directory that you may not read is passed over, since Codex
-  could not read it either. A `.codex/` with untracked files, where
-  `sidecar codex` refuses to start, needs attention where Codex trusts it and is
-  noted elsewhere; one that the branch tracks is told like the root's. When what
-  Codex trusts is not known, as with `project_root_markers` or a `config.toml`
-  that does not read, `doctor` says so once, which counts as not checked, and
-  notes the untracked ones.
+  file in it. A directory that Git may not list is passed over. Files that are
+  not tracked, for which `sidecar codex` refuses to start there, need attention
+  where Codex trusts the `.codex/` and are noted elsewhere, and so are those but
+  the tool's `config.toml` beside what the branch tracks at the root; what the
+  branch tracks is told like the root's. When what Codex trusts is not known, as
+  with `project_root_markers` or a `config.toml` that does not read, `doctor`
+  says so once, which counts as not checked, and notes the untracked ones.
 
 ### Operation
 

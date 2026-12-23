@@ -149,7 +149,7 @@
 "test_create.NewTest.test_ssh_resolution_does_not_see_inherited_repository_variables" = "rust:oss-sidecar/test/new::an_ssh_alias_is_resolved_once"
 "test_create.NewTest.test_the_cli_ignores_inherited_repository_variables" = "rust:oss-sidecar/test/new::an_ssh_alias_is_resolved_once"
 "test_create.NewTest.test_the_resume_command_quotes_the_checkout" = "rust:oss-sidecar/test/new::a_link_that_turned_up_meanwhile_keeps_the_sidecar_and_says_how_to_resume"
-"test_doctor.CodexAccessTest.test_a_changed_file_grants_nothing" = "rust:oss-sidecar/test/doctor::what_link_makes_again_is_told"
+"test_doctor.CodexAccessTest.test_a_changed_file_grants_nothing" = "n/a:whether a grant is in effect is not told"
 "test_doctor.CodexAccessTest.test_a_dangling_head_does_not_make_a_project_root" = "n/a:Git tells which directories are repositories"
 "test_doctor.CodexAccessTest.test_a_missing_codex_home" = "rust:oss-sidecar/test/doctor::a_codex_directory_below_the_root_is_told"
 "test_doctor.CodexAccessTest.test_a_tracked_codex_in_a_trusted_checkout" = "rust:oss-sidecar/test/doctor::a_codex_directory_of_the_branch_is_told_where_it_is_trusted"
@@ -162,7 +162,7 @@
 "test_doctor.CodexAccessTest.test_nested_codex_is_found_when_trust_is_unknown" = "rust:oss-sidecar/test/doctor::a_codex_directory_below_the_root_is_told"
 "test_doctor.CodexAccessTest.test_nothing_without_codex" = "rust:oss-sidecar/test/doctor::whether_codex_trusts_the_worktrees_is_told"
 "test_doctor.CodexAccessTest.test_the_tools_file_beside_a_tracked_sibling_still_grants" = "rust:oss-sidecar/test/doctor::a_codex_directory_of_the_branch_is_told_where_it_is_trusted"
-"test_doctor.CodexAccessTest.test_the_tools_file_grants_beside_other_files" = "rust:oss-sidecar/test/doctor::what_link_makes_again_is_told"
+"test_doctor.CodexAccessTest.test_the_tools_file_grants_beside_other_files" = "n/a:whether a grant is in effect is not told"
 "test_doctor.CodexAccessTest.test_trusted_with_the_tools_file" = ["rust:oss-sidecar/test/doctor::whether_codex_trusts_the_worktrees_is_told", "rust:oss-sidecar/test/doctor::where_codex_loads_the_tools_file_the_users_roots_are_noted"]
 "test_doctor.CodexAccessTest.test_untrusted" = "rust:oss-sidecar/test/doctor::whether_codex_trusts_the_worktrees_is_told"
 "test_doctor.CodexAccessTest.test_without_a_grant_resumed_sessions_are_named" = "n/a:whether a grant is in effect is not told"

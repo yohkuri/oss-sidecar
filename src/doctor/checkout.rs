@@ -36,7 +36,7 @@ pub fn check(
     check_provisional(git, top, report);
     check_allowed_name(git, top, [&store, linked], report);
     match connection::check(git, home, top, &store, report) {
-        Ok(worktrees) => codex::check(git, env, &worktrees, report),
+        Ok(worktrees) => codex::check(git, env, &worktrees, &store, report),
         Err(why) => {
             let why = format!("{top}: the rest of the connection is not checked; {why}");
             report.unchecked("unchecked", why);

@@ -239,7 +239,7 @@ fn note(tops: &str, decision: Option<&Decision>) -> String {
     };
     format!(
         "codex: {tops}: {means}, so Codex does not load .codex/ there; {} codex starts Codex \
-         with the sidecar added (--add-dir)",
+         with the sidecar added (--add-dir), which it can write unless its sandbox is read-only",
         crate::NAME
     )
 }
@@ -500,7 +500,8 @@ mod tests {
         let (_fx, foo, wt) = worktrees();
         let tops = [foo.clone(), wt.clone()];
         let notes = |decisions: &[(&str, &str)]| saved(decisions).notes(&tops);
-        let start = "oss-sidecar codex starts Codex with the sidecar added (--add-dir)";
+        let start = "oss-sidecar codex starts Codex with the sidecar added (--add-dir), \
+                     which it can write unless its sandbox is read-only";
         assert_eq!(
             notes(&[]),
             [format!(

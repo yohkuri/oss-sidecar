@@ -12,7 +12,7 @@ use super::trust;
 use crate::NAME;
 use crate::base::posix_path::join;
 use crate::connection::codex;
-use crate::fsx::{Component, Dir, FileType, Found, path_kind, read_regular};
+use crate::fsx::{Component, Dir, FileType, path_kind};
 use crate::git::{self, Git};
 
 /// What Codex would load besides the tool's own `config.toml`.
@@ -92,14 +92,10 @@ impl Loaded {
                 Err(e) => return Err(failed(e)),
             }
         }
-        let own = codex::config(store);
         let mut others = Vec::new();
         for file in &files {
             let is_own = file == codex::CONFIG_PATH
-                && matches!(
-                    read_regular(root, file).map_err(|e| Error::Read(join(root, file), e))?,
-                    Found::File(data) if data == own.as_bytes()
-                );
+                && codex::is_config(root, store).map_err(|e| Error::Read(join(root, file), e))?;
             if !is_own {
                 others.push(file.as_str());
             }

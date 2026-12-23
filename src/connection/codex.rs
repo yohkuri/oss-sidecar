@@ -11,7 +11,7 @@ use super::{Error, not_made};
 use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
-use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind};
+use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind, read_regular};
 use crate::ownership::{
     Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
 };
@@ -160,6 +160,13 @@ pub fn config(store: &str) -> String {
     // A JSON string is a valid TOML basic string.
     let root = Value::from(store);
     format!("[sandbox_workspace_write]\nwritable_roots = [{root}]\n")
+}
+
+/// Whether the `config.toml` in the worktree at `top` is what the tool writes
+/// for the sidecar at `store`, whoever made it.
+pub fn is_config(top: &str, store: &str) -> io::Result<bool> {
+    let found = read_regular(top, CONFIG_PATH)?;
+    Ok(matches!(found, Found::File(data) if data == config(store).as_bytes()))
 }
 
 /// What is there in the worktree at `top`, for the sidecar at `store`.

@@ -24,14 +24,15 @@ pub fn status_paths(data: &[u8]) -> Vec<String> {
     paths
 }
 
-/// A directory in a worktree, or a symlink to one, and whether the files in
-/// it are tracked: where both are true, some are and some are not.
+/// A directory in a worktree, or a symlink to one, and the files in it. The
+/// paths are relative to the worktree's root.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Directory {
-    /// Relative to the worktree's root.
     pub path: String,
+    /// Whether any of its files is tracked.
     pub tracked: bool,
-    pub untracked: bool,
+    /// Those that are not; the path itself for a symlink.
+    pub untracked: Vec<String>,
 }
 
 impl Git<'_> {
@@ -178,7 +179,7 @@ impl Git<'_> {
         let args = ["ls-files", "-z", "-t", "--cached", "--others", "--"];
         let args = [&args[..], &[&itself, &below]].concat();
         let output = self.run(&args, top, Call::CHECKED)?;
-        let mut found = BTreeMap::new();
+        let mut found: BTreeMap<String, Directory> = BTreeMap::new();
         for entry in decode(&output.stdout)?.split_terminator('\0') {
             // A letter for the state, `?` where it is not tracked.
             let Some((state, file)) = entry.split_once(' ') else {
@@ -187,16 +188,19 @@ impl Git<'_> {
             let parts = file.split('/');
             let parts = parts.take_while(|part| !part.eq_ignore_ascii_case(name));
             let path = parts.chain([name]).collect::<Vec<_>>().join("/");
-            let (tracked, untracked) = found.entry(path).or_insert((false, false));
-            *(if state == "?" { untracked } else { tracked }) = true;
+            let new = || Directory {
+                path: path.clone(),
+                tracked: false,
+                untracked: Vec::new(),
+            };
+            let directory = found.entry(path.clone()).or_insert_with(new);
+            match state {
+                "?" => directory.untracked.push(file.to_owned()),
+                _ => directory.tracked = true,
+            }
         }
-        let directory = |(path, (tracked, untracked))| Directory {
-            path,
-            tracked,
-            untracked,
-        };
         let there = |found: &Directory| Path::new(&join(top, &found.path)).is_dir();
-        Ok(found.into_iter().map(directory).filter(there).collect())
+        Ok(found.into_values().filter(there).collect())
     }
 }
 
@@ -420,22 +424,31 @@ mod tests {
         symlink("../both", fx.dir.at("tracked/.codex")).unwrap();
         // None of these is a directory with a file.
         put("file/.codex");
+        // One in another case, where the file system takes it for the same.
+        put("upper/.CODEX/a");
         put("other/.codex-x/a");
         fs::create_dir_all(fx.dir.at("empty/.codex")).unwrap();
         symlink("nowhere", fx.dir.at("gone/.codex")).unwrap();
         let found = fx.git().directories(fx.path(), ".codex").unwrap();
         let found: Vec<_> = found
             .iter()
-            .map(|dir| (dir.path.as_str(), dir.tracked, dir.untracked))
+            .map(|dir| (dir.path.as_str(), dir.tracked, dir.untracked.join(" ")))
             .collect();
-        let want = [
-            (".codex", false, true),
-            ("both/.codex", true, true),
-            ("broken/.codex", false, true),
-            ("ignored/a b/.codex", false, true),
-            ("tracked/.codex", false, true),
-            ("tracked/deep/.codex", true, false),
+        let mut want = vec![
+            (".codex", false, ".codex/a"),
+            ("both/.codex", true, "both/.codex/b"),
+            ("broken/.codex", false, "broken/.codex/a"),
+            ("ignored/a b/.codex", false, "ignored/a b/.codex/a"),
+            ("tracked/.codex", false, "tracked/.codex"),
+            ("tracked/deep/.codex", true, ""),
         ];
+        if Path::new(&fx.dir.at("upper/.codex")).exists() {
+            want.push(("upper/.codex", false, "upper/.CODEX/a"));
+        }
+        let want: Vec<_> = want
+            .into_iter()
+            .map(|(path, tracked, untracked)| (path, tracked, untracked.to_owned()))
+            .collect();
         assert_eq!(found, want);
         fs::write(fx.dir.at(".git/index"), "not an index\n").unwrap();
         assert!(fx.git().directories(fx.path(), ".codex").is_err());
