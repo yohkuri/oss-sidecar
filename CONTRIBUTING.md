@@ -104,7 +104,9 @@ the pull request held the same tree. To run them on `main` by hand, use
 - `rust`: on Ubuntu, `cargo deny check`, a release build and
   `scripts/check_packages.py`.
 - `rust-test (ubuntu-latest, …)` and `rust-test (macos-latest, …)`:
-  `cargo test --locked` for the targets that releases ship, musl's on Linux.
+  `cargo test --locked` for two of the three targets that releases ship,
+  x86-64 Linux with musl and macOS on Apple silicon. The third, Linux on arm64,
+  is only built and started, by `release.yml`.
 - `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
   with Python 3.14.
 - `git-versions (2.45.4, …)` and `git-versions (2.54.1, …)`: on Ubuntu, the
@@ -114,12 +116,16 @@ the pull request held the same tree. To run them on `main` by hand, use
   `REQUIRE_CONFIG_HOOKS` makes the Python tests of config-based hooks fail
   instead of skipping.
 
-A pull request that changes how releases are built also runs the `build` jobs
-of `release.yml`; see [Releases](#releases).
+A pull request that changes how releases are built, or `Cargo.toml` or
+`Cargo.lock`, also runs the `build` jobs of `release.yml`; see
+[Releases](#releases).
 
 When GitHub has no macOS runner free, it cancels the job after about 15 minutes
 without starting it, and the run counts as failed. Run only those jobs again
-with `gh run rerun <run id> --failed`.
+with `gh run rerun <run id> --failed`. If they still get no runner, the
+maintainer may instead run what they run on a Mac, with the pull request's head
+checked out and nothing changed: `python3 tests/run.py`, `cargo test --locked`
+and, for a `build` job, `scripts/package`.
 
 ## Pull requests
 
@@ -162,11 +168,15 @@ The maintainer makes a release:
 3. Edit the draft's notes, check that it has the three archives, and publish it
    on GitHub.
 
-If the draft is wrong, delete it with its tag, with
-`gh release delete v<version> --cleanup-tag`, and start again. A published
-release is not replaced: the repository's setting for immutable releases, which
-must be on before publishing, keeps its tag and archives as they are. Fix it
-with a new version.
+If a job fails for a passing reason, run it again with
+`gh run rerun <run id> --failed`. If the commit has to change, remove the tag
+and start again: with `gh release delete v<version> --cleanup-tag` when there is
+a draft, or else with `git push --delete origin v<version>`, and then with
+`git tag -d v<version>` in your clone.
+
+A published release is not replaced: the repository's setting for immutable
+releases, which must be on before publishing, keeps its tag and archives as they
+are. Fix it with a new version.
 
 ## Probes
 

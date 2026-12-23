@@ -49,7 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The targets that releases ship. git-versions tests glibc's.
+        # Two of the three targets that releases ship: Linux on arm64 is only
+        # built, in release.yml. git-versions tests glibc's.
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
