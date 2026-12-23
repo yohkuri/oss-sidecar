@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Component, Dir, Edit, FileType};
-use crate::ownership::{Entry, entry};
+use crate::ownership::{Entry, Record, entry};
 
 /// Where the file is, in the worktree.
 pub const PATH: &str = ".claude/settings.local.json";
@@ -131,6 +131,12 @@ impl Changed {
     }
 }
 
+/// What the common record lists the settings of the worktree with this Git
+/// directory as.
+pub fn id(git_dir: &str) -> String {
+    format!("settings:{git_dir}")
+}
+
 /// What the common ownership record says of the tool's entries in one
 /// worktree's settings, and what it is to say once they are changed.
 #[derive(Debug)]
@@ -140,10 +146,10 @@ pub struct Owned {
 }
 
 impl Owned {
-    /// The record `recorded` of the settings of the worktree with the Git
-    /// directory `git_dir`, or a new one.
-    pub fn new(recorded: Option<&Entry>, git_dir: &str) -> Owned {
-        recorded.map_or_else(
+    /// What the common record `common` says of the settings of the worktree
+    /// with the Git directory `git_dir`, or a new entry.
+    pub fn new(common: &Record, git_dir: &str) -> Owned {
+        common.shared_entry(&id(git_dir)).map_or_else(
             || Owned {
                 entry: entry([
                     ("kind", "settings".into()),

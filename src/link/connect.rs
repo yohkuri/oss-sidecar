@@ -1,6 +1,7 @@
 //! `link`: makes the connection between a checkout and its sidecar, or
 //! repairs it, in every worktree of the clone that it can reach. See
-//! "Linking" in docs/design.md.
+//! "Linking" in docs/design.md. `doctor` finds the worktrees, and tells of
+//! some things, as this does.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -47,11 +48,11 @@ const LEGACY: [(&str, &str); 2] = [
 ];
 
 /// A worktree that can be reached.
-struct Worktree {
-    top: String,
-    git_dir: String,
-    main: bool,
-    standings: Standings,
+pub(crate) struct Worktree {
+    pub(crate) top: String,
+    pub(crate) git_dir: String,
+    pub(crate) main: bool,
+    pub(crate) standings: Standings,
 }
 
 /// Links the clone of the worktree at `top` to the sidecar at `store`, or
@@ -157,7 +158,7 @@ pub fn link(
     for tree in &worktrees {
         connection.gemini(tree)?;
         owns_codex.push((tree, connection.codex(tree)?));
-        connection.legacy(tree)?;
+        legacy(store, &tree.top, connection.report)?;
     }
     if let Some(main) = &checkout.main {
         let each = settings::per_worktree(main, home)?;
@@ -196,7 +197,11 @@ fn existing<'l>(linked: &'l str, top: &str) -> Result<&'l str> {
 }
 
 /// The worktrees of the clone whose directory is there and is that worktree.
-fn reachable(git: &Git, checkout: &Checkout, report: &mut Report) -> Result<Vec<Worktree>> {
+pub(crate) fn reachable(
+    git: &Git,
+    checkout: &Checkout,
+    report: &mut Report,
+) -> Result<Vec<Worktree>> {
     let mut found = Vec::new();
     for (main, reach) in checkout.reach(git)? {
         match reach {
@@ -208,7 +213,10 @@ fn reachable(git: &Git, checkout: &Checkout, report: &mut Report) -> Result<Vec<
             Reach::Away {
                 path,
                 why: NoWorktree::Missing,
-            } => report.add("skipped", format!("{path}: {}", NoWorktree::Missing)),
+            } => {
+                let why = "if it is gone for good, git worktree prune drops its record too";
+                report.add("skipped", format!("{path}: {}; {why}", NoWorktree::Missing));
+            }
             Reach::Away { path, why } => report.problem("skipped", format!("{path}: {why}")),
             Reach::Here { path, git_dir } => found.push(Worktree {
                 standings: standings(git, &path)?,
@@ -274,7 +282,7 @@ impl Connection<'_> {
         for (gone, mut entry) in entries {
             let before = text(&entry, "id").unwrap_or_default().to_owned();
             let git_dir = self.common_dir.to_owned();
-            let id = settings_id(&git_dir);
+            let id = settings::id(&git_dir);
             let moved = gone == Gone::Moved && self.records.common().shared_entry(&id).is_none();
             if let Some(tree) = worktrees.iter().find(|tree| tree.git_dir == git_dir) {
                 let file = join(&tree.top, settings::PATH);
@@ -346,7 +354,7 @@ impl Connection<'_> {
             Standing::Blocked => ("foreign", "not a directory the tool made; left alone"),
             Standing::Shown => (
                 "skipped",
-                "a .gitignore rule keeps Git from ignoring it, so nothing is written there",
+                "another rule keeps Git from ignoring it (see doctor), so nothing is written there",
             ),
         };
         self.report.problem(state, format!("{path}: {why}"));
@@ -377,8 +385,7 @@ impl Connection<'_> {
         self.records
             .change_worktree(&tree.git_dir, |record| record.drop_item(item))?;
         if used {
-            let why = "as the tool would make it, but made by someone else; unlink leaves it";
-            self.report.add("used", format!("{path}: {why}"));
+            report_used(self.report, path);
         } else {
             let why = "not the tool's; left alone";
             self.report.problem("foreign", format!("{path}: {why}"));
@@ -546,19 +553,6 @@ impl Connection<'_> {
         }
     }
 
-    /// Reports a symlink made by hand into the sidecar.
-    fn legacy(&mut self, tree: &Worktree) -> Result<()> {
-        for (name, note) in LEGACY {
-            let path = join(&tree.top, name);
-            if path_kind(&path)? == Some(FileType::Symlink) && contains(self.store, &path)? {
-                let why = "points into the sidecar; the hooks tell agents of it, so remove this";
-                self.report
-                    .problem("legacy", format!("{path}: {why}{note}"));
-            }
-        }
-        Ok(())
-    }
-
     /// Puts the sidecar, and with `deny` the rule against editing `.codex/`,
     /// into the worktree's settings, and takes out a sidecar the tool put
     /// there before.
@@ -571,8 +565,8 @@ impl Connection<'_> {
         if !self.may_write(path, tree.standings.settings) {
             return Ok(());
         }
-        let id = settings_id(&tree.git_dir);
-        let owned = Owned::new(self.records.common().shared_entry(&id), &tree.git_dir);
+        let id = settings::id(&tree.git_dir);
+        let owned = Owned::new(self.records.common(), &tree.git_dir);
         let change = owned.change(self.store, deny);
         let mut changed = match settings.preview(&change) {
             Err(e) => return self.settings_failed(&e),
@@ -605,6 +599,25 @@ impl Connection<'_> {
         settings_failed(self.report, e);
         Ok(())
     }
+}
+
+/// Reports each symlink made by hand in the worktree at `top` that leads into
+/// the sidecar at `store`.
+pub(crate) fn legacy(store: &str, top: &str, report: &mut Report) -> io::Result<()> {
+    for (name, note) in LEGACY {
+        let path = join(top, name);
+        if path_kind(&path)? == Some(FileType::Symlink) && contains(store, &path)? {
+            let why = "points into the sidecar; the hooks tell agents of it, so remove this";
+            report.problem("legacy", format!("{path}: {why}{note}"));
+        }
+    }
+    Ok(())
+}
+
+/// Reports an item as the tool would make it, which someone else made.
+pub(crate) fn report_used(report: &mut Report, path: &str) {
+    let why = "as the tool would make it, but made by someone else; unlink leaves it";
+    report.add("used", format!("{path}: {why}"));
 }
 
 /// Reports the entries that `changed` took out of and put into the settings
@@ -652,7 +665,7 @@ pub(super) fn settings_gone(entry: &Entry) -> Option<Gone> {
 }
 
 /// Reports settings that were not read or not written.
-pub(super) fn settings_failed(report: &mut Report, e: &settings::Error) {
+pub(crate) fn settings_failed(report: &mut Report, e: &settings::Error) {
     let state = match e.kind {
         settings::Kind::LinkedDirectory | settings::Kind::NotAFile => "skipped",
         settings::Kind::NotADirectory => "foreign",
@@ -663,10 +676,4 @@ pub(super) fn settings_failed(report: &mut Report, e: &settings::Error) {
     } else {
         report.problem(state, e.to_string());
     }
-}
-
-/// What the common record lists the settings of the worktree with this Git
-/// directory as.
-fn settings_id(git_dir: &str) -> String {
-    format!("settings:{git_dir}")
 }

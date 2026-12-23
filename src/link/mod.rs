@@ -161,18 +161,18 @@ enum Reach {
 }
 
 /// The clone that a worktree belongs to.
-struct Checkout<'t> {
+pub(crate) struct Checkout<'t> {
     /// The root of that worktree.
     top: &'t str,
-    common_dir: String,
+    pub(crate) common_dir: String,
     /// The worktrees as Git lists them, the main one first.
     worktrees: Vec<Worktree>,
     /// The main worktree's root, when it is known from here.
-    main: Option<String>,
+    pub(crate) main: Option<String>,
 }
 
 impl<'t> Checkout<'t> {
-    fn find(git: &Git, top: &'t str) -> Result<Checkout<'t>, Error> {
+    pub(crate) fn find(git: &Git, top: &'t str) -> Result<Checkout<'t>, Error> {
         Checkout::with(git, top, git.common_dir(top)?)
     }
 

@@ -855,6 +855,7 @@ mod tests {
         };
         for (record, why) in [
             (json!({"items": {}}), "items is not"),
+            (json!({"items": [null]}), "items is not"),
             (
                 json!({"items": [{"path": "a"}, {"kind": "codex"}]}),
                 "items is not",
@@ -870,6 +871,10 @@ mod tests {
             ),
             (
                 json!({"shared": [{"id": "a", "added": {"deny": "x"}}]}),
+                "shared is not",
+            ),
+            (
+                json!({"shared": [{"id": "a", "added": []}]}),
                 "shared is not",
             ),
             (json!({"store": 1}), "store is not"),

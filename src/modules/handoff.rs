@@ -2,9 +2,6 @@
 //! lint of their form. From Python's `modules/handoff`; see "handoff" under
 //! Modules in docs/design.md.
 //!
-//! What sessions record of the notes comes with the hooks, and the notes no
-//! branch derives with doctor.
-//!
 //! Unlike Python, a note's lines end at CR, LF or CRLF throughout, its
 //! header is line 1 `branch:` and line 2 `head:`, and a header line is
 //! limited in bytes. A header line that is not UTF-8 holds no field.
@@ -13,7 +10,7 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::str;
 
 use serde_json::{Map, Value, json};
@@ -114,9 +111,14 @@ pub fn note_name(full_ref: &str) -> String {
     name
 }
 
+/// Where the note of this name is in the sidecar `store`.
+fn named_path(store: &str, name: &str) -> String {
+    join(&join(store, DIR), &format!("{name}.md"))
+}
+
 /// Where the ref's note is in the sidecar `store`.
 pub fn note_path(store: &str, full_ref: &str) -> String {
-    join(&join(store, DIR), &(note_name(full_ref) + ".md"))
+    named_path(store, &note_name(full_ref))
 }
 
 /// The names that the branches of the clone of the worktree at `top` derive
@@ -125,6 +127,27 @@ pub fn branch_note_names(git: &Git, top: &str) -> Result<HashSet<String>, git::E
     let worktrees = git.worktrees(top)?;
     let refs = git.branch_refs(top, &worktrees)?;
     Ok(refs.iter().map(|full_ref| note_name(full_ref)).collect())
+}
+
+/// Those of `names`, each of what is at its `path` in the sidecar, that are
+/// not in `live`, the names that the clone's branches derive. One that a live
+/// name opens under another spelling, as on a file system that ignores case,
+/// is live.
+pub fn unmatched<'n>(
+    names: impl Iterator<Item = &'n str>,
+    live: &HashSet<String>,
+    path: impl Fn(&str) -> String,
+) -> Vec<&'n str> {
+    let place = |name: &str| {
+        let meta = fs::symlink_metadata(path(name)).ok()?;
+        Some((meta.dev(), meta.ino()))
+    };
+    let mut found: Vec<&str> = names.filter(|name| !live.contains(*name)).collect();
+    if !found.is_empty() {
+        let live: Vec<_> = live.iter().filter_map(|name| place(name)).collect();
+        found.retain(|name| place(name).is_none_or(|at| !live.contains(&at)));
+    }
+    found
 }
 
 /// Whether the error says nothing is at the path.
@@ -716,6 +739,33 @@ pub fn lint_all(git: &Git, store: &str, settings: &HandoffSettings, report: &mut
     }
     for path in paths {
         lint(git, &path, settings, report);
+    }
+}
+
+/// Reports each note of the sidecar `store` whose name is not in `live`, those
+/// that the clone's branches derive, with the branch that its header names.
+pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report) {
+    let paths = match notes(store) {
+        Ok(paths) => paths,
+        Err(e) => return report.unchecked("unreadable", format!("{}/: {e}", join(store, DIR))),
+    };
+    let names = paths
+        .iter()
+        .filter_map(|path| basename(path).strip_suffix(".md"));
+    let path = |name: &str| named_path(store, name);
+    for path in unmatched(names, live, path).into_iter().map(path) {
+        let named = match read_header(&path) {
+            Ok(Some(Header {
+                branch: Some(branch),
+                ..
+            })) => format!("its header names {branch}"),
+            Ok(_) => "it names no branch".to_owned(),
+            Err(e) => format!("its header cannot be read: {e}"),
+        };
+        let why = "no branch of this clone has this note";
+        let then = "it may be another clone's, or that of a branch renamed or deleted; remove it \
+                    by hand once you are done with it";
+        report.problem("unmatched", format!("{path}: {why}, and {named}; {then}"));
     }
 }
 

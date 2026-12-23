@@ -11,11 +11,15 @@ use std::process::Command;
 use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
-use support::linked::{Linked, put, told};
-use support::translated::TRANSLATIONS;
+use support::linked::{IDENTITY, Linked, put, told};
+use support::translated::{TRANSLATIONS, Translated, entry};
 
 const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
 const CODEX: &str = "home/.codex/hooks.json";
+const SETTINGS: &str = "foo/.claude/settings.local.json";
+const EXCLUDE: &str = "foo/.git/info/exclude";
+const HANDOFF: &str = "[handoff]\nsections = [\"Next\", \"Rejected\", \"Done\"]\n";
+const RECORD: &str = "foo/.git/oss-sidecar/owned.json";
 /// The hooks of the guard.
 const GIT: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-msg", "pre-push"];
 
@@ -514,12 +518,32 @@ fn codexs_spelling_of_the_file_need_not_be_the_users() {
 
 /// A linked checkout and its sidecar, of which there is nothing to tell.
 fn linked() -> Linked {
-    let fx = Linked::new();
+    let fx = unlinked();
+    link(&fx, "foo-local");
+    fx
+}
+
+/// A checkout and its sidecar in order, with the guard but no link yet.
+fn unlinked() -> Linked {
+    let fx = Linked::unlinked();
     put(&fx.at("foo-local/config.md"), "rules\n");
     put(&fx.at("foo-local/.gitignore"), "/.state/\n/translations/\n");
     fx.commit_sidecar("a");
     fx.configure(&fx.guard_config());
     fx
+}
+
+/// Links the checkout to the sidecar `store`.
+fn link(fx: &Linked, store: &str) {
+    let (code, out, err) = fx.run(store, &["link", "../foo"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+/// Edits the ownership record of the checkout.
+fn edit_record(fx: &Linked, edit: impl FnOnce(&mut Value)) {
+    let mut record = fx.record();
+    edit(&mut record);
+    fx.set_record(&record);
 }
 
 /// What `doctor`, run in `cwd`, finds that is not ok, with its exit status.
@@ -559,6 +583,8 @@ fn a_linked_checkout_in_order_is_ok() {
     fx.git(&[&["-C", "other", "config"], &disabled[..]].concat());
     let store = fx.at("foo-local");
     let mut want = vec![format!("ok: the link to {store}")];
+    want.push(format!("ok: {}: GEMINI.md and .codex/", fx.at("foo")));
+    want.push(format!("ok: {}", fx.at(SETTINGS)));
     want.push(format!("ok: {store}/.sidecar/manifest.toml"));
     want.push(format!("ok: {store}/config.md"));
     want.extend(guarded());
@@ -855,6 +881,528 @@ fn a_repository_that_does_not_read_leaves_the_rest_checked() {
     put(&fx.at("foo/.git/config"), config);
     put(&fx.at("foo/.git/worktrees"), "");
     broken();
+}
+
+// --- the connection -----------------------------------------------------------
+
+#[test]
+fn the_items_of_every_worktree_are_checked() {
+    let fx = linked();
+    fx.worktree("wt");
+    let wt = fx.at("wt");
+    let missing = |item| format!("missing: {wt}/{item}: not there; oss-sidecar link makes it");
+    finds(&fx, 1, &[&missing("GEMINI.md"), &missing(".codex/")]);
+    link(&fx, "foo-local");
+    assert_eq!(wrong(&fx, "wt"), (0, vec![]));
+
+    // What Git cannot tell of one leaves the sidecar and the guard checked.
+    let index = fx.at("foo/.git/worktrees/wt/index");
+    let held = fs::read(&index).unwrap();
+    put(&index, "broken");
+    let why = format!(
+        "unchecked: {}: the rest of the connection is not checked; git ",
+        fx.at("foo")
+    );
+    finds(&fx, 2, &[&why]);
+    put(&index, held);
+
+    fs::remove_dir_all(&wt).unwrap();
+    let gone = format!("skipped: {wt}: its directory is missing; if it is gone for good, git wor");
+    finds(&fx, 0, &[&gone]);
+    // Its record, which `unlink` tells of, is not read.
+    put(&fx.at("foo/.git/worktrees/wt/oss-sidecar/owned.json"), "{");
+    finds(&fx, 0, &[&gone]);
+}
+
+#[test]
+fn what_link_makes_again_is_told() {
+    let fx = linked();
+    let foo = fx.at("foo");
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    let (_, found) = findings(&mut fx.command("foo", &["doctor"]));
+    assert!(found.contains(&format!("ok: {foo}: .codex/")), "{found:?}");
+    put(&fx.at("foo/.codex/config.toml"), "# edited\n");
+    put(&fx.at("foo/.codex/rules.toml"), "");
+    put(
+        &fx.at(SETTINGS),
+        r#"{"permissions": {"allow": ["Bash(ls)"]}}"#,
+    );
+    symlink(fx.at("home"), fx.at("foo/AGENTS.override.md")).unwrap();
+    symlink(fx.at("foo-local/config.md"), fx.at("foo/CLAUDE.local.md")).unwrap();
+    let store = fx.at("foo-local");
+    let pointer = format!("legacy: {foo}/CLAUDE.local.md: points into the sidecar");
+    let (settings, link_) = (fx.at(SETTINGS), "not there; oss-sidecar link adds it");
+    let codex = format!("{foo}/.codex");
+    finds(
+        &fx,
+        1,
+        &[
+            &format!("missing: {foo}/GEMINI.md: not there; oss-sidecar link makes it"),
+            &format!("foreign: {codex}/rules.toml: not written by the tool; oss-sidecar link"),
+            &format!("changed: {codex}/config.toml: not what the tool wrote; oss-sidecar link"),
+            &pointer,
+            &format!("missing: additionalDirectories {store} in {settings}: {link_}"),
+            &format!("missing: deny Edit(/.codex/**) in {settings}: {link_}"),
+        ],
+    );
+
+    // Also the rule that the `.codex/` it makes will need.
+    fs::remove_file(fx.at("foo/CLAUDE.local.md")).unwrap();
+    link(&fx, "foo-local");
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    let mut held = fx.settings();
+    held["permissions"]["deny"] = json!([]);
+    put(&fx.at(SETTINGS), held.to_string());
+    let moved = format!("note: {store}/.state/");
+    finds(
+        &fx,
+        1,
+        &[
+            &format!("missing: {codex}/: not there; oss-sidecar link makes it"),
+            &format!("missing: deny Edit(/.codex/**) in {settings}: {link_}"),
+            &moved,
+            &moved,
+        ],
+    );
+
+    // What it moved is noted for as long as it is there.
+    link(&fx, "foo-local");
+    finds(&fx, 0, &[&moved, &moved]);
+    fs::remove_dir_all(fx.at("foo-local/.state")).unwrap();
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn what_others_made_is_left() {
+    let fx = linked();
+    let foo = fx.at("foo");
+    edit_record(&fx, |record| record["items"] = json!([]));
+    let used = |item| format!("used: {foo}/{item}: as the tool would make it, but made by some");
+    finds(&fx, 0, &[&used("GEMINI.md"), &used(".codex/")]);
+
+    // Also one that leads to config.md in another way.
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/.codex/config.toml"), "model = \"x\"\n");
+    let gemini = format!(
+        "foreign: {foo}/GEMINI.md: not the tool's; left alone. Once it is gone, link makes its own"
+    );
+    let codex = format!(
+        "foreign: {foo}/.codex/: not the tool's; left alone, and oss-sidecar codex refuses to \
+         start. Once"
+    );
+    finds(&fx, 1, &[&gemini, &codex]);
+    fs::rename(fx.at("foo/.codex"), fx.at("elsewhere")).unwrap();
+    symlink("../elsewhere", fx.at("foo/.codex")).unwrap();
+    finds(&fx, 1, &[&gemini, &codex]);
+
+    // Claude Code's settings that the tool does not go through.
+    let through = |what: &str| {
+        let (code, found) = wrong(&fx, "foo");
+        assert_eq!(code, 1);
+        assert!(found[2].starts_with(what), "{found:?}");
+    };
+    fs::remove_file(fx.at(SETTINGS)).unwrap();
+    symlink(fx.at("home"), fx.at(SETTINGS)).unwrap();
+    through(&format!("skipped: {}: not a regular file", fx.at(SETTINGS)));
+    fs::rename(fx.at("foo/.claude"), fx.at("claude")).unwrap();
+    symlink("../claude", fx.at("foo/.claude")).unwrap();
+    through(&format!("skipped: {foo}/.claude: a symlink; Claude Code"));
+}
+
+#[test]
+fn a_sidecars_path_that_git_holds_is_told() {
+    let fx = linked();
+    let items = [
+        "GEMINI.md",
+        ".codex/config.toml",
+        ".claude/settings.local.json",
+    ];
+    let git = |args: &[&str]| fx.git(&[&["-C", "foo"], args].concat());
+    let held = |item| {
+        let path = fx.at("foo");
+        format!(
+            "tracked: {path}/{item}: the index or HEAD holds the sidecar's path; take the file out"
+        )
+    };
+    let [gemini, codex, settings] = items.map(held);
+    let all = [gemini.as_str(), &codex, &settings];
+    git(&[&["add", "-f"], &items[..]].concat());
+    finds(&fx, 1, &all);
+    // Whatever is in the worktree by then.
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    finds(&fx, 1, &all);
+    fx.commit("a");
+    git(&[&["rm", "-q", "--cached"], &items[..]].concat());
+    finds(&fx, 1, &all);
+    fx.commit("a");
+    link(&fx, "foo-local");
+    finds(&fx, 0, &[]);
+
+    // Also settings that the tool does not go through by then.
+    git(&["add", "-f", items[2]]);
+    fs::rename(fx.at(SETTINGS), fx.at("settings")).unwrap();
+    symlink("../../settings", fx.at(SETTINGS)).unwrap();
+    finds(&fx, 1, &[&settings]);
+}
+
+#[test]
+fn a_sidecars_path_is_found_wherever_an_item_is() {
+    let fx = linked();
+    fx.worktree("wt");
+    link(&fx, "foo-local");
+    // Settings where Claude Code does not read them, and what someone made
+    // in place of `.codex/`.
+    let settings = "wt/.claude/settings.local.json";
+    put(&fx.at(settings), fs::read(fx.at(SETTINGS)).unwrap());
+    fs::rename(fx.at("wt/.codex"), fx.at("codex")).unwrap();
+    symlink(fx.at("foo-local"), fx.at("wt/.codex")).unwrap();
+    fx.git(&["-C", "wt", "add", "-f", ".claude", ".codex"]);
+    let held = |path| {
+        format!(
+            "tracked: {}: the index or HEAD holds the sidecar's path; take the file out",
+            fx.at(path)
+        )
+    };
+    finds(&fx, 1, &[&held("wt/.codex"), &held(settings)]);
+}
+
+#[test]
+fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
+    let fx = linked();
+    fx.git(&["-C", "foo", "add", "-f", "GEMINI.md"]);
+    let blob = fx.git(&["-C", "foo", "rev-parse", ":GEMINI.md"]);
+    let (dir, rest) = blob.split_at(2);
+    fs::remove_file(fx.at(&format!("foo/.git/objects/{dir}/{rest}"))).unwrap();
+    let foo = fx.at("foo");
+    let unread = format!(
+        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; git cat-file"
+    );
+    finds(&fx, 2, &[&unread]);
+    let (_, found) = findings(&mut fx.command("foo", &["doctor"]));
+    for ok in [
+        format!("ok: {foo}: .codex/"),
+        format!("ok: {}", fx.at(SETTINGS)),
+    ] {
+        assert!(found.contains(&ok), "{found:?}");
+    }
+}
+
+#[test]
+fn a_file_of_the_projects_own_gives_nothing_away() {
+    let fx = linked();
+    let foo = fx.at("foo");
+    // The tool's config.toml stays beside it, as after a switch of branches.
+    put(&fx.at("foo/.codex/rules.md"), "theirs\n");
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/GEMINI.md"), "theirs\n");
+    fx.git(&["-C", "foo", "add", "-f", "GEMINI.md", ".codex/rules.md"]);
+    fx.commit("a");
+    let theirs = |item| format!("note: {foo}/{item}: the project tracks it, so link writes nothi");
+    let (gemini, codex) = (theirs("GEMINI.md"), theirs(".codex/"));
+    finds(&fx, 0, &[&gemini, &codex]);
+
+    // Nothing else gives Claude Code the sidecar.
+    put(&fx.at(SETTINGS), "{}\n");
+    fx.git(&["-C", "foo", "add", "-f", ".claude"]);
+    let settings = format!(
+        "tracked: {}: the project tracks it, so link",
+        fx.at(SETTINGS)
+    );
+    finds(&fx, 1, &[&gemini, &codex, &settings]);
+}
+
+#[test]
+fn an_item_that_git_shows_is_told_with_what_link_can_do() {
+    let fx = linked();
+    let shown = |item: &str, why: &str| {
+        let path = fx.at("foo");
+        format!("not-ignored: {path}/{item}: Git does not ignore it, so git add takes it; {why}")
+    };
+    let adds = |item| shown(item, "oss-sidecar link adds it to info/exclude");
+    let outranked = |item, rule: &str| {
+        let why = "outranks the one that link adds, so link writes nothing there";
+        shown(item, &format!("{rule} {why}"))
+    };
+    let settings = ".claude/settings.local.json";
+    let excluded = fs::read_to_string(fx.at(EXCLUDE)).unwrap();
+
+    let ignore = "!/GEMINI.md\n!/.codex/\n!settings.local.json\n";
+    put(&fx.at("foo/.gitignore"), ignore);
+    let want = [
+        outranked("GEMINI.md", "!/GEMINI.md in .gitignore"),
+        outranked(".codex/", "!/.codex/ in .gitignore"),
+        outranked(settings, "!settings.local.json in .gitignore"),
+    ];
+    let want: Vec<&str> = want.iter().map(String::as_str).collect();
+    finds(&fx, 1, &want);
+    // Also before link has added its own.
+    put(&fx.at(EXCLUDE), "");
+    finds(&fx, 1, &want);
+    // Git does not name the rule of a directory that is not there.
+    put(&fx.at(EXCLUDE), &excluded);
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    let unnamed = outranked(".codex/", "another rule");
+    finds(&fx, 1, &[want[0], &unnamed, want[2]]);
+    fs::rename(fx.at("codex"), fx.at("foo/.codex")).unwrap();
+
+    // A rule after the tool's in the same file.
+    fs::remove_file(fx.at("foo/.gitignore")).unwrap();
+    put(&fx.at(EXCLUDE), format!("{excluded}!/GEMINI.md\n"));
+    let later = outranked("GEMINI.md", "!/GEMINI.md in .git/info/exclude");
+    finds(&fx, 1, &[&later]);
+
+    // The user's own file counts for less, and so does a rule for the file
+    // in the directory that the tool's rule is for.
+    put(&fx.at(EXCLUDE), "");
+    put(&fx.at("ignore"), "!GEMINI.md\n");
+    fx.git(&["config", "--global", "core.excludesFile", &fx.at("ignore")]);
+    let ignore = "/.codex/*\n!/.codex/config.toml\n";
+    put(&fx.at("foo/.gitignore"), ignore);
+    let want = [adds("GEMINI.md"), adds(".codex/"), adds(settings)];
+    finds(&fx, 1, &want.each_ref().map(String::as_str));
+    link(&fx, "foo-local");
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn a_sidecar_that_link_has_not_verified_is_told() {
+    let fx = linked();
+    let foo = fx.at("foo");
+    let (old, new) = (fx.at("foo-local"), fx.at("bar-local"));
+    fx.git(&["clone", "-q", "foo-local", "bar-local"]);
+    fx.git(&["-C", "bar-local", "remote", "remove", "origin"]);
+    fx.link(&new);
+    let other = "made for another sidecar; oss-sidecar link replaces it";
+    let settings = fx.at(SETTINGS);
+    let want = [
+        format!(
+            "unverified: oss-sidecar link has not verified {new}, but {old}; until it does, the \
+             guard stops every commit"
+        ),
+        format!("stale: {foo}/GEMINI.md: {other}"),
+        format!("stale: {foo}/.codex/config.toml: {other}"),
+        format!("missing: additionalDirectories {new} in {settings}: not there"),
+        format!("stale: additionalDirectories {old} in {settings}: for another sidecar"),
+    ];
+    let want = want.each_ref().map(String::as_str);
+    finds(&fx, 1, &want);
+    let args = ["commit", "--allow-empty", "-m", "a"];
+    let mut git = fx.isolated(Command::new("git"));
+    let (code, _, err) = told(git.args(IDENTITY).args(["-C", "foo"]).args(args));
+    assert_eq!(code, Some(1), "{err}");
+    // Also what a link for the old one, cut off, had not recorded yet.
+    edit_record(&fx, |record| {
+        let items = record["items"].as_array_mut().unwrap();
+        let codex = items.iter_mut().find(|item| item["path"] == ".codex");
+        *codex.unwrap() = json!({"path": ".codex", "kind": "codex", "state": "pending"});
+    });
+    finds(&fx, 1, &want);
+    // An entry that the user took out is not missed.
+    put(&settings, "{}");
+    finds(
+        &fx,
+        1,
+        &[
+            want[0],
+            want[1],
+            want[2],
+            want[3],
+            &format!("missing: deny Edit(/.codex/**) in {settings}"),
+        ],
+    );
+    link(&fx, "bar-local");
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn a_record_that_does_not_read_leaves_the_rest_checked() {
+    let fx = linked();
+    fx.publish();
+    put(&fx.at(RECORD), "{");
+    let start = format!(
+        "unchecked: {}: the rest of the connection is not checked; {}: ",
+        fx.at("foo"),
+        fx.at(RECORD)
+    );
+    let pushes = format!("unchecked: {}: remote origin pushes to", fx.at("foo-local"));
+    finds(&fx, 2, &[&start, &pushes]);
+}
+
+#[test]
+fn a_link_without_a_remote_is_noted() {
+    let fx = unlinked();
+    fx.git(&["-C", "foo", "remote", "remove", "origin"]);
+    link(&fx, "foo-local");
+    let foo = fx.at("foo");
+    let held = "no remote yet, so the link holds by oss-sidecar.public; once there is one";
+    finds(&fx, 0, &[&format!("provisional: {foo}: {held}")]);
+    let url = "https://github.com/example/foo";
+    fx.git(&["-C", "foo", "remote", "add", "origin", url]);
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn a_main_worktree_that_is_not_known_from_here_is_unchecked() {
+    let fx = unlinked();
+    fs::remove_dir_all(fx.at("foo")).unwrap();
+    fx.git(&["init", "-q", "--separate-git-dir", "foo.git", "foo"]);
+    let url = "https://github.com/example/foo";
+    fx.git(&["-C", "foo", "remote", "add", "origin", url]);
+    fx.worktree("wt");
+    link(&fx, "foo-local");
+    finds(&fx, 0, &[]);
+    let (code, found) = wrong(&fx, "wt");
+    let why = "skipped: the main worktree, with the settings of Claude Code: a separate Git ";
+    assert!(found[0].starts_with(why), "{found:?}");
+    assert_eq!((code, found.len()), (2, 1), "{found:?}");
+}
+
+#[test]
+fn nothing_is_written() {
+    let fx = linked();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at(SETTINGS), "{}");
+    put(&fx.at("foo-local/config.md"), "changed\n");
+    fn all(directory: &str, found: &mut Vec<String>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let path = path.to_str().unwrap();
+            let changed = meta.modified().unwrap();
+            found.push(format!("{path} {:?} {changed:?}", meta.permissions()));
+            if meta.is_dir() {
+                all(path, found);
+            }
+        }
+    }
+    let state = || {
+        let mut found = Vec::new();
+        for root in ["foo", "foo-local"] {
+            all(&fx.at(root), &mut found);
+        }
+        found.sort();
+        found
+    };
+    let before = state();
+    assert_eq!(wrong(&fx, "foo").0, 1);
+    assert_eq!(wrong(&fx, "foo-local").0, 1);
+    assert_eq!(state(), before);
+}
+
+// --- what the sidecar keeps for each branch -------------------------------------
+
+#[test]
+fn notes_that_no_branch_has_are_told() {
+    let fx = linked();
+    fx.commit("a");
+    fx.manifest(1, HANDOFF);
+    let note = |name: &str, text: &str| {
+        let path = fx.at(&format!("foo-local/handoff/{name}.md"));
+        put(&path, text);
+        path
+    };
+    for name in ["main", "there"] {
+        note(name, &format!("branch: refs/heads/{name}\nhead: x\n"));
+    }
+    fx.git(&[
+        "-C",
+        "foo",
+        "update-ref",
+        "refs/remotes/origin/there",
+        "HEAD",
+    ]);
+    fx.commit_sidecar("a");
+    finds(&fx, 0, &[]);
+
+    // As where main.md opens Main.md, on a file system that ignores case.
+    let [live, spelled] =
+        ["main", "spelled"].map(|name| fx.at(&format!("foo-local/handoff/{name}.md")));
+    fs::hard_link(live, &spelled).unwrap();
+    finds(&fx, 0, &[]);
+    let bare = note("bare", "no header\n");
+    let gone = note("gone", "branch: refs/heads/gone\nhead: x\n");
+    let told = |path: &str, header: &str| {
+        format!("unmatched: {path}: no branch of this clone has this note, and {header}; it may")
+    };
+    finds(
+        &fx,
+        1,
+        &[
+            &told(&bare, "it names no branch"),
+            &told(&gone, "its header names refs/heads/gone"),
+        ],
+    );
+    // A directory that does not read, and one that the manifest leaves out.
+    fs::remove_dir_all(fx.at("foo-local/handoff")).unwrap();
+    symlink("handoff", fx.at("foo-local/handoff")).unwrap();
+    let unread = format!("unreadable: {}/: ", fx.at("foo-local/handoff"));
+    finds(&fx, 2, &[&unread]);
+    fx.manifest(1, "");
+    fx.commit_sidecar("a");
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn translations_to_make_and_sets_that_no_branch_has_are_told() {
+    let tx = Translated(linked());
+    let fx = &tx.0;
+    tx.manifest(TRANSLATIONS);
+    fx.commit_sidecar("a");
+    let foo = fx.at("foo");
+    let set = |name: &str, entries: &str| tx.write_record(name, name, entries);
+    tx.write("a.md", "a\n");
+    tx.write("b.md", "b\n");
+    let needed =
+        |counts| format!("translations: {foo}: {counts}; oss-sidecar tr status lists them");
+    finds(fx, 1, &[&needed("2 missing")]);
+    let kept = fx.at("foo-local/translations");
+    put(&tx.set("main", "a-ja.md"), "A\n");
+    put(&tx.set("main", "b-ja.md"), "B\n");
+    let a = entry("a.md", "a\n", "A\n");
+    set("main", &format!("{a},{}", entry("b.md", "b\n", "B\n")));
+    let (code, found) = findings(&mut fx.command("foo", &["doctor"]));
+    let all = format!("ok: {foo}: every public document has a matching translation or is excluded");
+    assert_eq!((code, found.contains(&all)), (0, true), "{found:?}");
+    put(&tx.set("main", "a-ja.md"), "changed\n");
+    tx.write("b.md", "changed\n");
+    finds(fx, 1, &[&needed("1 modified, 1 stale")]);
+
+    // One document, of which the translations in two sets changed.
+    tx.write("b.md", "b\n");
+    tx.write("a.md", "new\n");
+    put(&tx.set("old", "a-ja.md"), "changed\n");
+    set("old", &entry("a.md", "new\n", "A\n"));
+    let old = format!("unmatched: {kept}/old/: no branch of this clone has this set");
+    finds(fx, 1, &[&needed("1 modified"), &old]);
+    tx.write("a.md", "a\n");
+    tx.write("b.md", "changed\n");
+
+    set("old", "");
+    finds(fx, 1, &[&needed("1 modified, 1 stale"), &old]);
+    // Of a set that does not read, nothing is known.
+    put(&tx.set("main", ".record.json"), "{");
+    let unread = format!("unreadable: {kept}/main/.record.json: ");
+    finds(fx, 2, &[&unread, &needed("2 missing"), &old]);
+}
+
+#[test]
+fn branches_that_git_does_not_list_leave_the_translations_counted() {
+    let fx = linked();
+    fx.manifest(1, &format!("{HANDOFF}{TRANSLATIONS}"));
+    fx.commit_sidecar("a");
+    put(&fx.at("foo/a.md"), "a\n");
+    let mut command = fx.command("foo", &["doctor"]);
+    fx.break_git(&mut command, " for-each-ref ");
+    let (code, mut found) = findings(&mut command);
+    found.retain(|line| !line.starts_with("ok: "));
+    let unknown = format!(
+        "unchecked: {}: whether each note and set has a branch is unknown; git ",
+        fx.at("foo-local")
+    );
+    assert!(found[0].starts_with(&unknown), "{found:?}");
+    assert!(found[1].contains(": 1 missing; "), "{found:?}");
+    assert_eq!((code, found.len()), (2, 2), "{found:?}");
 }
 
 // --- the guard's hooks --------------------------------------------------------

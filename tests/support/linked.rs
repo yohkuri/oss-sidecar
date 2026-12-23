@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::process::Command;
 
+use oss_sidecar::base::json::{self, Value};
 use oss_sidecar::base::which::which;
 
 use super::{TestDir, executable};
@@ -16,6 +17,9 @@ pub struct Linked {
     _dir: TestDir,
     root: String,
 }
+
+/// Where Claude Code's settings are in a worktree.
+pub const SETTINGS: &str = ".claude/settings.local.json";
 
 /// The user's Git config, which only [`Linked::configure`] makes.
 const GLOBAL_CONFIG: &str = "home/.gitconfig";
@@ -107,6 +111,45 @@ impl Linked {
         self.git(&["-C", "foo-local", "add", "-A"]);
         let commit = ["-C", "foo-local", "commit", "-q", "-m", message];
         self.git(&[&IDENTITY[..], &commit].concat());
+    }
+
+    /// Commits what is staged in the checkout, whatever the guard says.
+    pub fn commit(&self, message: &str) {
+        let args = ["-C", "foo", "commit", "-q", "--no-verify", "--allow-empty"];
+        self.git(&[&IDENTITY[..], &args, &["-m", message]].concat());
+    }
+
+    /// Adds the worktree `name` beside the checkout, on a branch of that name
+    /// without a commit.
+    pub fn worktree(&self, name: &str) {
+        let path = format!("../{name}");
+        let args = ["-C", "foo", "worktree", "add", "-q", "--orphan", &path];
+        self.git(&args);
+    }
+
+    pub fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.at(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    pub fn json(&self, path: &str) -> Value {
+        json::loads_text(self.read(path).as_bytes()).unwrap()
+    }
+
+    /// The ownership record of the checkout.
+    pub fn record(&self) -> Value {
+        self.json("foo/.git/oss-sidecar/owned.json")
+    }
+
+    pub fn set_record(&self, record: &Value) {
+        put(
+            &self.at("foo/.git/oss-sidecar/owned.json"),
+            record.to_string(),
+        );
+    }
+
+    /// Claude Code's settings in the checkout.
+    pub fn settings(&self) -> Value {
+        self.json(&format!("foo/{SETTINGS}"))
     }
 
     /// Gives `foo-local` the remote github.com/me/foo-local.

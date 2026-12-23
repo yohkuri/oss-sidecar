@@ -86,6 +86,11 @@ impl Status {
             Status::Excluded => "excluded",
         }
     }
+
+    /// Whether the document needs no translation made or recorded.
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Status::Matching { .. } | Status::Excluded)
+    }
 }
 
 /// Every public document of a worktree, against every set.

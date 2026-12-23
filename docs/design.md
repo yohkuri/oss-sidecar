@@ -306,8 +306,8 @@ These are the user's own instructions for this project, from <config.md path> in
   marks. Worktrees share that file, and it hid a `.codex/config.toml` copied
   into a linked worktree (measured: `codex-project-trust`).
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
-  seen to lint such files. `doctor` warns about connection files that only
-  `info/exclude` hides.
+  seen to lint such files. That is how `link` hides the connection files, so
+  `doctor` says nothing of it; such a tool needs a rule of its own.
 - For a new project, put `.claude/settings.local.json`, a local name Claude Code
   itself defines, in the public `.gitignore`. Projects often track `GEMINI.md`
   and `.codex/config.toml` for shared use, so those go into `info/exclude`
@@ -1514,11 +1514,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   branch of each worktree whose directory is there, unborn ones included. A
   fetch refspec that stores a remote's branches elsewhere is not followed back,
   so their notes and sets count as unmatched, and one that leaves some out does
-  not keep their names from counting. It lists the notes outside them, each
-  with the branch its header names. The tool never parses a file name back into
-  a branch. Such a note may belong to another clone or to a renamed or deleted
-  branch, so removal is manual. Each needs attention, and the check runs only
-  from a linked checkout, since the sidecar keeps no list of its clones.
+  not keep their names from counting. It lists the notes outside them, each with
+  the branch its header names, but not one that such a name opens under another
+  spelling, as on a file system that ignores case. The tool never parses a file
+  name back into a branch. Such a note may belong to another clone or to a
+  renamed or deleted branch, so removal is manual. Each needs attention, and the
+  check runs only from a linked checkout, since the sidecar keeps no list of its
+  clones.
 
 ### translations
 
@@ -1757,13 +1759,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   commit in an unlinked repository; with the prelude, the commit passed there
   and stopped only where a link or a record existed (measured:
   `git-guard-edges`). In each clone the guard checks, `doctor` asks
-  `git hook list` which entries run there, from every file of the config and,
-  where worktrees have their own config, in each reachable worktree, and reports
-  a hook missing, disabled, duplicated, with no executable, or different from
-  what `setup git` prints now. A disabled entry beside one that runs is no
+  `git hook list` which entries run there, from every file of the config, and
+  reports a hook missing, disabled, duplicated, with no executable, or different
+  from what `setup git` prints now. A disabled entry beside one that runs is no
   problem. A script in the hook directory does not count, whatever it runs. Nor
   does what only the environment sets for Git, as with `GIT_CONFIG_COUNT`, so
-  `doctor` does not see a hook that is off that way.
+  `doctor` does not see a hook that is off that way. Where worktrees have their
+  own config, it looks at that of the worktree it runs in.
 - **Matches.** The sidecar's absolute path and its `~` form, from the home
   directory as given and as its real path, each also as escaped in a JSON or
   TOML string; the same of the sidecars that the clone was linked to before (see
@@ -2190,32 +2192,44 @@ sidecar --version                                      print the version
   whatever repository `GIT_DIR` and the like name. Where a check gets no answer,
   as when Git cannot read a config or the sidecar is not the root of a
   repository, it says so and goes on with the others. Its advice follows what
-  `link` would do, and a path `link` cannot act on, such as one a `.gitignore`
-  negation un-ignores, is reported as such. Run in a linked checkout, it checks
-  the link and, when the link checks out, the sidecar, each reachable worktree's
-  connection items against the ownership records, the settings file Claude Code
-  reads, whether Git runs the guard's hooks there, and every ownership record,
-  those of worktrees it cannot reach included, since `unlink` stops short of
-  them. A connection item the tool made that is tracked is reported: the index
-  or a commit then holds the sidecar's path. From a linked worktree of a clone
-  with a separate Git directory, the main checkout's settings cannot be checked,
-  which counts as not checked. Run in the sidecar, it checks the sidecar alone:
-  the manifest, `config.md`, that `.state/`, and `translations/` where the
-  manifest turns that module on, is an ignored and untracked directory,
-  uncommitted changes to `config.md` or the manifest, failures in
-  `.state/hook-errors.log`, one per line, which you delete once read and which
-  it reads only while `.state/` is such a directory, and whether what it pushes
-  to is private, as below. In a clone with no link but ownership records, it
-  reports the unfinished `unlink` and checks the guard's hooks. Elsewhere it
-  fails, unless `--global` asks only for the hook registration: for each agent
-  whose configuration directory exists, every event the snippet registers, its
-  executable, and whether the handler and its matcher still equal what `setup`
-  prints; Claude Code's `disableAllHooks` and Project instructions; a disabled
-  Antigravity entry; for Codex the hooks in `hooks.json` and in `config.toml`,
-  what is under [Weak points](#weak-points) and, where one is registered, that
-  `$SHELL -c true` exits 0 and prints nothing; and, outside a clone the guard
-  checks, the guard's hooks in the global and system Git config. Each module
-  adds its own checks.
+  `link` would do. Of a path that Git does not ignore, it says whether `link`
+  can add it to `info/exclude`, or names the rule that outranks one there, such
+  as a negation in a `.gitignore`. Run in a linked checkout, it checks the link
+  and whether Git runs the guard's hooks there. When the link checks out, it
+  also checks the sidecar, whether `link` has verified it, without which the
+  guard stops every commit, each reachable worktree's connection items against
+  the ownership records, and the settings file Claude Code reads. When a record
+  or Git's answer for one of the worktrees cannot be read, it leaves the items
+  of all of them unchecked, as `link` stops there. A worktree whose directory is
+  missing is only noted, with `git worktree prune`, which drops its record; what
+  the records of worktrees out of reach keep, `unlink` tells. A tracked
+  connection path is reported as a leak, in every reachable worktree, when a
+  file there or below it, in the index or at HEAD, holds the sidecar's path,
+  whatever is in the worktree and in the record: a branch can track a file of
+  its own there. As for the guard, a longer path that starts with it counts too.
+  Where Git cannot read what a tracked path holds, as in a partial clone, only
+  that item is left unchecked. It does not look at earlier commits, which the
+  guard checks before a push. Otherwise a tracked path is noted, but tracked
+  settings need attention, since nothing else gives Claude Code the sidecar.
+  What `link` or a hook moved out of `.codex/` is noted until you delete it.
+  From a linked worktree of a clone with a separate Git directory, the main
+  checkout's settings cannot be checked, which counts as not checked. Run in the
+  sidecar, it checks the sidecar alone: the manifest, `config.md`, that
+  `.state/`, and `translations/` where the manifest turns that module on, is an
+  ignored and untracked directory, uncommitted changes to `config.md` or the
+  manifest, failures in `.state/hook-errors.log`, one per line, which you delete
+  once read and which it reads only while `.state/` is such a directory, and
+  whether what it pushes to is private, as below. In a clone with no link but
+  ownership records, it reports the unfinished `unlink` and checks the guard's
+  hooks. Elsewhere it fails, unless `--global` asks only for the hook
+  registration: for each agent whose configuration directory exists, every event
+  the snippet registers, its executable, and whether the handler and its matcher
+  still equal what `setup` prints; Claude Code's `disableAllHooks` and Project
+  instructions; a disabled Antigravity entry; for Codex the hooks in
+  `hooks.json` and in `config.toml`, what is under [Weak points](#weak-points)
+  and, where one is registered, that `$SHELL -c true` exits 0 and prints
+  nothing; and, outside a clone the guard checks, the guard's hooks in the
+  global and system Git config. Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what
@@ -2405,10 +2419,21 @@ sidecar --version                                      print the version
   another directory. Of a sidecar whose manifest does not read, it checks only
   what it pushes to, it takes one that is no repository for one that does not
   ignore its directories, and it takes a checkout whose Git config does not read
-  for one that is not linked. The Python version takes Git 2.45 or later. Before
-  2.54 its `setup git` prints hook scripts for your global `core.hooksPath`
-  instead, and how to run a hook already there from them; a repository's own
-  `core.hooksPath` replaces them, which its `doctor` reports.
+  for one that is not linked. It notes connection files that only `info/exclude`
+  hides, takes any tracked path that its record lists for a leak but no path
+  that only starts with the sidecar's, and says that `link` adds a rule to
+  `info/exclude` also where a later one there outranks it. Of a link that `link`
+  has not verified, it does not say that the guard stops commits. It tells an
+  item or entry that is gone from one never made, reports each record that a
+  worktree out of reach keeps or that cannot be read there, checks the guard's
+  hooks in every worktree with a config of its own, and notes an
+  `oss-sidecar.public` that a remote has replaced. When a record cannot be read,
+  it checks nothing of the sidecar but what that pushes to. It counts a document
+  whose translations changed in two sets twice, and lists a note that a branch's
+  name opens under another spelling, too. The Python version takes Git 2.45 or
+  later. Before 2.54 its `setup git` prints hook scripts for your global
+  `core.hooksPath` instead, and how to run a hook already there from them; a
+  repository's own `core.hooksPath` replaces them, which its `doctor` reports.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes
