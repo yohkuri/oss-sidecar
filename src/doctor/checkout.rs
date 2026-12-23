@@ -1,6 +1,8 @@
 //! Whether a checkout is connected to its sidecar.
 
-use super::{connection, sidecar};
+use std::ffi::OsString;
+
+use super::{codex, connection, sidecar};
 use crate::git::Git;
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{Handoff, Manifest};
@@ -10,8 +12,16 @@ use crate::public::PROVISIONAL_KEY;
 use crate::report::Report;
 
 /// Checks the worktree at `top`, whose link is `linked`, and the sidecar
-/// that it leads to. `home` is the user's home directory.
-pub fn check(git: &Git, top: &str, linked: &str, home: &str, report: &mut Report) {
+/// that it leads to, for the user whose environment is `env` and home
+/// directory `home`.
+pub fn check(
+    git: &Git,
+    env: &[(OsString, OsString)],
+    top: &str,
+    linked: &str,
+    home: &str,
+    report: &mut Report,
+) {
     let link::Target { store, manifest } = match link::resolve(git, home, linked, top) {
         Ok(found) => found,
         Err(why) => {
@@ -25,9 +35,12 @@ pub fn check(git: &Git, top: &str, linked: &str, home: &str, report: &mut Report
     report.add("ok", format!("the link to {store}"));
     check_provisional(git, top, report);
     check_allowed_name(git, top, [&store, linked], report);
-    if let Err(why) = connection::check(git, home, top, &store, report) {
-        let why = format!("{top}: the rest of the connection is not checked; {why}");
-        report.unchecked("unchecked", why);
+    match connection::check(git, home, top, &store, report) {
+        Ok(worktrees) => codex::check(git, env, &worktrees, report),
+        Err(why) => {
+            let why = format!("{top}: the rest of the connection is not checked; {why}");
+            report.unchecked("unchecked", why);
+        }
     }
     sidecar::check(git, &store, report);
     check_branches(git, top, &store, &manifest, report);

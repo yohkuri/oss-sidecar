@@ -20,9 +20,16 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Checks the items of each worktree that can be reached from the one at
 /// `top`, linked to the sidecar at `store`, as `link` would find them, and
-/// the settings. `home` is the user's home directory. An error leaves the
-/// rest of them unchecked; `link` stops at it, too.
-pub fn check(git: &Git, home: &str, top: &str, store: &str, report: &mut Report) -> Result<()> {
+/// the settings, and returns the roots of the worktrees. `home` is the user's
+/// home directory. An error leaves the rest of them unchecked; `link` stops
+/// at it, too.
+pub fn check(
+    git: &Git,
+    home: &str,
+    top: &str,
+    store: &str,
+    report: &mut Report,
+) -> Result<Vec<String>> {
     let checkout = Checkout::find(git, top)?;
     let worktrees = reachable(git, &checkout, report)?;
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
@@ -84,7 +91,7 @@ pub fn check(git: &Git, home: &str, top: &str, store: &str, report: &mut Report)
             report.add("note", format!("{path}: {why}"));
         }
     }
-    Ok(())
+    Ok(worktrees.into_iter().map(|tree| tree.top).collect())
 }
 
 struct Items<'a> {

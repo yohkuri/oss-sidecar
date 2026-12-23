@@ -107,8 +107,7 @@ fn note_trust(worktrees: &[String], report: &mut Report) {
         }
         Ok(Some(config)) => config,
     };
-    for top in worktrees {
-        let decision = config.decide(top);
-        report.add("note", trust::note(top, decision.as_ref()));
+    for note in config.notes(worktrees) {
+        report.add("note", note);
     }
 }
