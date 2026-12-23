@@ -1,6 +1,4 @@
-//! The `oss-sidecar` command line: Python's `cli`. Only `new`, `adopt`,
-//! `link`, `unlink`, `setup`, `guard`, `where`, `handoff`, `tr`, `codex`,
-//! `doctor` and `--version` so far.
+//! The `oss-sidecar` command line: Python's `cli`.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage

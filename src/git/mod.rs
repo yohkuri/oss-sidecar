@@ -1,8 +1,7 @@
 //! The git command line, from Python's `git` module.
 //!
 //! The runner, how the tool starts Git and what it makes of the result, and
-//! the questions callers ported so far ask Git. The rest come with the
-//! callers that ask them.
+//! the questions its callers ask Git.
 
 mod branches;
 mod changes;

@@ -6,34 +6,43 @@ This guide is for working on oss-sidecar itself. To use the tool, see the
 
 ## Setup
 
-- Python 3.14 or later and Git, as in the README's
-  [Requirements](README.md#requirements). With Git older than 2.54, the Python
-  tests of config-based hooks are skipped, and the Rust version and its tests do
-  not run. The Python version and its tests need nothing else: it has no runtime
-  dependencies.
+- [rustup](https://rustup.rs/). `rust-toolchain.toml` pins the toolchain, with
+  rustfmt and clippy; `rustup toolchain install` installs it.
+- Git, as in the README's [Requirements](README.md#requirements).
+- Python 3.14 or later, for the probes, the scripts and the Python tests.
 - [uv](https://docs.astral.sh/uv/) for the checks. `scripts/check` installs the
   versions of ruff and ty that `uv.lock` pins.
 - Node 22 or later, for the Markdown check, which runs markdownlint-cli2
   through `npx`.
-- [rustup](https://rustup.rs/), for the Rust implementation that is replacing
-  the Python one. `rust-toolchain.toml` pins the toolchain, with rustfmt and
-  clippy; `rustup toolchain install` installs it. The Python version in
-  `src/oss_sidecar` is still the one shipped, but not the reference for the
-  Rust one, and the Rust sources share `src/` with it. See
-  [Implementation](docs/design.md#implementation) for what the port keeps and
-  how its tests and reviews weigh compatibility.
+
+The tool is the Rust package in `src/`. `src/oss_sidecar` holds the Python
+version it was ported from. That one is no longer released, and stays with its
+tests only until it is removed. See
+[Implementation](docs/design.md#implementation) for how tests and reviews weigh
+ease of use, simplicity and compatibility.
 
 To try a command from your checkout without installing it:
 
 ```sh
-PYTHONPATH=src python3 -m oss_sidecar.entry <command> [args...]
+cargo run --locked -- <command> [args...]
 ```
 
-`uv tool install --reinstall .` installs your checkout as the `sidecar` on
-`PATH`, which the global hooks of every linked repository then run, so install
-it only when you mean those hooks to run your version.
+To install your checkout as the `oss-sidecar` on `PATH`:
+
+```sh
+cargo install --locked --force --path . --root ~/.local
+```
+
+The global hooks of every linked repository then run it, so install it only when
+you mean those hooks to run your version.
 
 ## Tests
+
+```sh
+cargo test --locked
+```
+
+The Python tests cover the Python version and the probes:
 
 ```sh
 python3 tests/run.py               # the whole Python suite, in parallel
@@ -46,12 +55,6 @@ python3 tests/run.py -j 1          # the suite as loaded, in one process
 test's time is spent waiting for the Git commands it starts. The whole suite
 takes about two minutes this way on a 10-core Mac, and several times longer in
 one process.
-
-The Rust tests run with Cargo:
-
-```sh
-cargo test --locked
-```
 
 A Python test that runs Git, the CLI or `gh` should derive from `RepoTestCase`
 in `tests/helpers.py`. It gives each test a throwaway directory, `HOME` and
