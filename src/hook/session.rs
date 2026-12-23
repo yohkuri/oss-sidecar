@@ -18,15 +18,13 @@ use serde_json::{Map, Value};
 use crate::agents::Agent;
 use crate::base::json::loads_payload;
 use crate::base::posix_path;
-use crate::connection::standing::{Standing, standing};
+use crate::connection::standing::{self, Standing, standing};
 use crate::fsx::{self, Component, Dir, FileType, Mode, lock_exclusive};
 use crate::git::{self, Git};
 use crate::rt::Deadline;
 
-/// The sidecar's directory of what is private to this machine, as Git is
-/// asked about it, and as its name.
-pub const STATE_DIR: &str = ".state/";
-pub const STATE: &str = STATE_DIR.split_at(STATE_DIR.len() - 1).0;
+/// The name of the sidecar's directory of what is private to this machine.
+pub const STATE: &str = standing::STATE[0].split_at(standing::STATE[0].len() - 1).0;
 const SESSIONS: &str = "sessions";
 /// A larger file is not this tool's, and starts over.
 pub const MAX_BYTES: usize = 1 << 20;
@@ -45,7 +43,7 @@ pub const NEXT_CALL: &str = "soon";
 /// sidecar ignores it, does not track it, and has a directory there if
 /// anything.
 pub fn state_usable(git: &Git, store: &str) -> Result<bool, git::Error> {
-    Ok(standing(git, store, &[STATE_DIR])? == Standing::Ignored)
+    Ok(standing(git, store, standing::STATE)? == Standing::Ignored)
 }
 
 /// The name of the state file of `agent`'s session `session_id`, or None

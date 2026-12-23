@@ -5,15 +5,11 @@
 
 use std::io;
 
-use super::standing::{Standing, standing};
+use super::standing::{STATE, Standing, standing};
 use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, join, realpath};
 use crate::fsx::{Component, Dir, Mode};
 use crate::git::Git;
-
-/// The sidecar's directory for what stays on this machine, as Git is asked
-/// about it.
-const STATE: &str = ".state/";
 
 const PRIVATE: Mode = Mode::from_raw_mode(0o700);
 
@@ -29,7 +25,7 @@ impl Aside {
     /// directory `git_dir`, of the clone with `common_dir`. The sidecar has
     /// to ignore it, and no symlink in it is followed.
     pub fn open(git: &Git, store: &str, common_dir: &str, git_dir: &str) -> io::Result<Aside> {
-        let why = match standing(git, store, &[STATE]).map_err(io::Error::other)? {
+        let why = match standing(git, store, STATE).map_err(io::Error::other)? {
             Standing::Ignored => None,
             Standing::Shown => Some("does not ignore /.state/; add that to its .gitignore"),
             Standing::Tracked => Some("tracks files in .state/"),

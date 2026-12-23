@@ -10,7 +10,6 @@ use crate::agents::Agent;
 use crate::base::posix_path;
 use crate::base::which::which;
 use crate::git::Git;
-use crate::modules::guard;
 use crate::prelude;
 use crate::rt::Deadline;
 
@@ -79,8 +78,8 @@ fn config_value(value: &str) -> String {
 /// --edit`). Git appends `"$@"` to each command.
 pub fn git_config(exe: &str) -> String {
     let mut lines = Vec::new();
-    for event in guard::EVENTS {
-        lines.push(format!("[hook \"{}{event}\"]", guard::HOOK_PREFIX));
+    for event in prelude::GUARD_EVENTS {
+        lines.push(format!("[hook \"{}{event}\"]", prelude::GUARD_HOOK_PREFIX));
         lines.push(format!("\tevent = {event}"));
         let command = prelude::git_guard(event, exe);
         lines.push(format!("\tcommand = {}", config_value(&command)));
@@ -142,8 +141,8 @@ mod tests {
         let exe = prelude::word("/opt/side\ncar \\ \"x\"\t;#", "");
         let file = format!("{}/snippet", fx.path());
         std::fs::write(&file, git_config(&exe) + "\n").unwrap();
-        for event in guard::EVENTS {
-            let name = format!("hook.{}{event}", guard::HOOK_PREFIX);
+        for event in prelude::GUARD_EVENTS {
+            let name = format!("hook.{}{event}", prelude::GUARD_HOOK_PREFIX);
             let get = |key: &str| {
                 let args = ["config", "--file", &file, "--get", &format!("{name}.{key}")];
                 fx.git()

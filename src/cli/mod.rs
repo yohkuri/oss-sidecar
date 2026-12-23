@@ -35,8 +35,7 @@ use crate::base::{posix_path, text};
 use crate::git::Git;
 use crate::link::new::Wanted;
 use crate::manifest::Manifest;
-use crate::modules::guard::EVENTS;
-use crate::prelude::REPO_ENV;
+use crate::prelude::{GUARD_EVENTS, REPO_ENV};
 use crate::report::Report;
 use crate::rt::{Deadline, interrupt};
 
@@ -76,7 +75,7 @@ fn command() -> Command {
         .arg(
             Arg::new("hook")
                 .required(true)
-                .value_parser(PossibleValuesParser::new(EVENTS))
+                .value_parser(PossibleValuesParser::new(GUARD_EVENTS))
                 .help("The Git hook that runs it"),
         )
         .arg(

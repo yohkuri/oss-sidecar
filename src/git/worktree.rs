@@ -47,13 +47,24 @@ impl Git<'_> {
     ///
     /// Git exits alike outside a repository, in a Git directory and where it
     /// cannot read the config, so all of these are None. That suits a
-    /// search; what must stop when Git fails, as the guard, asks otherwise.
+    /// search; what must stop when Git fails, as the guard, asks otherwise,
+    /// and `doctor` with [`Git::toplevel_or_failure`].
     pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
         let args = ["rev-parse", "--show-toplevel"];
         let Some(output) = self.find(&args, cwd)? else {
             return Ok(None);
         };
         Ok(Some(stdout_text(output.stdout)?).filter(|top| !top.is_empty()))
+    }
+
+    /// [`Git::toplevel`], but a config that Git cannot read is an error, not
+    /// the lack of a worktree.
+    pub fn toplevel_or_failure(&self, cwd: &str) -> Result<Option<String>, Error> {
+        let top = self.toplevel(cwd)?;
+        if top.is_none() {
+            self.run(&["config", "--list", "--name-only"], cwd, Call::CHECKED)?;
+        }
+        Ok(top)
     }
 
     /// The absolute path of the Git directory the worktrees share.

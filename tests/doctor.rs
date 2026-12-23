@@ -11,7 +11,8 @@ use std::process::Command;
 use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
-use support::linked::{IDENTITY, Linked, put, told};
+use support::linked::{Linked, put, told};
+use support::translated::TRANSLATIONS;
 
 const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
 const CODEX: &str = "home/.codex/hooks.json";
@@ -61,15 +62,15 @@ fn findings(command: &mut Command) -> (i32, Vec<String>) {
 }
 
 /// What `doctor --global`, run outside a repository with `env` besides,
-/// finds of the agents, after which it finds Git's hooks in order.
+/// finds of the agents, before which it finds Git's hooks in order.
 fn doctor(fx: &Linked, env: &[(&str, &str)]) -> (i32, Vec<String>) {
     let mut command = fx.command(".", &["doctor", "--global"]);
     command.env("SHELL", "/bin/sh");
     command.envs(env.iter().copied());
     let (code, mut found) = findings(&mut command);
-    let git = found.split_off(found.len() - GIT.len());
-    assert_eq!(git, guarded());
-    (code, found)
+    let agents = found.split_off(GIT.len());
+    assert_eq!(found, guarded());
+    (code, agents)
 }
 
 /// The findings of a guard that Git runs.
@@ -516,16 +517,9 @@ fn linked() -> Linked {
     let fx = Linked::new();
     put(&fx.at("foo-local/config.md"), "rules\n");
     put(&fx.at("foo-local/.gitignore"), "/.state/\n/translations/\n");
-    commit(&fx);
+    fx.commit_sidecar("a");
     fx.configure(&fx.guard_config());
     fx
-}
-
-/// Commits what is in the sidecar.
-fn commit(fx: &Linked) {
-    let git = |args: &[&str]| fx.git(&[&["-C", "foo-local"], &IDENTITY[..], args].concat());
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "a"]);
 }
 
 /// What `doctor`, run in `cwd`, finds that is not ok, with its exit status.
@@ -548,31 +542,26 @@ fn finds(fx: &Linked, status: i32, want: &[&str]) {
     assert_eq!(code, status);
 }
 
+/// Checks that `doctor` in the checkout finds `first`, the start of a
+/// finding, and then only the guard that Git runs.
+fn finds_guarded(fx: &Linked, status: i32, first: &str) {
+    let (code, found) = findings(&mut fx.command("foo", &["doctor"]));
+    assert!(found[0].starts_with(first), "{found:?}");
+    assert_eq!((code, &found[1..]), (status, &guarded()[..]));
+}
+
 #[test]
 fn a_linked_checkout_in_order_is_ok() {
     let fx = linked();
     // Another repository, which the environment names.
-    fx.git(&["init", "-q", "other"]);
-    fx.git(&[
-        "-C",
-        "other",
-        "config",
-        "hook.oss-sidecar-pre-commit.enabled",
-        "false",
-    ]);
-    fx.git(&[
-        "-C",
-        "other",
-        "remote",
-        "add",
-        "lab",
-        "https://gitlab.example/a/b",
-    ]);
+    fx.clone("other", Some("https://gitlab.example/a/b"));
+    let disabled = ["hook.oss-sidecar-pre-commit.enabled", "false"];
+    fx.git(&[&["-C", "other", "config"], &disabled[..]].concat());
     let store = fx.at("foo-local");
     let mut want = vec![format!("ok: the link to {store}")];
-    want.extend(guarded());
     want.push(format!("ok: {store}/.sidecar/manifest.toml"));
     want.push(format!("ok: {store}/config.md"));
+    want.extend(guarded());
     let doctor = |args: &[&str]| {
         let mut command = fx.command("foo", args);
         command
@@ -593,22 +582,13 @@ fn a_linked_checkout_in_order_is_ok() {
     // Outside a repository, too, only the user's own configuration counts.
     let mut global = doctor(&["doctor", "--global"]);
     let (code, found) = findings(global.current_dir(fx.at("home")));
-    assert_eq!((code, &found[found.len() - 4..]), (0, &guarded()[..]));
+    assert_eq!((code, &found[..GIT.len()]), (0, &guarded()[..]));
 }
 
 #[test]
 fn from_the_sidecar_only_the_sidecar_is_checked() {
     let fx = linked();
-    let gh = |visibility: &str| {
-        let answer = json!({"full_name": "me/foo-local", "visibility": visibility});
-        executable(
-            &fx.at("bin/gh"),
-            &format!("#!/bin/sh\necho '{answer}'\n"),
-            0o755,
-        );
-    };
-    let remote = |args: &[&str]| fx.git(&[&["-C", "foo-local", "remote"], args].concat());
-    remote(&["add", "origin", "https://github.com/me/foo-local"]);
+    fx.publish();
     let store = fx.at("foo-local");
     let pushes = format!("{store}: remote origin pushes to https://github.com/me/foo-local:");
     let note = "note: this is the sidecar; run oss-sidecar doctor in a linked checkout to check \
@@ -617,7 +597,7 @@ fn from_the_sidecar_only_the_sidecar_is_checked() {
         let mut command = fx.command("foo-local/.sidecar", &["doctor"]);
         findings(command.env("GIT_DIR", fx.at("foo/.git")))
     };
-    gh("private");
+    fx.visibility("private");
     let want = [
         format!("ok: {store}/.sidecar/manifest.toml"),
         format!("ok: {store}/config.md"),
@@ -626,13 +606,14 @@ fn from_the_sidecar_only_the_sidecar_is_checked() {
     ];
     assert_eq!(doctor(), (0, want.to_vec()));
 
-    gh("public");
+    fx.visibility("public");
     let open = format!("not-private: {pushes} github.com/me/foo-local is public, not private");
     assert_eq!(
         wrong(&fx, "foo-local"),
         (1, vec![open.clone(), note.into()])
     );
     // What could not be checked counts for more.
+    let remote = |args: &[&str]| fx.git(&[&["-C", "foo-local", "remote"], args].concat());
     remote(&["add", "lab", "https://gitlab.example/me/foo"]);
     let (code, found) = wrong(&fx, "foo-local");
     assert!(found.contains(&open), "{found:?}");
@@ -654,7 +635,7 @@ fn elsewhere_only_the_hooks_are_checked() {
     );
     assert_eq!((code, out, err), (Some(2), String::new(), why));
     let (code, found) = findings(&mut fx.command("foo", &["doctor", "--global"]));
-    assert_eq!((code, &found[3..]), (0, &guarded()[..]));
+    assert_eq!((code, &found[..GIT.len()]), (0, &guarded()[..]));
 }
 
 #[test]
@@ -667,9 +648,7 @@ fn a_link_that_does_not_hold_leaves_the_guard_checked() {
          hooks inject nothing",
         fx.at("foo")
     );
-    let (code, found) = findings(&mut fx.command("foo", &["doctor"]));
-    assert!(found[0].starts_with(&why), "{found:?}");
-    assert_eq!((code, &found[1..]), (2, &guarded()[..]));
+    finds_guarded(&fx, 2, &why);
 
     // An unlink that did not finish.
     fx.git(&["-C", "foo", "config", "--unset", "oss-sidecar.store"]);
@@ -678,9 +657,7 @@ fn a_link_that_does_not_hold_leaves_the_guard_checked() {
         "unfinished: {}: not linked, but ownership records",
         fx.at("foo")
     );
-    let (code, found) = findings(&mut fx.command("foo", &["doctor"]));
-    assert!(found[0].starts_with(&why), "{found:?}");
-    assert_eq!((code, &found[1..]), (1, &guarded()[..]));
+    finds_guarded(&fx, 1, &why);
 }
 
 #[test]
@@ -754,15 +731,15 @@ fn a_config_that_an_agent_does_not_get_is_told() {
         ),
     ] {
         put(&config, text);
-        commit(&fx);
+        fx.commit_sidecar("a");
         let want: Vec<&str> = want.iter().map(String::as_str).collect();
         finds(&fx, i32::from(!want.is_empty()), &want);
     }
     fs::rename(&config, fx.at("foo-local/rules.md")).unwrap();
-    commit(&fx);
+    fx.commit_sidecar("a");
     finds(&fx, 1, &[&format!("missing: {config}: No such file")]);
     symlink("rules.md", &config).unwrap();
-    commit(&fx);
+    fx.commit_sidecar("a");
     finds(&fx, 1, &[&path_only("it is a symlink")]);
 }
 
@@ -790,13 +767,13 @@ fn failures_that_hooks_logged_are_told() {
 #[test]
 fn directories_that_the_sidecar_does_not_ignore_are_told() {
     let fx = linked();
-    fx.manifest(1, "[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
+    fx.manifest(1, TRANSLATIONS);
     let store = fx.at("foo-local");
     let state = format!("not-ignored: {store}/.state/: not an ignored, untracked directory");
     let kept = format!("not-ignored: {store}/translations/: not an ignored, untracked directory");
     let ignore = |rules: &str| {
         put(&fx.at("foo-local/.gitignore"), rules);
-        commit(&fx);
+        fx.commit_sidecar("a");
     };
     put(
         &fx.at("foo-local/.state/hook-errors.log"),
@@ -808,7 +785,7 @@ fn directories_that_the_sidecar_does_not_ignore_are_told() {
     ignore("");
     finds(&fx, 1, &[&state, &kept]);
     fx.manifest(1, "");
-    commit(&fx);
+    fx.commit_sidecar("a");
     finds(&fx, 1, &[&state]);
     // Nor is a log read through a symlink.
     ignore("/.state\n");
@@ -820,21 +797,22 @@ fn directories_that_the_sidecar_does_not_ignore_are_told() {
 fn what_git_cannot_tell_of_the_sidecar_is_unchecked() {
     let fx = linked();
     let store = fx.at("foo-local");
-    let changes =
-        format!("unchecked: {store}: whether config.md or the manifest has changes is unknown; ");
     let mut command = fx.command("foo", &["doctor"]);
     fx.break_git(&mut command, " status ");
-    let (code, found) = findings(&mut command);
-    let want = format!("{changes}git status failed");
-    assert_eq!((code, found.last()), (2, Some(&want)), "{found:?}");
-    assert_eq!(found.len(), 8, "{found:?}");
+    let (code, mut found) = findings(&mut command);
+    found.retain(|line| !line.starts_with("ok: "));
+    let want = format!(
+        "unchecked: {store}: whether config.md or the manifest has changes is unknown; git status "
+    );
+    assert!(
+        found[0].starts_with(&want) && found[0].ends_with(": no"),
+        "{found:?}"
+    );
+    assert_eq!((code, found.len()), (2, 1), "{found:?}");
 
     // One that is no repository still has a link that holds. Git may then
     // answer for one that holds it.
-    let unknown = format!(
-        "unchecked: {store}: what it ignores, whether it has changes and where it pushes to are \
-         unknown; "
-    );
+    let unknown = format!("unchecked: {store}: nothing that takes Git is checked; ");
     let no_root = format!("{unknown}it is not the root of a Git working tree");
     fs::rename(fx.at("foo-local/.git"), fx.at("gone")).unwrap();
     finds(&fx, 2, &[&no_root]);
@@ -857,7 +835,7 @@ fn a_repository_that_does_not_read_leaves_the_rest_checked() {
     let broken = || {
         let (code, found) = findings(&mut fx.command("foo", &["doctor", "--global"]));
         assert!(found[0].starts_with(&start), "{found:?}");
-        assert_eq!((code, &found[4..]), (2, &guarded()[..]));
+        assert_eq!((code, &found[1..=GIT.len()]), (2, &guarded()[..]));
         finds(&fx, 2, &[&start]);
     };
     put(&fx.at("foo/.git/config"), config.clone() + "[broken");
@@ -920,8 +898,6 @@ fn a_guard_that_git_does_not_run_as_registered_is_told() {
     // The guard of another hook.
     let of_another = set(&["--get", "hook.oss-sidecar-commit-msg.command"]);
     set(&[&format!("{other}.command"), &of_another]);
-    let twice =
-        format!("duplicate: git pre-commit: the guard is registered 2 times: {key}, {other}");
     finds(
         &fx,
         1,

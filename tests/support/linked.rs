@@ -102,6 +102,30 @@ impl Linked {
         std::fs::write(self.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
     }
 
+    /// Commits all that is in the sidecar.
+    pub fn commit_sidecar(&self, message: &str) {
+        self.git(&["-C", "foo-local", "add", "-A"]);
+        let commit = ["-C", "foo-local", "commit", "-q", "-m", message];
+        self.git(&[&IDENTITY[..], &commit].concat());
+    }
+
+    /// Gives `foo-local` the remote github.com/me/foo-local.
+    pub fn publish(&self) {
+        let url = "https://github.com/me/foo-local";
+        self.git(&["-C", "foo-local", "remote", "add", "origin", url]);
+    }
+
+    /// Has `gh` tell the visibility of github.com/me/foo-local.
+    pub fn visibility(&self, visibility: &str) {
+        let answer =
+            format!("{{\"full_name\": \"me/foo-local\", \"visibility\": \"{visibility}\"}}");
+        let script = format!(
+            "#!/bin/sh\n[ \"$*\" = 'api --hostname github.com repos/me/foo-local' ] || exit 9\n\
+             echo '{answer}'\n"
+        );
+        executable(&self.at("bin/gh"), &script, 0o755);
+    }
+
     pub fn isolated(&self, mut command: Command) -> Command {
         for (key, _) in std::env::vars_os() {
             if key.to_str().is_some_and(|key| key.starts_with("GIT_")) {

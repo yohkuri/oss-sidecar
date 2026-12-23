@@ -847,7 +847,7 @@ fn cut_off_anywhere_it_goes_on_and_the_guard_watches_meanwhile() {
 #[test]
 fn git_may_fetch_what_it_needs() {
     let fx = Fresh::new();
-    let mut link = fx.command("foo-local", &["link"]);
+    let mut link = fx.link_command("foo-local", &[]);
     let calls = fx.git_calls(&mut link, "${GIT_NO_LAZY_FETCH-unset}");
     assert!(calls.lines().all(|call| call == "unset"), "{calls}");
 }

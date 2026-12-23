@@ -40,6 +40,10 @@ pub(crate) const GEMINI: Paths = &[gemini::PATH];
 pub(crate) const CODEX: Paths = &[codex::PATH, codex::CONFIG_PATH];
 pub(crate) const SETTINGS: Paths = &[settings::PATH];
 
+/// The sidecar's own directories for what stays on this machine.
+pub(crate) const STATE: Paths = &[".state/"];
+pub(crate) const TRANSLATIONS: Paths = &["translations/"];
+
 /// The standing of each item in the worktree at `top`.
 ///
 /// It holds only until someone switches branches or edits an ignore file,

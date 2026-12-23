@@ -7,7 +7,6 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use support::executable;
 use support::fresh::Ran;
 use support::linked::{Linked, put};
 
@@ -54,23 +53,6 @@ fn refused(fx: &Linked, args: &[&str], why: &str) {
     assert_eq!(status(fx, "foo"), "");
     let config = fx.git(&["-C", "foo", "config", "--local", "--list"]);
     assert!(!config.contains("oss-sidecar.store"), "{config}");
-}
-
-/// Gives `foo-local` the remote github.com/me/foo-local.
-fn publish(fx: &Linked) {
-    let url = "https://github.com/me/foo-local";
-    fx.git(&["-C", "foo-local", "remote", "add", "origin", url]);
-}
-
-/// [`publish`], with a `gh` that tells its visibility.
-fn published(fx: &Linked, visibility: &str) {
-    publish(fx);
-    let answer = format!("{{\"full_name\": \"me/foo-local\", \"visibility\": \"{visibility}\"}}");
-    let script = format!(
-        "#!/bin/sh\n[ \"$*\" = 'api --hostname github.com repos/me/foo-local' ] || exit 9\n\
-         echo '{answer}'\n"
-    );
-    executable(&fx.at("bin/gh"), &script, 0o755);
 }
 
 // --- what it adds -------------------------------------------------------------
@@ -254,7 +236,8 @@ fn what_new_or_link_would_refuse_is_refused() {
 #[test]
 fn a_sidecar_that_is_not_private_is_refused() {
     let fx = built(&[CONFIG]);
-    published(&fx, "public");
+    fx.publish();
+    fx.visibility("public");
     let why = "github.com/me/foo-local is public, not private; adopt links only a private sidecar";
     refused(&fx, &["foo-local", "foo"], why);
     // The path chooses the repository, whatever the environment says.
@@ -266,7 +249,8 @@ fn a_sidecar_that_is_not_private_is_refused() {
 #[test]
 fn a_private_sidecar_is_said_to_be() {
     let fx = built(&[CONFIG]);
-    published(&fx, "private");
+    fx.publish();
+    fx.visibility("private");
     let ran = adopt(&fx, &["foo-local", "foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("ok", &["github.com/me/foo-local is private"]);
@@ -275,7 +259,7 @@ fn a_private_sidecar_is_said_to_be() {
 #[test]
 fn an_unknown_visibility_is_a_note() {
     let fx = built(&[CONFIG]);
-    publish(&fx);
+    fx.publish();
     let ran = adopt(&fx, &["foo-local", "foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let why = "whether it is private is unknown; gh is not installed";

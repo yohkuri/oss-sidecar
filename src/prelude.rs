@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use crate::agents::{self, Agent};
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::{quote, split};
-use crate::modules::guard::EVENTS;
 
 /// Git's variables that choose the repository, the config or the objects
 /// it reads: Python's `git_env.REPO_ENV`. The agent's environment must not
@@ -43,6 +42,12 @@ pub const STORE_KEY: &str = "oss-sidecar.store";
 
 /// Where a worktree's ownership record is, under its Git directory.
 pub const RECORD_PATH: &str = "oss-sidecar/owned.json";
+
+/// The Git hooks that run the guard, in the order `setup git` prints them.
+pub const GUARD_EVENTS: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-msg", "pre-push"];
+
+/// The start of the name of each config-based hook that `setup git` prints.
+pub const GUARD_HOOK_PREFIX: &str = "oss-sidecar-";
 
 /// The Git arguments that succeed only in a linked clone.
 fn lookup() -> String {
@@ -144,6 +149,9 @@ pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option
 /// with arguments as `sh -c '<command> "$@"'`, so the body is a function
 /// and the appended arguments become the function's. Git does not tell a
 /// config-based hook its event, so each event gets its own command.
+///
+/// Unlike [`agent`]'s, it does not look for a missing executable: what the
+/// guard cannot check stops there.
 pub fn git_guard(hook: &str, exe: &str) -> String {
     let run = format!("exec {exe} guard {} \"$@\"", quote(hook));
     let record = quote(RECORD_PATH);
@@ -164,7 +172,7 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
 pub fn git_guard_exe(command: &str, home: &str) -> Option<String> {
     let words = split(command)?;
     let mut runs = words.windows(3);
-    let run = runs.find(|w| w[1] == "guard" && EVENTS.contains(&w[2].as_str()))?;
+    let run = runs.find(|w| w[1] == "guard" && GUARD_EVENTS.contains(&w[2].as_str()))?;
     Some(expand_home(&run[0], home))
 }
 

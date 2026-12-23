@@ -35,13 +35,17 @@ type Env<'a> = &'a [(OsString, OsString)];
 /// Checks the registration in the configuration of the user whose
 /// environment is `env` and home directory `home`, for each agent that has
 /// any.
-pub fn check(env: Env, home: &str, report: &mut Report) -> io::Result<()> {
+pub fn check(env: Env, home: &str, report: &mut Report) {
     for agent in Agent::ALL {
         let (directory, file) = match agent {
             Agent::Claude => {
                 let set = var(env, "CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
-                let directory = match set {
-                    Some(dir) => utf8(dir.to_owned())?,
+                let directory = match set.map(|dir| utf8(dir.to_owned())) {
+                    Some(Ok(dir)) => dir,
+                    Some(Err(why)) => {
+                        report.unchecked("invalid", format!("claude: CLAUDE_CONFIG_DIR: {why}"));
+                        continue;
+                    }
                     None => join(home, ".claude"),
                 };
                 (directory, "settings.json")
@@ -82,7 +86,6 @@ pub fn check(env: Env, home: &str, report: &mut Report) -> io::Result<()> {
             check_shell(env, report);
         }
     }
-    Ok(())
 }
 
 /// A registered handler that runs this tool.

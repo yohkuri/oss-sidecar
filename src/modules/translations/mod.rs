@@ -32,7 +32,7 @@ pub use write::record;
 
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
-use crate::connection::standing::{Paths, Standing, each};
+use crate::connection::standing::{STATE, Standing, TRANSLATIONS, each};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
 use crate::report::Report;
@@ -51,7 +51,7 @@ pub fn translation_name(source: &str, suffix: &str) -> String {
 /// Why the sidecar `store` takes no translation: its `translations/` or
 /// `.state/` is not an ignored, untracked directory there.
 pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
-    let dirs: [Paths; 2] = [&["translations/"], &[".state/"]];
+    let dirs = [TRANSLATIONS, STATE];
     let standings = each(git, store, dirs)?;
     let why = "is not an ignored, untracked directory in the sidecar";
     let mut found = dirs.iter().zip(standings);

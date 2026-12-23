@@ -161,7 +161,11 @@ impl Start<'_> {
         }
         // Antigravity shows no notice at session start.
         if call.agent.start_notices() {
-            let changed = uncommitted(self.git, self.store())?.unwrap_or_default();
+            let changed = match uncommitted(self.git, self.store()) {
+                // Such as on a failing clean filter, which doctor tells.
+                Err(git::Error::Failed(_)) => Vec::new(),
+                changed => changed?,
+            };
             if !changed.is_empty() {
                 call.notices.push(format!(
                     "{PREFIX}the sidecar has uncommitted changes to {}; review them.",
@@ -333,46 +337,42 @@ fn inline_config(context: &mut [String], checkout: &str, config: &str) {
 /// `config.md`'s text, or why it cannot go inline: it has to be a regular
 /// file, not through a symlink, of UTF-8 within the limit and without the
 /// closing tag.
-pub(crate) fn read_inline(config: &str) -> std::result::Result<String, String> {
-    let failed = |e: io::Error| e.to_string();
+pub(crate) fn read_inline(config: &str) -> io::Result<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(config)
         .map_err(|e| match e.raw_os_error() {
-            Some(libc::ELOOP) => "it is a symlink".to_owned(),
-            _ => failed(e),
+            Some(libc::ELOOP) => io::Error::other("it is a symlink"),
+            _ => e,
         })?;
-    if fsx::fstat(&file).map_err(failed)?.kind() != FileType::RegularFile {
-        return Err("it is no regular file".to_owned());
+    if fsx::fstat(&file)?.kind() != FileType::RegularFile {
+        return Err(io::Error::other("it is no regular file"));
     }
     let mut data = Vec::new();
-    let mut start = file.take(INLINE_LIMIT as u64 + 1);
-    start.read_to_end(&mut data).map_err(failed)?;
+    file.take(INLINE_LIMIT as u64 + 1).read_to_end(&mut data)?;
     if data.len() > INLINE_LIMIT {
-        return Err(format!("it holds more than {INLINE_LIMIT} bytes"));
+        let why = format!("it holds more than {INLINE_LIMIT} bytes");
+        return Err(io::Error::other(why));
     }
-    let text = String::from_utf8(data).map_err(|_| "it is not UTF-8")?;
-    match text.contains(INLINE_CLOSE) {
-        true => Err(format!("it contains {INLINE_CLOSE}")),
-        false => Ok(text),
+    let text = String::from_utf8(data).map_err(|_| io::Error::other("it is not UTF-8"))?;
+    if text.contains(INLINE_CLOSE) {
+        return Err(io::Error::other(format!("it contains {INLINE_CLOSE}")));
     }
+    Ok(text)
 }
 
-/// `config.md` and the manifest where they have changes not committed;
-/// None when `git status` failed, such as on a failing clean filter.
+/// `config.md` and the manifest where they have changes not committed.
 pub(crate) fn uncommitted(
     git: &Git,
     store: &str,
-) -> std::result::Result<Option<Vec<&'static str>>, git::Error> {
+) -> std::result::Result<Vec<&'static str>, git::Error> {
     let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
     args.extend(REVIEW);
-    let Some(output) = git.find(&args, store)? else {
-        return Ok(None);
-    };
+    let output = git.run(&args, store, git::Call::CHECKED)?;
     let changed = status_paths(&output.stdout);
     let held = |path: &&str| changed.iter().any(|c| c == path);
-    Ok(Some(REVIEW.into_iter().filter(held).collect()))
+    Ok(REVIEW.into_iter().filter(held).collect())
 }
 
 #[cfg(test)]
