@@ -22,6 +22,10 @@ Claims about agent behavior carry their source:
 - **source** or **docs**: read from the agent's source code or documentation,
   not measured.
 
+The sessions and pushes measured with the tool itself ran the Python version,
+whose command was `sidecar` (see [Implementation](#implementation)), except
+where the claim names the Rust one.
+
 ## Goal
 
 When you start a new open source project, `oss-sidecar` creates a private
@@ -121,12 +125,10 @@ forbid = ["handoff/"]
   chose, each as its `## ` heading reads: no surrounding space or tab, and no
   closing `#`s. It may also set `max_section_lines`, a positive integer, the
   most lines `handoff lint` allows in a section; without it, sections have no
-  limit, and the built-in template sets none. Older versions of the tool report
-  the key as unknown, and their `new` and `adopt --template` refuse a template
-  that sets it. `[translations]` takes a BCP 47 `lang` and a non-empty `suffix`,
-  inserted before `.md`, with no path separator or control character. The guard
-  runs in every linked clone; `[guard] forbid` only adds words, each a
-  non-empty, one-line, case-sensitive literal.
+  limit, and the built-in template sets none. `[translations]` takes a BCP 47
+  `lang` and a non-empty `suffix`, inserted before `.md`, with no path separator
+  or control character. The guard runs in every linked clone; `[guard] forbid`
+  only adds words, each a non-empty, one-line, case-sensitive literal.
 - **Not in the manifest.** The link, command permissions (see
   [Permissions](#permissions)), which agents to connect, the default branch, and
   the template it came from.
@@ -350,17 +352,17 @@ These are the user's own instructions for this project, from <config.md path> in
   again. To replace one, it removes the old item and creates the new one without
   overwriting, so what someone puts there in between stays.
 - **Changes after the tool wrote an item.** In a `.codex/` the record shows the
-  tool created, a hook restores only `config.toml`, moving a changed one into
-  the sidecar's `.state/` under a name for the clone and the worktree, and
-  reports any other file there; `oss-sidecar link` moves those. Each goes by one
-  rename into a new directory of its own. When `.state/` is on another file
-  system, the file stays and the tool says so: a copy removed afterwards would
-  lose what was written to the original meanwhile. The tool moves content only
-  into a `.state/` that is ignored and untracked in the sidecar. A replaced
-  `.codex/` directory is reported instead. A missing instruction symlink is
-  reported, and `oss-sidecar link` makes it again; one that leads elsewhere than
-  the record says is foreign. A missing entry in `settings.local.json` is
-  reported; hooks never write that file.
+  tool created, a hook restores only `config.toml`, moving a changed one, or
+  whatever else is there, into the sidecar's `.state/` under a name for the
+  clone and the worktree, and reports any other file there; `oss-sidecar link`
+  moves those. Each goes by one rename into a new directory of its own. When
+  `.state/` is on another file system, the file stays and the tool says so: a
+  copy removed afterwards would lose what was written to the original meanwhile.
+  The tool moves content only into a `.state/` that is ignored and untracked in
+  the sidecar. A replaced `.codex/` directory is reported instead. A missing
+  instruction symlink is reported, and `oss-sidecar link` makes it again; one
+  that leads elsewhere than the record says is foreign. A missing entry in
+  `settings.local.json` is reported; hooks never write that file.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -373,8 +375,8 @@ These are the user's own instructions for this project, from <config.md path> in
   without asking, and the turn ended with no reply (measured:
   `agy-pointer-read-greeting-strong`,
   `agy-pointer-read-greeting-strong-no-add-dir`). `link` and `doctor` also
-  report a hand-built `CLAUDE.local.md` that points into the sidecar, since it
-  can stop Claude Code from reading `AGENTS.md`.
+  report a hand-built `CLAUDE.local.md` or `AGENTS.override.md` that points into
+  the sidecar; the first can stop Claude Code from reading `AGENTS.md`.
 - **Relinking.** When the sidecar moves, `link` replaces, in every worktree it
   can reach, the owned items whose fingerprint names the previous sidecar. It
   puts the new path into the common record last. Until then the record names the
@@ -593,16 +595,15 @@ It runs `git config --local --get oss-sidecar.store` in its working directory
 and, in Claude Code, also in `CLAUDE_PROJECT_DIR`, since the working directory
 follows the model's `cd` (see [Event mapping](#event-mapping)); when neither has
 a link, it exits 0 without starting the tool. `--local` keeps a value from
-global
-config, the environment or `git -c` from being taken as a link. The prelude runs
-its lookups without the variables `git rev-parse --local-env-vars` lists, such
-as `GIT_DIR`, and the tool clears them for its own Git commands, so that an
-agent started with them reads its workspace and not the repository they name.
-The prelude drops them with `env -u` rather than `unset`, since Codex may run it
-through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks in the
-directory of `hooks.json` and names the workspace only in the payload, so its
-prelude always starts the tool, which reads `cwd` and `workspacePaths` and exits
-early.
+global config, the environment or `git -c` from being taken as a link. The
+prelude runs its lookups without the variables `git rev-parse --local-env-vars`
+lists, such as `GIT_DIR`, and the tool clears them for its own Git commands, so
+that an agent started with them reads its workspace and not the repository they
+name. The prelude drops them with `env -u` rather than `unset`, since Codex may
+run it through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks
+in the directory of `hooks.json` and names the workspace only in the payload, so
+its prelude always starts the tool, which reads `cwd` and `workspacePaths` and
+exits early.
 
 Codex runs the command through the user's shell with `-c`, not as a login shell,
 so the startup file every shell of that kind reads, such as zsh's `.zshenv`,
@@ -635,9 +636,9 @@ where the two are the same.
   missing objects over the network and writing packs; a command that needs them
   fails instead. Clean filters you configured still run when `git status`
   compares a file. The starting budgets are 5 seconds for SessionStart and Stop,
-  and 2 seconds for PostToolUse and for Antigravity's PreInvocation, which runs
-  before every model call. They are ceilings, to be replaced by measured values;
-  the normal path has to be much faster.
+  and 2 seconds for UserPromptSubmit, PostToolUse and Antigravity's
+  PreInvocation, which runs before every model call. They are ceilings, to be
+  replaced by measured values; the normal path has to be much faster.
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
   1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, rounded up,
@@ -1094,8 +1095,8 @@ same path (see [Connection per agent](#connection-per-agent)).
 
 - The hook has no matcher, so it runs for every source: `startup`, `resume`,
   `clear`, `compact` and `fork`.
-- Each time, it looks up `git config --local --get oss-sidecar.store` from the
-  payload's `cwd`. In an unlinked repository it returns nothing; when the link
+- Each time, it looks up `git config --local --get oss-sidecar.store` in its
+  working directory. In an unlinked repository it returns nothing; when the link
   fails its check, it returns no context and gives you the one-line notice (see
   [Deadlines and failures](#deadlines-and-failures)).
 - In a linked one, it returns the text under
@@ -1707,27 +1708,28 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   the hook cannot tell it from the session's own; one between turns does not,
   and neither does one that leaves the file clean, such as a fast-forward merge,
   a pull or `git reset --hard`. No base is kept on a detached HEAD, past 200
-  changed Markdown files, when `git status` fails, when it and the digests take
-  longer than a second at the turn's start or 1.5 seconds at Stop, or when the
-  turn's start was not seen, and such a turn's Stop finds no change this way. A
-  change Stop finds is lost when that Stop's `git status` or its look at HEAD
-  fails or runs out of time, or when the Stop passes its deadline before saving,
-  since the next turn takes a new base. Where the agent gives turn ids, a turn
-  start with the id of the turn already noted keeps its base, in case a message
-  sent while a turn runs starts one. A document blocks at most once per write:
-  after Stop has blocked on it, it blocks again only once the session writes it
-  again, so a translation deferred on purpose costs one continuation, not one
-  per later turn. After Stop has continued the turn for it, the notice that it
-  still has no matching translation is shown to you but not held for the next
-  turn, since the model already has the translation's path and command from the
-  continuation; in Antigravity, which has no channel to you, it reaches no one,
-  and you see only the model's reply to the continuation. Held and worded as a
-  request, that notice outweighed a request in the next turn to change no file
-  in 1 of 5 runs in the codex-cli 0.174.0 TUI, and in none of 3 in `codex exec`
-  or of 6 in `claude -p` and the Claude Code 2.1.339 TUI (measured by hand). A
-  document Stop could not continue the turn for gets a notice worded as a fact,
-  held for the next turn, where it reaches the model; in Antigravity that is the
-  only place it goes, which is not measured there. Whether that notice leads the
+  changed Markdown files, when the name of one is not UTF-8, when `git status`
+  fails, when it and the digests take longer than a second at the turn's start
+  or 1.5 seconds at Stop, or when the turn's start was not seen, and such a
+  turn's Stop finds no change this way. A change Stop finds is lost when that
+  Stop's `git status` or its look at HEAD fails or runs out of time, or when the
+  Stop passes its deadline before saving, since the next turn takes a new base.
+  Where the agent gives turn ids, a turn start with the id of the turn already
+  noted keeps its base, in case a message sent while a turn runs starts one. A
+  document blocks at most once per write: after Stop has blocked on it, it
+  blocks again only once the session writes it again, so a translation deferred
+  on purpose costs one continuation, not one per later turn. After Stop has
+  continued the turn for it, the notice that it still has no matching
+  translation is shown to you but not held for the next turn, since the model
+  already has the translation's path and command from the continuation; in
+  Antigravity, which has no channel to you, it reaches no one, and you see only
+  the model's reply to the continuation. Held and worded as a request, that
+  notice outweighed a request in the next turn to change no file in 1 of 5 runs
+  in the codex-cli 0.174.0 TUI, and in none of 3 in `codex exec` or of 6 in
+  `claude -p` and the Claude Code 2.1.339 TUI (measured by hand). A document
+  Stop could not continue the turn for gets a notice worded as a fact, held for
+  the next turn, where it reaches the model; in Antigravity that is the only
+  place it goes, which is not measured there. Whether that notice leads the
   model to write against a request is not measured. Other documents without a
   matching translation, changed after the session's write in a way Stop does not
   count as a write, such as by another worktree, or by a checkout, a merge, a
@@ -1737,12 +1739,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   translation comes from; missing; stale, when translations exist only for other
   source versions; modified, when a translation changed after its record;
   excluded by `.untranslated`; or unplaceable, with the reason. What it cannot
-  read it reports as unreadable. It lists the candidates for `tr promote` only
-  when it read every record and translation it looked at. The `tr` commands run
-  in a linked checkout, since the worktree's branch picks the set and its files
-  are the sources; `tr record` takes the worktree that holds the document it
-  names (see Recording). `doctor` reports how many documents of the worktree it
-  runs in are missing, stale, modified or unplaceable.
+  read it reports as unreadable; a document whose name is not UTF-8 leaves all
+  the others unlisted. It lists the candidates for `tr promote` only when it
+  read every record and translation it looked at. The `tr` commands run in a
+  linked checkout, since the worktree's branch picks the set and its files are
+  the sources; `tr record` takes the worktree that holds the document it names
+  (see Recording). `doctor` reports how many documents of the worktree it runs
+  in are missing, stale, modified or unplaceable.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 
@@ -1894,8 +1897,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     published, and compares the merge with those that are. Like the walk,
     `git rev-list` trusts commit dates to stop, so in a history whose committer
     dates run backwards it can take a published parent for one that is not,
-    which only checks more. On a clone of git/git, the hook took 70 seconds over
-    3,800 commits above a public ref, 1,008 of them merges (Git 2.54, on an
+    which only checks more. On a clone of git/git, the Rust hook took 70 seconds
+    over 3,800 commits above a public ref, 1,008 of them merges (Git 2.54, on an
     Apple M4, with a commit-graph, measured by hand once).
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
@@ -2023,9 +2026,9 @@ oss-sidecar --version                                      print the version
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry
   for Antigravity. `setup git` prints the [guard](#guard)'s entries for your
   global Git config instead. Each command runs the prelude and then the
-  executable that `--exe` names, or else the `sidecar` on `PATH`, written from
-  `"$HOME"` when it is under the home directory, so the snippet suits any user
-  name. Applying it is yours (invariant 5).
+  executable that `--exe` names, or else the `oss-sidecar` on `PATH`, written
+  from `"$HOME"` when it is under the home directory, so the snippet suits any
+  user name. Applying it is yours (invariant 5).
 
 - **`where`** serves scripts in the sidecar. `where store` prints the sidecar's
   root, from the sidecar or from a linked checkout. `where public` prints the

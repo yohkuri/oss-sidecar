@@ -22,8 +22,8 @@ the sidecar enters the public repository.
   `oss-sidecar unlink` can take it away again.
 
 > [!NOTE]
-> oss-sidecar is in early development (0.2.0). Commands and file formats may
-> still change.
+> oss-sidecar is in early development. Commands and file formats may still
+> change.
 
 ## How it works
 
@@ -58,12 +58,13 @@ or has not added yet and does not ignore.
 ## Requirements
 
 - macOS or Linux. CI tests the tool on GitHub's current macOS and Ubuntu
-  runners; older systems are untested.
+  runners; older systems are untested, and Linux on arm64 is only built and
+  started there.
 - Git 2.54 or later, the first to run the guard's hooks from your global Git
   config
 - One or more of Claude Code, Codex and Antigravity. What the tool relies on
-  was measured with Claude Code up to 2.1.340, codex-cli up to 0.174.0 and the
-  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.5.25 in its
+  was measured with Claude Code up to 2.1.340, codex-cli up to 0.179.0 and the
+  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.5.27 in its
   print mode; the Antigravity IDE, Antigravity 2.0 and other versions are
   untested.
 - Optional: the GitHub CLI (`gh`), logged in, for `new --remote` and for
@@ -85,14 +86,16 @@ and arm64. This installs the latest one as `~/.local/bin/oss-sidecar`;
   curl -fsSL -o new.tar.gz "$url/oss-sidecar-$(uname -s)-$(uname -m).tar.gz"
   tar -xzf new.tar.gz oss-sidecar
   ./oss-sidecar --version
-  if [ -e ~/.local/bin/oss-sidecar ]; then
+  if [ -e ~/.local/bin/oss-sidecar ] &&
+    ! cmp -s oss-sidecar ~/.local/bin/oss-sidecar; then
     ln -f ~/.local/bin/oss-sidecar oss-sidecar.old
   fi
   mv -f oss-sidecar ~/.local/bin/
 )
 ```
 
-On another machine, such as an Intel Mac, build it with Rust 1.93 or later:
+On another machine, such as an Intel Mac, build it with Rust 1.93 or later. This
+takes the latest commit on `main`; for a release, add `--tag v<version>`:
 
 ```sh
 cargo install --locked --git https://github.com/yohkuri/oss-sidecar --root ~/.local
@@ -124,8 +127,8 @@ Run the same commands as for the installation. Then run the `setup` commands
 again and merge what changed: `doctor --global` reports a registered hook that
 differs from what `setup` prints now.
 
-The commands that install a release keep the executable they replace. To go back
-to it:
+The commands that install a release keep the executable they replace with
+another version. To go back to it:
 
 ```sh
 mv -f ~/.local/share/oss-sidecar/oss-sidecar.old ~/.local/bin/oss-sidecar
