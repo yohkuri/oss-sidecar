@@ -258,11 +258,14 @@ sidecar needs a grant.
 - **A checkout you trust** also grants the sidecar to sessions started without
   the wrapper, such as from the desktop app, through `.codex/config.toml`. The
   tool never asks you to trust a checkout. Codex reads the file when a session
-  starts, so the first session in a new worktree usually has no grant.
+  starts, so the first session in a new worktree usually has no grant. The file
+  grants nothing while your own `config.toml` for Codex sets
+  `default_permissions`; `sidecar codex` still adds the sidecar then, unless
+  those permissions are read-only.
 - **In a trusted checkout, `.codex/config.toml` replaces your user-level
-  `writable_roots`** rather than adding to them, so other roots you keep
-  there, such as a build cache, are not writable in linked checkouts.
-  `doctor` names them; pass them with `--add-dir` instead.
+  `writable_roots`** rather than adding to them, so other roots you keep there,
+  such as a build cache, are not writable in linked checkouts. `doctor` tells
+  you when that happens; pass them with `--add-dir` instead.
 - **A resumed session keeps the grant it started with**, even after
   `sidecar unlink`.
 - When a write to the sidecar fails with `operation not permitted`, restart

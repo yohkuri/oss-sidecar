@@ -1,6 +1,7 @@
 //! `doctor`: checks what the tool relies on, and changes nothing of it.
 
 use std::env;
+use std::ffi::OsString;
 
 use super::{Printed, Result, run_with_git};
 use crate::NAME;
@@ -27,8 +28,9 @@ pub(super) fn run(hooks: bool) -> Result<Printed> {
     // Whatever repository the environment names, and fetching nothing.
     run_with_git(environment(), |git, cwd| {
         let home = expanduser("~", env::var_os("HOME").as_deref())?;
+        let env: Vec<_> = env::vars_os().collect();
         let mut report = Report::new();
-        let place = check_place(git, cwd, &home, &mut report).unwrap_or_else(|why| {
+        let place = check_place(git, &env, cwd, &home, &mut report).unwrap_or_else(|why| {
             let why = format!("{cwd}: whether it is linked is unknown; {why}");
             report.unchecked("unchecked", why);
             Place::Unknown
@@ -48,7 +50,6 @@ pub(super) fn run(hooks: bool) -> Result<Printed> {
             git_hooks::check(git, cwd, &home, &mut report);
         }
         if hooks {
-            let env: Vec<_> = env::vars_os().collect();
             global::check(&env, &home, &mut report);
         }
         Ok(report.into())
@@ -57,7 +58,13 @@ pub(super) fn run(hooks: bool) -> Result<Printed> {
 
 /// Checks what holds `cwd`, if that is anything of the tool's, but for the
 /// guard's hooks.
-fn check_place(git: &Git, cwd: &str, home: &str, report: &mut Report) -> Result<Place> {
+fn check_place(
+    git: &Git,
+    env: &[(OsString, OsString)],
+    cwd: &str,
+    home: &str,
+    report: &mut Report,
+) -> Result<Place> {
     let Some(top) = git.toplevel_or_failure(cwd)? else {
         return Ok(Place::Elsewhere);
     };
@@ -70,7 +77,7 @@ fn check_place(git: &Git, cwd: &str, home: &str, report: &mut Report) -> Result<
         return Ok(Place::Sidecar);
     }
     if let Some(linked) = git.config_get(&top, STORE_KEY)? {
-        checkout::check(git, &top, &linked, home, report);
+        checkout::check(git, env, &top, &linked, home, report);
         return Ok(Place::Clone(top));
     }
     let common_dir = git.common_dir(&top)?;

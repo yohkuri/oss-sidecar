@@ -303,6 +303,12 @@ pub fn oss_sidecar() -> Command {
     Command::new(env!("CARGO_BIN_EXE_oss-sidecar"))
 }
 
+/// What Codex's `config.toml` says of the project at `path`, whose trust level
+/// is `level`.
+pub fn project(path: &str, level: &str) -> String {
+    format!("[projects.\"{path}\"]\ntrust_level = \"{level}\"\n")
+}
+
 /// Writes the file, with the directories it needs.
 pub fn put(path: &str, text: impl AsRef<[u8]>) {
     std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();

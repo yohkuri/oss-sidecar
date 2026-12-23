@@ -1,10 +1,11 @@
 //! What Git makes of a path in a worktree: whether the project has it, and
 //! with what text in it, and whether it is ignored.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::run::{Call, Error, Git, decode, failed};
-use crate::base::posix_path::below;
+use crate::base::posix_path::{below, join};
 
 /// The paths in `git status --porcelain -z`, without the sources of
 /// renames and copies.
@@ -21,6 +22,18 @@ pub fn status_paths(data: &[u8]) -> Vec<String> {
         }
     }
     paths
+}
+
+/// A directory in a worktree, or a symlink to one, and the files in it. The
+/// paths are relative to the worktree's root.
+#[derive(Debug)]
+pub struct Directory {
+    pub path: String,
+    /// Whether any of its files is in the index. HEAD does not count, unlike
+    /// for [`Git::tracked_among`].
+    pub tracked: bool,
+    /// Those that are not; the path itself for a symlink.
+    pub untracked: Vec<String>,
 }
 
 impl Git<'_> {
@@ -155,6 +168,38 @@ impl Git<'_> {
         found.dedup();
         Ok(found)
     }
+
+    /// The directories of the name `name` that hold a file, in order,
+    /// wherever they are in the worktree at `top`: also where Git ignores
+    /// them, but not in another repository or worktree below it. What may not
+    /// be read is passed over.
+    pub fn directories(&self, top: &str, name: &str) -> Result<Vec<Directory>, Error> {
+        // In any case, which the file system then settles.
+        let itself = format!(":(glob,icase)**/{name}");
+        let inside = format!("{itself}/**");
+        let options = ["ls-files", "-z", "-t", "--cached", "--others", "--"];
+        let args = [&options[..], &[&itself, &inside]].concat();
+        let output = self.run(&args, top, Call::CHECKED)?;
+        let mut found: BTreeMap<String, Directory> = BTreeMap::new();
+        let entries = decode(&output.stdout)?.split_terminator('\0');
+        // A letter for the state, `?` where it is not tracked.
+        for (state, file) in entries.filter_map(|entry| entry.split_once(' ')) {
+            let parts = file.split('/');
+            let parts = parts.take_while(|part| !part.eq_ignore_ascii_case(name));
+            let path = parts.chain([name]).collect::<Vec<_>>().join("/");
+            let directory = found.entry(path).or_insert_with_key(|path| Directory {
+                path: path.clone(),
+                tracked: false,
+                untracked: Vec::new(),
+            });
+            match state {
+                "?" => directory.untracked.push(file.to_owned()),
+                _ => directory.tracked = true,
+            }
+        }
+        let there = |found: &Directory| Path::new(&join(top, &found.path)).is_dir();
+        Ok(found.into_values().filter(there).collect())
+    }
 }
 
 /// The rule that decides whether Git ignores a path: the file it is in,
@@ -252,14 +297,19 @@ mod tests {
 
     const ASKED: [&str; 3] = ["GEMINI.md", ".codex/", ".claude/settings.local.json"];
 
+    /// Writes the file `path` in the repository, in directories as it needs.
+    fn put(fx: &Fixture, path: &str) {
+        let path = fx.dir.at(path);
+        fs::create_dir_all(crate::base::posix_path::dirname(&path)).unwrap();
+        fs::write(&path, "x\n").unwrap();
+    }
+
     /// A repository whose index holds `files`, in which case matters.
     fn holding(files: &[&str]) -> Fixture {
         let fx = Fixture::repo();
         fx.setup(&["config", "core.ignoreCase", "false"]);
         for file in files {
-            let path = fx.dir.at(file);
-            fs::create_dir_all(crate::base::posix_path::dirname(&path)).unwrap();
-            fs::write(&path, "x\n").unwrap();
+            put(&fx, file);
             fx.setup(&["add", "-f", file]);
         }
         fx
@@ -354,6 +404,46 @@ mod tests {
         let fx = holding(&[]);
         fs::write(fx.dir.at(".git/index"), "not an index\n").unwrap();
         assert!(fx.git().tracked_among(fx.path(), &ASKED).is_err());
+    }
+
+    #[test]
+    fn directories_are_found_wherever_they_are() {
+        let fx = holding(&["both/.codex/a", "tracked/deep/.codex/b/c", "gone/.codex/a"]);
+        fs::remove_dir_all(fx.dir.at("gone/.codex")).unwrap();
+        fs::write(fx.dir.at(".gitignore"), "ignored/\n").unwrap();
+        for path in [".codex/a", "both/.codex/b", "ignored/a b/.codex/a"] {
+            put(&fx, path);
+        }
+        // In a repository of its own, and beside a .git that makes none.
+        fx.setup(&["init", "-q", "repo"]);
+        for path in ["repo/.codex/a", "broken/.git/x", "broken/.codex/a"] {
+            put(&fx, path);
+        }
+        symlink("../both", fx.dir.at("tracked/.codex")).unwrap();
+        // One in another case, where the file system takes it for the same.
+        put(&fx, "upper/.CODEX/a");
+        // None of these is a directory with a file.
+        put(&fx, "file/.codex");
+        put(&fx, "other/.codex-x/a");
+        fs::create_dir_all(fx.dir.at("empty/.codex")).unwrap();
+        symlink("nowhere", fx.dir.at("gone/.codex")).unwrap();
+        let found = fx.git().directories(fx.path(), ".codex").unwrap();
+        let shown = |dir: Directory| format!("{} {} {:?}", dir.path, dir.tracked, dir.untracked);
+        let found: Vec<_> = found.into_iter().map(shown).collect();
+        let mut want = vec![
+            r#".codex false [".codex/a"]"#,
+            r#"both/.codex true ["both/.codex/b"]"#,
+            r#"broken/.codex false ["broken/.codex/a"]"#,
+            r#"ignored/a b/.codex false ["ignored/a b/.codex/a"]"#,
+            r#"tracked/.codex false ["tracked/.codex"]"#,
+            "tracked/deep/.codex true []",
+        ];
+        if Path::new(&fx.dir.at("upper/.codex")).exists() {
+            want.push(r#"upper/.codex false ["upper/.CODEX/a"]"#);
+        }
+        assert_eq!(found, want);
+        fs::write(fx.dir.at(".git/index"), "not an index\n").unwrap();
+        assert!(fx.git().directories(fx.path(), ".codex").is_err());
     }
 
     #[test]

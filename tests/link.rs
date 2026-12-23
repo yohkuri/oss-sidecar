@@ -11,7 +11,7 @@ use serde_json::json;
 use support::fresh::{
     DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere, shared,
 };
-use support::linked::put;
+use support::linked::{project, put};
 use support::mode;
 
 // --- ordinary use -------------------------------------------------------------
@@ -230,10 +230,9 @@ fn it_tells_whether_codex_trusts_the_checkout() {
     };
     assert_eq!(trust(), None);
     fs::create_dir(fx.at("home/.codex")).unwrap();
-    assert!(trust().unwrap().contains(&format!("{foo} is not trusted")));
-    let trusted = format!("[projects.\"{foo}\"]\ntrust_level = \"trusted\"\n");
-    put(&fx.at("home/.codex/config.toml"), trusted);
-    assert!(trust().unwrap().contains(&format!("{foo} is trusted")));
+    assert!(trust().unwrap().contains(&format!("{foo}: not trusted")));
+    put(&fx.at("home/.codex/config.toml"), project(&foo, "trusted"));
+    assert!(trust().unwrap().contains(&format!("{foo}: trusted")));
     put(&fx.at("home/.codex/config.toml"), "{");
     assert!(trust().unwrap().contains("is not known"));
 }

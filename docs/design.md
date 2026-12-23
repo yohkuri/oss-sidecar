@@ -819,17 +819,18 @@ accept it as a repository, as in a broken nested repository, Codex loaded
 neither the `.codex/` in that directory nor the one in the enclosing
 repository's root, though the enclosing one was trusted (measured); from the
 source, Codex takes that directory as the project root, while Git takes the
-enclosing one. `doctor` follows Codex there when it lists nested `.codex/`
-directories; `sidecar codex` counts from Git's top level, so with the default
-markers, started below such a directory, it checks every `.codex/` Codex would
-load there and more (source). A linked worktree has a main checkout's root only
-while its Git metadata leads there and back. The tool tries the same keys in the
-same order and matches them exactly, as on macOS and Linux, without the
-lowercase try on Windows (source); `codex-trust-order` records the level the
-tool decides beside the layers Codex loads, not the key either takes it from. It
-reads only the user's `config.toml`, not a profile or managed settings, and when
-`project_root_markers` is set there, `doctor` says it cannot tell and the hooks
-do not warn.
+enclosing one. `doctor` and `sidecar codex` go by Git there. So `doctor` lists
+that directory's `.codex/` by the trust of the enclosing repository, and
+`sidecar codex` counts from Git's top level: with the default markers, started
+below such a directory, it checks every `.codex/` Codex would load there and
+more (source). A linked worktree has a main checkout's root only while its Git
+metadata leads there and back. The tool tries the same keys in the same order
+and matches them exactly, as on macOS and Linux, without the lowercase try on
+Windows (source); `codex-trust-order` records the level the tool decides beside
+the layers Codex loads, not the key either takes it from. It reads only the
+user's `config.toml`, not `/etc/codex/config.toml`, a profile or managed
+settings, and when `project_root_markers` is set there, `doctor` says it cannot
+tell and the hooks do not warn.
 
 Many users trust their checkouts anyway, because trust also sets Codex's
 defaults: with no explicit approval policy or sandbox, a trusted project gets
@@ -840,8 +841,8 @@ already enable, except write access to the checkout's sidecar, which the link
 implies: the layer loads whether or not the tool writes it, and the file sets
 the writable roots to that sidecar in place of any user-level list. So the tool
 generates it wherever it may, and leaves trust to you. `link` and `doctor`
-report whether the checkout is trusted and what trust enables; they do not
-suggest `codex exec --trust`.
+report whether the checkout is trusted and what trust enables, in one line for
+the worktrees with the same decision; they do not suggest `codex exec --trust`.
 
 ### What option 3 depends on
 
@@ -862,8 +863,16 @@ All measured with `codex-write-none`, `codex-write-project-override` and
   `codex debug prompt-input`, which renders the permission text without calling
   a model; writing to those other sidecars was not attempted.
 - Because the list is replaced, a trusted linked checkout also loses user-level
-  writable roots kept for other purposes, such as a build cache. `doctor` names
-  them. `--add-dir` adds a directory instead (`codex exec --help`).
+  writable roots kept for other purposes, such as a build cache. Where a trusted
+  worktree holds the tool's file, `doctor` says so when the user's `config.toml`
+  lists any. `--add-dir` adds a directory instead (`codex exec --help`).
+- No `writable_roots` count where `default_permissions` in the user's
+  `config.toml` selects a permission profile: in a trusted checkout, the sidecar
+  was not among the writable roots with `:workspace` or a profile that extends
+  it. There `--add-dir` still added it, but not with `:read-only`. In the same
+  file, `default_permissions` outranks `sandbox_mode` (codex-cli 0.179.0,
+  measured with `codex debug prompt-input`). `doctor` then notes the setting
+  instead.
 - A linked worktree inherits the trust of its main checkout where its own path
   has no decision, but not the ignored config file. With the file copied in, the
   write succeeds without trusting the worktree's own path.
@@ -918,14 +927,15 @@ other keys, another root, `rules/`, a symlink, or any other file.
   restored at the next session start, and the changed file moved to the
   sidecar's `.state/` (measured).
 - **Branches.** When the current branch tracks `.codex/` and the checkout is
-  trusted, the hook and `doctor` warn that Codex loads it. The tool never
-  overwrites a tracked file. The hook looks at session start, where Antigravity
-  has no channel to tell you, and at Stop, so a branch switched within a turn is
-  told once; Antigravity gets Stop's warning at its next turn. It starts Git
-  only where Codex trusts the checkout, apart from the repair, which a file
-  staged unchanged would not stir. It goes by the trust of the worktree's root;
-  a tracked `.codex/` below the root in a directory trusted on its own is left
-  to `doctor`.
+  trusted, the hook and `doctor` warn that Codex loads it. In `doctor` the
+  warning does not change the exit status, since a project may keep a `.codex/`
+  of its own. The tool never overwrites a tracked file. The hook looks at
+  session start, where Antigravity has no channel to tell you, and at Stop, so a
+  branch switched within a turn is told once; Antigravity gets Stop's warning at
+  its next turn. It starts Git only where Codex trusts the checkout, apart from
+  the repair, which a file staged unchanged would not stir. It goes by the trust
+  of the worktree's root; a tracked `.codex/` below the root in a directory
+  trusted on its own is left to `doctor`.
 - **`sidecar codex`** checks `.codex/` before it starts Codex. It checks every
   `.codex/` from the checkout root down to the directory it starts in, refuses
   while one holds untracked foreign content, shows it with the reason, and
@@ -961,11 +971,16 @@ other keys, another root, `rules/`, a symlink, or any other file.
   start there too.
 - **`doctor`** also reports `.codex/` directories below the checkout root: Codex
   loads one from each directory between the project root and its working
-  directory (source). It walks ignored directories too, since Codex loads a
-  `.codex/` regardless of ignore rules, but stops at any directory Codex takes
-  as a project root of its own, a `.git` directory holding `HEAD` included even
-  where Git does not accept it, and reports a directory it cannot read as
-  unchecked.
+  directory (source). It lists them with `git ls-files`, also in directories
+  that Git ignores, since Codex loads a `.codex/` regardless of ignore rules,
+  but not in another repository or worktree below the root, nor one without a
+  file in it. A directory that Git may not list is passed over. Files that are
+  not tracked, for which `sidecar codex` refuses to start there, need attention
+  where Codex trusts the `.codex/` and are noted elsewhere, and so are those but
+  the tool's `config.toml` beside what the branch tracks at the root; what the
+  branch tracks is told like the root's. When what Codex trusts is not known, as
+  with `project_root_markers` or a `config.toml` that does not read, `doctor`
+  says so once, which counts as not checked, and notes the untracked ones.
 
 ### Operation
 
@@ -1021,14 +1036,15 @@ other keys, another root, `rules/`, a symlink, or any other file.
   the user's setup runs commands on another machine, as `CODEX_EXEC_SERVER_URL`
   does, Codex gives that one the same paths (source), and nothing there is
   checked.
-- **Option 3 is not in effect** when the checkout is not trusted, and in the
-  first session of a new worktree, because a file created at SessionStart takes
-  effect only from the next session. The desktop app 26.1201.41126 was an
-  exception: in the first thread of a worktree it created, the hook created
-  `.codex/` at SessionStart and the first turn already had the grant (measured
-  twice, below; why is not known). Where the project tracks `.codex/`, it holds
-  only while the tool's file happens to be there. A session started through
-  `sidecar codex` has the grant in each case.
+- **Option 3 is not in effect** when the checkout is not trusted, where the
+  user's `config.toml` sets `default_permissions`, and in the first session of a
+  new worktree, because a file created at SessionStart takes effect only from
+  the next session. The desktop app 26.1201.41126 was an exception: in the first
+  thread of a worktree it created, the hook created `.codex/` at SessionStart
+  and the first turn already had the grant (measured twice, below; why is not
+  known). Where the project tracks `.codex/`, it holds only while the tool's
+  file happens to be there. A session started through `sidecar codex` has the
+  grant in each case.
 - **The SessionStart injection** cannot tell whether the session has the grant,
   so it says how to notice: a write refused with `operation not permitted` means
   no grant, and restarting through `sidecar codex` fixes that (see
@@ -2198,38 +2214,41 @@ sidecar --version                                      print the version
   and whether Git runs the guard's hooks there. When the link checks out, it
   also checks the sidecar, whether `link` has verified it, without which the
   guard stops every commit, each reachable worktree's connection items against
-  the ownership records, and the settings file Claude Code reads. When a record
-  or Git's answer for one of the worktrees cannot be read, it leaves the items
-  of all of them unchecked, as `link` stops there. A worktree whose directory is
-  missing is only noted, with `git worktree prune`, which drops its record; what
-  the records of worktrees out of reach keep, `unlink` tells. A tracked
-  connection path is reported as a leak, in every reachable worktree, when a
-  file there or below it, in the index or at HEAD, holds the sidecar's path,
-  whatever is in the worktree and in the record: a branch can track a file of
-  its own there. As for the guard, a longer path that starts with it counts too.
-  Where Git cannot read what a tracked path holds, as in a partial clone, only
-  that item is left unchecked. It does not look at earlier commits, which the
-  guard checks before a push. Otherwise a tracked path is noted, but tracked
-  settings need attention, since nothing else gives Claude Code the sidecar.
-  What `link` or a hook moved out of `.codex/` is noted until you delete it.
-  From a linked worktree of a clone with a separate Git directory, the main
-  checkout's settings cannot be checked, which counts as not checked. Run in the
-  sidecar, it checks the sidecar alone: the manifest, `config.md`, that
-  `.state/`, and `translations/` where the manifest turns that module on, is an
-  ignored and untracked directory, uncommitted changes to `config.md` or the
-  manifest, failures in `.state/hook-errors.log`, one per line, which you delete
-  once read and which it reads only while `.state/` is such a directory, and
-  whether what it pushes to is private, as below. In a clone with no link but
-  ownership records, it reports the unfinished `unlink` and checks the guard's
-  hooks. Elsewhere it fails, unless `--global` asks only for the hook
-  registration: for each agent whose configuration directory exists, every event
-  the snippet registers, its executable, and whether the handler and its matcher
-  still equal what `setup` prints; Claude Code's `disableAllHooks` and Project
-  instructions; a disabled Antigravity entry; for Codex the hooks in
-  `hooks.json` and in `config.toml`, what is under [Weak points](#weak-points)
-  and, where one is registered, that `$SHELL -c true` exits 0 and prints
-  nothing; and, outside a clone the guard checks, the guard's hooks in the
-  global and system Git config. Each module adds its own checks.
+  the ownership records, the settings file Claude Code reads, and what Codex
+  trusts and loads in those worktrees (see
+  [Keeping `.codex/` the tool's own](#keeping-codex-the-tools-own)). When a
+  record or Git's answer for one of the worktrees cannot be read, it leaves the
+  items of all of them, and what Codex loads there, unchecked, as `link` stops
+  there. A worktree whose directory is missing is only noted, with
+  `git worktree prune`, which drops its record; what the records of worktrees
+  out of reach keep, `unlink` tells. A tracked connection path is reported as a
+  leak, in every reachable worktree, when a file there or below it, in the index
+  or at HEAD, holds the sidecar's path, whatever is in the worktree and in the
+  record: a branch can track a file of its own there. As for the guard, a longer
+  path that starts with it counts too. Where Git cannot read what a tracked path
+  holds, as in a partial clone, only that item is left unchecked. It does not
+  look at earlier commits, which the guard checks before a push. Otherwise a
+  tracked path is noted, but tracked settings need attention, since nothing else
+  gives Claude Code the sidecar. What `link` or a hook moved out of `.codex/` is
+  noted until you delete it. From a linked worktree of a clone with a separate
+  Git directory, the main checkout's settings cannot be checked, which counts as
+  not checked. Run in the sidecar, it checks the sidecar alone: the manifest,
+  `config.md`, that `.state/`, and `translations/` where the manifest turns that
+  module on, is an ignored and untracked directory, uncommitted changes to
+  `config.md` or the manifest, failures in `.state/hook-errors.log`, one per
+  line, which you delete once read and which it reads only while `.state/` is
+  such a directory, and whether what it pushes to is private, as below. In a
+  clone with no link but ownership records, it reports the unfinished `unlink`
+  and checks the guard's hooks. Elsewhere it fails, unless `--global` asks only
+  for the hook registration: for each agent whose configuration directory
+  exists, every event the snippet registers, its executable, and whether the
+  handler and its matcher still equal what `setup` prints; Claude Code's
+  `disableAllHooks` and Project instructions; a disabled Antigravity entry; for
+  Codex the hooks in `hooks.json` and in `config.toml`, what is under
+  [Weak points](#weak-points) and, where one is registered, that
+  `$SHELL -c true` exits 0 and prints nothing; and, outside a clone the guard
+  checks, the guard's hooks in the global and system Git config. Each module
+  adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what
@@ -2430,7 +2449,14 @@ sidecar --version                                      print the version
   `oss-sidecar.public` that a remote has replaced. When a record cannot be read,
   it checks nothing of the sidecar but what that pushes to. It counts a document
   whose translations changed in two sets twice, and lists a note that a branch's
-  name opens under another spelling, too. The Python version takes Git 2.45 or
+  name opens under another spelling, too. Like its `link`, it tells for each
+  worktree apart whether Codex trusts it, and also whether the grant in its
+  `.codex/config.toml` is in effect, without regard to `default_permissions`,
+  and names the user-level writable roots that the file takes the place of. A
+  `.codex/` of the branch's in a trusted checkout needs attention there. It
+  walks the directories itself for those below the root, so it also lists an
+  empty one, stops where Codex would take another project root, and reports a
+  directory it may not read as unchecked. The Python version takes Git 2.45 or
   later. Before 2.54 its `setup git` prints hook scripts for your global
   `core.hooksPath` instead, and how to run a hook already there from them; a
   repository's own `core.hooksPath` replaces them, which its `doctor` reports.

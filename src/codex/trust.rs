@@ -54,10 +54,15 @@ pub enum Level {
     Untrusted,
 }
 
-/// What the user's `config.toml` says of trust.
+/// What the user's `config.toml` says of trust and of the sandbox.
 #[derive(Debug)]
 pub struct Config {
     pub path: String,
+    /// Whether it lists `writable_roots` for the sandbox.
+    pub lists_roots: bool,
+    /// Whether it sets `default_permissions`, with which no `writable_roots`
+    /// count (measured, codex-cli 0.179.0).
+    pub sets_permissions: bool,
     /// The saved decisions, by the path as it is written there.
     projects: BTreeMap<String, Level>,
 }
@@ -83,7 +88,14 @@ pub fn load(env: &[(OsString, OsString)]) -> Result<Option<Config>, Error> {
     if data.contains_key(MARKERS) {
         return Err(Error::Markers(path));
     }
-    Ok(Some(Config { path, projects }))
+    let sandbox = data.get("sandbox_workspace_write");
+    let roots = sandbox.and_then(|sandbox| sandbox.get("writable_roots")?.as_array());
+    Ok(Some(Config {
+        path,
+        lists_roots: roots.is_some_and(|roots| !roots.is_empty()),
+        sets_permissions: data.contains_key("default_permissions"),
+        projects,
+    }))
 }
 
 /// The TOML file at `path`, empty when there is none.
@@ -177,6 +189,31 @@ impl Config {
         saved.or_else(|| self.saved(&main_root(worktree)?))
     }
 
+    /// Whether Codex loads the `.codex/` in the directory `dir` of the
+    /// worktree at `worktree`: a decision saved for the directory itself
+    /// comes before the worktree's.
+    pub fn trusts(&self, dir: &str, worktree: &str) -> bool {
+        let decision = self.saved(dir).or_else(|| self.decide(worktree));
+        decision.is_some_and(|decision| decision.level == Level::Trusted)
+    }
+
+    /// Whether Codex trusts the worktrees at `tops`, and what comes of it:
+    /// one note for all with the same decision.
+    pub fn notes(&self, tops: &[String]) -> Vec<String> {
+        let mut found: Vec<(Option<Decision>, Vec<&str>)> = Vec::new();
+        for top in tops {
+            let decision = self.decide(top);
+            match found.iter_mut().find(|(other, _)| *other == decision) {
+                Some((_, tops)) => tops.push(top),
+                None => found.push((decision, vec![top])),
+            }
+        }
+        let notes = found.iter();
+        notes
+            .map(|(decision, tops)| note(&tops.join(", "), decision.as_ref()))
+            .collect()
+    }
+
     fn saved(&self, path: &str) -> Option<Decision> {
         [canonical(path), path.to_owned()]
             .into_iter()
@@ -187,29 +224,32 @@ impl Config {
     }
 }
 
-/// What the decision for the worktree at `worktree` means there.
-pub fn note(worktree: &str, decision: Option<&Decision>) -> String {
-    match decision {
+/// What `decision` means in the worktrees that `tops` names.
+fn note(tops: &str, decision: Option<&Decision>) -> String {
+    let (means, sandbox) = match decision {
         Some(Decision {
             level: Level::Trusted,
             key,
-        }) => format!(
-            "codex: {worktree} is trusted ({key}), so Codex loads the project layer on every branch: \
-             .codex/config.toml, project hooks and the exec policy rules in .codex/rules/, \
-             which may set the sandbox, approvals and MCP servers"
-        ),
+        }) => {
+            return format!(
+                "codex: {tops}: trusted ({key}), so on every branch Codex loads what .codex/ \
+                 holds, which may set the sandbox, approvals, MCP servers, hooks and exec policy \
+                 rules"
+            );
+        }
         Some(Decision {
             level: Level::Untrusted,
             key,
-        }) => format!(
-            "codex: {worktree} is marked untrusted ({key}), so Codex loads none of its .codex/"
-        ),
-        None => format!(
-            "codex: {worktree} is not trusted, so Codex loads none of its .codex/; \
-             {} codex starts Codex with the sidecar added (--add-dir)",
-            crate::NAME
-        ),
-    }
+        }) => (format!("marked untrusted ({key})"), ""),
+        // Codex's default there (measured, codex-cli 0.179.0).
+        None => ("not trusted".to_owned(), ", as it is there by default"),
+    };
+    format!(
+        "codex: {tops}: {means}, so Codex does not load .codex/ there; {} codex starts Codex \
+         with the sidecar added (--add-dir), which it can write unless its sandbox is \
+         read-only{sandbox}",
+        crate::NAME
+    )
 }
 
 /// `path` with its symlinks resolved and, on macOS, spelled as the file
@@ -451,13 +491,45 @@ mod tests {
     }
 
     #[test]
-    fn the_note_names_what_decided_and_what_it_means() {
-        let of = |level| {
-            let key = "/key".to_owned();
-            note("/wt", Some(&Decision { level, key }))
-        };
-        assert!(of(Level::Trusted).contains("/wt is trusted (/key), so Codex loads"));
-        assert!(of(Level::Untrusted).contains("untrusted (/key), so Codex loads none"));
-        assert!(note("/wt", None).contains("oss-sidecar codex starts Codex"));
+    fn a_directorys_own_decision_comes_before_the_worktrees() {
+        let (_fx, foo, wt) = worktrees();
+        let of = |top: &str| format!("{top}/pkg");
+        let config = saved(&[(&foo, "untrusted"), (&of(&foo), "trusted")]);
+        assert!(config.trusts(&of(&foo), &foo));
+        assert!(!config.trusts(&foo, &foo) && !config.trusts(&of(&wt), &wt));
+        let config = saved(&[(&foo, "trusted"), (&of(&foo), "untrusted")]);
+        assert!(!config.trusts(&of(&foo), &foo));
+        assert!(config.trusts(&foo, &foo) && config.trusts(&of(&wt), &wt));
+        assert!(!saved(&[]).trusts(&foo, &foo));
+    }
+
+    #[test]
+    fn worktrees_with_one_decision_share_a_note() {
+        let (_fx, foo, wt) = worktrees();
+        let tops = [foo.clone(), wt.clone()];
+        let notes = |decisions: &[(&str, &str)]| saved(decisions).notes(&tops);
+        let start = "oss-sidecar codex starts Codex with the sidecar added (--add-dir), \
+                     which it can write unless its sandbox is read-only";
+        assert_eq!(
+            notes(&[]),
+            [format!(
+                "codex: {foo}, {wt}: not trusted, so Codex does not load .codex/ there; {start}, as it \
+                 is there by default"
+            )]
+        );
+        let trusted = notes(&[(&foo, "trusted")]);
+        let want = format!("codex: {foo}, {wt}: trusted ({foo}), so on every branch Codex loads");
+        assert!(
+            trusted.len() == 1 && trusted[0].starts_with(&want),
+            "{trusted:?}"
+        );
+        let apart = notes(&[(&foo, "trusted"), (&wt, "untrusted")]);
+        assert_eq!(apart.len(), 2, "{apart:?}");
+        assert!(apart[0].starts_with(&format!("codex: {foo}: trusted ({foo}), ")));
+        let want = format!("codex: {wt}: marked untrusted ({wt}), so Codex does not load");
+        assert!(
+            apart[1].starts_with(&want) && apart[1].ends_with(start),
+            "{apart:?}"
+        );
     }
 }
