@@ -37,6 +37,7 @@ use crate::base::shlex::quote;
 use crate::connection::standing::{STATE, Standing, TRANSLATIONS, each};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
+use crate::modules::handoff;
 use crate::report::Report;
 
 /// The sidecar's list of the documents that get no translation.
@@ -198,7 +199,8 @@ pub fn check(
                 if !matches!(status, Status::Matching { .. } | Status::Excluded) {
                     *counts.entry(status.name()).or_default() += 1;
                 }
-                if edited.is_some() {
+                // Each document once, though `tr status` lists both sets.
+                if edited.is_some() && !matches!(status, Status::Modified { .. }) {
                     *counts.entry("modified").or_default() += 1;
                 }
             }
@@ -221,7 +223,7 @@ pub fn check(
     }
     let Some(live) = live else { return };
     let names: Vec<String> = catalog.sets.iter().map(|(name, _)| name.clone()).collect();
-    for name in record::unmatched_sets(store, &names, live) {
+    for name in handoff::unmatched(&names, live, |name| set_dir(store, name)) {
         let why = "no branch of this clone has this set, as after one was renamed or deleted";
         let then = "tr prune removes what other sets keep, and lists the rest";
         let why = format!("{}/: {why}; {} {then}", set_dir(store, name), crate::NAME);

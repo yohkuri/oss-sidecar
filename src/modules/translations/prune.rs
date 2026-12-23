@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 
 use super::catalog::name_key;
-use super::record::{self, DIR, Entry, RECORD, Record, set_dir, set_path, unmatched_sets};
+use super::record::{self, DIR, Entry, RECORD, Record, set_dir, set_path};
 use super::translation_name;
 use super::write::{Error, refuse_unusable, writing};
 use crate::base::digest::sha256;
@@ -30,7 +30,7 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
     };
     let live = handoff::branch_note_names(git, top)?;
     let names = record::sets(store, None)?;
-    let pruned = unmatched_sets(store, &names, &live);
+    let pruned = handoff::unmatched(&names, &live, |name| set_dir(store, name));
     if pruned.is_empty() {
         let why = "every set belongs to a branch of this clone";
         report.add("ok", format!("{store}/{DIR}/: {why}"));

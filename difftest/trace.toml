@@ -194,7 +194,7 @@
 "test_doctor.DoctorTest.test_settings_that_is_not_a_regular_file" = "rust:oss-sidecar/test/doctor::what_others_made_is_left"
 "test_doctor.DoctorTest.test_staged_connection_files_leak_the_sidecar" = "rust:oss-sidecar/test/doctor::a_sidecars_path_that_git_holds_is_told"
 "test_doctor.DoctorTest.test_symlinked_codex_is_foreign_only" = "rust:oss-sidecar/test/doctor::what_others_made_is_left"
-"test_doctor.DoctorTest.test_tracked_settings_of_another_sidecar_is_no_leak" = "rust:oss-sidecar/test/doctor::a_file_of_the_projects_own_gives_nothing_away"
+"test_doctor.DoctorTest.test_tracked_settings_of_another_sidecar_is_no_leak" = "n/a:a longer path that starts with the sidecar's counts as a leak, as it does for the guard"
 "test_doctor.DoctorTest.test_unfinished_unlink" = "rust:oss-sidecar/test/doctor::a_link_that_does_not_hold_leaves_the_guard_checked"
 "test_doctor.DoctorTest.test_unlinked_repository_is_refused_without_global" = "rust:oss-sidecar/test/doctor::elsewhere_only_the_hooks_are_checked"
 "test_doctor.DoctorTest.test_unreachable_worktree_record" = "rust:oss-sidecar/test/doctor::the_items_of_every_worktree_are_checked"

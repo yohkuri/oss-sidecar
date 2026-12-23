@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::str;
 
 use serde_json::{Map, Value, json};
@@ -125,6 +125,30 @@ pub fn branch_note_names(git: &Git, top: &str) -> Result<HashSet<String>, git::E
     let worktrees = git.worktrees(top)?;
     let refs = git.branch_refs(top, &worktrees)?;
     Ok(refs.iter().map(|full_ref| note_name(full_ref)).collect())
+}
+
+/// Those of `names`, each of what is at its `path` in the sidecar, that are
+/// not in `live`, the names that the clone's branches derive. One that a live
+/// name opens under another spelling, as on a file system that ignores case,
+/// is live.
+pub fn unmatched<'n>(
+    names: &'n [String],
+    live: &HashSet<String>,
+    path: impl Fn(&str) -> String,
+) -> Vec<&'n str> {
+    let place = |name: &str| {
+        let meta = fs::symlink_metadata(path(name)).ok()?;
+        Some((meta.dev(), meta.ino()))
+    };
+    let mut candidates = names.iter().filter(|name| !live.contains(*name)).peekable();
+    if candidates.peek().is_none() {
+        return Vec::new();
+    }
+    let live: Vec<_> = live.iter().filter_map(|name| place(name)).collect();
+    candidates
+        .filter(|name| place(name).is_none_or(|found| !live.contains(&found)))
+        .map(String::as_str)
+        .collect()
 }
 
 /// Whether the error says nothing is at the path.
@@ -726,11 +750,12 @@ pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report
         Ok(paths) => paths,
         Err(e) => return report.unchecked("unreadable", format!("{}/: {e}", join(store, DIR))),
     };
-    for path in paths {
-        let name = basename(&path).strip_suffix(".md");
-        if name.is_some_and(|name| live.contains(name)) {
-            continue;
-        }
+    let names = paths
+        .iter()
+        .filter_map(|path| basename(path).strip_suffix(".md"));
+    let names: Vec<String> = names.map(str::to_owned).collect();
+    let path = |name: &str| join(&join(store, DIR), &format!("{name}.md"));
+    for path in unmatched(&names, live, path).into_iter().map(path) {
         let named = match read_header(&path) {
             Ok(Some(Header {
                 branch: Some(branch),

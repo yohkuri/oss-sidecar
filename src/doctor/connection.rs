@@ -51,7 +51,7 @@ pub fn check(git: &Git, home: &str, top: &str, store: &str, report: &mut Report)
         let start = items.report.lines.len();
         items.gemini(tree)?;
         let between = items.report.lines.len();
-        owns_codex.push((tree, items.codex(tree)?));
+        let owns = items.codex(tree)?;
         let end = items.report.lines.len();
         // One line for those of which there was nothing to tell.
         let mut fine = Vec::new();
@@ -61,13 +61,16 @@ pub fn check(git: &Git, home: &str, top: &str, store: &str, report: &mut Report)
             let fine = format!("{}: {}", tree.top, fine.join(" and "));
             items.report.add("ok", fine);
         }
+        // Of every worktree, whether or not Claude Code reads them there.
+        let given_away = items.gives_away(tree, settings::PATH, tree.standings.settings)?;
+        owns_codex.push((tree, owns, given_away));
         legacy(store, &tree.top, items.report)?;
     }
     if let Some(main) = &checkout.main {
         let each = settings::per_worktree(main, home)?;
-        let any = owns_codex.iter().any(|(_, owns)| *owns);
-        for (tree, owns) in owns_codex {
-            if each || tree.main {
+        let any = owns_codex.iter().any(|(_, owns, _)| *owns);
+        for (tree, owns, given_away) in owns_codex {
+            if (each || tree.main) && !given_away {
                 items.settings(tree, if each { owns } else { any })?;
             }
         }
@@ -93,6 +96,30 @@ struct Items<'a> {
 }
 
 impl Items<'_> {
+    /// Whether the item at `path`, which stands as `standing`, gives the
+    /// sidecar away, and says in which files. What is in the worktree does
+    /// not tell: a branch may track a file of its own there, and a leak may be
+    /// gone from it.
+    fn gives_away(
+        &mut self,
+        tree: &Worktree,
+        path: &str,
+        standing: Standing,
+    ) -> std::result::Result<bool, git::Error> {
+        if standing != Standing::Tracked {
+            return Ok(false);
+        }
+        let files = self.git.committed_with(&tree.top, path, self.store)?;
+        for file in &files {
+            let why = "the index or HEAD holds the sidecar's path; take it out of the index with \
+                       git rm --cached if it is still there, commit that, and push no commit that \
+                       holds it";
+            self.report
+                .problem("tracked", format!("{}: {why}", join(&tree.top, file)));
+        }
+        Ok(!files.is_empty())
+    }
+
     /// Whether `link` may write the item at `path`, which stands as
     /// `standing` and whose content is in `file`; otherwise it says why not.
     fn may_write(
@@ -106,17 +133,12 @@ impl Items<'_> {
         match standing {
             // What stands in the way of `.codex/` is what `inspect` finds.
             Standing::Ignored | Standing::Blocked => return Ok(true),
-            // What is in the worktree does not tell: a branch may track a
-            // file of its own there, and a leak may be gone from it.
-            Standing::Tracked if self.git.committed_holds(&tree.top, file, self.store)? => {
-                let why = "the index or HEAD holds the sidecar's path; take it out with git rm \
-                           --cached, commit that, and push no commit that holds it";
-                self.report.problem("tracked", format!("{shown}: {why}"));
-            }
+            // Of settings that give the sidecar away, this is not asked.
             Standing::Tracked if path == settings::PATH => {
                 let why = "the project tracks it, so link does not add the sidecar for Claude Code";
                 self.report.problem("tracked", format!("{shown}: {why}"));
             }
+            Standing::Tracked if self.gives_away(tree, path, standing)? => {}
             Standing::Tracked => {
                 let why = "the project tracks it, so link writes nothing there";
                 self.report.add("note", format!("{shown}: {why}"));
@@ -205,7 +227,8 @@ impl Items<'_> {
         Ok(())
     }
 
-    /// Returns whether the worktree's `.codex/` is the tool's.
+    /// Returns whether the worktree's `.codex/` is the tool's, or will be
+    /// once `link` makes it, which then also needs its rule in the settings.
     fn codex(&mut self, tree: &Worktree) -> Result<bool> {
         if !self.may_write(tree, codex::PATH, codex::CONFIG_PATH, tree.standings.codex)? {
             return Ok(false);
@@ -214,7 +237,10 @@ impl Items<'_> {
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
         match codex::inspect(&tree.top, item, self.store, self.previous) {
             Err(e) => self.unread(&path, e),
-            Ok(codex::State::Absent) => self.missing(&path),
+            Ok(codex::State::Absent) => {
+                self.missing(&path);
+                return Ok(true);
+            }
             Ok(codex::State::Used) => self.used(&path),
             Ok(codex::State::NotADirectory | codex::State::Foreign) => {
                 self.foreign(&path, &format!(", and {NAME} codex refuses to start"));

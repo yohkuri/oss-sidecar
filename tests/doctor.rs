@@ -915,6 +915,9 @@ fn the_items_of_every_worktree_are_checked() {
     fs::remove_dir_all(&wt).unwrap();
     let gone = format!("skipped: {wt}: its directory is missing; if it is gone for good, git wor");
     finds(&fx, 0, &[&gone]);
+    // Its record, which `unlink` tells of, is not read.
+    put(&fx.at("foo/.git/worktrees/wt/oss-sidecar/owned.json"), "{");
+    finds(&fx, 0, &[&gone]);
 }
 
 #[test]
@@ -949,10 +952,28 @@ fn what_link_makes_again_is_told() {
         ],
     );
 
-    // What it moved is noted for as long as it is there.
+    // Also the rule that the `.codex/` it makes will need.
     fs::remove_file(fx.at("foo/CLAUDE.local.md")).unwrap();
     link(&fx, "foo-local", "../foo");
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    let mut held: Value =
+        serde_json::from_str(&fs::read_to_string(fx.at(SETTINGS)).unwrap()).unwrap();
+    held["permissions"]["deny"] = json!([]);
+    put(&fx.at(SETTINGS), held.to_string());
     let moved = format!("note: {store}/.state/");
+    finds(
+        &fx,
+        1,
+        &[
+            &format!("missing: {codex}/: not there; oss-sidecar link makes it"),
+            &format!("missing: deny Edit(/.codex/**) in {settings}: {link_}"),
+            &moved,
+            &moved,
+        ],
+    );
+
+    // What it moved is noted for as long as it is there.
+    link(&fx, "foo-local", "../foo");
     finds(&fx, 0, &[&moved, &moved]);
     fs::remove_dir_all(fx.at("foo-local/.state")).unwrap();
     finds(&fx, 0, &[]);
@@ -1009,7 +1030,7 @@ fn a_sidecars_path_that_git_holds_is_told() {
         let path = fx.at("foo");
         format!("tracked: {path}/{item}: the index or HEAD holds the sidecar's path; take it out")
     };
-    let [gemini, codex, settings] = ["GEMINI.md", ".codex/", items[2]].map(held);
+    let [gemini, codex, settings] = items.map(held);
     let all = [gemini.as_str(), &codex, &settings];
     git(&[&["add", "-f"], &items[..]].concat());
     finds(&fx, 1, &all);
@@ -1022,6 +1043,34 @@ fn a_sidecars_path_that_git_holds_is_told() {
     commit(&fx);
     link(&fx, "foo-local", "../foo");
     finds(&fx, 0, &[]);
+
+    // Also settings that the tool does not go through by then.
+    git(&["add", "-f", items[2]]);
+    fs::rename(fx.at(SETTINGS), fx.at("settings")).unwrap();
+    symlink("../../settings", fx.at(SETTINGS)).unwrap();
+    finds(&fx, 1, &[&settings]);
+}
+
+#[test]
+fn a_sidecars_path_is_found_wherever_an_item_is() {
+    let fx = linked();
+    commit(&fx);
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "-b", "topic", "../wt"]);
+    link(&fx, "foo-local", "../foo");
+    // Settings where Claude Code does not read them, and what someone made
+    // in place of `.codex/`.
+    let settings = "wt/.claude/settings.local.json";
+    put(&fx.at(settings), fs::read(fx.at(SETTINGS)).unwrap());
+    fs::rename(fx.at("wt/.codex"), fx.at("codex")).unwrap();
+    symlink(fx.at("foo-local"), fx.at("wt/.codex")).unwrap();
+    fx.git(&["-C", "wt", "add", "-f", ".claude", ".codex"]);
+    let held = |path| {
+        format!(
+            "tracked: {}: the index or HEAD holds the sidecar's path; take it out",
+            fx.at(path)
+        )
+    };
+    finds(&fx, 1, &[&held("wt/.codex"), &held(settings)]);
 }
 
 #[test]
@@ -1268,6 +1317,11 @@ fn notes_that_no_branch_has_are_told() {
     fx.commit_sidecar("a");
     finds(&fx, 0, &[]);
 
+    // As where main.md opens Main.md, on a file system that ignores case.
+    let [live, spelled] =
+        ["main", "spelled"].map(|name| fx.at(&format!("foo-local/handoff/{name}.md")));
+    fs::hard_link(live, &spelled).unwrap();
+    finds(&fx, 0, &[]);
     let bare = note("bare", "no header\n");
     let gone = note("gone", "branch: refs/heads/gone\nhead: x\n");
     let told = |path: &str, header: &str| {
@@ -1323,8 +1377,17 @@ fn translations_to_make_and_sets_that_no_branch_has_are_told() {
     put(&fx.at("foo/b.md"), "changed\n");
     finds(&fx, 1, &[&needed("1 modified, 1 stale")]);
 
-    set("old", "");
+    // One document, of which the translations in two sets changed.
+    put(&fx.at("foo/b.md"), "b\n");
+    put(&fx.at("foo/a.md"), "new\n");
+    put(&format!("{kept}/old/a-ja.md"), "changed\n");
+    set("old", &entry("a.md", "new\n", "A\n"));
     let old = format!("unmatched: {kept}/old/: no branch of this clone has this set");
+    finds(&fx, 1, &[&needed("1 modified"), &old]);
+    put(&fx.at("foo/a.md"), "a\n");
+    put(&fx.at("foo/b.md"), "changed\n");
+
+    set("old", "");
     finds(&fx, 1, &[&needed("1 modified, 1 stale"), &old]);
     // Of a set that does not read, nothing is known.
     put(&format!("{kept}/main/.record.json"), "{");

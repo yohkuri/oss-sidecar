@@ -1,6 +1,8 @@
 //! What Git makes of a path in a worktree: whether the project has it, and
 //! whether it is ignored.
 
+use std::collections::BTreeSet;
+
 use super::run::{Call, Error, Git, decode, failed};
 use crate::base::posix_path::below;
 
@@ -105,17 +107,53 @@ impl Git<'_> {
 }
 
 impl Git<'_> {
-    /// Whether the file at `path` in the index or at HEAD of the worktree at
-    /// `top` holds `text`, or the symlink there leads to it.
-    pub fn committed_holds(&self, top: &str, path: &str, text: &str) -> Result<bool, Error> {
-        // One that is not there is told as missing.
-        let input = format!(":{path}\nHEAD:{path}\n");
-        let call = Call {
-            input: Some(input.as_bytes()),
-            ..Call::CHECKED
+    /// The files at `path` or below it, in any case, whose content in the
+    /// index or at HEAD of the worktree at `top` holds `text`, and the
+    /// symlinks there that lead to it. One that Git cannot read is an error.
+    pub fn committed_with(&self, top: &str, path: &str, text: &str) -> Result<Vec<String>, Error> {
+        let spec = format!(":(icase){}", path.trim_end_matches('/'));
+        let listed = |args: &[&str]| -> Result<String, Error> {
+            let args = [args, &["-z", "--", &spec]].concat();
+            Ok(decode(&self.run(&args, top, Call::CHECKED)?.stdout)?.to_owned())
         };
-        let held = self.run(&["cat-file", "--batch"], top, call)?.stdout;
-        Ok(held.windows(text.len()).any(|part| part == text.as_bytes()))
+        let mut blobs = BTreeSet::new();
+        // A submodule's commit is not in this repository.
+        let mut add = |mode: &str, id: &str, name: &str| {
+            if !matches!(mode, "160000" | "000000") {
+                blobs.insert((name.to_owned(), id.to_owned()));
+            }
+        };
+        let index = listed(&["ls-files", "--stage"])?;
+        for entry in index.split_terminator('\0') {
+            // The mode, the ID and the stage, then the name.
+            if let Some((entry, name)) = entry.split_once('\t')
+                && let [mode, id, _] = entry.split(' ').collect::<Vec<_>>()[..]
+            {
+                add(mode, id, name);
+            }
+        }
+        if self.has_head(top)? {
+            // What HEAD has otherwise than the index.
+            let args = ["diff-index", "--cached", "--no-renames", "--no-abbrev"];
+            let head = listed(&[&args[..], &["HEAD"]].concat())?;
+            let fields: Vec<&str> = head.split_terminator('\0').collect();
+            for entry in fields.chunks_exact(2) {
+                // Both modes, both IDs and the state, then the name.
+                let old: Vec<&str> = entry[0].trim_start_matches(':').split(' ').collect();
+                if let [mode, _, id, ..] = old[..] {
+                    add(mode, id, entry[1]);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (name, id) in blobs {
+            let blob = self.run(&["cat-file", "blob", &id], top, Call::CHECKED)?;
+            let mut parts = blob.stdout.windows(text.len());
+            if parts.any(|part| part == text.as_bytes()) && !found.contains(&name) {
+                found.push(name);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -225,6 +263,35 @@ mod tests {
         let tree = fx.git().out(&args, fx.path(), Call::CHECKED).unwrap();
         let (dir, rest) = tree.split_at(2);
         fs::remove_file(fx.dir.at(&format!(".git/objects/{dir}/{rest}"))).unwrap();
+    }
+
+    #[test]
+    fn what_the_index_and_head_hold_is_read() {
+        let fx = Fixture::repo();
+        let with = |path| fx.git().committed_with(fx.path(), path, "/p/foo-local");
+        assert_eq!(with("GEMINI.md").unwrap(), [""; 0]);
+        fs::create_dir(fx.dir.at(".codex")).unwrap();
+        symlink("/p/foo-local/config.md", fx.dir.at("Gemini.md")).unwrap();
+        fs::write(fx.dir.at(".codex/a.toml"), "in = '/p/foo-local'\n").unwrap();
+        fs::write(fx.dir.at(".codex/b.toml"), "none\n").unwrap();
+        fx.setup(&["add", "-f", "."]);
+        // Before the first commit, and in another case.
+        assert_eq!(with("GEMINI.md").unwrap(), ["Gemini.md"]);
+        assert_eq!(with(".codex/").unwrap(), [".codex/a.toml"]);
+        fx.commit();
+        fx.setup(&["rm", "-q", "--cached", "Gemini.md"]);
+        assert_eq!(with("GEMINI.md").unwrap(), ["Gemini.md"]);
+        // A commit of another repository, which is not here.
+        let module = format!("160000,{},.codex/sub", "1".repeat(40));
+        fx.setup(&["update-index", "--add", "--cacheinfo", &module]);
+        assert_eq!(with(".codex/").unwrap(), [".codex/a.toml"]);
+
+        // Not known is not taken for none.
+        let blob = ["rev-parse", ":.codex/b.toml"];
+        let blob = fx.git().out(&blob, fx.path(), Call::CHECKED).unwrap();
+        let (dir, rest) = blob.split_at(2);
+        fs::remove_file(fx.dir.at(&format!(".git/objects/{dir}/{rest}"))).unwrap();
+        assert!(with(".codex/").is_err());
     }
 
     fn tracked(fx: &Fixture) -> Vec<&'static str> {
