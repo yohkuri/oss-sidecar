@@ -11,11 +11,13 @@ use std::process::Command;
 use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
-use support::linked::{IDENTITY, Linked, put, told};
+use support::linked::{IDENTITY, Linked, project, put, told};
 use support::translated::{TRANSLATIONS, Translated, entry};
 
 const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
 const CODEX: &str = "home/.codex/hooks.json";
+/// The user's own configuration of Codex.
+const CONFIG: &str = "home/.codex/config.toml";
 const SETTINGS: &str = "foo/.claude/settings.local.json";
 const EXCLUDE: &str = "foo/.git/info/exclude";
 const HANDOFF: &str = "[handoff]\nsections = [\"Next\", \"Rejected\", \"Done\"]\n";
@@ -298,7 +300,7 @@ fn a_configuration_that_does_not_read_is_unchecked() {
     let fx = home();
     put(&fx.at("home/.claude/settings.json"), "[]");
     register(&fx, "codex", CODEX, same);
-    put(&fx.at("home/.codex/config.toml"), "[features\n");
+    put(&fx.at(CONFIG), "[features\n");
     let hooks = fx.at("home/.gemini/config/hooks.json");
     put(&hooks, "");
     fs::remove_file(&hooks).unwrap();
@@ -306,7 +308,7 @@ fn a_configuration_that_does_not_read_is_unchecked() {
     let (code, findings) = doctor(&fx, &[]);
     let of = |file: &str| format!("invalid: {}: ", fx.at(file));
     assert!(findings[0].starts_with(&of("home/.claude/settings.json")));
-    assert!(findings[1].starts_with(&of("home/.codex/config.toml")));
+    assert!(findings[1].starts_with(&of(CONFIG)));
     assert!(findings[2].starts_with(&of("home/.gemini/config/hooks.json")));
     assert_eq!((code, findings.len()), (2, 3), "{findings:?}");
 
@@ -418,7 +420,7 @@ fn hooks_in_codexs_config_toml_count() {
             config += &format!("{key} = {value}\n");
         }
     }
-    let file = fx.at("home/.codex/config.toml");
+    let file = fx.at(CONFIG);
     config += &format!("[hooks.state.\"{file}:stop:0:0\"]\ntrusted_hash = \"sha256:x\"\n");
     put(&file, config);
     codex(&fx, running(&file), &[]);
@@ -1264,7 +1266,7 @@ fn nothing_is_written() {
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at(SETTINGS), "{}");
     put(&fx.at("foo-local/config.md"), "changed\n");
-    put(&fx.at(CONFIG), project(&fx, "foo", "trusted"));
+    put(&fx.at(CONFIG), project(&fx.at("foo"), "trusted"));
     put(&fx.at("foo/pkg/.codex/config.toml"), "");
     fn all(directory: &str, found: &mut Vec<String>) {
         for entry in fs::read_dir(directory).unwrap() {
@@ -1294,14 +1296,8 @@ fn nothing_is_written() {
 
 // --- what Codex loads ----------------------------------------------------------
 
-/// The user's `config.toml` for Codex.
-const CONFIG: &str = "home/.codex/config.toml";
-
-/// Has Codex trust the directory `dir`, or not, in what a `config.toml` says.
-fn project(fx: &Linked, dir: &str, level: &str) -> String {
-    let dir = fx.at(dir);
-    format!("[projects.\"{dir}\"]\ntrust_level = \"{level}\"\n")
-}
+/// The user's own writable roots, as a `config.toml` lists them.
+const ROOTS: &str = "[sandbox_workspace_write]\nwritable_roots = [\"/cache\"]\n";
 
 /// The start of the finding that Codex trusts `foo`, and so what is in it.
 fn trusted(fx: &Linked) -> String {
@@ -1319,9 +1315,8 @@ fn whether_codex_trusts_the_worktrees_is_told() {
     put(&fx.at(CONFIG), "");
     let undecided = format!("note: codex: {foo}, {wt}: not trusted, so Codex does not load");
     finds(&fx, 0, &[&undecided]);
-    let both = [("foo", "trusted"), ("wt", "untrusted")];
-    let both = both.map(|(dir, level)| project(&fx, dir, level)).concat();
-    put(&fx.at(CONFIG), both);
+    let (trust, distrust) = (project(&foo, "trusted"), project(&wt, "untrusted"));
+    put(&fx.at(CONFIG), trust + &distrust);
     let untrusted = format!("note: codex: {wt}: marked untrusted ({wt}), so Codex does not");
     finds(&fx, 0, &[&trusted(&fx), &untrusted]);
 }
@@ -1329,25 +1324,30 @@ fn whether_codex_trusts_the_worktrees_is_told() {
 #[test]
 fn where_codex_loads_the_tools_file_the_users_roots_are_noted() {
     let fx = linked();
-    let roots = "[sandbox_workspace_write]\nwritable_roots = [\"/cache\"]\n";
-    let trust = project(&fx, "foo", "trusted");
+    let trust = project(&fx.at("foo"), "trusted");
     let config = fx.at(CONFIG);
-    put(&config, format!("{roots}{trust}"));
+    put(&config, format!("{ROOTS}{trust}"));
     let replaced = format!(
         "note: codex: where it is trusted, .codex/config.toml takes the place of the \
          writable_roots in {config}; "
     );
     finds(&fx, 0, &[&trusted(&fx), &replaced]);
+    // Only where the file is there.
+    let own = fx.read("foo/.codex/config.toml");
+    put(&fx.at("foo/.codex/config.toml"), "");
+    let changed = format!("changed: {}/.codex/config.toml: ", fx.at("foo"));
+    finds(&fx, 1, &[&changed, &trusted(&fx)]);
+    put(&fx.at("foo/.codex/config.toml"), own);
     // With these, Codex looks at no such roots, the user's own included.
     let permissions = "default_permissions = \":workspace\"\n";
-    put(&config, format!("{permissions}{roots}{trust}"));
+    put(&config, format!("{permissions}{ROOTS}{trust}"));
     let passed = format!(
         "note: codex: {config} sets default_permissions, with which the writable_roots in \
          .codex/config.toml do not count; "
     );
     finds(&fx, 0, &[&trusted(&fx), &passed]);
     // Elsewhere, neither says anything of the sidecar.
-    put(&config, format!("{permissions}{roots}"));
+    put(&config, format!("{permissions}{ROOTS}"));
     let untrusted = format!("note: codex: {}: not trusted", fx.at("foo"));
     finds(&fx, 0, &[&untrusted]);
 }
@@ -1368,17 +1368,19 @@ fn a_codex_directory_below_the_root_is_told() {
         )
     };
     let [x, pkg] = ["node_modules/x", "pkg"].map(|dir| nested("note", dir));
-    put(&fx.at(CONFIG), project(&fx, "foo", "trusted"));
+    put(&fx.at(CONFIG), project(&fx.at("foo"), "trusted"));
     let [x_loaded, pkg_loaded] = ["node_modules/x", "pkg"].map(|dir| nested("nested", dir));
     finds(&fx, 1, &[&trusted(&fx), &x_loaded, &pkg_loaded]);
-    let levels = [("foo", "untrusted"), ("foo/pkg", "trusted")];
-    let levels = levels.map(|(dir, level)| project(&fx, dir, level)).concat();
-    put(&fx.at(CONFIG), levels);
+    let (distrust, trust) = (
+        project(&foo, "untrusted"),
+        project(&format!("{foo}/pkg"), "trusted"),
+    );
+    put(&fx.at(CONFIG), distrust + &trust);
     let untrusted = format!("note: codex: {foo}: marked untrusted");
     finds(&fx, 1, &[&untrusted, &x, &pkg_loaded]);
 
     // What it trusts is not known, but what there is, is.
-    let trust = project(&fx, "foo", "trusted");
+    let trust = project(&fx.at("foo"), "trusted");
     for config in [
         "projects = [\n".to_owned(),
         format!("project_root_markers = [\".hg\"]\n{trust}"),
@@ -1411,8 +1413,7 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     put(&fx.at(CONFIG), "");
     let untrusted = format!("note: codex: {foo}: not trusted");
     finds(&fx, 0, &[&kept, &untrusted]);
-    let roots = "[sandbox_workspace_write]\nwritable_roots = [\"/cache\"]\n";
-    let config = format!("{roots}{}", project(&fx, "foo", "trusted"));
+    let config = format!("{ROOTS}{}", project(&fx.at("foo"), "trusted"));
     put(&fx.at(CONFIG), config);
     let loaded = |dir: &str| {
         format!(
@@ -1458,7 +1459,7 @@ fn a_worktree_that_git_does_not_list_leaves_the_others_checked() {
     fx.worktree("wt");
     link(&fx, "foo-local");
     put(&fx.at("wt/pkg/.codex/config.toml"), "");
-    put(&fx.at(CONFIG), project(&fx, "foo", "trusted"));
+    put(&fx.at(CONFIG), project(&fx.at("foo"), "trusted"));
     let failing = "case \"$(pwd) $*\" in *'/foo '*' ls-files -z -t '*) exit 128;; esac";
     let mut command = fx.command("foo", &["doctor"]);
     let path = format!("{}:{}", fx.git_after("broken", failing), fx.at("bin"));

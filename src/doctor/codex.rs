@@ -23,7 +23,12 @@ pub fn check(
     let config = match trust::load(env) {
         // Codex has never run here.
         Ok(None) => return,
-        Ok(Some(config)) => Some(config),
+        Ok(Some(config)) => {
+            for note in config.notes(tops) {
+                report.add("note", note);
+            }
+            Some(config)
+        }
         Err(e) => {
             let why = format!(
                 "codex: {e}, so what it trusts is not known, and {NAME} codex does not work"
@@ -32,38 +37,32 @@ pub fn check(
             None
         }
     };
-    if let Some(config) = &config {
-        for note in config.notes(tops) {
-            report.add("note", note);
-        }
-    }
-    let mut granted = false;
     for top in tops {
-        match check_layers(git, config.as_ref(), top, store, report) {
-            Ok(grants) => granted |= grants,
-            Err(e) => {
-                let why = format!("{top}: what Codex loads there is not known; {e}");
-                report.unchecked("unchecked", why);
-            }
+        if let Err(e) = check_layers(git, config.as_ref(), top, store, report) {
+            let why = format!("{top}: what Codex loads there is not known; {e}");
+            report.unchecked("unchecked", why);
         }
     }
-    if let Some(config) = config.filter(|_| granted) {
-        note_roots(&config, report);
+    if let Some(config) = config {
+        // One that does not read was told of above, or with the other items.
+        let loads =
+            |top: &String| config.trusts(top, top) && codex::is_config(top, store).unwrap_or(false);
+        if tops.iter().any(loads) {
+            note_roots(&config, report);
+        }
     }
 }
 
 /// Tells of what each `.codex/` in the worktree at `top` holds but the
-/// tool's. Returns whether Codex loads the tool's `config.toml` there, or
-/// will once `link` has made it.
+/// tool's.
 fn check_layers(
     git: &Git,
     config: Option<&Config>,
     top: &str,
     store: &str,
     report: &mut Report,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let trusts = |dir: &str| config.is_some_and(|config| config.trusts(dir, top));
-    let mut grants = trusts(top);
     for mut found in git.directories(top, codex::NAME)? {
         let path = join(top, &found.path);
         let dir = dirname(&path);
@@ -77,10 +76,9 @@ fn check_layers(
             // have before.
             let own = codex::is_config(top, store)
                 .map_err(|e| format!("{}: {e}", join(top, codex::CONFIG_PATH)))?;
-            found
-                .untracked
-                .retain(|file| !own || file != codex::CONFIG_PATH);
-            grants &= own;
+            if own {
+                found.untracked.retain(|file| file != codex::CONFIG_PATH);
+            }
         }
         let trusted = trusts(dir);
         if found.tracked && trusted {
@@ -96,36 +94,37 @@ fn check_layers(
                 0 => String::new(),
                 more => format!(" and {more} more there"),
             };
-            let loads = match trusted {
-                true => "Codex without it loads what is there",
-                false => "Codex without it loads what is there if it trusts the checkout",
+            let only = match trusted {
+                true => "",
+                false => " if it trusts the checkout",
             };
             let why = format!(
                 "{}{more}: not tracked, so {NAME} codex refuses to start in {dir} or below, and \
-                 {loads}; move it out, or commit it if the project needs it",
+                 Codex without it loads what is there{only}; move it out, or commit it if the \
+                 project needs it",
                 join(top, file)
             );
-            let state = if root { "foreign" } else { "nested" };
-            match trusted {
-                true => report.problem(state, why),
-                false => report.add("note", why),
+            match (trusted, root) {
+                (true, true) => report.problem("foreign", why),
+                (true, false) => report.problem("nested", why),
+                (false, _) => report.add("note", why),
             }
         }
     }
-    Ok(grants)
+    Ok(())
 }
 
 /// Notes what comes of the user's own permissions where Codex loads the
 /// tool's `.codex/config.toml`.
 fn note_roots(config: &Config, report: &mut Report) {
     let (path, own) = (&config.path, codex::CONFIG_PATH);
-    if config.permissions {
+    if config.sets_permissions {
         let why = format!(
             "codex: {path} sets default_permissions, with which the writable_roots in {own} do \
              not count; {NAME} codex adds the sidecar with --add-dir"
         );
         report.add("note", why);
-    } else if config.roots {
+    } else if config.lists_roots {
         let why = format!(
             "codex: where it is trusted, {own} takes the place of the writable_roots in {path}; \
              add those a session needs with --add-dir"

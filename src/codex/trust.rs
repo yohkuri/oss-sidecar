@@ -54,15 +54,15 @@ pub enum Level {
     Untrusted,
 }
 
-/// What the user's `config.toml` says of trust.
+/// What the user's `config.toml` says of trust and of the sandbox.
 #[derive(Debug)]
 pub struct Config {
     pub path: String,
     /// Whether it lists `writable_roots` for the sandbox.
-    pub roots: bool,
+    pub lists_roots: bool,
     /// Whether it sets `default_permissions`, with which no `writable_roots`
     /// count (measured, codex-cli 0.179.0).
-    pub permissions: bool,
+    pub sets_permissions: bool,
     /// The saved decisions, by the path as it is written there.
     projects: BTreeMap<String, Level>,
 }
@@ -92,8 +92,8 @@ pub fn load(env: &[(OsString, OsString)]) -> Result<Option<Config>, Error> {
     let roots = sandbox.and_then(|sandbox| sandbox.get("writable_roots")?.as_array());
     Ok(Some(Config {
         path,
-        roots: roots.is_some_and(|roots| !roots.is_empty()),
-        permissions: data.contains_key("default_permissions"),
+        lists_roots: roots.is_some_and(|roots| !roots.is_empty()),
+        sets_permissions: data.contains_key("default_permissions"),
         projects,
     }))
 }
@@ -227,14 +227,20 @@ impl Config {
 /// What `decision` means in the worktrees that `tops` names.
 fn note(tops: &str, decision: Option<&Decision>) -> String {
     let means = match decision {
-        Some(Decision { level, key }) if *level == Level::Trusted => {
+        Some(Decision {
+            level: Level::Trusted,
+            key,
+        }) => {
             return format!(
                 "codex: {tops}: trusted ({key}), so on every branch Codex loads what .codex/ \
                  holds, which may set the sandbox, approvals, MCP servers, hooks and exec policy \
                  rules"
             );
         }
-        Some(Decision { key, .. }) => format!("marked untrusted ({key})"),
+        Some(Decision {
+            level: Level::Untrusted,
+            key,
+        }) => format!("marked untrusted ({key})"),
         None => "not trusted".to_owned(),
     };
     format!(

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::fresh::Fresh;
-use super::linked::{IDENTITY, Linked, oss_sidecar, put};
+use super::linked::{IDENTITY, Linked, oss_sidecar, project, put};
 
 pub const HANDOFF: &str = "\n[handoff]\nsections = [\"Next\", \"Rejected\", \"Done\"]\n";
 /// What the calls of most tests may take: a loaded machine running tests
@@ -250,6 +250,6 @@ pub fn run(command: &mut Command, input: &[u8]) -> Out {
 /// Codex's configuration in the fixture's home, trusting `path`, with
 /// `extra` before the projects.
 pub fn trust(fx: &Fx, path: &str, extra: &str) {
-    let config = format!("{extra}[projects.\"{path}\"]\ntrust_level = \"trusted\"\n");
+    let config = format!("{extra}{}", project(path, "trusted"));
     put(&fx.at("home/.codex/config.toml"), config);
 }
