@@ -226,7 +226,7 @@ impl Config {
 
 /// What `decision` means in the worktrees that `tops` names.
 fn note(tops: &str, decision: Option<&Decision>) -> String {
-    let means = match decision {
+    let (means, sandbox) = match decision {
         Some(Decision {
             level: Level::Trusted,
             key,
@@ -240,12 +240,14 @@ fn note(tops: &str, decision: Option<&Decision>) -> String {
         Some(Decision {
             level: Level::Untrusted,
             key,
-        }) => format!("marked untrusted ({key})"),
-        None => "not trusted".to_owned(),
+        }) => (format!("marked untrusted ({key})"), ""),
+        // Codex's default there (measured, codex-cli 0.179.0).
+        None => ("not trusted".to_owned(), ", as it is there by default"),
     };
     format!(
         "codex: {tops}: {means}, so Codex does not load .codex/ there; {} codex starts Codex \
-         with the sidecar added (--add-dir), which it can write unless its sandbox is read-only",
+         with the sidecar added (--add-dir), which it can write unless its sandbox is \
+         read-only{sandbox}",
         crate::NAME
     )
 }
@@ -511,7 +513,8 @@ mod tests {
         assert_eq!(
             notes(&[]),
             [format!(
-                "codex: {foo}, {wt}: not trusted, so Codex does not load .codex/ there; {start}"
+                "codex: {foo}, {wt}: not trusted, so Codex does not load .codex/ there; {start}, as it \
+                 is there by default"
             )]
         );
         let trusted = notes(&[(&foo, "trusted")]);

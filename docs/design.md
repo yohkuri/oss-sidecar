@@ -863,15 +863,16 @@ All measured with `codex-write-none`, `codex-write-project-override` and
   `codex debug prompt-input`, which renders the permission text without calling
   a model; writing to those other sidecars was not attempted.
 - Because the list is replaced, a trusted linked checkout also loses user-level
-  writable roots kept for other purposes, such as a build cache. `doctor` says
-  so when the user's `config.toml` lists any. `--add-dir` adds a directory
-  instead (`codex exec --help`).
+  writable roots kept for other purposes, such as a build cache. Where a trusted
+  worktree holds the tool's file, `doctor` says so when the user's `config.toml`
+  lists any. `--add-dir` adds a directory instead (`codex exec --help`).
 - No `writable_roots` count where `default_permissions` in the user's
   `config.toml` selects a permission profile: in a trusted checkout, the sidecar
   was not among the writable roots with `:workspace` or a profile that extends
   it. There `--add-dir` still added it, but not with `:read-only`. In the same
   file, `default_permissions` outranks `sandbox_mode` (codex-cli 0.179.0,
-  measured with `codex debug prompt-input`). `doctor` notes the setting.
+  measured with `codex debug prompt-input`). `doctor` then notes the setting
+  instead.
 - A linked worktree inherits the trust of its main checkout where its own path
   has no decision, but not the ignored config file. With the file copied in, the
   write succeeds without trusting the worktree's own path.

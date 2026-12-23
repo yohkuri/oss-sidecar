@@ -5,7 +5,7 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
 use oss_sidecar::codex::args::version as known;
@@ -1451,6 +1451,20 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     let foreign = format!("foreign: {foo}/.codex/config.toml and 2 more there: not tracked");
     let want = [&kept, &trusted(&fx), &root, &foreign, &pkg, &nested];
     finds(&fx, 1, &want.map(String::as_str));
+    // Neither is one that does not read, which hides nothing else.
+    let own = fx.at("foo/.codex/config.toml");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o000)).unwrap();
+    finds(&fx, 1, &want.map(String::as_str));
+    put(&fx.at(CONFIG), "");
+    let note = |file: &str| {
+        format!("note: {foo}/{file}: not tracked, so oss-sidecar codex refuses to start in {foo}")
+    };
+    let [root, pkg] = [
+        ".codex/config.toml and 2 more there",
+        "pkg/.codex/hooks.json",
+    ]
+    .map(note);
+    finds(&fx, 0, &[&kept, &untrusted, &root, &pkg]);
 }
 
 #[test]

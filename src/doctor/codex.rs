@@ -8,7 +8,7 @@ use crate::NAME;
 use crate::base::posix_path::{dirname, join};
 use crate::codex::trust::{self, Config};
 use crate::connection::codex;
-use crate::git::Git;
+use crate::git::{self, Git};
 use crate::report::Report;
 
 /// Checks the worktrees at `tops`, linked to the sidecar at `store`, for the
@@ -44,9 +44,7 @@ pub fn check(
         }
     }
     if let Some(config) = config {
-        // One that does not read was told of above, or with the other items.
-        let loads =
-            |top: &String| config.trusts(top, top) && codex::is_config(top, store).unwrap_or(false);
+        let loads = |top: &String| config.trusts(top, top) && holds_own(top, store);
         if tops.iter().any(loads) {
             note_roots(&config, report);
         }
@@ -61,7 +59,7 @@ fn check_layers(
     top: &str,
     store: &str,
     report: &mut Report,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), git::Error> {
     let trusts = |dir: &str| config.is_some_and(|config| config.trusts(dir, top));
     for mut found in git.directories(top, codex::NAME)? {
         let path = join(top, &found.path);
@@ -69,14 +67,13 @@ fn check_layers(
         let root = dir == top;
         if root {
             if !found.tracked {
-                // Checked with the other items.
+                // Told of with the other items, unless Git does not ignore
+                // it, which they tell instead.
                 continue;
             }
             // `link` writes nothing beside what the branch tracks, but may
             // have before.
-            let own = codex::is_config(top, store)
-                .map_err(|e| format!("{}: {e}", join(top, codex::CONFIG_PATH)))?;
-            if own {
+            if holds_own(top, store) {
                 found.untracked.retain(|file| file != codex::CONFIG_PATH);
             }
         }
@@ -96,12 +93,12 @@ fn check_layers(
             };
             let only = match trusted {
                 true => "",
-                false => " if it trusts the checkout",
+                false => " if it trusts it there",
             };
             let why = format!(
                 "{}{more}: not tracked, so {NAME} codex refuses to start in {dir} or below, and \
-                 Codex without it loads what is there{only}; move it out, or commit it if the \
-                 project needs it",
+                 Codex without it loads what is there{only}; move it out, or run codex directly \
+                 if the project needs it there",
                 join(top, file)
             );
             match (trusted, root) {
@@ -112,6 +109,12 @@ fn check_layers(
         }
     }
     Ok(())
+}
+
+/// Whether the worktree at `top` holds the `config.toml` that the tool writes.
+/// One that does not read is taken for another's, and told of as such.
+fn holds_own(top: &str, store: &str) -> bool {
+    codex::is_config(top, store).unwrap_or(false)
 }
 
 /// Notes what comes of the user's own permissions where Codex loads the
