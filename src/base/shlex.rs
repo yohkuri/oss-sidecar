@@ -2,7 +2,6 @@
 //! rules, with `#` an ordinary character.
 
 use std::borrow::Cow;
-use std::fmt;
 
 /// `shlex.quote`: the text as it is when every byte is an ASCII letter,
 /// digit or one of `%+,-./:=@_`, and else in single quotes, with each single
@@ -18,25 +17,6 @@ pub fn quote(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Why `split` could not read its input: Python raises `ValueError` with
-/// these messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplitError {
-    NoClosingQuotation,
-    NoEscapedCharacter,
-}
-
-impl fmt::Display for SplitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            SplitError::NoClosingQuotation => "No closing quotation",
-            SplitError::NoEscapedCharacter => "No escaped character",
-        })
-    }
-}
-
-impl std::error::Error for SplitError {}
-
 /// Where `split` is in its input.
 #[derive(Clone, Copy)]
 enum State {
@@ -50,13 +30,13 @@ enum State {
 /// returns and line feeds only. Outside quotes a backslash keeps the next
 /// character; in double quotes it does so only before `"` or `\`, and stays
 /// otherwise; in single quotes it is an ordinary character. Quotes may join
-/// a word, and `''` is an empty word.
-pub fn split(text: &str) -> Result<Vec<String>, SplitError> {
+/// a word, and `''` is an empty word. None when a quote or an escape is not
+/// finished.
+pub fn split(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut state = State::Between;
     let mut chars = text.chars();
-    let escaped = |chars: &mut std::str::Chars| chars.next().ok_or(SplitError::NoEscapedCharacter);
     while let Some(c) = chars.next() {
         state = match (state, c) {
             (State::Between, ' ' | '\t' | '\r' | '\n') => State::Between,
@@ -67,12 +47,12 @@ pub fn split(text: &str) -> Result<Vec<String>, SplitError> {
             (State::Between | State::Word, '\'') => State::Single,
             (State::Between | State::Word, '"') => State::Double,
             (State::Between | State::Word, '\\') => {
-                word.push(escaped(&mut chars)?);
+                word.push(chars.next()?);
                 State::Word
             }
             (State::Single, '\'') | (State::Double, '"') => State::Word,
             (State::Double, '\\') => {
-                let c = escaped(&mut chars)?;
+                let c = chars.next()?;
                 if c != '"' && c != '\\' {
                     word.push('\\');
                 }
@@ -92,9 +72,9 @@ pub fn split(text: &str) -> Result<Vec<String>, SplitError> {
     match state {
         State::Between => {}
         State::Word => words.push(word),
-        State::Single | State::Double => return Err(SplitError::NoClosingQuotation),
+        State::Single | State::Double => return None,
     }
-    Ok(words)
+    Some(words)
 }
 
 #[cfg(test)]
@@ -136,14 +116,9 @@ mod tests {
     }
 
     #[test]
-    fn split_reports_an_unfinished_quote_or_escape() {
-        assert_eq!(split("'open"), Err(SplitError::NoClosingQuotation));
-        assert_eq!(split("a \"b"), Err(SplitError::NoClosingQuotation));
-        assert_eq!(split("a\\"), Err(SplitError::NoEscapedCharacter));
-        assert_eq!(split("\"a\\"), Err(SplitError::NoEscapedCharacter));
-        assert_eq!(
-            SplitError::NoClosingQuotation.to_string(),
-            "No closing quotation"
-        );
+    fn split_refuses_an_unfinished_quote_or_escape() {
+        for text in ["'open", "a \"b", "a\\", "\"a\\"] {
+            assert_eq!(split(text), None, "{text}");
+        }
     }
 }

@@ -13,16 +13,12 @@ use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::base::shlex::quote;
 use crate::base::toml;
-use crate::connection::gemini::CONFIG_MD;
+use crate::connection::gemini::{CONFIG_MD, size_problem};
 use crate::fsx::{Component, Dir, Found};
 use crate::manifest::{self, MANIFEST_PATH, SUPPORTED_VERSION};
 use crate::public::RepoId;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-/// The most of a rule file that Antigravity reads (docs bundled with
-/// Antigravity 1.5.18).
-const RULE_LIMIT: u64 = 24_000;
 
 /// The tables of the built-in template's manifest.
 const MODULES: &str = r#"[handoff]
@@ -191,12 +187,9 @@ fn walk(
             }
             FileType::RegularFile => {
                 // Before it is read, so that a large one is not.
-                if path == CONFIG_MD && stat.size() > RULE_LIMIT {
-                    let size = stat.size();
-                    let why = format!(
-                        "{shown}: {size} bytes; Antigravity reads a rule file only up to \
-                         {RULE_LIMIT} bytes"
-                    );
+                if path == CONFIG_MD
+                    && let Some(why) = size_problem(&shown, stat.size())
+                {
                     return Err(why.into());
                 }
                 let Found::File(content) = dir.read(component).map_err(failed)? else {
@@ -224,6 +217,7 @@ mod tests {
 
     use super::*;
     use crate::base::testdir::TestDir;
+    use crate::connection::gemini::RULE_LIMIT;
     use crate::public::parse_public;
 
     fn manifest(fragment: &[u8]) -> Result<String> {

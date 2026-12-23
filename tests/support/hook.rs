@@ -97,12 +97,6 @@ impl Fx {
         fx
     }
 
-    pub fn commit_sidecar(&self, message: &str) {
-        self.git(&["-C", "foo-local", "add", "-A"]);
-        let commit = ["-C", "foo-local", "commit", "-q", "-m", message];
-        self.git(&[&IDENTITY[..], &commit].concat());
-    }
-
     /// Sets the link of the checkout to `store`.
     pub fn set_link(&self, store: &str) {
         Linked::link(self, store);

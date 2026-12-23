@@ -1,15 +1,86 @@
-//! `doctor`: checks what the tool relies on, and changes nothing of it. Only
-//! `--global` so far, which asks no Git.
+//! `doctor`: checks what the tool relies on, and changes nothing of it.
 
 use std::env;
 
-use super::{Printed, Result};
-use crate::doctor::global;
+use super::{Printed, Result, run_with_git};
+use crate::NAME;
+use crate::base::posix_path::expanduser;
+use crate::doctor::{checkout, git_hooks, global, sidecar};
+use crate::git::{Git, environment};
+use crate::prelude::STORE_KEY;
 use crate::report::Report;
+use crate::{manifest, ownership};
 
-pub(super) fn run() -> Result<Printed> {
-    let env: Vec<_> = env::vars_os().collect();
-    let mut report = Report::new();
-    global::check(&env, &mut report)?;
-    Ok(report.into())
+/// What the working directory is in.
+enum Place {
+    Sidecar,
+    /// The worktree with this root, of a clone that the guard checks.
+    Clone(String),
+    Elsewhere,
+    Unknown,
+}
+
+/// Checks the sidecar or the linked checkout that holds the working
+/// directory, and with `hooks`, the hooks in the user's own configuration,
+/// from anywhere.
+pub(super) fn run(hooks: bool) -> Result<Printed> {
+    // Whatever repository the environment names, and fetching nothing.
+    run_with_git(environment(), |git, cwd| {
+        let home = expanduser("~", env::var_os("HOME").as_deref())?;
+        let mut report = Report::new();
+        let place = check_place(git, cwd, &home, &mut report).unwrap_or_else(|why| {
+            let why = format!("{cwd}: whether it is linked is unknown; {why}");
+            report.unchecked("unchecked", why);
+            Place::Unknown
+        });
+        let guarded = match &place {
+            // Whatever is wrong with its link, and with the hooks in its own
+            // config too.
+            Place::Clone(top) => Some(top.as_str()),
+            Place::Elsewhere if !hooks => {
+                let why =
+                    "is neither a sidecar nor a linked checkout; --global checks only the hooks";
+                return Err(format!("{cwd} {why}").into());
+            }
+            _ => hooks.then_some("/"),
+        };
+        if let Some(cwd) = guarded {
+            git_hooks::check(git, cwd, &home, &mut report);
+        }
+        if hooks {
+            let env: Vec<_> = env::vars_os().collect();
+            global::check(&env, &home, &mut report);
+        }
+        Ok(report.into())
+    })
+}
+
+/// Checks what holds `cwd`, if that is anything of the tool's, but for the
+/// guard's hooks.
+fn check_place(git: &Git, cwd: &str, home: &str, report: &mut Report) -> Result<Place> {
+    let Some(top) = git.toplevel_or_failure(cwd)? else {
+        return Ok(Place::Elsewhere);
+    };
+    if manifest::present(&top) {
+        sidecar::check(git, &top, report);
+        let note = format!(
+            "this is the sidecar; run {NAME} doctor in a linked checkout to check its link"
+        );
+        report.add("note", note);
+        return Ok(Place::Sidecar);
+    }
+    if let Some(linked) = git.config_get(&top, STORE_KEY)? {
+        checkout::check(git, &top, &linked, home, report);
+        return Ok(Place::Clone(top));
+    }
+    let common_dir = git.common_dir(&top)?;
+    if !ownership::any(&common_dir).map_err(|e| format!("{common_dir}: {e}"))? {
+        return Ok(Place::Elsewhere);
+    }
+    let why = format!(
+        "{top}: not linked, but ownership records remain: an unlink did not finish, and the \
+         guard keeps checking this clone; run {NAME} unlink again"
+    );
+    report.problem("unfinished", why);
+    Ok(Place::Clone(top))
 }

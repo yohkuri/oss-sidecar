@@ -1,0 +1,142 @@
+//! Whether Git runs the guard, from hooks in its config registered as
+//! `setup git` prints them.
+
+use std::collections::HashMap;
+
+use crate::NAME;
+use crate::base::posix_path::isabs;
+use crate::git::{self, Git};
+use crate::prelude::{self, GUARD_EVENTS};
+use crate::report::Report;
+
+/// A hook in Git's config that runs the guard.
+struct Hook {
+    /// Its key there, without what is set of it.
+    key: String,
+    /// The executable it runs.
+    exe: String,
+    command: String,
+    disabled: bool,
+}
+
+/// Checks the hooks that Git runs in `cwd`: in a repository, those from its
+/// own config too. `home` is the user's home directory.
+///
+/// What only the environment sets does not show, since `git` runs without
+/// the variables that hold it.
+pub fn check(git: &Git, cwd: &str, home: &str, report: &mut Report) {
+    let found = match registered(git, cwd, home) {
+        Ok(found) => found,
+        Err(why) => {
+            let why = format!("git: whether it runs the guard is unknown; {why}");
+            return report.unchecked("unchecked", why);
+        }
+    };
+    if found.iter().all(|(_, hooks)| hooks.is_empty()) {
+        let why =
+            format!("git: no hook in the config runs the guard; {NAME} setup git prints them");
+        return report.problem("unregistered", why);
+    }
+    let keys = |hooks: &[Hook]| {
+        let keys: Vec<&str> = hooks.iter().map(|hook| hook.key.as_str()).collect();
+        keys.join(", ")
+    };
+    for (event, hooks) in found {
+        let (disabled, running): (Vec<_>, Vec<_>) =
+            hooks.into_iter().partition(|hook| hook.disabled);
+        match (&running[..], &disabled[..]) {
+            ([], []) => {
+                let why = format!(
+                    "git {event}: no hook in the config runs the guard; {NAME} setup git prints it"
+                );
+                report.problem("unregistered", why);
+            }
+            ([], disabled) => {
+                let keys = keys(disabled);
+                let why = format!("git {event}: disabled, so the guard does not run: {keys}");
+                report.problem("disabled", why);
+            }
+            ([_], _) => {}
+            (running, _) => {
+                let (times, keys) = (running.len(), keys(running));
+                let why = format!("git {event}: the guard is registered {times} times: {keys}");
+                report.problem("duplicate", why);
+            }
+        }
+        for hook in &running {
+            check_hook(event, hook, home, report);
+        }
+    }
+}
+
+/// Compares `hook`, which Git runs for `event`, with what `setup git`
+/// prints.
+fn check_hook(event: &str, hook: &Hook, home: &str, report: &mut Report) {
+    let Hook {
+        key, exe, command, ..
+    } = hook;
+    if isabs(exe) && !prelude::executable_file(exe) {
+        let why = format!(
+            "git {event}: {exe}, which {key} runs, is not an executable file; a hook that {NAME} \
+             setup git printed then stops Git in each clone that the guard checks"
+        );
+        report.problem("missing", why);
+    } else if isabs(exe) && *command == prelude::git_guard(event, &prelude::word(exe, home)) {
+        report.add("ok", format!("git {event}"));
+    } else {
+        let why =
+            format!("git {event}: {key} differs from what {NAME} setup git prints now; replace it");
+        report.problem("outdated", why);
+    }
+}
+
+/// The hooks that run the guard in `cwd`, of each event.
+fn registered(
+    git: &Git,
+    cwd: &str,
+    home: &str,
+) -> Result<Vec<(&'static str, Vec<Hook>)>, git::Error> {
+    let commands = commands(git, cwd)?;
+    let hooks = |event| Ok((event, hooks(git, cwd, home, event, &commands)?));
+    GUARD_EVENTS.into_iter().map(hooks).collect()
+}
+
+/// The command of each hook in the config that Git reads in `cwd`, by the
+/// hook's name.
+fn commands(git: &Git, cwd: &str) -> Result<HashMap<String, String>, git::Error> {
+    let args = ["config", "-z", "--get-regexp", r"^hook\..*\.command$"];
+    let entries = git.ask_text(&args, cwd)?.unwrap_or_default();
+    // Git runs the last command given.
+    let named = entries.split('\0').filter_map(|entry| {
+        let (key, command) = entry.split_once('\n')?;
+        let name = key.strip_prefix("hook.")?.strip_suffix(".command")?;
+        Some((name.to_owned(), command.to_owned()))
+    });
+    Ok(named.collect())
+}
+
+/// The hooks among `commands` that Git has for `event` in `cwd` and that run
+/// the guard. A script in the hook directory, which Git lists too, has no
+/// command.
+fn hooks(
+    git: &Git,
+    cwd: &str,
+    home: &str,
+    event: &str,
+    commands: &HashMap<String, String>,
+) -> Result<Vec<Hook>, git::Error> {
+    let listed = git.ask_text(&["hook", "list", "-z", event], cwd)?;
+    let listed = listed.unwrap_or_default();
+    let ours = listed.split('\0').filter_map(|listed| {
+        let disabled = listed.strip_prefix("disabled\t");
+        let name = disabled.unwrap_or(listed);
+        let command = commands.get(name)?;
+        Some(Hook {
+            key: format!("hook.{name}"),
+            exe: prelude::git_guard_exe(command, home)?,
+            command: command.clone(),
+            disabled: disabled.is_some(),
+        })
+    });
+    Ok(ours.collect())
+}

@@ -43,6 +43,12 @@ pub const STORE_KEY: &str = "oss-sidecar.store";
 /// Where a worktree's ownership record is, under its Git directory.
 pub const RECORD_PATH: &str = "oss-sidecar/owned.json";
 
+/// The Git hooks that run the guard, in the order `setup git` prints them.
+pub const GUARD_EVENTS: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-msg", "pre-push"];
+
+/// The start of the name of each config-based hook that `setup git` prints.
+pub const GUARD_HOOK_PREFIX: &str = "oss-sidecar-";
+
 /// The Git arguments that succeed only in a linked clone.
 fn lookup() -> String {
     format!("config --local --get {STORE_KEY} >/dev/null 2>&1")
@@ -67,10 +73,10 @@ pub fn executable_file(path: &str) -> bool {
         && rustix::fs::access(path, Access::EXEC_OK).is_ok()
 }
 
-/// `word`, a path, as the shell expands the home directory at its start.
+/// `word`, an executable of a registered command, with the home directory
+/// at its start as [`word`](fn@word) writes it.
 fn expand_home(word: &str, home: &str) -> String {
-    let starts = ["$HOME/", "${HOME}/", "~/"];
-    let rest = starts.iter().find_map(|start| word.strip_prefix(start));
+    let rest = word.strip_prefix("$HOME/");
     rest.map_or_else(|| word.to_owned(), |rest| join(home, rest))
 }
 
@@ -126,7 +132,7 @@ pub fn handler(agent: Agent, event: &str, exe: &str) -> Value {
 /// [`agent`] writes it: `<exe> hook <agent> <event>` at its end. None when it
 /// is not that hook.
 pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
-    let words = split(command).ok()?;
+    let words = split(command)?;
     let [.., exe, hook, name, last] = &words[..] else {
         return None;
     };
@@ -143,6 +149,9 @@ pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option
 /// with arguments as `sh -c '<command> "$@"'`, so the body is a function
 /// and the appended arguments become the function's. Git does not tell a
 /// config-based hook its event, so each event gets its own command.
+///
+/// Unlike [`agent`]'s, it does not look for a missing executable: what the
+/// guard cannot check stops there.
 pub fn git_guard(hook: &str, exe: &str) -> String {
     let run = format!("exec {exe} guard {} \"$@\"", quote(hook));
     let record = quote(RECORD_PATH);
@@ -155,6 +164,16 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
          done; exit 0; }}; oss_sidecar_guard",
         lookup()
     )
+}
+
+/// The executable that `command`, registered in Git, runs as the guard,
+/// whether or not it is what [`git_guard`] writes: `<exe> guard <hook>`
+/// anywhere in it, for any hook. None when it runs none.
+pub fn git_guard_exe(command: &str, home: &str) -> Option<String> {
+    let words = split(command)?;
+    let mut runs = words.windows(3);
+    let run = runs.find(|w| w[1] == "guard" && GUARD_EVENTS.contains(&w[2].as_str()))?;
+    Some(expand_home(&run[0], home))
 }
 
 #[cfg(test)]
@@ -237,8 +256,6 @@ mod tests {
         for word in [
             word("/home/me/bin/x y", "/home/me"),
             "'/home/me/bin/x y'".to_owned(),
-            "~/'bin/x y'".to_owned(),
-            "${HOME}/'bin/x y'".to_owned(),
         ] {
             assert_eq!(exe(&agent(Agent::Codex, "Stop", &word)), mine);
         }
@@ -248,6 +265,26 @@ mod tests {
             "/x hook codex Stop more",
             "hook codex Stop",
             "echo 'unbalanced",
+        ] {
+            assert_eq!(exe(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_registered_git_hook_names_its_executable() {
+        let exe = |command: &str| git_guard_exe(command, "/home/me");
+        for path in ["/home/me/bin/x y", "/opt/side\ncar", "/opt/it's;x"] {
+            let command = git_guard("pre-commit", &word(path, "/home/me"));
+            assert_eq!(exe(&command).as_deref(), Some(path));
+        }
+        // By hand.
+        let by_hand = "true && sidecar guard pre-commit \"$@\" || exit 1";
+        assert_eq!(exe(by_hand).as_deref(), Some("sidecar"));
+        for command in [
+            "guard pre-commit",
+            "/x guard post-commit",
+            "/x guard",
+            "/x guard pre-commit 'unbalanced",
         ] {
             assert_eq!(exe(command), None, "{command}");
         }

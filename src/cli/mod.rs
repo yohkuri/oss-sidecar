@@ -1,6 +1,6 @@
 //! The `oss-sidecar` command line: Python's `cli`. Only `new`, `adopt`,
 //! `link`, `unlink`, `setup`, `guard`, `where`, `handoff`, `tr`, `codex`,
-//! `doctor --global` and `--version` so far.
+//! `doctor` and `--version` so far.
 //!
 //! Every command exits 0 when nothing needs attention, 1 when something
 //! does and 2 when it could not do all of its work, which includes a usage
@@ -35,8 +35,7 @@ use crate::base::{posix_path, text};
 use crate::git::Git;
 use crate::link::new::Wanted;
 use crate::manifest::Manifest;
-use crate::modules::guard::EVENTS;
-use crate::prelude::REPO_ENV;
+use crate::prelude::{GUARD_EVENTS, REPO_ENV};
 use crate::report::Report;
 use crate::rt::{Deadline, interrupt};
 
@@ -76,7 +75,7 @@ fn command() -> Command {
         .arg(
             Arg::new("hook")
                 .required(true)
-                .value_parser(PossibleValuesParser::new(EVENTS))
+                .value_parser(PossibleValuesParser::new(GUARD_EVENTS))
                 .help("The Git hook that runs it"),
         )
         .arg(
@@ -204,13 +203,12 @@ fn command() -> Command {
         .about("Check .codex/, then start Codex with the sidecar writable")
         .arg(Arg::new("args").num_args(0..).help("Codex's arguments"));
     let doctor = Command::new("doctor")
-        .about("Check that each agent runs the global hooks")
+        .about("Say what is wrong with the link, the sidecar and the hooks, and change nothing")
         .arg(
             Arg::new("global")
                 .long("global")
                 .action(ArgAction::SetTrue)
-                .required(true)
-                .help("Check the hook registration, asking Codex which hooks it runs"),
+                .help("Also check the hooks of each agent and Git, asking Codex which it runs"),
         );
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
@@ -351,7 +349,7 @@ fn run(args: Vec<OsString>) -> u8 {
             };
             finish("tr", result)
         }
-        Some(("doctor", _)) => finish("doctor", doctor::run()),
+        Some(("doctor", doctor)) => finish("doctor", doctor::run(doctor.get_flag("global"))),
         _ => unreachable!("clap requires a known subcommand"),
     }
 }

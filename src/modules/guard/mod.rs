@@ -25,16 +25,11 @@ use std::fmt;
 use std::fs;
 
 use policy::Policy;
+pub use policy::directory_name;
 use published::Published;
 
 use crate::base::posix_path::join;
 use crate::git::{self, Call, Git, is_object_id};
-
-/// The hooks the guard registers, in the order `setup git` prints them.
-pub const EVENTS: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-msg", "pre-push"];
-
-/// The start of the name of each config-based hook the guard registers.
-pub const HOOK_PREFIX: &str = "oss-sidecar-";
 
 /// Why the guard cannot check a command, which stops it.
 #[derive(Debug)]

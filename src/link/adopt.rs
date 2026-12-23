@@ -7,6 +7,7 @@ use super::new::{GITIGNORE, check_first, find_public, link_first, missing_rules,
 use super::template::{Template, bare_manifest};
 use crate::base::posix_path::{join, realpath, split};
 use crate::connection::gemini::CONFIG_MD;
+use crate::connection::standing;
 use crate::fsx::{Component, Dir, Edit, FileType, Mode, path_kind, same_path};
 use crate::git::Git;
 use crate::manifest::MANIFEST_PATH;
@@ -17,7 +18,7 @@ use crate::visibility::{self, State};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// What holds a sidecar's per-machine files.
-const PRIVATE: [&str; 2] = [".state/", "translations/"];
+const PRIVATE: [&str; 2] = [standing::STATE[0], standing::TRANSLATIONS[0]];
 
 /// Adds a manifest to the sidecar at `store`, and links the clone of the
 /// worktree at `top` to it. `public` is the public ID and `template` the

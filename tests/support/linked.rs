@@ -67,6 +67,14 @@ impl Linked {
         self.configure("[user]\n\tname = a\n\temail = a@example.com\n");
     }
 
+    /// The Git config that registers the guard, as `setup git` prints it.
+    pub fn guard_config(&self) -> String {
+        let args = ["setup", "git", "--exe", env!("CARGO_BIN_EXE_oss-sidecar")];
+        let (code, out, err) = self.run("home", &args);
+        assert_eq!(code, Some(0), "{err}");
+        out
+    }
+
     /// Makes every repository run the shell script `body` as its Git hook
     /// `hook`.
     pub fn hook(&self, hook: &str, body: &str) {
@@ -94,6 +102,30 @@ impl Linked {
         std::fs::write(self.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
     }
 
+    /// Commits all that is in the sidecar.
+    pub fn commit_sidecar(&self, message: &str) {
+        self.git(&["-C", "foo-local", "add", "-A"]);
+        let commit = ["-C", "foo-local", "commit", "-q", "-m", message];
+        self.git(&[&IDENTITY[..], &commit].concat());
+    }
+
+    /// Gives `foo-local` the remote github.com/me/foo-local.
+    pub fn publish(&self) {
+        let url = "https://github.com/me/foo-local";
+        self.git(&["-C", "foo-local", "remote", "add", "origin", url]);
+    }
+
+    /// Has `gh` tell the visibility of github.com/me/foo-local.
+    pub fn visibility(&self, visibility: &str) {
+        let answer =
+            format!("{{\"full_name\": \"me/foo-local\", \"visibility\": \"{visibility}\"}}");
+        let script = format!(
+            "#!/bin/sh\n[ \"$*\" = 'api --hostname github.com repos/me/foo-local' ] || exit 9\n\
+             echo '{answer}'\n"
+        );
+        executable(&self.at("bin/gh"), &script, 0o755);
+    }
+
     pub fn isolated(&self, mut command: Command) -> Command {
         for (key, _) in std::env::vars_os() {
             if key.to_str().is_some_and(|key| key.starts_with("GIT_")) {
@@ -101,8 +133,9 @@ impl Linked {
             }
         }
         command
-            // Where the user's own ignore file and Codex's config are.
+            // Where the user's own ignore file and the agents' configs are.
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME")
             .current_dir(&self.root)
             .envs(self.env(&self.at("bin")));

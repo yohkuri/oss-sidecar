@@ -61,7 +61,7 @@ fn text_cases_match_python() {
             "readable" | "readable_bytes" => return None,
             "shlex.quote" => Value::from(shlex::quote(str_arg(row, 0))),
             "shlex.split" => {
-                return Some(shlex::split(str_arg(row, 0)).map(Value::from).map_err(drop));
+                return Some(shlex::split(str_arg(row, 0)).map(Value::from).ok_or(()));
             }
             other => panic!("unknown operation {other}"),
         }))

@@ -186,10 +186,7 @@ impl Guarded {
     fn hooked_in(&self, worktree: &str, args: &[&str]) -> Command {
         let config = self.0.at("gitconfig");
         if !fs::exists(&config).unwrap() {
-            let exe = env!("CARGO_BIN_EXE_oss-sidecar");
-            let (code, out, err) = self.0.run("home", &["setup", "git", "--exe", exe]);
-            assert_eq!(code, Some(0), "{err}");
-            fs::write(&config, out).unwrap();
+            fs::write(&config, self.0.guard_config()).unwrap();
         }
         let mut git = self.0.isolated(Command::new("git"));
         git.args([&["-C", worktree], &IDENTITY[..], args].concat())
@@ -632,6 +629,11 @@ fn a_link_that_cannot_be_verified_stops() {
     fx.0.link(&fx.0.at("home"));
     fx.stops("run oss-sidecar link");
     fx.0.link(&store);
+
+    let inside = fx.0.at("foo-local/wt");
+    fx.git(&["worktree", "add", "-q", &inside]);
+    fx.stops("contain one another");
+    fx.git(&["worktree", "remove", &inside]);
 
     fx.record("{");
     fx.stops("owned.json: ");

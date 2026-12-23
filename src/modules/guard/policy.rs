@@ -119,7 +119,7 @@ impl Policy {
         }
         let allowed = git.config_get(&repo.top, ALLOW_KEY)?;
         for path in &paths {
-            let directory = basename(path);
+            let directory = directory_name(path);
             if allowed.as_deref() != Some(directory) {
                 add(Kind::Name, directory.to_owned());
             }
@@ -129,6 +129,12 @@ impl Policy {
             public: manifest.map(|m| m.public),
         }))
     }
+}
+
+/// The name of the sidecar's directory at `path`, as the guard looks for it
+/// unless [`ALLOW_KEY`] holds it.
+pub fn directory_name(path: &str) -> &str {
+    basename(path.trim_end_matches('/'))
 }
 
 /// The manifest of the sidecar the link names, which must be `store` and

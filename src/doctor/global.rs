@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::env::var;
-use crate::base::posix_path::{expanduser, isabs, join, utf8};
+use crate::base::posix_path::{isabs, join, utf8};
 use crate::base::which::which;
 use crate::base::{json, text};
 use crate::codex::live::{self, Status};
@@ -33,16 +33,20 @@ const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 type Env<'a> = &'a [(OsString, OsString)];
 
 /// Checks the registration in the configuration of the user whose
-/// environment is `env`, for each agent that has any.
-pub fn check(env: Env, report: &mut Report) -> io::Result<()> {
-    let home = expanduser("~", var(env, "HOME"))?;
+/// environment is `env` and home directory `home`, for each agent that has
+/// any.
+pub fn check(env: Env, home: &str, report: &mut Report) {
     for agent in Agent::ALL {
         let (directory, file) = match agent {
             Agent::Claude => {
                 let set = var(env, "CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
-                let directory = match set {
-                    Some(dir) => utf8(dir.to_owned())?,
-                    None => join(&home, ".claude"),
+                let directory = match set.map(|dir| utf8(dir.to_owned())) {
+                    Some(Ok(dir)) => dir,
+                    Some(Err(why)) => {
+                        report.unchecked("invalid", format!("claude: CLAUDE_CONFIG_DIR: {why}"));
+                        continue;
+                    }
+                    None => join(home, ".claude"),
                 };
                 (directory, "settings.json")
             }
@@ -54,7 +58,7 @@ pub fn check(env: Env, report: &mut Report) -> io::Result<()> {
                     continue;
                 }
             },
-            Agent::Antigravity => (join(&home, ".gemini/config"), "hooks.json"),
+            Agent::Antigravity => (join(home, ".gemini/config"), "hooks.json"),
         };
         let name = agent.name();
         match std::fs::metadata(&directory) {
@@ -69,20 +73,19 @@ pub fn check(env: Env, report: &mut Report) -> io::Result<()> {
                 continue;
             }
         }
-        let registered = match registered(agent, &directory, file, &home, report) {
+        let registered = match registered(agent, &directory, file, home, report) {
             Ok(registered) => registered,
             Err(why) => {
                 report.unchecked("invalid", why);
                 continue;
             }
         };
-        check_events(agent, &registered, &home, report);
+        check_events(agent, &registered, home, report);
         if agent == Agent::Codex && !registered.hits.is_empty() {
             ask_codex(&registered.hits, env, report);
             check_shell(env, report);
         }
     }
-    Ok(())
 }
 
 /// A registered handler that runs this tool.
