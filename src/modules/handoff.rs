@@ -2,9 +2,6 @@
 //! lint of their form. From Python's `modules/handoff`; see "handoff" under
 //! Modules in docs/design.md.
 //!
-//! What sessions record of the notes comes with the hooks, and the notes no
-//! branch derives with doctor.
-//!
 //! Unlike Python, a note's lines end at CR, LF or CRLF throughout, its
 //! header is line 1 `branch:` and line 2 `head:`, and a header line is
 //! limited in bytes. A header line that is not UTF-8 holds no field.
@@ -114,9 +111,14 @@ pub fn note_name(full_ref: &str) -> String {
     name
 }
 
+/// Where the note of this name is in the sidecar `store`.
+fn named_path(store: &str, name: &str) -> String {
+    join(&join(store, DIR), &format!("{name}.md"))
+}
+
 /// Where the ref's note is in the sidecar `store`.
 pub fn note_path(store: &str, full_ref: &str) -> String {
-    join(&join(store, DIR), &(note_name(full_ref) + ".md"))
+    named_path(store, &note_name(full_ref))
 }
 
 /// The names that the branches of the clone of the worktree at `top` derive
@@ -132,7 +134,7 @@ pub fn branch_note_names(git: &Git, top: &str) -> Result<HashSet<String>, git::E
 /// name opens under another spelling, as on a file system that ignores case,
 /// is live.
 pub fn unmatched<'n>(
-    names: &'n [String],
+    names: impl Iterator<Item = &'n str>,
     live: &HashSet<String>,
     path: impl Fn(&str) -> String,
 ) -> Vec<&'n str> {
@@ -140,15 +142,12 @@ pub fn unmatched<'n>(
         let meta = fs::symlink_metadata(path(name)).ok()?;
         Some((meta.dev(), meta.ino()))
     };
-    let mut candidates = names.iter().filter(|name| !live.contains(*name)).peekable();
-    if candidates.peek().is_none() {
-        return Vec::new();
+    let mut found: Vec<&str> = names.filter(|name| !live.contains(*name)).collect();
+    if !found.is_empty() {
+        let live: Vec<_> = live.iter().filter_map(|name| place(name)).collect();
+        found.retain(|name| place(name).is_none_or(|at| !live.contains(&at)));
     }
-    let live: Vec<_> = live.iter().filter_map(|name| place(name)).collect();
-    candidates
-        .filter(|name| place(name).is_none_or(|found| !live.contains(&found)))
-        .map(String::as_str)
-        .collect()
+    found
 }
 
 /// Whether the error says nothing is at the path.
@@ -753,9 +752,8 @@ pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report
     let names = paths
         .iter()
         .filter_map(|path| basename(path).strip_suffix(".md"));
-    let names: Vec<String> = names.map(str::to_owned).collect();
-    let path = |name: &str| join(&join(store, DIR), &format!("{name}.md"));
-    for path in unmatched(&names, live, path).into_iter().map(path) {
+    let path = |name: &str| named_path(store, name);
+    for path in unmatched(names, live, path).into_iter().map(path) {
         let named = match read_header(&path) {
             Ok(Some(Header {
                 branch: Some(branch),

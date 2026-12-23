@@ -4,12 +4,12 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 
-use oss_sidecar::base::json::{self, Value};
+use oss_sidecar::base::json::Value;
 
-use super::linked::{IDENTITY, Linked, put, told};
+pub use super::linked::SETTINGS;
+use super::linked::{Linked, put, told};
 use super::names;
 
-pub const SETTINGS: &str = ".claude/settings.local.json";
 pub const DENY: &str = "Edit(/.codex/**)";
 
 /// The checkout `foo`, not linked yet, beside its sidecar `foo-local`.
@@ -136,20 +136,8 @@ impl Fresh {
         self.at(name)
     }
 
-    pub fn read(&self, path: &str) -> String {
-        fs::read_to_string(self.at(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
-    }
-
     pub fn exists(&self, path: &str) -> bool {
         fs::symlink_metadata(self.at(path)).is_ok()
-    }
-
-    pub fn json(&self, path: &str) -> Value {
-        json::loads_text(self.read(path).as_bytes()).unwrap()
-    }
-
-    pub fn record(&self) -> Value {
-        self.json("foo/.git/oss-sidecar/owned.json")
     }
 
     /// The paths of the items in the main worktree's record.
@@ -161,13 +149,6 @@ impl Fresh {
             .collect();
         paths.sort();
         paths
-    }
-
-    pub fn set_record(&self, record: &Value) {
-        put(
-            &self.at("foo/.git/oss-sidecar/owned.json"),
-            record.to_string(),
-        );
     }
 
     /// The tool's own keys in the clone's config.
@@ -202,21 +183,6 @@ impl Fresh {
         assert_eq!(config, self.codex(&store));
         let status = self.git(&["-C", worktree, "status", "--porcelain"]);
         assert_eq!(status, "");
-    }
-
-    pub fn settings(&self) -> Value {
-        self.json(&format!("foo/{SETTINGS}"))
-    }
-
-    pub fn commit(&self, message: &str) {
-        let args = ["-C", "foo", "commit", "-q", "--allow-empty", "-m", message];
-        self.git(&[&IDENTITY[..], &args].concat());
-    }
-
-    pub fn worktree(&self, name: &str) {
-        let path = format!("../{name}");
-        let args = ["-C", "foo", "worktree", "add", "-q", "--orphan", &path];
-        self.git(&args);
     }
 }
 

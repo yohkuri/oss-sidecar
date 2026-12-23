@@ -196,10 +196,10 @@ pub fn check(
                 report.unchecked("unreadable", format!("{}: {why}", doc.source));
             }
             State::Read { status, edited, .. } => {
-                if !matches!(status, Status::Matching { .. } | Status::Excluded) {
+                if !status.is_settled() {
                     *counts.entry(status.name()).or_default() += 1;
                 }
-                // Each document once, though `tr status` lists both sets.
+                // Counted once as modified, though `tr status` lists both sets.
                 if edited.is_some() && !matches!(status, Status::Modified { .. }) {
                     *counts.entry("modified").or_default() += 1;
                 }
@@ -222,8 +222,8 @@ pub fn check(
         report.add("ok", format!("{top}: {why}"));
     }
     let Some(live) = live else { return };
-    let names: Vec<String> = catalog.sets.iter().map(|(name, _)| name.clone()).collect();
-    for name in handoff::unmatched(&names, live, |name| set_dir(store, name)) {
+    let names = catalog.sets.iter().map(|(name, _)| name.as_str());
+    for name in handoff::unmatched(names, live, |name| set_dir(store, name)) {
         let why = "no branch of this clone has this set, as after one was renamed or deleted";
         let then = "tr prune removes what other sets keep, and lists the rest";
         let why = format!("{}/: {why}; {} {then}", set_dir(store, name), crate::NAME);
@@ -297,9 +297,10 @@ impl Shown<'_> {
             line += &format!(" (source {digest})");
         }
         let line = format!("{source}: {line}");
-        match status {
-            Status::Matching { .. } | Status::Excluded => report.add(state, line),
-            _ => report.problem(state, line),
+        if status.is_settled() {
+            report.add(state, line);
+        } else {
+            report.problem(state, line);
         }
         let applies = match status {
             Status::Matching { set, .. } => format!("so the translation in {set} applies"),

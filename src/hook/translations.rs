@@ -722,7 +722,7 @@ pub fn after_write(
         // Kept also when a translation matches now: Stop checks again.
         let entry = note_write(&mut written, real, digest, root);
         let had_reason = entry.contains_key("reason");
-        if matches!(status, Status::Matching { .. } | Status::Excluded) {
+        if status.is_settled() {
             continue;
         }
         let told = was_reminded(held, real);

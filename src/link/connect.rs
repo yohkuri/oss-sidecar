@@ -1,6 +1,7 @@
 //! `link`: makes the connection between a checkout and its sidecar, or
 //! repairs it, in every worktree of the clone that it can reach. See
-//! "Linking" in docs/design.md.
+//! "Linking" in docs/design.md. `doctor` finds the worktrees, and tells of
+//! some things, as this does.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -281,7 +282,7 @@ impl Connection<'_> {
         for (gone, mut entry) in entries {
             let before = text(&entry, "id").unwrap_or_default().to_owned();
             let git_dir = self.common_dir.to_owned();
-            let id = settings_id(&git_dir);
+            let id = settings::id(&git_dir);
             let moved = gone == Gone::Moved && self.records.common().shared_entry(&id).is_none();
             if let Some(tree) = worktrees.iter().find(|tree| tree.git_dir == git_dir) {
                 let file = join(&tree.top, settings::PATH);
@@ -384,8 +385,7 @@ impl Connection<'_> {
         self.records
             .change_worktree(&tree.git_dir, |record| record.drop_item(item))?;
         if used {
-            let why = "as the tool would make it, but made by someone else; unlink leaves it";
-            self.report.add("used", format!("{path}: {why}"));
+            report_used(self.report, path);
         } else {
             let why = "not the tool's; left alone";
             self.report.problem("foreign", format!("{path}: {why}"));
@@ -565,8 +565,8 @@ impl Connection<'_> {
         if !self.may_write(path, tree.standings.settings) {
             return Ok(());
         }
-        let id = settings_id(&tree.git_dir);
-        let owned = Owned::new(self.records.common().shared_entry(&id), &tree.git_dir);
+        let id = settings::id(&tree.git_dir);
+        let owned = Owned::new(self.records.common(), &tree.git_dir);
         let change = owned.change(self.store, deny);
         let mut changed = match settings.preview(&change) {
             Err(e) => return self.settings_failed(&e),
@@ -612,6 +612,12 @@ pub(crate) fn legacy(store: &str, top: &str, report: &mut Report) -> io::Result<
         }
     }
     Ok(())
+}
+
+/// Reports an item as the tool would make it, which someone else made.
+pub(crate) fn report_used(report: &mut Report, path: &str) {
+    let why = "as the tool would make it, but made by someone else; unlink leaves it";
+    report.add("used", format!("{path}: {why}"));
 }
 
 /// Reports the entries that `changed` took out of and put into the settings
@@ -670,10 +676,4 @@ pub(crate) fn settings_failed(report: &mut Report, e: &settings::Error) {
     } else {
         report.problem(state, e.to_string());
     }
-}
-
-/// What the common record lists the settings of the worktree with this Git
-/// directory as.
-pub(crate) fn settings_id(git_dir: &str) -> String {
-    format!("settings:{git_dir}")
 }

@@ -188,7 +188,7 @@
 "test_doctor.DoctorTest.test_negation_link_cannot_override" = "rust:oss-sidecar/test/doctor::an_item_that_git_shows_is_told_with_what_link_can_do"
 "test_doctor.DoctorTest.test_pending_codex_of_the_previous_sidecar" = "rust:oss-sidecar/test/doctor::a_sidecar_that_link_has_not_verified_is_told"
 "test_doctor.DoctorTest.test_provisional_binding" = "rust:oss-sidecar/test/doctor::a_link_without_a_remote_is_noted"
-"test_doctor.DoctorTest.test_record_shapes" = "rust:oss-sidecar/test/doctor::a_record_that_does_not_read_leaves_the_rest_checked"
+"test_doctor.DoctorTest.test_record_shapes" = ["rust:oss-sidecar/lib/oss_sidecar::ownership::tests::a_record_of_another_shape_is_not_used", "rust:oss-sidecar/test/doctor::a_record_that_does_not_read_leaves_the_rest_checked"]
 "test_doctor.DoctorTest.test_relative_gemini_that_leads_to_config" = "rust:oss-sidecar/test/doctor::what_others_made_is_left"
 "test_doctor.DoctorTest.test_separate_git_dir_from_a_linked_worktree" = "rust:oss-sidecar/test/doctor::a_main_worktree_that_is_not_known_from_here_is_unchecked"
 "test_doctor.DoctorTest.test_settings_that_is_not_a_regular_file" = "rust:oss-sidecar/test/doctor::what_others_made_is_left"
@@ -200,7 +200,7 @@
 "test_doctor.DoctorTest.test_unreachable_worktree_record" = "rust:oss-sidecar/test/doctor::the_items_of_every_worktree_are_checked"
 "test_doctor.DoctorTest.test_unreadable_record" = "rust:oss-sidecar/test/doctor::a_record_that_does_not_read_leaves_the_rest_checked"
 "test_doctor.DoctorTest.test_unverified_link" = "rust:oss-sidecar/test/doctor::a_sidecar_that_link_has_not_verified_is_told"
-"test_doctor.DoctorTest.test_wrong_value_types_in_a_record" = "rust:oss-sidecar/test/doctor::a_record_that_does_not_read_leaves_the_rest_checked"
+"test_doctor.DoctorTest.test_wrong_value_types_in_a_record" = ["rust:oss-sidecar/lib/oss_sidecar::ownership::tests::a_record_of_another_shape_is_not_used", "rust:oss-sidecar/test/doctor::a_record_that_does_not_read_leaves_the_rest_checked"]
 "test_doctor.GlobalDoctorTest.test_antigravity_disabled_entry" = "rust:oss-sidecar/test/doctor::hooks_that_a_setting_turns_off_are_told"
 "test_doctor.GlobalDoctorTest.test_codex_feature_from_codex_itself" = "rust:oss-sidecar/test/doctor::with_the_feature_off_codex_runs_none"
 "test_doctor.GlobalDoctorTest.test_codex_flat_entry_is_not_loaded" = "rust:oss-sidecar/test/doctor::a_codex_hook_outside_a_matcher_group_is_told"

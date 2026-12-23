@@ -12,7 +12,7 @@ use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
 use support::linked::{IDENTITY, Linked, put, told};
-use support::translated::{TRANSLATIONS, entry};
+use support::translated::{TRANSLATIONS, Translated, entry};
 
 const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
 const CODEX: &str = "home/.codex/hooks.json";
@@ -518,37 +518,32 @@ fn codexs_spelling_of_the_file_need_not_be_the_users() {
 
 /// A linked checkout and its sidecar, of which there is nothing to tell.
 fn linked() -> Linked {
-    let fx = Linked::unlinked();
-    sidecar_in_order(&fx);
-    fx.configure(&fx.guard_config());
-    link(&fx, "foo-local", "../foo");
+    let fx = unlinked();
+    link(&fx, "foo-local");
     fx
 }
 
-fn sidecar_in_order(fx: &Linked) {
+/// A checkout and its sidecar in order, with the guard but no link yet.
+fn unlinked() -> Linked {
+    let fx = Linked::unlinked();
     put(&fx.at("foo-local/config.md"), "rules\n");
     put(&fx.at("foo-local/.gitignore"), "/.state/\n/translations/\n");
     fx.commit_sidecar("a");
+    fx.configure(&fx.guard_config());
+    fx
 }
 
-/// Links the checkout at `checkout`, as seen from the sidecar `store`.
-fn link(fx: &Linked, store: &str, checkout: &str) {
-    let (code, out, err) = fx.run(store, &["link", checkout]);
+/// Links the checkout to the sidecar `store`.
+fn link(fx: &Linked, store: &str) {
+    let (code, out, err) = fx.run(store, &["link", "../foo"]);
     assert_eq!(code, Some(0), "{out}{err}");
-}
-
-/// Commits what is staged in the checkout, whatever the guard says.
-fn commit(fx: &Linked) {
-    let args = ["-C", "foo", "commit", "-q", "--no-verify", "--allow-empty"];
-    fx.git(&[&IDENTITY[..], &args, &["-m", "a"]].concat());
 }
 
 /// Edits the ownership record of the checkout.
 fn edit_record(fx: &Linked, edit: impl FnOnce(&mut Value)) {
-    let path = fx.at(RECORD);
-    let mut record = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut record = fx.record();
     edit(&mut record);
-    put(&path, record.to_string());
+    fx.set_record(&record);
 }
 
 /// What `doctor`, run in `cwd`, finds that is not ok, with its exit status.
@@ -893,12 +888,11 @@ fn a_repository_that_does_not_read_leaves_the_rest_checked() {
 #[test]
 fn the_items_of_every_worktree_are_checked() {
     let fx = linked();
-    commit(&fx);
-    fx.git(&["-C", "foo", "worktree", "add", "-q", "-b", "topic", "../wt"]);
+    fx.worktree("wt");
     let wt = fx.at("wt");
     let missing = |item| format!("missing: {wt}/{item}: not there; oss-sidecar link makes it");
     finds(&fx, 1, &[&missing("GEMINI.md"), &missing(".codex/")]);
-    link(&fx, "foo-local", "../foo");
+    link(&fx, "foo-local");
     assert_eq!(wrong(&fx, "wt"), (0, vec![]));
 
     // What Git cannot tell of one leaves the sidecar and the guard checked.
@@ -954,10 +948,9 @@ fn what_link_makes_again_is_told() {
 
     // Also the rule that the `.codex/` it makes will need.
     fs::remove_file(fx.at("foo/CLAUDE.local.md")).unwrap();
-    link(&fx, "foo-local", "../foo");
+    link(&fx, "foo-local");
     fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
-    let mut held: Value =
-        serde_json::from_str(&fs::read_to_string(fx.at(SETTINGS)).unwrap()).unwrap();
+    let mut held = fx.settings();
     held["permissions"]["deny"] = json!([]);
     put(&fx.at(SETTINGS), held.to_string());
     let moved = format!("note: {store}/.state/");
@@ -973,7 +966,7 @@ fn what_link_makes_again_is_told() {
     );
 
     // What it moved is noted for as long as it is there.
-    link(&fx, "foo-local", "../foo");
+    link(&fx, "foo-local");
     finds(&fx, 0, &[&moved, &moved]);
     fs::remove_dir_all(fx.at("foo-local/.state")).unwrap();
     finds(&fx, 0, &[]);
@@ -1037,11 +1030,11 @@ fn a_sidecars_path_that_git_holds_is_told() {
     // Whatever is in the worktree by then.
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     finds(&fx, 1, &all);
-    commit(&fx);
+    fx.commit("a");
     git(&[&["rm", "-q", "--cached"], &items[..]].concat());
     finds(&fx, 1, &all);
-    commit(&fx);
-    link(&fx, "foo-local", "../foo");
+    fx.commit("a");
+    link(&fx, "foo-local");
     finds(&fx, 0, &[]);
 
     // Also settings that the tool does not go through by then.
@@ -1054,9 +1047,8 @@ fn a_sidecars_path_that_git_holds_is_told() {
 #[test]
 fn a_sidecars_path_is_found_wherever_an_item_is() {
     let fx = linked();
-    commit(&fx);
-    fx.git(&["-C", "foo", "worktree", "add", "-q", "-b", "topic", "../wt"]);
-    link(&fx, "foo-local", "../foo");
+    fx.worktree("wt");
+    link(&fx, "foo-local");
     // Settings where Claude Code does not read them, and what someone made
     // in place of `.codex/`.
     let settings = "wt/.claude/settings.local.json";
@@ -1082,7 +1074,7 @@ fn a_file_of_the_projects_own_gives_nothing_away() {
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at("foo/GEMINI.md"), "theirs\n");
     fx.git(&["-C", "foo", "add", "-f", "GEMINI.md", ".codex/rules.md"]);
-    commit(&fx);
+    fx.commit("a");
     let theirs = |item| format!("note: {foo}/{item}: the project tracks it, so link writes nothi");
     let (gemini, codex) = (theirs("GEMINI.md"), theirs(".codex/"));
     finds(&fx, 0, &[&gemini, &codex]);
@@ -1146,7 +1138,7 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
     put(&fx.at("foo/.gitignore"), ignore);
     let want = [adds("GEMINI.md"), adds(".codex/"), adds(settings)];
     finds(&fx, 1, &want.each_ref().map(String::as_str));
-    link(&fx, "foo-local", "../foo");
+    link(&fx, "foo-local");
     finds(&fx, 0, &[]);
 }
 
@@ -1196,7 +1188,7 @@ fn a_sidecar_that_link_has_not_verified_is_told() {
             &format!("missing: deny Edit(/.codex/**) in {settings}"),
         ],
     );
-    link(&fx, "bar-local", "../foo");
+    link(&fx, "bar-local");
     finds(&fx, 0, &[]);
 }
 
@@ -1204,35 +1196,21 @@ fn a_sidecar_that_link_has_not_verified_is_told() {
 fn a_record_that_does_not_read_leaves_the_rest_checked() {
     let fx = linked();
     fx.publish();
-    let record = fs::read_to_string(fx.at(RECORD)).unwrap();
-    let mut wrong_type: Value = serde_json::from_str(&record).unwrap();
-    for entry in wrong_type["shared"].as_array_mut().unwrap() {
-        entry["added"] = json!([]);
-    }
+    put(&fx.at(RECORD), "{");
     let start = format!(
         "unchecked: {}: the rest of the connection is not checked; {}: ",
         fx.at("foo"),
         fx.at(RECORD)
     );
     let pushes = format!("unchecked: {}: remote origin pushes to", fx.at("foo-local"));
-    for text in [
-        "{".to_owned(),
-        r#"{"version": 1, "items": [null]}"#.to_owned(),
-        r#"{"version": 99, "items": []}"#.to_owned(),
-        wrong_type.to_string(),
-    ] {
-        put(&fx.at(RECORD), text);
-        finds(&fx, 2, &[&start, &pushes]);
-    }
+    finds(&fx, 2, &[&start, &pushes]);
 }
 
 #[test]
 fn a_link_without_a_remote_is_noted() {
-    let fx = Linked::unlinked();
-    sidecar_in_order(&fx);
-    fx.configure(&fx.guard_config());
+    let fx = unlinked();
     fx.git(&["-C", "foo", "remote", "remove", "origin"]);
-    link(&fx, "foo-local", "../foo");
+    link(&fx, "foo-local");
     let foo = fx.at("foo");
     let held = "no remote yet, so the link holds by oss-sidecar.public; once there is one";
     finds(&fx, 0, &[&format!("provisional: {foo}: {held}")]);
@@ -1243,16 +1221,13 @@ fn a_link_without_a_remote_is_noted() {
 
 #[test]
 fn a_main_worktree_that_is_not_known_from_here_is_unchecked() {
-    let fx = Linked::unlinked();
-    sidecar_in_order(&fx);
-    fx.configure(&fx.guard_config());
+    let fx = unlinked();
     fs::remove_dir_all(fx.at("foo")).unwrap();
     fx.git(&["init", "-q", "--separate-git-dir", "foo.git", "foo"]);
     let url = "https://github.com/example/foo";
     fx.git(&["-C", "foo", "remote", "add", "origin", url]);
-    commit(&fx);
-    fx.git(&["-C", "foo", "worktree", "add", "-q", "-b", "topic", "../wt"]);
-    link(&fx, "foo-local", "../foo");
+    fx.worktree("wt");
+    link(&fx, "foo-local");
     finds(&fx, 0, &[]);
     let (code, found) = wrong(&fx, "wt");
     let why = "skipped: the main worktree, with the settings of Claude Code: a separate Git ";
@@ -1297,7 +1272,7 @@ fn nothing_is_written() {
 #[test]
 fn notes_that_no_branch_has_are_told() {
     let fx = linked();
-    commit(&fx);
+    fx.commit("a");
     fx.manifest(1, HANDOFF);
     let note = |name: &str, text: &str| {
         let path = fx.at(&format!("foo-local/handoff/{name}.md"));
@@ -1347,52 +1322,45 @@ fn notes_that_no_branch_has_are_told() {
 
 #[test]
 fn translations_to_make_and_sets_that_no_branch_has_are_told() {
-    let fx = linked();
-    fx.manifest(1, TRANSLATIONS);
+    let tx = Translated(linked());
+    let fx = &tx.0;
+    tx.manifest(TRANSLATIONS);
     fx.commit_sidecar("a");
     let foo = fx.at("foo");
-    let set = |name: &str, entries: &str| {
-        let record = format!(
-            r#"{{"version": 1, "ref": "refs/heads/{name}", "translations": {{{entries}}}}}"#
-        );
-        put(
-            &fx.at(&format!("foo-local/translations/{name}/.record.json")),
-            record,
-        );
-    };
-    put(&fx.at("foo/a.md"), "a\n");
-    put(&fx.at("foo/b.md"), "b\n");
+    let set = |name: &str, entries: &str| tx.write_record(name, name, entries);
+    tx.write("a.md", "a\n");
+    tx.write("b.md", "b\n");
     let needed =
         |counts| format!("translations: {foo}: {counts}; oss-sidecar tr status lists them");
-    finds(&fx, 1, &[&needed("2 missing")]);
+    finds(fx, 1, &[&needed("2 missing")]);
     let kept = fx.at("foo-local/translations");
-    put(&format!("{kept}/main/a-ja.md"), "A\n");
-    put(&format!("{kept}/main/b-ja.md"), "B\n");
+    put(&tx.set("main", "a-ja.md"), "A\n");
+    put(&tx.set("main", "b-ja.md"), "B\n");
     let a = entry("a.md", "a\n", "A\n");
     set("main", &format!("{a},{}", entry("b.md", "b\n", "B\n")));
     let (code, found) = findings(&mut fx.command("foo", &["doctor"]));
     let all = format!("ok: {foo}: every public document has a matching translation or is excluded");
     assert_eq!((code, found.contains(&all)), (0, true), "{found:?}");
-    put(&format!("{kept}/main/a-ja.md"), "changed\n");
-    put(&fx.at("foo/b.md"), "changed\n");
-    finds(&fx, 1, &[&needed("1 modified, 1 stale")]);
+    put(&tx.set("main", "a-ja.md"), "changed\n");
+    tx.write("b.md", "changed\n");
+    finds(fx, 1, &[&needed("1 modified, 1 stale")]);
 
     // One document, of which the translations in two sets changed.
-    put(&fx.at("foo/b.md"), "b\n");
-    put(&fx.at("foo/a.md"), "new\n");
-    put(&format!("{kept}/old/a-ja.md"), "changed\n");
+    tx.write("b.md", "b\n");
+    tx.write("a.md", "new\n");
+    put(&tx.set("old", "a-ja.md"), "changed\n");
     set("old", &entry("a.md", "new\n", "A\n"));
     let old = format!("unmatched: {kept}/old/: no branch of this clone has this set");
-    finds(&fx, 1, &[&needed("1 modified"), &old]);
-    put(&fx.at("foo/a.md"), "a\n");
-    put(&fx.at("foo/b.md"), "changed\n");
+    finds(fx, 1, &[&needed("1 modified"), &old]);
+    tx.write("a.md", "a\n");
+    tx.write("b.md", "changed\n");
 
     set("old", "");
-    finds(&fx, 1, &[&needed("1 modified, 1 stale"), &old]);
+    finds(fx, 1, &[&needed("1 modified, 1 stale"), &old]);
     // Of a set that does not read, nothing is known.
-    put(&format!("{kept}/main/.record.json"), "{");
+    put(&tx.set("main", ".record.json"), "{");
     let unread = format!("unreadable: {kept}/main/.record.json: ");
-    finds(&fx, 2, &[&unread, &needed("2 missing"), &old]);
+    finds(fx, 2, &[&unread, &needed("2 missing"), &old]);
 }
 
 #[test]

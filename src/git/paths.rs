@@ -1,5 +1,5 @@
 //! What Git makes of a path in a worktree: whether the project has it, and
-//! whether it is ignored.
+//! with what text in it, and whether it is ignored.
 
 use std::collections::BTreeSet;
 
@@ -65,9 +65,7 @@ impl Git<'_> {
             return Ok(Vec::new());
         }
         // In any case: which case counts is asked only where a name is found.
-        // With a slash at its end, a path matches no file or symlink there.
-        let spec = |path: &&str| format!(":(icase){}", path.trim_end_matches('/'));
-        let specs: Vec<String> = paths.iter().map(spec).collect();
+        let specs: Vec<String> = paths.iter().map(|path| in_any_case(path)).collect();
         let list = |options: &[&str]| {
             let mut args = vec!["ls-files", "-z"];
             args.extend_from_slice(options);
@@ -104,20 +102,19 @@ impl Git<'_> {
         ignored.retain(|path| output.lines().any(|line| line == *path));
         Ok(ignored)
     }
-}
 
-impl Git<'_> {
     /// The files at `path` or below it, in any case, whose content in the
     /// index or at HEAD of the worktree at `top` holds `text`, and the
     /// symlinks there that lead to it. One that Git cannot read is an error.
     pub fn committed_with(&self, top: &str, path: &str, text: &str) -> Result<Vec<String>, Error> {
-        let spec = format!(":(icase){}", path.trim_end_matches('/'));
+        let spec = in_any_case(path);
         let listed = |args: &[&str]| -> Result<String, Error> {
             let args = [args, &["-z", "--", &spec]].concat();
             Ok(decode(&self.run(&args, top, Call::CHECKED)?.stdout)?.to_owned())
         };
         let mut blobs = BTreeSet::new();
-        // A submodule's commit is not in this repository.
+        // Neither a submodule's commit, which is not in this repository, nor
+        // a file that HEAD does not have.
         let mut add = |mode: &str, id: &str, name: &str| {
             if !matches!(mode, "160000" | "000000") {
                 blobs.insert((name.to_owned(), id.to_owned()));
@@ -132,27 +129,30 @@ impl Git<'_> {
                 add(mode, id, name);
             }
         }
-        if self.has_head(top)? {
-            // What HEAD has otherwise than the index.
-            let args = ["diff-index", "--cached", "--no-renames", "--no-abbrev"];
-            let head = listed(&[&args[..], &["HEAD"]].concat())?;
-            let fields: Vec<&str> = head.split_terminator('\0').collect();
-            for entry in fields.chunks_exact(2) {
-                // Both modes, both IDs and the state, then the name.
-                let old: Vec<&str> = entry[0].trim_start_matches(':').split(' ').collect();
-                if let [mode, _, id, ..] = old[..] {
-                    add(mode, id, entry[1]);
-                }
+        // What HEAD has otherwise than the index.
+        let head = match listed(&["diff-index", "--cached", "--no-abbrev", "HEAD"]) {
+            // Before the first commit there is only the index.
+            Err(Error::Failed(_)) if !self.has_head(top)? => String::new(),
+            head => head?,
+        };
+        let fields: Vec<&str> = head.split_terminator('\0').collect();
+        for entry in fields.chunks_exact(2) {
+            // Both modes, both IDs and the state, then the name.
+            let old: Vec<&str> = entry[0].trim_start_matches(':').split(' ').collect();
+            if let [mode, _, id, ..] = old[..] {
+                add(mode, id, entry[1]);
             }
         }
         let mut found = Vec::new();
         for (name, id) in blobs {
             let blob = self.run(&["cat-file", "blob", &id], top, Call::CHECKED)?;
             let mut parts = blob.stdout.windows(text.len());
-            if parts.any(|part| part == text.as_bytes()) && !found.contains(&name) {
+            if parts.any(|part| part == text.as_bytes()) {
                 found.push(name);
             }
         }
+        // One that the index and HEAD both have, side by side here.
+        found.dedup();
         Ok(found)
     }
 }
@@ -177,7 +177,9 @@ impl IgnoreRule {
 impl Git<'_> {
     /// The rule that decides each of `paths`, relative to `top`, as
     /// `git check-ignore -v` names it; None for a path that no rule
-    /// matches. A path ending in a slash is asked about as a directory.
+    /// matches. A path ending in a slash is asked about as a directory, of
+    /// which Git names no rule that shows it; without the slash, it names none
+    /// while the directory is not there.
     pub fn ignore_rules(
         &self,
         top: &str,
@@ -215,6 +217,12 @@ impl Git<'_> {
             })
             .collect())
     }
+}
+
+/// The pathspec of `path` and what is below it, in any case. With a slash at
+/// its end, it would match no file or symlink there.
+fn in_any_case(path: &str) -> String {
+    format!(":(icase){}", path.trim_end_matches('/'))
 }
 
 fn at_or_below(name: &str, path: &str, ignore_case: bool) -> bool {
@@ -257,11 +265,11 @@ mod tests {
         fx
     }
 
-    /// Deletes the tree object that `name` names.
-    fn remove_tree(fx: &Fixture, name: &str) {
+    /// Deletes the object that `name` names.
+    fn remove_object(fx: &Fixture, name: &str) {
         let args = ["rev-parse", name];
-        let tree = fx.git().out(&args, fx.path(), Call::CHECKED).unwrap();
-        let (dir, rest) = tree.split_at(2);
+        let id = fx.git().out(&args, fx.path(), Call::CHECKED).unwrap();
+        let (dir, rest) = id.split_at(2);
         fs::remove_file(fx.dir.at(&format!(".git/objects/{dir}/{rest}"))).unwrap();
     }
 
@@ -287,10 +295,7 @@ mod tests {
         assert_eq!(with(".codex/").unwrap(), [".codex/a.toml"]);
 
         // Not known is not taken for none.
-        let blob = ["rev-parse", ":.codex/b.toml"];
-        let blob = fx.git().out(&blob, fx.path(), Call::CHECKED).unwrap();
-        let (dir, rest) = blob.split_at(2);
-        fs::remove_file(fx.dir.at(&format!(".git/objects/{dir}/{rest}"))).unwrap();
+        remove_object(&fx, ":.codex/b.toml");
         assert!(with(".codex/").is_err());
     }
 
@@ -344,7 +349,7 @@ mod tests {
     fn an_index_or_a_head_that_does_not_read_is_an_error() {
         let fx = holding(&["a"]);
         fx.commit();
-        remove_tree(&fx, "HEAD^{tree}");
+        remove_object(&fx, "HEAD^{tree}");
         assert!(fx.git().tracked_among(fx.path(), &ASKED).is_err());
         let fx = holding(&[]);
         fs::write(fx.dir.at(".git/index"), "not an index\n").unwrap();

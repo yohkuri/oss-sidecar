@@ -30,7 +30,8 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
     };
     let live = handoff::branch_note_names(git, top)?;
     let names = record::sets(store, None)?;
-    let pruned = handoff::unmatched(&names, &live, |name| set_dir(store, name));
+    let all = names.iter().map(String::as_str);
+    let pruned = handoff::unmatched(all, &live, |name| set_dir(store, name));
     if pruned.is_empty() {
         let why = "every set belongs to a branch of this clone";
         report.add("ok", format!("{store}/{DIR}/: {why}"));
