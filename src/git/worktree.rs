@@ -62,7 +62,9 @@ impl Git<'_> {
     pub fn toplevel_or_failure(&self, cwd: &str) -> Result<Option<String>, Error> {
         let top = self.toplevel(cwd)?;
         if top.is_none() {
-            self.run(&["config", "--list", "--name-only"], cwd, Call::CHECKED)?;
+            // Unlike `git config --list`, it also fails for a value that Git
+            // does not take. Its answer needs no repository.
+            self.run(&["var", "GIT_DEFAULT_BRANCH"], cwd, Call::CHECKED)?;
         }
         Ok(top)
     }

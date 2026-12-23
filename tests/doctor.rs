@@ -817,11 +817,18 @@ fn what_git_cannot_tell_of_the_sidecar_is_unchecked() {
     fs::rename(fx.at("foo-local/.git"), fx.at("gone")).unwrap();
     finds(&fx, 2, &[&no_root]);
     fx.git(&["init", "-q", "."]);
-    finds(&fx, 2, &[&no_root]);
+    // Which Git finds only without the ceiling of the other tests.
+    let mut git = fx.isolated(Command::new("git"));
+    git.args(["-C", "foo-local", "rev-parse", "--show-prefix"]);
+    let (_, prefix, _) = told(git.env_remove("GIT_CEILING_DIRECTORIES"));
+    assert_eq!(prefix, "foo-local/\n");
+    let mut command = fx.command("foo", &["doctor"]);
+    let (code, found) = findings(command.env_remove("GIT_CEILING_DIRECTORIES"));
+    assert_eq!((code, found.contains(&no_root)), (2, true), "{found:?}");
     fs::remove_dir_all(fx.at(".git")).unwrap();
     fs::rename(fx.at("gone"), fx.at("foo-local/.git")).unwrap();
     put(&fx.at("foo-local/.git/config"), "[broken");
-    finds(&fx, 2, &[&format!("{unknown}git config ")]);
+    finds(&fx, 2, &[&format!("{unknown}git var ")]);
 }
 
 #[test]
@@ -835,11 +842,15 @@ fn a_repository_that_does_not_read_leaves_the_rest_checked() {
     let broken = || {
         let (code, found) = findings(&mut fx.command("foo", &["doctor", "--global"]));
         assert!(found[0].starts_with(&start), "{found:?}");
-        assert_eq!((code, &found[1..=GIT.len()]), (2, &guarded()[..]));
+        let (guard, agents) = found[1..].split_at(GIT.len());
+        assert_eq!((code, guard), (2, &guarded()[..]));
+        assert_eq!(agents.len(), 3, "{agents:?}");
         finds(&fx, 2, &[&start]);
     };
-    put(&fx.at("foo/.git/config"), config.clone() + "[broken");
-    broken();
+    for wrong in ["[broken", "[core]\n\tfilemode = typo\n"] {
+        put(&fx.at("foo/.git/config"), config.clone() + wrong);
+        broken();
+    }
     // Where records may be.
     put(&fx.at("foo/.git/config"), config);
     put(&fx.at("foo/.git/worktrees"), "");
