@@ -1021,7 +1021,9 @@ fn a_sidecars_path_that_git_holds_is_told() {
     let git = |args: &[&str]| fx.git(&[&["-C", "foo"], args].concat());
     let held = |item| {
         let path = fx.at("foo");
-        format!("tracked: {path}/{item}: the index or HEAD holds the sidecar's path; take it out")
+        format!(
+            "tracked: {path}/{item}: the index or HEAD holds the sidecar's path; take the file out"
+        )
     };
     let [gemini, codex, settings] = items.map(held);
     let all = [gemini.as_str(), &codex, &settings];
@@ -1058,11 +1060,32 @@ fn a_sidecars_path_is_found_wherever_an_item_is() {
     fx.git(&["-C", "wt", "add", "-f", ".claude", ".codex"]);
     let held = |path| {
         format!(
-            "tracked: {}: the index or HEAD holds the sidecar's path; take it out",
+            "tracked: {}: the index or HEAD holds the sidecar's path; take the file out",
             fx.at(path)
         )
     };
     finds(&fx, 1, &[&held("wt/.codex"), &held(settings)]);
+}
+
+#[test]
+fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
+    let fx = linked();
+    fx.git(&["-C", "foo", "add", "-f", "GEMINI.md"]);
+    let blob = fx.git(&["-C", "foo", "rev-parse", ":GEMINI.md"]);
+    let (dir, rest) = blob.split_at(2);
+    fs::remove_file(fx.at(&format!("foo/.git/objects/{dir}/{rest}"))).unwrap();
+    let foo = fx.at("foo");
+    let unread = format!(
+        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; git cat-file"
+    );
+    finds(&fx, 2, &[&unread]);
+    let (_, found) = findings(&mut fx.command("foo", &["doctor"]));
+    for ok in [
+        format!("ok: {foo}: .codex/"),
+        format!("ok: {}", fx.at(SETTINGS)),
+    ] {
+        assert!(found.contains(&ok), "{found:?}");
+    }
 }
 
 #[test]

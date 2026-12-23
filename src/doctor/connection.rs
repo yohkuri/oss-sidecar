@@ -61,8 +61,8 @@ pub fn check(git: &Git, home: &str, top: &str, store: &str, report: &mut Report)
             items.report.add("ok", fine);
         }
         // Of every worktree, whether or not Claude Code reads them there.
-        let given_away = tree.standings.settings == Standing::Tracked
-            && items.gives_away(tree, settings::PATH)?;
+        let given_away =
+            tree.standings.settings == Standing::Tracked && items.gives_away(tree, settings::PATH);
         owns_codex.push((tree, owns, given_away));
         legacy(store, &tree.top, items.report)?;
     }
@@ -97,19 +97,28 @@ struct Items<'a> {
 }
 
 impl Items<'_> {
-    /// Whether the tracked item at `path` gives the sidecar away, and says in
-    /// which files. What is in the worktree does not tell: a branch may track
-    /// a file of its own there, and a leak may be gone from it.
-    fn gives_away(&mut self, tree: &Worktree, path: &str) -> Result<bool> {
-        let files = self.git.committed_with(&tree.top, path, self.store)?;
+    /// Whether the tracked item at `path` gives the sidecar away, or may, and
+    /// says in which files. What is in the worktree does not tell: a branch
+    /// may track a file of its own there, and a leak may be gone from it.
+    fn gives_away(&mut self, tree: &Worktree, path: &str) -> bool {
+        let files = match self.git.committed_with(&tree.top, path, self.store) {
+            Ok(files) => files,
+            // As where a partial clone lacks a blob. `link` reads none, and
+            // so goes on.
+            Err(e) => {
+                let why = format!("whether it holds the sidecar's path is unknown; {e}");
+                self.unread(&join(&tree.top, path), why);
+                return true;
+            }
+        };
         for file in &files {
-            let why = "the index or HEAD holds the sidecar's path; take it out of the index with \
-                       git rm --cached if it is still there, commit that, and push no commit that \
-                       holds it";
+            let why = "the index or HEAD holds the sidecar's path; take the file out of the index \
+                       with git rm --cached if it is still there, or only the path out of a file \
+                       of the project's own, commit that, and push no commit that holds the path";
             self.report
                 .problem("tracked", format!("{}: {why}", join(&tree.top, file)));
         }
-        Ok(!files.is_empty())
+        !files.is_empty()
     }
 
     /// Whether `link` may write the item with these paths, which stands as
@@ -120,7 +129,7 @@ impl Items<'_> {
         match standing {
             // What stands in the way of `.codex/` is what `inspect` finds.
             Standing::Ignored | Standing::Blocked => return Ok(true),
-            Standing::Tracked if self.gives_away(tree, path)? => {}
+            Standing::Tracked if self.gives_away(tree, path) => {}
             Standing::Tracked => {
                 let why = "the project tracks it, so link writes nothing there";
                 self.report.add("note", format!("{shown}: {why}"));
