@@ -1,13 +1,12 @@
 # Run python difftest/trace.py --add to list missing rows.
-# Replace pending with concrete destinations as each test moves.
-# The final check runs without --max-pending.
+# Every Python test needs a destination. --check refuses a pending one.
 [tests]
 "test_cli.ExitCodeTest.test_a_closed_stdout_is_not_an_error" = "rust:oss-sidecar/test/cli::a_closed_stdout_is_not_an_error"
 "test_cli.ExitCodeTest.test_an_interrupt_exits_130" = ["rust:oss-sidecar/test/interrupt::codex_is_not_started_after_an_interrupted_check", "rust:oss-sidecar/test/interrupt::a_child_in_a_session_of_its_own_is_stopped_with_its_own"]
-"test_cli.ExitCodeTest.test_an_unexpected_error_exits_2_with_its_traceback" = "pending"
+"test_cli.ExitCodeTest.test_an_unexpected_error_exits_2_with_its_traceback" = "rust:oss-sidecar/lib/oss_sidecar::cli::tests::a_panic_exits_2"
 "test_cli.ExitCodeTest.test_an_unexpected_error_in_codex_exits_2" = "rust:oss-sidecar/lib/oss_sidecar::cli::tests::a_panic_exits_2"
-"test_cli.ExitCodeTest.test_stderr_with_no_reader_exits_2" = "pending"
-"test_cli.ExitCodeTest.test_stdout_with_no_reader_exits_2" = "pending"
+"test_cli.ExitCodeTest.test_stderr_with_no_reader_exits_2" = "rust:oss-sidecar/test/cli::output_with_nobody_to_read_it_exits_2_quietly"
+"test_cli.ExitCodeTest.test_stdout_with_no_reader_exits_2" = "rust:oss-sidecar/test/cli::output_with_nobody_to_read_it_exits_2_quietly"
 "test_codex_access.DecideTest.test_a_layers_own_decision_comes_first" = "rust:oss-sidecar/lib/oss_sidecar::codex::trust::tests::a_directorys_own_decision_comes_before_the_worktrees"
 "test_codex_access.DecideTest.test_a_linked_worktree_inherits_the_main_checkouts_trust" = "rust:oss-sidecar/lib/oss_sidecar::codex::trust::tests::a_linked_worktree_takes_the_main_checkouts_decision_after_its_own"
 "test_codex_access.DecideTest.test_a_malformed_config_is_an_error" = "rust:oss-sidecar/lib/oss_sidecar::codex::trust::tests::a_config_codex_refuses_is_an_error_that_names_the_file"
@@ -387,12 +386,12 @@
 "test_events.WriteTest.test_own_write_to_this_branch_note_is_not_a_change" = "rust:oss-sidecar/test/events::a_write_to_this_branch_note_is_no_change"
 "test_events.WriteTest.test_this_branch_note_through_a_symlinked_directory" = "rust:oss-sidecar/test/events::this_branch_note_through_a_symlinked_directory"
 "test_events.WriteTest.test_write_to_another_branch_note_claude" = "rust:oss-sidecar/test/events::a_write_to_another_branch_note_is_told_now"
-"test_git.FreshAnswersTest.test_a_lock_asks_again" = "pending"
+"test_git.FreshAnswersTest.test_a_lock_asks_again" = ["rust:oss-sidecar/test/link::the_link_is_read_again_under_the_lock", "rust:oss-sidecar/test/tr::tr_record_checks_the_sidecar_again_once_it_holds_the_lock"]
 # An intended difference: what Git cannot check is told before it is asked.
 "test_git.IgnoredTest.test_a_path_git_cannot_check_is_asked_alone" = "rust:oss-sidecar/lib/oss_sidecar::connection::standing::tests::a_symlink_or_a_file_in_place_of_a_directory_is_told_apart"
 "test_git.IgnoredTest.test_names_and_directories" = "rust:oss-sidecar/lib/oss_sidecar::git::paths::tests::names_and_directories_are_ignored_apart"
-"test_git.PerCommandTest.test_lookups_are_answered_once_per_command" = "pending"
-"test_git.ReachedTest.test_the_commits_one_of_the_tips_reaches" = "pending"
+"test_git.PerCommandTest.test_lookups_are_answered_once_per_command" = "n/a:Rust keeps no answers of Git's"
+"test_git.ReachedTest.test_the_commits_one_of_the_tips_reaches" = ["rust:oss-sidecar/test/guard::a_pushed_merge_answers_for_what_is_not_published", "rust:oss-sidecar/test/guard::a_merge_answers_for_what_is_not_published", "rust:oss-sidecar/test/guard::a_merged_tag_counts_as_its_commit"]
 "test_git.TrackedEdgeTest.test_a_sparse_index_stays_sparse" = "n/a:Git expands a sparse index to list what HEAD has"
 "test_git.TrackedEdgeTest.test_head_is_read_only_along_the_names" = "n/a:Rust lists the index and HEAD in one call, which reads all of HEAD"
 "test_git.TrackedEdgeTest.test_paths_as_written" = "n/a:Rust asks only about paths it spells itself"
@@ -484,7 +483,7 @@
 "test_guard.ParseTest.test_message_lines_drop_comments_and_the_diff_below_the_cut" = "rust:oss-sidecar/test/guard::a_message_is_checked_without_its_comments"
 "test_guard.ParseTest.test_path_forms" = "rust:oss-sidecar/lib/oss_sidecar::modules::guard::policy::tests::a_path_is_written_in_several_forms"
 "test_guard.ParseTest.test_path_forms_through_a_symlinked_home" = "rust:oss-sidecar/lib/oss_sidecar::modules::guard::policy::tests::a_path_is_written_in_several_forms"
-"test_guard.ParseTest.test_pre_push_lines_with_a_line_break_in_the_local_ref" = ["vectors:git.json#update_multiline", "vectors:git.json#update_empty", "vectors:git.json#update_broken", "rust:oss-sidecar/lib/oss_sidecar::modules::guard::push::tests::updates_are_read_from_the_right"]
+"test_guard.ParseTest.test_pre_push_lines_with_a_line_break_in_the_local_ref" = ["vectors:git.json#update_multiline", "vectors:git.json#update_empty", "vectors:git.json#update_broken", "rust:oss-sidecar/lib/oss_sidecar::modules::guard::push::tests::updates_are_read_from_the_right", "rust:oss-sidecar/lib/oss_sidecar::modules::guard::push::tests::input_that_is_no_update_is_an_error"]
 "test_guard.ParseTest.test_refspec_destinations" = "n/a:Rust reads no refspec"
 "test_guard.PushTest.test_a_merge_answers_only_for_what_it_adds_to_published_work" = "rust:oss-sidecar/test/guard::a_pushed_merge_answers_for_what_is_not_published"
 "test_guard.PushTest.test_a_parent_only_the_destination_holds_is_not_published" = "rust:oss-sidecar/test/guard::a_pushed_merge_answers_for_what_is_not_published"
