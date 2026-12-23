@@ -157,26 +157,6 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
     )
 }
 
-/// The body of a file-based hook, which passes its own arguments.
-pub fn git_guard_script(hook: &str, exe: &str) -> String {
-    format!("{} \"$@\"", git_guard(hook, exe))
-}
-
-/// A pre-push script that runs a renamed pre-push hook first, with the same
-/// standard input as the guard.
-pub fn chained_pre_push(exe: &str) -> String {
-    const COPY: &str = r#"in=$(mktemp) || exit
-cat >"$in" && "$(dirname "$0")"/pre-push.orig "$@" <"$in" || {
-    s=$?
-    rm -f "$in"
-    exit "$s"
-}
-exec <"$in"
-rm -f "$in"
-"#;
-    COPY.to_owned() + &git_guard_script("pre-push", exe)
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -187,7 +167,6 @@ mod tests {
     use crate::base::testdir::{TestDir, executable, file};
     use crate::git::Call;
     use crate::git::fixture::Fixture;
-    use crate::modules::guard;
 
     /// A new repository, and beside it a fake tool that logs each call's
     /// arguments and standard input as one line.
@@ -422,20 +401,6 @@ mod tests {
         );
     }
 
-    /// Whether this Git runs hooks named in its config. The CI job pinned
-    /// to the first Git that does sets REQUIRE_CONFIG_HOOKS, and the other
-    /// jobs set it empty, so that there a Git without them fails the tests
-    /// that need them.
-    fn config_hooks(h: &Hooks) -> bool {
-        let version = h.repo.git().version().unwrap();
-        let runs = guard::supports_config_hooks(version);
-        assert!(
-            runs || std::env::var_os("REQUIRE_CONFIG_HOOKS").is_none_or(|v| v.is_empty()),
-            "config-based hooks need Git 2.54, not {version:?}"
-        );
-        runs
-    }
-
     /// Commits a change with the guard registered for pre-commit and
     /// commit-msg, which must succeed.
     fn commit_with_guard(h: &Hooks) {
@@ -462,9 +427,6 @@ mod tests {
     #[test]
     fn the_guard_passes_an_unlinked_repository_without_the_tool() {
         let h = Hooks::new();
-        if !config_hooks(&h) {
-            return;
-        }
         commit_with_guard(&h);
         assert!(h.calls().is_empty());
     }
@@ -472,9 +434,6 @@ mod tests {
     #[test]
     fn the_guard_runs_with_a_link_and_gets_the_hook_arguments() {
         let h = Hooks::new();
-        if !config_hooks(&h) {
-            return;
-        }
         // A clone with history, as well as a new one.
         h.repo.commit();
         h.link();
@@ -490,9 +449,6 @@ mod tests {
     #[test]
     fn the_guard_runs_with_only_a_worktree_record() {
         let h = Hooks::new();
-        if !config_hooks(&h) {
-            return;
-        }
         h.repo.commit();
         let wt = format!("{}/wt", h.tmp.path());
         h.repo.setup(&["worktree", "add", "-q", "-b", "topic", &wt]);
@@ -508,47 +464,6 @@ mod tests {
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(calls[0], "guard|pre-commit|");
         assert!(calls[1].starts_with("guard|commit-msg|"), "{calls:?}");
-    }
-
-    #[test]
-    fn a_chained_pre_push_gives_both_hooks_the_same_input_and_keeps_a_failure() {
-        let h = Hooks::new();
-        h.link();
-        let hooks = format!("{}/hooks", h.tmp.path());
-        std::fs::create_dir(&hooks).unwrap();
-        let script = format!("{hooks}/pre-push");
-        executable(
-            &script,
-            &format!("#!/bin/sh\n{}", chained_pre_push(&h.word())),
-            0o755,
-        );
-        let orig = format!("{hooks}/pre-push.orig");
-        let seen = quote(&format!("{}/orig.log", h.tmp.path())).into_owned();
-        let body = |status| {
-            format!("#!/bin/sh\nprintf '%s|' \"$@\" >> {seen}\ncat >> {seen}\nexit {status}\n")
-        };
-        executable(&orig, &body(0), 0o755);
-        let refs = b"refs/heads/a 1 refs/heads/a 0\n";
-        let push = || {
-            let mut hook = h.command(&script, h.repo.path());
-            hook.args(["origin", "url"]);
-            run_with_input(hook, refs)
-        };
-        assert!(push().status.success());
-        let seen_log = format!("{}/orig.log", h.tmp.path());
-        let both = "origin|url|refs/heads/a 1 refs/heads/a 0\n";
-        assert_eq!(std::fs::read_to_string(&seen_log).unwrap(), both);
-        assert_eq!(
-            h.calls(),
-            [
-                "guard|pre-push|origin|url|refs/heads/a 1 refs/heads/a 0",
-                ""
-            ]
-        );
-        // A failing hook stops the push with its status, before the guard.
-        executable(&orig, &body(3), 0o755);
-        assert_eq!(push().status.code(), Some(3));
-        assert_eq!(h.calls().len(), 2);
     }
 
     #[test]

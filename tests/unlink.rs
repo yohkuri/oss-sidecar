@@ -87,9 +87,7 @@ fn a_worktree_recorded_by_a_relative_path_is_reached() {
         "../wt",
     ];
     let mut git = fx.isolated(std::process::Command::new(fx.at("bin/git")));
-    if !git.args(args).status().unwrap().success() {
-        return; // Git 2.48 and later only.
-    }
+    assert!(git.args(args).status().unwrap().success());
     fx.link("foo", &[]);
     assert!(fx.exists("wt/GEMINI.md"));
     let ran = fx.unlink("wt", &[]);

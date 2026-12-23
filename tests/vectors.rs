@@ -165,18 +165,9 @@ fn registration_cases_match_python() {
             "prelude.agent" => prelude::agent(agent_named(arg(0)), arg(1), &exe(2)),
             "setup" => setup::snippet(agent_named(arg(0)), &exe(1)) + "\n",
             "git_guard" => prelude::git_guard(arg(0), &exe(1)),
-            "setup_git" => {
-                let scripts = row["args"][1].as_bool().expect("a bool");
-                setup::git_config(&exe(0), scripts) + "\n"
-            }
-            "chained_pre_push" => prelude::chained_pre_push(&exe(0)),
-            "print_setup_git" => {
-                // The prefix names the new command: an allowed difference (X3).
-                let stderr = setup::old_git(&exe(0));
-                let stderr = stderr.strip_prefix("oss-").expect("the new name");
-                let stdout = setup::git_config(&exe(0), true) + "\n";
-                return Some(Ok(serde_json::json!({"stdout": stdout, "stderr": stderr})));
-            }
+            "setup_git" if row["args"][1] == false => setup::git_config(&exe(0)) + "\n",
+            // For a Git before 2.54, which the Rust version refuses.
+            "setup_git" | "chained_pre_push" | "print_setup_git" => return None,
             other => panic!("unknown operation {other}"),
         };
         Some(Ok(Value::from(text)))

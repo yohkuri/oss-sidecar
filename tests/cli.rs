@@ -123,13 +123,6 @@ fn output_with_nobody_to_read_it_exits_2_quietly() {
             "{args:?}"
         );
     }
-    // What an old Git needs to know still goes to stderr, as in Python.
-    let (code, stderr) = without_reader(Setup::new("2.50.1").command(&["setup", "git"]));
-    assert_eq!(code, Some(2));
-    assert!(
-        stderr.starts_with("oss-sidecar setup: this Git is older"),
-        "{stderr}"
-    );
     // A diagnostic nobody reads still exits 2, with nothing on stdout.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
@@ -238,18 +231,6 @@ fn setup_prints_what_python_prints() {
     // Git is asked its version once, from /, through the runner's options.
     let version = "/|--no-optional-locks -c core.fsmonitor=false --version";
     assert_eq!(fx.git_calls(), [version]);
-
-    let old = Setup::new("2.50.1");
-    let exe = old.in_home();
-    let out = old.run(&["setup", "git", "--exe", &exe]);
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), expected("scripts"));
-    let note = rows["old_git"]["expected"]["stderr"].as_str().unwrap();
-    // The prefix names the new command (X3).
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        format!("oss-{note}")
-    );
 }
 
 #[test]
@@ -344,30 +325,20 @@ fn setup_without_an_executable_says_how_to_name_one() {
 }
 
 #[test]
-fn setup_git_follows_the_git_version() {
-    for (version, old) in [("2.54.0", false), ("2.50.1 (Apple Git-155)", true)] {
+fn setup_git_needs_a_git_that_runs_the_config() {
+    for (version, why) in [
+        (
+            "2.53.1",
+            "Git 2.53.1 is too old; oss-sidecar needs Git 2.54 or later",
+        ),
+        ("x", "cannot read the Git version from 'git version x'"),
+    ] {
         let out = Setup::new(version).run(&["setup", "git"]);
-        assert!(out.status.success(), "{out:?}");
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(stdout.starts_with("# pre-commit\n"), old, "{version}");
-        assert_eq!(
-            stdout.starts_with("[hook \"oss-sidecar-pre-commit\"]\n"),
-            !old
-        );
-        assert_eq!(
-            stderr.starts_with("oss-sidecar setup: this Git is older than 2.54 "),
-            old
-        );
-        assert_eq!(stderr.is_empty(), !old);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(err, format!("oss-sidecar setup: {why}\n"));
     }
-    let out = Setup::new("x").run(&["setup", "git"]);
-    assert_eq!(out.status.code(), Some(2));
-    let err = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(
-        err,
-        "oss-sidecar setup: cannot read the Git version from 'git version x'\n"
-    );
 }
 
 // Linux reaps the children of a process that ignores SIGCHLD itself;
@@ -476,11 +447,11 @@ fn where_store_checks_the_link() {
 
 #[test]
 fn where_refuses_an_old_git() {
-    let out = Setup::new("2.44.1").run(&["where", "store"]);
+    let out = Setup::new("2.53.1").run(&["where", "store"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "oss-sidecar where: Git 2.44.1 is too old; oss-sidecar needs Git 2.45 or later\n"
+        "oss-sidecar where: Git 2.53.1 is too old; oss-sidecar needs Git 2.54 or later\n"
     );
 }
 

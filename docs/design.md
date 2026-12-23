@@ -1745,20 +1745,15 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   neither `pre-commit` nor `commit-msg`, and `git commit --no-verify` skips both
   (measured: `git-hooks`). A check at commit time catches a mistake while it is
   cheap to fix, and `pre-push` catches what those checks missed.
-- **Registration.** On Git 2.54 or later, register the hooks in your global Git
-  config with `hook.<name>.event` and `hook.<name>.command`. They run beside the
-  hooks in the hook directory, and still run where a repository sets its own
-  `core.hooksPath`, as husky does (measured: `git-hooks`). On older Git, call
-  `sidecar guard` from your global `core.hooksPath`, which a repository's own
-  `core.hooksPath` replaces; `doctor` reports such repositories.
-  `sidecar setup git` prints the snippet, one `oss-sidecar-<hook>` entry per
-  hook, for `git config --global --edit`, or on older Git one hook script per
-  hook, to place as the whole script, with a hook already there renamed and run
-  first from it, keeping its failure, and, for `pre-push`, given its own copy of
-  the refs Git passes on standard input; the tool does not edit your Git config.
-  The snippet is a POSIX sh prelude that exits 0 without starting the tool in a
-  repository with no link and no ownership record, and otherwise runs
-  `sidecar guard`. A config-based hook whose command was missing stopped a
+- **Registration.** Register the hooks in your global Git config with
+  `hook.<name>.event` and `hook.<name>.command`, which Git runs from 2.54 on.
+  They run beside the hooks in the hook directory, and still run where a
+  repository sets its own `core.hooksPath`, as husky does (measured:
+  `git-hooks`). `sidecar setup git` prints the snippet, one `oss-sidecar-<hook>`
+  entry per hook, for `git config --global --edit`; the tool does not edit your
+  Git config. The snippet is a POSIX sh prelude that exits 0 without starting
+  the tool in a repository with no link and no ownership record, and otherwise
+  runs `sidecar guard`. A config-based hook whose command was missing stopped a
   commit in an unlinked repository; with the prelude, the commit passed there
   and stopped only where a link or a record existed (measured:
   `git-guard-edges`). In each clone the guard checks, `doctor` asks
@@ -1934,10 +1929,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     deletes refs passes before anything else is checked.
 - **Out of scope.** `git push --no-verify`; text written on GitHub, such as pull
   request bodies, comments and squash-merge messages; Git LFS objects; submodule
-  history; before Git 2.54, a repository with its own `core.hooksPath`; and
-  clients that bundle a Git older than 2.54, which ignores config-based hooks.
-  No server-side check is assumed, since the public repository is often someone
-  else's project.
+  history; and clients that bundle a Git older than 2.54, which ignores
+  config-based hooks. No server-side check is assumed, since the public
+  repository is often someone else's project.
 - Nothing is placed in the public repository.
 
 ## CLI
@@ -2396,7 +2390,10 @@ sidecar --version                                      print the version
   the hook's file, says nothing of Codex's version, takes a hook of Claude Code
   outside a matcher group for a registered one and a settings file that is a
   broken symlink for a missing one, and runs `$SHELL -c true` without a hook of
-  Codex too.
+  Codex too. The Python version takes Git 2.45 or later. Before 2.54 its
+  `setup git` prints hook scripts for your global `core.hooksPath` instead, and
+  how to run a hook already there from them; a repository's own `core.hooksPath`
+  replaces them, which its `doctor` reports.
 - **Python layout**, under `src/oss_sidecar/`:
   - `manifest.py` and `public.py`: the manifest, and matching `public` against
     remotes
@@ -2440,10 +2437,12 @@ sidecar --version                                      print the version
     pointer or the content of `config.md` and a grant sentence are injected,
     output, the `setup` snippet
   - `modules/{handoff,translations,guard}.py`
-- **Git**: 2.45 or later, for `core.commentString` and for
-  `GIT_NO_LAZY_FETCH`, without which a partial clone fetches the objects a hook
-  or `doctor` reads (seen with Git 2.36.6); the tool's commands refuse an older
-  Git. The guard's config-based hooks need 2.54 (see [guard](#guard)).
+- **Git**: 2.54 or later, the first to run hooks named in its config, as the
+  guard's are (see [guard](#guard)); an older one passes over them without a
+  word. The tool's commands, `setup git` included, refuse an older Git. Of what
+  else the tool uses, `core.commentString` needs 2.45, and an older Git may not
+  know `GIT_NO_LAZY_FETCH`, without which a partial clone fetches the objects a
+  hook or `doctor` reads (seen with Git 2.36.6).
 - **GitHub CLI**: optional. `new --remote` needs `gh`, logged in to the host;
   without it the visibility check is unchecked.
 - **Templates**: the tool ships a minimal one, and reads personal ones from

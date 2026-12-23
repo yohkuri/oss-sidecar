@@ -8,7 +8,6 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
 
-use oss_sidecar::prelude::chained_pre_push;
 use support::executable;
 use support::linked::{IDENTITY, Linked, put, told};
 
@@ -179,7 +178,7 @@ impl Guarded {
     }
 
     /// `git` in the checkout with the guard in its hooks, as `setup git`
-    /// registers it: in the config, or as scripts for an older Git.
+    /// registers it.
     fn hooked(&self, args: &[&str]) -> Command {
         self.hooked_in("foo", args)
     }
@@ -190,18 +189,7 @@ impl Guarded {
             let exe = env!("CARGO_BIN_EXE_oss-sidecar");
             let (code, out, err) = self.0.run("home", &["setup", "git", "--exe", exe]);
             assert_eq!(code, Some(0), "{err}");
-            if out.starts_with("[hook ") {
-                fs::write(&config, out).unwrap();
-            } else {
-                let hooks = self.0.at("hooks");
-                fs::create_dir(&hooks).unwrap();
-                for script in out.trim_end().split("\n\n") {
-                    let (name, body) = script.split_once('\n').unwrap();
-                    let path = format!("{hooks}/{}", name.strip_prefix("# ").unwrap());
-                    executable(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
-                }
-                fs::write(&config, format!("[core]\n\thooksPath = {hooks}\n")).unwrap();
-            }
+            fs::write(&config, out).unwrap();
         }
         let mut git = self.0.isolated(Command::new("git"));
         git.args([&["-C", worktree], &IDENTITY[..], args].concat())
@@ -476,10 +464,6 @@ fn commit_all_is_checked_in_its_temporary_index() {
 #[test]
 fn what_a_later_pre_commit_hook_stages_is_checked() {
     let fx = Guarded::new();
-    let mut scripts = fx.hooked(&["config", "core.hooksPath"]);
-    if told(&mut scripts).0 == Some(0) {
-        return; // With scripts, no other hook runs after the guard's.
-    }
     executable(
         &fx.0.at("foo/.git/hooks/pre-commit"),
         "#!/bin/sh\necho foo-local > late.txt\ngit add late.txt\n",
@@ -1107,36 +1091,5 @@ fn what_a_hook_hid_from_the_commit_is_found_in_the_push() {
         &["push", "-q", &dest, "HEAD:refs/heads/main"],
         "pre-push",
         &why,
-    );
-}
-
-#[test]
-fn a_pre_push_hook_already_there_gets_the_refs_too() {
-    let fx = Guarded::new();
-    let exe = env!("CARGO_BIN_EXE_oss-sidecar");
-    let hooks = fx.0.at("foo/.git/hooks");
-    executable(
-        &format!("{hooks}/pre-push"),
-        &format!("#!/bin/sh\n{}", chained_pre_push(exe)),
-        0o755,
-    );
-    let seen = fx.0.at("seen");
-    executable(
-        &format!("{hooks}/pre-push.orig"),
-        &format!("#!/bin/sh\ncat > '{seen}'\n"),
-        0o755,
-    );
-    fx.commit("a.txt", "foo-local\n");
-    let dest = fx.dest();
-    let mut push = fx.0.isolated(Command::new("git"));
-    push.args(["-C", "foo", "push", "-q", &dest, "HEAD:refs/heads/main"]);
-    push.env("PATH", format!("{}:/usr/bin:/bin", fx.0.at("bin")));
-    let (code, _, err) = told(&mut push);
-    assert_eq!(code, Some(1), "{err}");
-    assert!(err.contains(&format!("a.txt:1: {NAME}")), "{err}");
-    assert!(
-        fs::read_to_string(seen)
-            .unwrap()
-            .contains(" refs/heads/main ")
     );
 }

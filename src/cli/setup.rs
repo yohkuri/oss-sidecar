@@ -15,33 +15,23 @@ use crate::prelude;
 use crate::rt::Deadline;
 
 pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
+    if target == Target::Git {
+        // An older Git would pass over the config without a word.
+        let env: Vec<_> = env::vars_os().collect();
+        Git::new(&Deadline::unarmed(), &env).require()?;
+    }
     let home = env::var_os("HOME");
-    let found = || -> Result<String> {
-        let exe = executable(exe, home.as_deref(), None)?;
-        // The home the snippet writes as $HOME: the shell's, not the one a
-        // `~` in --exe named.
-        let home = posix_path::expanduser("~", home.as_deref())?;
-        Ok(prelude::word(&exe, &home))
+    let exe = executable(exe, home.as_deref(), None)?;
+    // The home the snippet writes as $HOME: the shell's, not the one a `~`
+    // in --exe named.
+    let home = posix_path::expanduser("~", home.as_deref())?;
+    let exe = prelude::word(&exe, &home);
+    let snippet = match target {
+        Target::Agent(agent) => snippet(agent, &exe),
+        Target::Git => git_config(&exe),
     };
-    let agent = match target {
-        Target::Agent(agent) => agent,
-        Target::Git => {
-            // Before the executable, as in Python: a Git that cannot answer
-            // is reported first.
-            let env: Vec<_> = env::vars_os().collect();
-            let version = Git::new(&Deadline::unarmed(), &env).version()?;
-            let old = !guard::supports_config_hooks(version);
-            let exe = found()?;
-            return Ok(Printed {
-                stdout: git_config(&exe, old) + "\n",
-                stderr: if old { old_git(&exe) } else { String::new() },
-                ..Printed::default()
-            });
-        }
-    };
-    let exe = found()?;
     Ok(Printed {
-        stdout: snippet(agent, &exe) + "\n",
+        stdout: snippet + "\n",
         ..Printed::default()
     })
 }
@@ -86,17 +76,8 @@ fn config_value(value: &str) -> String {
 }
 
 /// The lines to add to the global Git config (`git config --global
-/// --edit`), or with `scripts`, for a Git older than 2.54, one hook script
-/// per event instead. Git appends `"$@"` to a config-based command; a
-/// script passes its own arguments on the same way.
-pub fn git_config(exe: &str, scripts: bool) -> String {
-    if scripts {
-        let scripts: Vec<_> = guard::EVENTS
-            .iter()
-            .map(|event| format!("# {event}\n{}", prelude::git_guard_script(event, exe)))
-            .collect();
-        return scripts.join("\n\n");
-    }
+/// --edit`). Git appends `"$@"` to each command.
+pub fn git_config(exe: &str) -> String {
     let mut lines = Vec::new();
     for event in guard::EVENTS {
         lines.push(format!("[hook \"{}{event}\"]", guard::HOOK_PREFIX));
@@ -105,26 +86,6 @@ pub fn git_config(exe: &str, scripts: bool) -> String {
         lines.push(format!("\tcommand = {}", config_value(&command)));
     }
     lines.join("\n")
-}
-
-/// What `setup git` says on stderr below the scripts for a Git without
-/// config-based hooks: how to place them.
-pub fn old_git(exe: &str) -> String {
-    let (major, minor) = guard::CONFIG_HOOKS;
-    format!(
-        "{} setup: this Git is older than {major}.{minor} and runs no hooks from the config. \
-         Put each command above in the hook of that name in your global core.hooksPath, as the \
-         whole script after #!/bin/sh. Where pre-commit, pre-merge-commit or commit-msg is \
-         already there, rename it and run it first from the new script, keeping its failure: a \
-         line such as `\"$(dirname \"$0\")\"/commit-msg.orig \"$@\" || exit $?` before the \
-         command. Not so for pre-push: the hook already there would use up the refs on standard \
-         input and leave the guard none to check. Rename it to pre-push.orig and use the script \
-         below after #!/bin/sh instead, which gives both hooks the same standard input. A global \
-         core.hooksPath replaces each repository's .git/hooks, and a repository's own \
-         core.hooksPath replaces it.\n\n{}\n",
-        crate::NAME,
-        prelude::chained_pre_push(exe)
-    )
 }
 
 #[cfg(test)]
@@ -180,7 +141,7 @@ mod tests {
         let fx = crate::git::fixture::Fixture::new();
         let exe = prelude::word("/opt/side\ncar \\ \"x\"\t;#", "");
         let file = format!("{}/snippet", fx.path());
-        std::fs::write(&file, git_config(&exe, false) + "\n").unwrap();
+        std::fs::write(&file, git_config(&exe) + "\n").unwrap();
         for event in guard::EVENTS {
             let name = format!("hook.{}{event}", guard::HOOK_PREFIX);
             let get = |key: &str| {
@@ -192,15 +153,5 @@ mod tests {
             assert_eq!(get("event"), event);
             assert_eq!(get("command"), prelude::git_guard(event, &exe));
         }
-    }
-
-    #[test]
-    fn an_old_git_gets_scripts_and_where_to_put_them() {
-        let scripts = git_config("/x", true);
-        assert!(scripts.starts_with("# pre-commit\noss_sidecar_guard() {"));
-        assert_eq!(scripts.matches("\n\n# ").count(), 3);
-        let note = old_git("/x");
-        assert!(note.starts_with("oss-sidecar setup: this Git is older than 2.54 "));
-        assert!(note.ends_with(&format!("\n\n{}\n", prelude::chained_pre_push("/x"))));
     }
 }
