@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::agents::{self, Agent};
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::{quote, split};
+use crate::modules::guard::EVENTS;
 
 /// Git's variables that choose the repository, the config or the objects
 /// it reads: Python's `git_env.REPO_ENV`. The agent's environment must not
@@ -157,12 +158,13 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
     )
 }
 
-/// The executable that `command`, registered in Git, runs as the guard of
-/// the hook `hook`, whether or not it is what [`git_guard`] writes:
-/// `<exe> guard <hook>` anywhere in it. None when it runs none.
-pub fn git_guard_exe(command: &str, hook: &str, home: &str) -> Option<String> {
+/// The executable that `command`, registered in Git, runs as the guard,
+/// whether or not it is what [`git_guard`] writes: `<exe> guard <hook>`
+/// anywhere in it, for any hook. None when it runs none.
+pub fn git_guard_exe(command: &str, home: &str) -> Option<String> {
     let words = split(command)?;
-    let run = words.windows(3).find(|w| w[1] == "guard" && w[2] == hook)?;
+    let mut runs = words.windows(3);
+    let run = runs.find(|w| w[1] == "guard" && EVENTS.contains(&w[2].as_str()))?;
     Some(expand_home(&run[0], home))
 }
 
@@ -262,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_registered_git_hook_names_its_executable() {
-        let exe = |command: &str| git_guard_exe(command, "pre-commit", "/home/me");
+        let exe = |command: &str| git_guard_exe(command, "/home/me");
         for path in ["/home/me/bin/x y", "/opt/side\ncar", "/opt/it's;x"] {
             let command = git_guard("pre-commit", &word(path, "/home/me"));
             assert_eq!(exe(&command).as_deref(), Some(path));
@@ -271,8 +273,8 @@ mod tests {
         let by_hand = "true && sidecar guard pre-commit \"$@\" || exit 1";
         assert_eq!(exe(by_hand).as_deref(), Some("sidecar"));
         for command in [
-            &git_guard("pre-push", "/x"),
             "guard pre-commit",
+            "/x guard post-commit",
             "/x guard",
             "/x guard pre-commit 'unbalanced",
         ] {

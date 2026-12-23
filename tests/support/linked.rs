@@ -109,8 +109,9 @@ impl Linked {
             }
         }
         command
-            // Where the user's own ignore file and Codex's config are.
+            // Where the user's own ignore file and the agents' configs are.
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME")
             .current_dir(&self.root)
             .envs(self.env(&self.at("bin")));

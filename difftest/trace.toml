@@ -180,7 +180,7 @@
 "test_doctor.DoctorTest.test_grant_removed_by_hand_before_a_relink" = "pending"
 "test_doctor.DoctorTest.test_identical_unowned_codex_keeps_its_note" = "pending"
 "test_doctor.DoctorTest.test_items_hidden_only_by_info_exclude_are_noted" = "pending"
-"test_doctor.DoctorTest.test_lazy_fetch_is_forbidden_only_for_doctor" = "rust:oss-sidecar/test/doctor::a_linked_checkout_in_order_is_ok"
+"test_doctor.DoctorTest.test_lazy_fetch_is_forbidden_only_for_doctor" = ["rust:oss-sidecar/test/link::git_may_fetch_what_it_needs", "rust:oss-sidecar/test/doctor::a_linked_checkout_in_order_is_ok"]
 "test_doctor.DoctorTest.test_legacy_pointer" = "pending"
 "test_doctor.DoctorTest.test_linked_worktree_items_are_checked" = "pending"
 "test_doctor.DoctorTest.test_lost_settings_entry" = "pending"

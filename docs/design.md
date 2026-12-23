@@ -2188,26 +2188,27 @@ sidecar --version                                      print the version
   partial clone fetch missing objects; `link` and `unlink`, which write anyway,
   let Git fetch. It checks the repository that holds the directory it runs in,
   whatever repository `GIT_DIR` and the like name. Where a check gets no answer,
-  as when Git fails in a sidecar that is no repository, it says so and goes on
-  with the others. Its advice follows what `link` would do, and a path `link`
-  cannot act on, such as one a `.gitignore` negation un-ignores, is reported as
-  such. Run in a linked checkout, it checks the link and, when the link checks
-  out, the sidecar, each reachable worktree's connection items against the
-  ownership records, the settings file Claude Code reads, whether Git runs the
-  guard's hooks there, and every ownership record, those of worktrees it cannot
-  reach included, since `unlink` stops short of them. A connection item the tool
-  made that is tracked is reported: the index or a commit then holds the
-  sidecar's path. From a linked worktree of a clone with a separate Git
-  directory, the main checkout's settings cannot be checked, which counts as not
-  checked. Run in the sidecar, it checks the sidecar alone: the manifest,
-  `config.md`, that `.state/`, and `translations/` where the manifest turns that
-  module on, is an ignored and untracked directory, uncommitted changes to
-  `config.md` or the manifest, failures in `.state/hook-errors.log`, one per
-  line, which you delete once read, and whether what it pushes to is private, as
-  below. In a clone with no link but ownership records, it reports the
-  unfinished `unlink` and checks the guard's hooks. Elsewhere it fails, unless
-  `--global` asks only for the hook registration: for each agent whose
-  configuration directory exists, every event the snippet registers, its
+  as when Git cannot read a config or the sidecar is not the root of a
+  repository, it says so and goes on with the others. Its advice follows what
+  `link` would do, and a path `link` cannot act on, such as one a `.gitignore`
+  negation un-ignores, is reported as such. Run in a linked checkout, it checks
+  the link and, when the link checks out, the sidecar, each reachable worktree's
+  connection items against the ownership records, the settings file Claude Code
+  reads, whether Git runs the guard's hooks there, and every ownership record,
+  those of worktrees it cannot reach included, since `unlink` stops short of
+  them. A connection item the tool made that is tracked is reported: the index
+  or a commit then holds the sidecar's path. From a linked worktree of a clone
+  with a separate Git directory, the main checkout's settings cannot be checked,
+  which counts as not checked. Run in the sidecar, it checks the sidecar alone:
+  the manifest, `config.md`, that `.state/`, and `translations/` where the
+  manifest turns that module on, is an ignored and untracked directory,
+  uncommitted changes to `config.md` or the manifest, failures in
+  `.state/hook-errors.log`, one per line, which you delete once read and which
+  it reads only while `.state/` is such a directory, and whether what it pushes
+  to is private, as below. In a clone with no link but ownership records, it
+  reports the unfinished `unlink` and checks the guard's hooks. Elsewhere it
+  fails, unless `--global` asks only for the hook registration: for each agent
+  whose configuration directory exists, every event the snippet registers, its
   executable, and whether the handler and its matcher still equal what `setup`
   prints; Claude Code's `disableAllHooks` and Project instructions; a disabled
   Antigravity entry; for Codex the hooks in `hooks.json` and in `config.toml`,
@@ -2402,8 +2403,9 @@ sidecar --version                                      print the version
   outdated rather than unregistered. It names the worktrees with records that an
   unfinished `unlink` left, and notes an `oss-sidecar.allowName` that names
   another directory. Of a sidecar whose manifest does not read, it checks only
-  what it pushes to, and it takes one that is no repository for one that does
-  not ignore its directories. The Python version takes Git 2.45 or later. Before
+  what it pushes to, it takes one that is no repository for one that does not
+  ignore its directories, and it takes a checkout whose Git config does not read
+  for one that is not linked. The Python version takes Git 2.45 or later. Before
   2.54 its `setup git` prints hook scripts for your global `core.hooksPath`
   instead, and how to run a hook already there from them; a repository's own
   `core.hooksPath` replaces them, which its `doctor` reports.

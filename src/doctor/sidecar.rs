@@ -4,7 +4,7 @@ use crate::NAME;
 use crate::base::posix_path::join;
 use crate::connection::gemini;
 use crate::connection::standing::{Standing, each};
-use crate::fsx::{Found, read_regular};
+use crate::fsx::{Found, read_regular, same_path};
 use crate::git::Git;
 use crate::hook::{LOG_NAME, session, session_start};
 use crate::manifest::{self, Manifest};
@@ -30,6 +30,20 @@ pub fn check(
         }
     };
     check_config(store, report);
+    // Else Git may answer for a repository that holds it.
+    let no_root = match super::toplevel(git, store) {
+        Ok(Some(top)) if same_path(&top, store).unwrap_or(false) => None,
+        Ok(_) => Some("it is not the root of a Git working tree".to_owned()),
+        Err(why) => Some(why.to_string()),
+    };
+    if let Some(why) = no_root {
+        let why = format!(
+            "{store}: what it ignores, whether it has changes and where it pushes to are \
+             unknown; {why}"
+        );
+        report.unchecked("unchecked", why);
+        return;
+    }
     if check_directories(git, store, translations, report) {
         check_log(store, report);
     }
@@ -56,7 +70,7 @@ fn check_manifest(manifest: &Manifest, report: &mut Report) {
     }
     for (module, reason) in &manifest.invalid {
         let then = match *module {
-            "guard" => "the guard stops every commit and push",
+            "guard" => "the guard stops every commit, and every push that does more than delete",
             _ => "hooks turn the module off",
         };
         let why = format!("{path}: [{module}] {reason}; {then}, and link refuses");
@@ -71,9 +85,14 @@ fn check_manifest(manifest: &Manifest, report: &mut Report) {
 fn check_config(store: &str, report: &mut Report) {
     let config = gemini::target(store);
     let size = match std::fs::metadata(&config) {
-        Ok(found) if found.is_file() => found.len(),
-        _ => {
-            let why = format!("{config}: no such file, and agents are pointed at it");
+        Ok(found) if found.is_file() => Ok(found.len()),
+        Ok(_) => Err("not a regular file".to_owned()),
+        Err(why) => Err(why.to_string()),
+    };
+    let size = match size {
+        Ok(size) => size,
+        Err(why) => {
+            let why = format!("{config}: {why}; agents are pointed at it");
             report.problem("missing", why);
             return;
         }
@@ -112,7 +131,8 @@ fn check_directories(git: &Git, store: &str, translations: bool, report: &mut Re
         report.problem("not-ignored", why);
     };
     if !state {
-        let then = "hooks log no failure there, and link moves nothing aside into it";
+        let then = "hooks log no failure there, those logged before are not shown here, and \
+                    link moves nothing aside into it";
         unusable(session::STATE_DIR, then);
     }
     if translations && !kept {

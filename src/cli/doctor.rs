@@ -5,7 +5,7 @@ use std::env;
 use super::{Printed, Result, run_with_git};
 use crate::NAME;
 use crate::base::posix_path::{basename, expanduser};
-use crate::doctor::{git_hooks, global, sidecar};
+use crate::doctor::{git_hooks, global, sidecar, toplevel};
 use crate::git::{self, Git, environment};
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::prelude::STORE_KEY;
@@ -19,6 +19,7 @@ enum Place {
     /// A clone that the guard checks.
     Clone,
     Elsewhere,
+    Unknown,
 }
 
 /// Checks the sidecar or the linked checkout that holds the working
@@ -30,7 +31,11 @@ pub(super) fn run(hooks: bool) -> Result<Printed> {
         let env: Vec<_> = env::vars_os().collect();
         let home = expanduser("~", env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
-        let place = check_place(git, cwd, &home, &mut report)?;
+        let place = check_place(git, cwd, &home, &mut report).unwrap_or_else(|why| {
+            let why = format!("{cwd}: whether it is linked is unknown; {why}");
+            report.unchecked("unchecked", why);
+            Place::Unknown
+        });
         if place == Place::Elsewhere && !hooks {
             let why = "is neither a sidecar nor a linked checkout; --global checks only the hooks";
             return Err(format!("{cwd} {why}").into());
@@ -48,7 +53,7 @@ pub(super) fn run(hooks: bool) -> Result<Printed> {
 
 /// Checks what holds `cwd`, if that is anything of the tool's.
 fn check_place(git: &Git, cwd: &str, home: &str, report: &mut Report) -> Result<Place> {
-    let Some(top) = git.toplevel(cwd)? else {
+    let Some(top) = toplevel(git, cwd)? else {
         return Ok(Place::Elsewhere);
     };
     if manifest::present(&top) {
@@ -104,7 +109,7 @@ fn check_linked(git: &Git, top: &str, linked: &str, home: &str, report: &mut Rep
 }
 
 /// Notes a name of the sidecar's directory, which the guard has from
-/// `paths`, that it lets pass in the clone.
+/// `paths`, that it does not look for in the clone.
 fn check_allowed_name(
     git: &Git,
     top: &str,
@@ -115,8 +120,8 @@ fn check_allowed_name(
     let names = paths.map(|path| basename(path.trim_end_matches('/')));
     if let Some(allowed) = allowed.filter(|allowed| names.contains(&allowed.as_str())) {
         let note = format!(
-            "the guard lets the sidecar's directory name {allowed} pass in this clone \
-             ({ALLOW_KEY}); it still checks the path"
+            "the guard does not look for the sidecar's directory name {allowed} in this clone \
+             ({ALLOW_KEY}), but still for its path and for the words in [guard] forbid"
         );
         report.add("note", note);
     }

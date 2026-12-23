@@ -58,7 +58,7 @@ pub fn check(git: &Git, cwd: &str, home: &str, report: &mut Report) -> Result<()
             1 => {}
             times => {
                 let keys = keys(&running);
-                let why = format!("git {event}: the guard runs {times} times: {keys}");
+                let why = format!("git {event}: the guard is registered {times} times: {keys}");
                 report.problem("duplicate", why);
             }
         }
@@ -68,8 +68,8 @@ pub fn check(git: &Git, cwd: &str, home: &str, report: &mut Report) -> Result<()
         {
             if isabs(&exe) && !prelude::executable_file(&exe) {
                 let why = format!(
-                    "git {event}: {exe} is not an executable file, so {key} stops every Git \
-                     command it runs for in a clone the guard checks"
+                    "git {event}: {exe}, which {key} runs, is not an executable file, so the \
+                     guard does not run"
                 );
                 report.problem("missing", why);
             } else if !isabs(&exe)
@@ -122,7 +122,7 @@ fn hooks(
         let command = commands.get(name)?;
         Some(Hook {
             key: format!("hook.{name}"),
-            exe: prelude::git_guard_exe(command, event, home)?,
+            exe: prelude::git_guard_exe(command, home)?,
             command: command.clone(),
             disabled: disabled.is_some(),
         })
