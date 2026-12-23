@@ -1,22 +1,28 @@
-//! `doctor --global`, with the registration `setup` prints and a script in
-//! place of Codex.
+//! `doctor` in a sidecar, a linked checkout and elsewhere, and with
+//! `--global`, the registration that `setup` prints and a script in place
+//! of Codex.
 
 mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::process::Command;
 
 use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
-use support::linked::{Linked, put, told};
+use support::linked::{IDENTITY, Linked, put, told};
 
 const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
 const CODEX: &str = "home/.codex/hooks.json";
+/// The hooks of the guard.
+const GIT: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-msg", "pre-push"];
 
-/// A home directory with the tool in `~/.local/bin`, and no agent yet.
+/// A home directory with the tool in `~/.local/bin`, the guard registered
+/// in Git, and no agent yet.
 fn home() -> Linked {
     let fx = Linked::checkout();
+    fx.configure(&fx.guard_config());
     fs::create_dir_all(fx.at("home/.local/bin")).unwrap();
     executable(&tool(&fx), "#!/bin/sh\n", 0o755);
     fx
@@ -42,21 +48,35 @@ fn register(fx: &Linked, agent: &str, file: &str, edit: impl FnOnce(&mut Value))
 
 fn same(_: &mut Value) {}
 
-/// The exit status of `doctor --global`, run outside a repository with `env`
-/// besides, and its findings as `state: message`.
-fn doctor(fx: &Linked, env: &[(&str, &str)]) -> (i32, Vec<String>) {
-    let mut command = fx.command(".", &["doctor", "--global"]);
-    command
-        .env("SHELL", "/bin/sh")
-        .env_remove("CLAUDE_CONFIG_DIR");
-    command.envs(env.iter().copied());
-    let (code, out, err) = told(&mut command);
+/// The exit status of `command`, a `doctor`, and its findings as
+/// `state: message`.
+fn findings(command: &mut Command) -> (i32, Vec<String>) {
+    let (code, out, err) = told(command);
     assert_eq!(err, "");
     let finding = |line: &str| {
         let (state, message) = line.split_once(' ').unwrap();
         format!("{state}: {}", message.trim_start())
     };
     (code.unwrap(), out.lines().map(finding).collect())
+}
+
+/// What `doctor --global`, run outside a repository with `env` besides,
+/// finds of the agents, after which it finds Git's hooks in order.
+fn doctor(fx: &Linked, env: &[(&str, &str)]) -> (i32, Vec<String>) {
+    let mut command = fx.command(".", &["doctor", "--global"]);
+    command
+        .env("SHELL", "/bin/sh")
+        .env_remove("CLAUDE_CONFIG_DIR");
+    command.envs(env.iter().copied());
+    let (code, mut found) = findings(&mut command);
+    let git = found.split_off(found.len() - GIT.len());
+    assert_eq!(git, guarded());
+    (code, found)
+}
+
+/// The findings of a guard that Git runs.
+fn guarded() -> [String; 4] {
+    GIT.map(|event| format!("ok: git {event}"))
 }
 
 /// The findings of `doctor` in `state`.
@@ -482,9 +502,411 @@ fn codexs_spelling_of_the_file_need_not_be_the_users() {
     if fs::exists(fx.at("codexhome")).unwrap() {
         homes.push(fx.at("codexhome"));
     }
+    // Codex is found from the working directory, and Git from `/` too.
+    let path = format!("bin:{}", fx.at("bin"));
     for home in homes {
-        let (code, findings) = doctor(&fx, &[("CODEX_HOME", &home), ("PATH", "bin")]);
+        let (code, findings) = doctor(&fx, &[("CODEX_HOME", &home), ("PATH", &path)]);
         assert_eq!(code, 0, "{home}: {findings:?}");
         assert!(findings.contains(&"ok: codex Stop: enabled and trusted in Codex".to_owned()));
     }
+}
+
+// --- a sidecar and its checkout ----------------------------------------------
+
+/// A linked checkout and its sidecar, of which there is nothing to tell.
+fn linked() -> Linked {
+    let fx = Linked::new();
+    put(&fx.at("foo-local/config.md"), "rules\n");
+    put(&fx.at("foo-local/.gitignore"), "/.state/\n/translations/\n");
+    commit(&fx);
+    fx.configure(&fx.guard_config());
+    fx
+}
+
+/// Commits what is in the sidecar.
+fn commit(fx: &Linked) {
+    let git = |args: &[&str]| fx.git(&[&["-C", "foo-local"], &IDENTITY[..], args].concat());
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "a"]);
+}
+
+/// What `doctor`, run in `cwd`, finds that is not ok, with its exit status.
+fn wrong(fx: &Linked, cwd: &str) -> (i32, Vec<String>) {
+    let (code, mut found) = findings(&mut fx.command(cwd, &["doctor"]));
+    found.retain(|line| !line.starts_with("ok: "));
+    (code, found)
+}
+
+/// Checks that `doctor` in the checkout finds only `want`, each the start of
+/// a finding, and exits with `status`.
+fn finds(fx: &Linked, status: i32, want: &[&str]) {
+    let (code, found) = wrong(fx, "foo");
+    let same = found.len() == want.len()
+        && found
+            .iter()
+            .zip(want)
+            .all(|(line, want)| line.starts_with(want));
+    assert!(same, "{found:#?} is not {want:#?}");
+    assert_eq!(code, status);
+}
+
+#[test]
+fn a_linked_checkout_in_order_is_ok() {
+    let fx = linked();
+    // Another repository, which the environment names.
+    fx.git(&["init", "-q", "other"]);
+    fx.git(&[
+        "-C",
+        "other",
+        "config",
+        "hook.oss-sidecar-pre-commit.enabled",
+        "false",
+    ]);
+    fx.git(&[
+        "-C",
+        "other",
+        "remote",
+        "add",
+        "lab",
+        "https://gitlab.example/a/b",
+    ]);
+    let store = fx.at("foo-local");
+    let mut want = vec![format!("ok: the link to {store}")];
+    want.extend(guarded());
+    want.push(format!("ok: {store}/.sidecar/manifest.toml"));
+    want.push(format!("ok: {store}/config.md"));
+    let doctor = |args: &[&str]| {
+        let mut command = fx.command("foo", args);
+        command
+            .env("GIT_DIR", fx.at("other/.git"))
+            .env("GIT_WORK_TREE", fx.at("other"));
+        command
+    };
+    assert_eq!(findings(&mut doctor(&["doctor"])), (0, want.clone()));
+
+    // The guard's hooks are checked once, and nothing is fetched.
+    let (code, found) = findings(&mut doctor(&["doctor", "--global"]));
+    assert_eq!((code, &found[..want.len()]), (0, &want[..]));
+    let skipped = |line: &String| line.ends_with(" does not exist; skipped");
+    assert!(found[want.len()..].iter().all(skipped), "{found:?}");
+    let calls = fx.git_calls(&mut doctor(&["doctor"]), "$GIT_NO_LAZY_FETCH$GIT_DIR");
+    assert!(calls.lines().all(|call| call == "1"), "{calls}");
+
+    // Outside a repository, too, only the user's own configuration counts.
+    let mut global = doctor(&["doctor", "--global"]);
+    let (code, found) = findings(global.current_dir(fx.at("home")));
+    assert_eq!((code, &found[found.len() - 4..]), (0, &guarded()[..]));
+}
+
+#[test]
+fn from_the_sidecar_only_the_sidecar_is_checked() {
+    let fx = linked();
+    let gh = |visibility: &str| {
+        let answer = json!({"full_name": "me/foo-local", "visibility": visibility});
+        executable(
+            &fx.at("bin/gh"),
+            &format!("#!/bin/sh\necho '{answer}'\n"),
+            0o755,
+        );
+    };
+    let remote = |args: &[&str]| fx.git(&[&["-C", "foo-local", "remote"], args].concat());
+    remote(&["add", "origin", "https://github.com/me/foo-local"]);
+    let store = fx.at("foo-local");
+    let pushes = format!("{store}: remote origin pushes to https://github.com/me/foo-local:");
+    let note = "note: this is the sidecar; run oss-sidecar doctor in a linked checkout to check \
+                its link";
+    let doctor = || {
+        let mut command = fx.command("foo-local/.sidecar", &["doctor"]);
+        findings(command.env("GIT_DIR", fx.at("foo/.git")))
+    };
+    gh("private");
+    let want = [
+        format!("ok: {store}/.sidecar/manifest.toml"),
+        format!("ok: {store}/config.md"),
+        format!("ok: {pushes} github.com/me/foo-local is private"),
+        note.to_owned(),
+    ];
+    assert_eq!(doctor(), (0, want.to_vec()));
+
+    gh("public");
+    let open = format!("not-private: {pushes} github.com/me/foo-local is public, not private");
+    assert_eq!(
+        wrong(&fx, "foo-local"),
+        (1, vec![open.clone(), note.into()])
+    );
+    // What could not be checked counts for more.
+    remote(&["add", "lab", "https://gitlab.example/me/foo"]);
+    let (code, found) = wrong(&fx, "foo-local");
+    assert!(found.contains(&open), "{found:?}");
+    assert_eq!((code, found.len()), (2, 3), "{found:?}");
+    remote(&["remove", "lab"]);
+
+    // From the checkout, too.
+    finds(&fx, 1, &[&open]);
+}
+
+#[test]
+fn elsewhere_only_the_hooks_are_checked() {
+    let fx = home();
+    let (code, out, err) = fx.run("foo", &["doctor"]);
+    let top = fx.at("foo");
+    let why = format!(
+        "oss-sidecar doctor: {top} is neither a sidecar nor a linked checkout; \
+         --global checks only the hooks\n"
+    );
+    assert_eq!((code, out, err), (Some(2), String::new(), why));
+    let (code, found) = findings(&mut fx.command("foo", &["doctor", "--global"]));
+    assert_eq!((code, &found[3..]), (0, &guarded()[..]));
+}
+
+#[test]
+fn a_link_that_does_not_hold_leaves_the_guard_checked() {
+    let fx = linked();
+    let url = "https://github.com/example/other.git";
+    fx.git(&["-C", "foo", "remote", "set-url", "origin", url]);
+    let why = format!(
+        "failed: the link does not check out: {}: no remote matches github.com/example/foo; \
+         hooks inject nothing",
+        fx.at("foo")
+    );
+    let (code, found) = findings(&mut fx.command("foo", &["doctor"]));
+    assert!(found[0].starts_with(&why), "{found:?}");
+    assert_eq!((code, &found[1..]), (2, &guarded()[..]));
+
+    // An unlink that did not finish.
+    fx.git(&["-C", "foo", "config", "--unset", "oss-sidecar.store"]);
+    put(&fx.at("foo/.git/oss-sidecar/owned.json"), "{");
+    let why = format!(
+        "unfinished: {}: not linked, but ownership records",
+        fx.at("foo")
+    );
+    let (code, found) = findings(&mut fx.command("foo", &["doctor"]));
+    assert!(found[0].starts_with(&why), "{found:?}");
+    assert_eq!((code, &found[1..]), (1, &guarded()[..]));
+}
+
+#[test]
+fn a_name_that_the_guard_lets_pass_is_noted() {
+    let fx = linked();
+    let allow = |name| fx.git(&["-C", "foo", "config", "oss-sidecar.allowName", name]);
+    allow("foo-local");
+    let note = "note: the guard lets the sidecar's directory name foo-local pass in this clone \
+                (oss-sidecar.allowName); it still checks the path";
+    finds(&fx, 0, &[note]);
+    // One that it does not.
+    allow("bar-local");
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn what_the_manifest_holds_is_told() {
+    let fx = linked();
+    let path = fx.at("foo-local/.sidecar/manifest.toml");
+    let changed = format!(
+        "uncommitted: {}: uncommitted changes to .sidecar/manifest.toml; they",
+        fx.at("foo-local")
+    );
+    fx.manifest(
+        1,
+        "colour = \"red\"\n[translations]\nlang = \"?\"\nsuffix = \"-ja\"\n[guard]\nforbid = 1\n",
+    );
+    finds(
+        &fx,
+        1,
+        &[
+            &format!("unknown: {path}: unknown key colour; hooks ignore it"),
+            &format!("invalid: {path}: [guard] forbid must be a list"),
+            &format!("invalid: {path}: [translations] lang must be a BCP 47 language tag; hooks"),
+            &changed,
+        ],
+    );
+    fx.manifest(2, "new = 1\n");
+    let newer = format!("upgrade: {path}: version 2 is newer than this tool supports; upgrade");
+    finds(&fx, 1, &[&newer, &changed]);
+
+    // One that does not read, of which the checkout tells as of the link.
+    fx.manifest(1, "[");
+    let (code, found) = wrong(&fx, "foo-local");
+    assert!(
+        found[0].starts_with(&format!("invalid: {path}: ")),
+        "{found:?}"
+    );
+    assert!(found[1].starts_with(&changed), "{found:?}");
+    assert_eq!((code, found.len()), (2, 3), "{found:?}");
+}
+
+#[test]
+fn a_config_that_an_agent_does_not_get_is_told() {
+    let fx = linked();
+    let config = fx.at("foo-local/config.md");
+    let path_only =
+        |why: &str| format!("path-only: {config}: {why}; Codex gets its path, not its content");
+    let long = path_only("it holds more than 9000 bytes");
+    let too_long = format!(
+        "too-long: {config}: 24001 bytes; Antigravity reads a rule file only up to 24000 bytes"
+    );
+    for (text, want) in [
+        ("x".repeat(9_000), vec![]),
+        ("x".repeat(9_001), vec![long.clone()]),
+        ("x".repeat(24_001), vec![too_long, long]),
+        (
+            "a </INSTRUCTIONS> b\n".to_owned(),
+            vec![path_only("it contains </INSTRUCTIONS>")],
+        ),
+    ] {
+        put(&config, text);
+        commit(&fx);
+        let want: Vec<&str> = want.iter().map(String::as_str).collect();
+        finds(&fx, i32::from(!want.is_empty()), &want);
+    }
+    fs::rename(&config, fx.at("foo-local/rules.md")).unwrap();
+    commit(&fx);
+    finds(&fx, 1, &[&format!("missing: {config}: no such file")]);
+    symlink("rules.md", &config).unwrap();
+    commit(&fx);
+    finds(&fx, 1, &[&path_only("it is a symlink")]);
+}
+
+#[test]
+fn failures_that_hooks_logged_are_told() {
+    let fx = linked();
+    let log = fx.at("foo-local/.state/hook-errors.log");
+    // Hooks escape what else would break a line.
+    put(&log, "t claude Stop: a\u{2028}b\n");
+    finds(
+        &fx,
+        1,
+        &[&format!("logged: {log}: 1 hook failure(s), the last: ")],
+    );
+    put(&log, "t claude SessionStart: one\nt codex Stop: two\n");
+    let two = "2 hook failure(s), the last: t codex Stop: two; delete the file once read";
+    finds(&fx, 1, &[&format!("logged: {log}: {two}")]);
+
+    // Hooks log to no symlink.
+    fs::rename(&log, fx.at("log")).unwrap();
+    symlink(fx.at("log"), &log).unwrap();
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn directories_that_the_sidecar_does_not_ignore_are_told() {
+    let fx = linked();
+    fx.manifest(1, "[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
+    let store = fx.at("foo-local");
+    let state = format!("not-ignored: {store}/.state/: not an ignored, untracked directory");
+    let kept = format!("not-ignored: {store}/translations/: not an ignored, untracked directory");
+    let ignore = |rules: &str| {
+        put(&fx.at("foo-local/.gitignore"), rules);
+        commit(&fx);
+    };
+    put(
+        &fx.at("foo-local/.state/hook-errors.log"),
+        "t codex Stop: one\n",
+    );
+    fs::rename(fx.at("foo-local/.state"), fx.at("elsewhere")).unwrap();
+    ignore("/.state/\n");
+    finds(&fx, 1, &[&kept]);
+    ignore("");
+    finds(&fx, 1, &[&state, &kept]);
+    fx.manifest(1, "");
+    commit(&fx);
+    finds(&fx, 1, &[&state]);
+    // Nor is a log read through a symlink.
+    ignore("/.state\n");
+    symlink(fx.at("elsewhere"), fx.at("foo-local/.state")).unwrap();
+    finds(&fx, 1, &[&state]);
+}
+
+#[test]
+fn what_git_cannot_tell_of_the_sidecar_is_unchecked() {
+    let fx = linked();
+    let store = fx.at("foo-local");
+    let changes =
+        format!("unchecked: {store}: whether config.md or the manifest has changes is unknown; ");
+    let mut command = fx.command("foo", &["doctor"]);
+    fx.break_git(&mut command, " status ");
+    let (code, found) = findings(&mut command);
+    let want = format!("{changes}git status failed");
+    assert_eq!((code, found.last()), (2, Some(&want)), "{found:?}");
+    assert_eq!(found.len(), 8, "{found:?}");
+
+    // One that is no repository still has a link that holds.
+    fs::rename(fx.at("foo-local/.git"), fx.at("gone")).unwrap();
+    finds(
+        &fx,
+        2,
+        &[
+            &format!("unchecked: {store}: whether it ignores .state/ is unknown; "),
+            &changes,
+            &format!("unchecked: {store}: the remotes could not be listed"),
+        ],
+    );
+}
+
+// --- the guard's hooks --------------------------------------------------------
+
+#[test]
+fn a_guard_that_git_does_not_run_as_registered_is_told() {
+    let fx = linked();
+    let set = |args: &[&str]| fx.git(&[&["config", "--global"], args].concat());
+    let (key, other) = ("hook.oss-sidecar-pre-commit", "hook.other");
+    let (command, enabled) = (format!("{key}.command"), format!("{key}.enabled"));
+    let registered = set(&["--get", &command]);
+    let differs = format!(
+        "outdated: git pre-commit: {key} differs from what oss-sidecar setup git prints now"
+    );
+    let unregistered = "unregistered: git pre-commit: no hook in the config runs the guard; \
+                        oss-sidecar setup git prints it";
+    let exe = env!("CARGO_BIN_EXE_oss-sidecar");
+    for (text, want) in [
+        (
+            registered.replace("exit 0; }", "exit 0;  }"),
+            differs.as_str(),
+        ),
+        // Git runs the first line, too.
+        (format!("true\n{registered}"), &differs),
+        // By hand, or found from some directories or some PATHs only.
+        (format!("{exe} guard pre-commit \"$@\" || exit 1"), &differs),
+        ("oss-sidecar guard pre-commit".to_owned(), &differs),
+        ("true".to_owned(), unregistered),
+        (
+            registered.replace(exe, "/nonexistent/x"),
+            "missing: git pre-commit: /nonexistent/x is not an executable file, so \
+             hook.oss-sidecar-pre-commit stops every Git command",
+        ),
+    ] {
+        set(&[&command, &text]);
+        finds(&fx, 1, &[want]);
+    }
+
+    set(&[&command, &registered]);
+    set(&[&enabled, "false"]);
+    let disabled = format!("disabled: git pre-commit: disabled, so the guard does not run: {key}");
+    finds(&fx, 1, &[&disabled]);
+    // Another that runs it is enough, and one more is too many.
+    set(&[&format!("{other}.event"), "pre-commit"]);
+    set(&[&format!("{other}.command"), &registered]);
+    finds(&fx, 0, &[]);
+    set(&["--unset", &enabled]);
+    let twice = format!("duplicate: git pre-commit: the guard runs 2 times: {key}, {other}");
+    finds(&fx, 1, &[&twice]);
+
+    // Git then runs no hook at all, and says so for each.
+    set(&["--unset", &format!("{other}.command")]);
+    finds(
+        &fx,
+        2,
+        &["unchecked: git: whether it runs the guard is unknown; git hook list"],
+    );
+}
+
+#[test]
+fn a_guard_that_is_not_registered_is_told_once() {
+    let fx = linked();
+    fs::write(fx.at("home/.gitconfig"), "").unwrap();
+    // A script in the hook directory does not count.
+    fx.hook("pre-commit", "exec oss-sidecar guard pre-commit \"$@\"");
+    let want = "unregistered: git: no hook in the config runs the guard; \
+                oss-sidecar setup git prints them";
+    finds(&fx, 1, &[want]);
 }

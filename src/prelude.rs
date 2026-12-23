@@ -67,10 +67,10 @@ pub fn executable_file(path: &str) -> bool {
         && rustix::fs::access(path, Access::EXEC_OK).is_ok()
 }
 
-/// `word`, a path, as the shell expands the home directory at its start.
+/// `word`, an executable of a registered command, with the home directory
+/// at its start as [`word`](fn@word) writes it.
 fn expand_home(word: &str, home: &str) -> String {
-    let starts = ["$HOME/", "${HOME}/", "~/"];
-    let rest = starts.iter().find_map(|start| word.strip_prefix(start));
+    let rest = word.strip_prefix("$HOME/");
     rest.map_or_else(|| word.to_owned(), |rest| join(home, rest))
 }
 
@@ -126,7 +126,7 @@ pub fn handler(agent: Agent, event: &str, exe: &str) -> Value {
 /// [`agent`] writes it: `<exe> hook <agent> <event>` at its end. None when it
 /// is not that hook.
 pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
-    let words = split(command).ok()?;
+    let words = split(command)?;
     let [.., exe, hook, name, last] = &words[..] else {
         return None;
     };
@@ -155,6 +155,15 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
          done; exit 0; }}; oss_sidecar_guard",
         lookup()
     )
+}
+
+/// The executable that `command`, registered in Git, runs as the guard of
+/// the hook `hook`, whether or not it is what [`git_guard`] writes:
+/// `<exe> guard <hook>` anywhere in it. None when it runs none.
+pub fn git_guard_exe(command: &str, hook: &str, home: &str) -> Option<String> {
+    let words = split(command)?;
+    let run = words.windows(3).find(|w| w[1] == "guard" && w[2] == hook)?;
+    Some(expand_home(&run[0], home))
 }
 
 #[cfg(test)]
@@ -237,8 +246,6 @@ mod tests {
         for word in [
             word("/home/me/bin/x y", "/home/me"),
             "'/home/me/bin/x y'".to_owned(),
-            "~/'bin/x y'".to_owned(),
-            "${HOME}/'bin/x y'".to_owned(),
         ] {
             assert_eq!(exe(&agent(Agent::Codex, "Stop", &word)), mine);
         }
@@ -248,6 +255,26 @@ mod tests {
             "/x hook codex Stop more",
             "hook codex Stop",
             "echo 'unbalanced",
+        ] {
+            assert_eq!(exe(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_registered_git_hook_names_its_executable() {
+        let exe = |command: &str| git_guard_exe(command, "pre-commit", "/home/me");
+        for path in ["/home/me/bin/x y", "/opt/side\ncar", "/opt/it's;x"] {
+            let command = git_guard("pre-commit", &word(path, "/home/me"));
+            assert_eq!(exe(&command).as_deref(), Some(path));
+        }
+        // By hand.
+        let by_hand = "true && sidecar guard pre-commit \"$@\" || exit 1";
+        assert_eq!(exe(by_hand).as_deref(), Some("sidecar"));
+        for command in [
+            &git_guard("pre-push", "/x"),
+            "guard pre-commit",
+            "/x guard",
+            "/x guard pre-commit 'unbalanced",
         ] {
             assert_eq!(exe(command), None, "{command}");
         }

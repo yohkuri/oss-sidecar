@@ -16,6 +16,10 @@ pub const PATH: &str = "GEMINI.md";
 /// Where the symlink points: a file in the sidecar's root.
 pub const CONFIG_MD: &str = "config.md";
 
+/// The most of a rule file that Antigravity reads (docs bundled with
+/// Antigravity 1.5.18).
+pub const RULE_LIMIT: u64 = 24_000;
+
 /// What is at the path, whatever Git makes of it: whether the tool may write
 /// there is its [`Standing`](super::standing::Standing).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +39,16 @@ pub enum State {
 /// Where the tool's symlink points for the sidecar at `store`.
 pub fn target(store: &str) -> String {
     join(store, CONFIG_MD)
+}
+
+/// What is wrong with a `config.md` of `size` bytes, which messages call
+/// `shown`, or None.
+pub fn size_problem(shown: &str, size: u64) -> Option<String> {
+    (size > RULE_LIMIT).then(|| {
+        format!(
+            "{shown}: {size} bytes; Antigravity reads a rule file only up to {RULE_LIMIT} bytes"
+        )
+    })
 }
 
 /// What is there in the worktree at `top`, for the sidecar at `store`.

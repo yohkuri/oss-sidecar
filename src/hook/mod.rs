@@ -11,7 +11,7 @@
 mod events;
 pub mod repair;
 pub mod session;
-mod session_start;
+pub(crate) mod session_start;
 mod translations;
 mod workspace;
 

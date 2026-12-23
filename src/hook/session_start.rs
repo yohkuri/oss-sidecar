@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
-use std::io::Read;
+use std::io::{self, Read};
 use std::ops::Range;
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -25,7 +25,7 @@ use crate::agents::Agent;
 use crate::base::posix_path::{self, join};
 use crate::connection::gemini::{self, CONFIG_MD};
 use crate::fsx::{self, FileType};
-use crate::git::{Call as GitCall, Git, status_paths};
+use crate::git::{self, Git, status_paths};
 use crate::link::Linked;
 use crate::manifest::{Handoff, MANIFEST_PATH};
 use crate::modules::handoff;
@@ -161,7 +161,7 @@ impl Start<'_> {
         }
         // Antigravity shows no notice at session start.
         if call.agent.start_notices() {
-            let changed = uncommitted(self.git, self.store())?;
+            let changed = uncommitted(self.git, self.store())?.unwrap_or_default();
             if !changed.is_empty() {
                 call.notices.push(format!(
                     "{PREFIX}the sidecar has uncommitted changes to {}; review them.",
@@ -320,7 +320,7 @@ fn inline_config(context: &mut [String], checkout: &str, config: &str) {
     let Some((pointer, rest)) = context.split_first_mut() else {
         return;
     };
-    let Some(text) = read_inline(config) else {
+    let Ok(text) = read_inline(config) else {
         return;
     };
     let inline = inlined(checkout, &text, config);
@@ -330,39 +330,49 @@ fn inline_config(context: &mut [String], checkout: &str, config: &str) {
     }
 }
 
-/// `config.md`'s text, if it can go inline: a regular file, not through a
-/// symlink, of UTF-8 within the limit and without the closing tag.
-fn read_inline(config: &str) -> Option<String> {
+/// `config.md`'s text, or why it cannot go inline: it has to be a regular
+/// file, not through a symlink, of UTF-8 within the limit and without the
+/// closing tag.
+pub(crate) fn read_inline(config: &str) -> std::result::Result<String, String> {
+    let failed = |e: io::Error| e.to_string();
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(config)
-        .ok()?;
-    if fsx::fstat(&file).ok()?.kind() != FileType::RegularFile {
-        return None;
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => "it is a symlink".to_owned(),
+            _ => failed(e),
+        })?;
+    if fsx::fstat(&file).map_err(failed)?.kind() != FileType::RegularFile {
+        return Err("it is no regular file".to_owned());
     }
     let mut data = Vec::new();
-    file.take(INLINE_LIMIT as u64 + 1)
-        .read_to_end(&mut data)
-        .ok()?;
-    let text = String::from_utf8(data).ok()?;
-    (text.len() <= INLINE_LIMIT && !text.contains(INLINE_CLOSE)).then_some(text)
+    let mut start = file.take(INLINE_LIMIT as u64 + 1);
+    start.read_to_end(&mut data).map_err(failed)?;
+    if data.len() > INLINE_LIMIT {
+        return Err(format!("it holds more than {INLINE_LIMIT} bytes"));
+    }
+    let text = String::from_utf8(data).map_err(|_| "it is not UTF-8")?;
+    match text.contains(INLINE_CLOSE) {
+        true => Err(format!("it contains {INLINE_CLOSE}")),
+        false => Ok(text),
+    }
 }
 
 /// `config.md` and the manifest where they have changes not committed;
-/// none when `git status` failed, such as on a failing clean filter.
-fn uncommitted(git: &Git, store: &str) -> Result<Vec<&'static str>> {
+/// None when `git status` failed, such as on a failing clean filter.
+pub(crate) fn uncommitted(
+    git: &Git,
+    store: &str,
+) -> std::result::Result<Option<Vec<&'static str>>, git::Error> {
     let mut args = vec!["status", "--porcelain", "-z", "--untracked-files=all", "--"];
     args.extend(REVIEW);
-    let output = git.run(&args, store, GitCall::UNCHECKED)?;
-    if output.code != 0 {
-        return Ok(Vec::new());
-    }
+    let Some(output) = git.find(&args, store)? else {
+        return Ok(None);
+    };
     let changed = status_paths(&output.stdout);
-    Ok(REVIEW
-        .into_iter()
-        .filter(|path| changed.iter().any(|c| c == path))
-        .collect())
+    let held = |path: &&str| changed.iter().any(|c| c == path);
+    Ok(Some(REVIEW.into_iter().filter(held).collect()))
 }
 
 #[cfg(test)]

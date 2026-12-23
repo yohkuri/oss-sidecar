@@ -25,7 +25,7 @@ use crate::rt::Deadline;
 
 /// The sidecar's directory of what is private to this machine, as Git is
 /// asked about it, and as its name.
-const STATE_DIR: &str = ".state/";
+pub const STATE_DIR: &str = ".state/";
 pub const STATE: &str = STATE_DIR.split_at(STATE_DIR.len() - 1).0;
 const SESSIONS: &str = "sessions";
 /// A larger file is not this tool's, and starts over.

@@ -67,6 +67,14 @@ impl Linked {
         self.configure("[user]\n\tname = a\n\temail = a@example.com\n");
     }
 
+    /// The Git config that registers the guard, as `setup git` prints it.
+    pub fn guard_config(&self) -> String {
+        let args = ["setup", "git", "--exe", env!("CARGO_BIN_EXE_oss-sidecar")];
+        let (code, out, err) = self.run("home", &args);
+        assert_eq!(code, Some(0), "{err}");
+        out
+    }
+
     /// Makes every repository run the shell script `body` as its Git hook
     /// `hook`.
     pub fn hook(&self, hook: &str, body: &str) {
