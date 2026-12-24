@@ -1,0 +1,3 @@
+# The version that the probes need; without this file, ruff would also read the
+# user's own settings.
+target-version = "py314"

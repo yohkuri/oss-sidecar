@@ -9,17 +9,14 @@ This guide is for working on oss-sidecar itself. To use the tool, see the
 - [rustup](https://rustup.rs/). `rust-toolchain.toml` pins the toolchain, with
   rustfmt and clippy; `rustup toolchain install` installs it.
 - Git, as in the README's [Requirements](README.md#requirements).
-- Python 3.14 or later, for the probes, the scripts and the Python tests.
-- [uv](https://docs.astral.sh/uv/) for the checks. `scripts/check` installs the
-  versions of ruff and ty that `uv.lock` pins.
+- Python 3.14 or later, for the probes and their tests.
+- [uv](https://docs.astral.sh/uv/), whose `uvx` runs the ruff and ty that check
+  the probes.
 - Node 22 or later, for the Markdown check, which runs markdownlint-cli2
   through `npx`.
 
-The tool is the Rust package in `src/`. `src/oss_sidecar` holds the Python
-version it was ported from. That one is no longer released, and stays with its
-tests only until it is removed. See
-[Implementation](docs/design.md#implementation) for how tests and reviews weigh
-ease of use, simplicity and compatibility.
+See [Implementation](docs/design.md#implementation) for how tests and reviews
+weigh ease of use, simplicity and compatibility.
 
 To try a command from your checkout without installing it:
 
@@ -49,27 +46,6 @@ python3 -m unittest discover -b -s probes             # all of them
 python3 -m unittest discover -b -s probes -k <name>   # those whose name has it
 ```
 
-The tests of the Python version:
-
-```sh
-python3 tests/run.py               # the whole Python suite, in parallel
-python3 tests/run.py test_remote   # one module, class or test
-python3 tests/run.py -v -j 4       # each test's result, with 4 workers
-python3 tests/run.py -j 1          # the suite as loaded, in one process
-```
-
-`tests/run.py` runs one worker process per available CPU, since most of a
-test's time is spent waiting for the Git commands it starts. The whole suite
-takes about two minutes this way on a 10-core Mac, and several times longer in
-one process.
-
-A Python test that runs Git, the CLI or `gh` should derive from `RepoTestCase`
-in `tests/helpers.py`. It gives each test a throwaway directory, `HOME` and
-global Git config, so your own Git and agent configuration stays out, and puts a
-stub `gh` first on `PATH`; `FakeGh` answers the calls a test expects, so the
-test needs no network or login. A test that derives from `unittest.TestCase`
-gets none of this.
-
 ## Checks
 
 ```sh
@@ -77,21 +53,16 @@ scripts/check            # the working tree
 scripts/check --staged   # what the index holds, as a commit would get it
 ```
 
-`scripts/check` runs `ruff format --check`, `ruff check`, `ty check`,
-`cargo fmt --check`, `cargo clippy` with warnings as errors and
-markdownlint-cli2, and only reports. To fix what can be fixed:
+`scripts/check` runs `cargo fmt --check` and `cargo clippy` with warnings as
+errors, then `ruff format --check`, `ruff check` and `ty check` on the probes,
+then markdownlint-cli2, and only reports. To fix what can be fixed:
 
 ```sh
-uv run --only-group dev ruff format .
-uv run --only-group dev ruff check --fix .
 cargo fmt
+uvx ruff@0.17.6 format probes
+uvx ruff@0.17.6 check --fix probes
 npx --yes markdownlint-cli2@0.24.2 --fix <file>
 ```
-
-`python3 scripts/check_packages.py` builds the wheel and the sdist and lists
-what `cargo package` would ship, and fails if the Python packages hold a Rust
-or Cargo file or the Cargo package holds anything but its Rust sources and
-metadata.
 
 Markdown is wrapped at 80 columns; tables and fenced blocks are not.
 
@@ -111,20 +82,13 @@ the pull request held the same tree. To run them on `main` by hand, use
 `gh workflow run test.yml`.
 
 - `check`: `scripts/check` and the tests of the probes, on Ubuntu.
-- `rust`: on Ubuntu, `cargo deny check`, a release build and
-  `scripts/check_packages.py`.
+- `rust`: on Ubuntu, `cargo deny check` and a release build.
 - `rust-test (ubuntu-latest, …)` and `rust-test (macos-latest, …)`:
   `cargo test --locked` for two of the three targets that releases ship,
   x86-64 Linux with musl and macOS on Apple silicon. The third, Linux on arm64,
   is only built and started, by `release.yml`.
-- `test (ubuntu-latest)` and `test (macos-latest)`: `python tests/run.py -v`
-  with Python 3.14.
-- `git-versions (2.45.4, …)` and `git-versions (2.54.1, …)`: on Ubuntu, the
-  Python tests with Git built from source, at the oldest version the Python
-  version supports and at the first that runs config-based hooks, the oldest
-  that the Rust version supports. With 2.54.1, the Rust tests run too, and
-  `REQUIRE_CONFIG_HOOKS` makes the Python tests of config-based hooks fail
-  instead of skipping.
+- `git-oldest`: on Ubuntu, `cargo test --locked` with glibc and with Git 2.54.1,
+  the oldest that the tool supports, built from source.
 
 A pull request that changes how releases are built, or `Cargo.toml` or
 `Cargo.lock`, also runs the `build` jobs of `release.yml`; see
@@ -134,8 +98,8 @@ When GitHub has no macOS runner free, it cancels the job after about 15 minutes
 without starting it, and the run counts as failed. Run only those jobs again
 with `gh run rerun <run id> --failed`. If they still get no runner, the
 maintainer may run these on a Mac instead, with the pull request's head checked
-out and nothing changed: `python3 tests/run.py`, `cargo test --locked` and, for
-a `build` job, `scripts/package`, then the packed executable with `--version`.
+out and nothing changed: `cargo test --locked` and, for a `build` job,
+`scripts/package`, then the packed executable with `--version`.
 
 ## Pull requests
 

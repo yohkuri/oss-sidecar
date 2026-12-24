@@ -1,6 +1,5 @@
 //! What hooks keep per session: `.state/sessions/<agent>-<session id>.json`
-//! in the sidecar, Python's `session`. The Python version reads and writes
-//! the same files.
+//! in the sidecar, Python's `session`.
 //!
 //! The caller checks that the sidecar ignores `.state/` first. Each update
 //! takes an `flock` on the session's file and replaces it by one rename.

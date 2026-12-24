@@ -161,8 +161,8 @@ impl Setup {
         self.command(args).output().unwrap()
     }
 
-    /// The executable at $HOME/.local/bin/sidecar, where the registration
-    /// vectors have it.
+    /// The executable at $HOME/.local/bin/sidecar, where the cases of
+    /// tests/registration.json have it.
     fn in_home(&self) -> String {
         let bin = format!("{}/home/.local/bin", self.dir.path());
         std::fs::create_dir_all(&bin).unwrap();
@@ -182,10 +182,10 @@ impl Setup {
 }
 
 #[test]
-fn setup_prints_what_python_prints() {
-    // The vectors register $HOME/.local/bin/sidecar, which the snippet
-    // writes from $HOME whatever the home is.
-    let rows = support::rows("registration.json");
+fn setup_prints_the_registered_snippets() {
+    // The cases register $HOME/.local/bin/sidecar, which the snippet writes
+    // from $HOME whatever the home is.
+    let rows = support::registrations();
     let expected = |name: &str| rows[name]["expected"].as_str().expect("a string");
     let fx = Setup::new("2.54.0");
     let exe = fx.in_home();
@@ -244,7 +244,7 @@ fn setup_registers_the_oss_sidecar_on_path() {
 
 #[test]
 fn setup_writes_a_path_under_home_from_home() {
-    let rows = support::rows("registration.json");
+    let rows = support::registrations();
     let fx = Setup::new("2.54.0");
     let exe = fx.in_home();
     for named in [exe.as_str(), "~/.local/bin/sidecar"] {
@@ -255,7 +255,7 @@ fn setup_writes_a_path_under_home_from_home() {
             "{named}"
         );
     }
-    // Any path under HOME, not only the one the vectors register.
+    // Any path under HOME, not only the one the cases register.
     let bin = format!("{}/home/bin", fx.dir.path());
     std::fs::create_dir(&bin).unwrap();
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_oss-sidecar"), format!("{bin}/x")).unwrap();

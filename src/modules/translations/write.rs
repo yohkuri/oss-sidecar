@@ -13,7 +13,7 @@ use crate::manifest::Translations;
 use crate::markdown::structure_mismatch;
 use crate::modules::handoff;
 
-/// The lock in the sidecar's `.state/`, which the Python version takes too.
+/// The lock in the sidecar's `.state/`.
 const LOCK: &str = "translations.lock";
 
 /// Why a command wrote nothing.
@@ -56,7 +56,7 @@ impl From<super::Error> for Error {
 }
 
 /// The lock that a command holds while it writes translations or records,
-/// so that two of them, also of the two versions, lose no entry.
+/// so that two of them lose no entry.
 #[must_use]
 pub struct Writing {
     _file: File,

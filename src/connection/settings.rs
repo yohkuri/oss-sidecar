@@ -2,7 +2,7 @@
 //! Claude Code reads and writes too. Every other key and entry stays. See
 //! "`settings.local.json`" in docs/design.md.
 //!
-//! The Python version reads and writes the same entries.
+//! A clone that the Python version linked has the same entries.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

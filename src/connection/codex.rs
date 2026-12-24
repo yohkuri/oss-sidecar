@@ -152,8 +152,8 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
     made.record_done(git_dir, records)
 }
 
-/// The tool's `config.toml` for the sidecar at `store`. The Python version
-/// compares it byte for byte.
+/// The tool's `config.toml` for the sidecar at `store`. [`is_config`] compares
+/// a file with it byte for byte.
 pub fn config(store: &str) -> String {
     // A JSON string is a valid TOML basic string.
     let root = Value::from(store);
@@ -282,7 +282,7 @@ mod tests {
             let roots = &table["sandbox_workspace_write"]["writable_roots"];
             assert_eq!(roots.as_array().unwrap()[0].as_str(), Some(store));
         }
-        // What the Python version writes, and compares byte for byte.
+        // The bytes in the clones that are linked already.
         assert_eq!(
             config("/a \"b\"/d\u{e9}"),
             "[sandbox_workspace_write]\nwritable_roots = [\"/a \\\"b\\\"/d\u{e9}\"]\n"

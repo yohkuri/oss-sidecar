@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     fn note_names_keep_plain_branches_and_digest_others() {
-        // Each from Python; tests/vectors/names.json has more. A plain name
+        // The names must not change, or a branch loses its note. A plain name
         // keeps up to 100 bytes once `/` is `%2F`.
         assert_eq!(
             note_name(&format!("refs/heads/{}", "a".repeat(101))),
@@ -759,6 +759,11 @@ mod tests {
         assert_eq!(
             note_name("refs/heads/a_\u{c9}\u{c9}b"),
             "a__b+5d430d4ba828208b"
+        );
+        // An upper-case letter too, since `A` and `a` may be one file.
+        assert_eq!(
+            note_name("refs/heads/Feature/Login"),
+            "_eature_ogin+4d5585f571b4ae18"
         );
         assert_eq!(note_name("refs/heads/"), "+2f45e9004837ac63");
         assert_eq!(

@@ -2,10 +2,10 @@
 //! `prelude`.
 //!
 //! An unlinked repository never starts the tool: the prelude asks Git for
-//! the link and exits 0 when there is none. The strings match Python's byte
-//! for byte but for the executable, since `doctor` compares the registered
-//! commands with them and Codex trusts a hook by its command (D7). See
-//! "Hooks: one global dispatcher" and "guard" in docs/design.md.
+//! the link and exits 0 when there is none. tests/registration.json holds the
+//! strings as they are registered: `doctor` compares the registered commands
+//! with them, and Codex trusts a hook by its command. See "Hooks: one global
+//! dispatcher" and "guard" in docs/design.md.
 
 use serde_json::{Value, json};
 

@@ -2313,9 +2313,9 @@ oss-sidecar --version                                      print the version
   what agents, scripts and you can observe, such as outputs, what messages tell
   you and exit codes.
 - **The Python version** came first; its last state is at the tag
-  `python-final`. Full compatibility with it is not a goal. The files both read
-  and write, such as `owned.json`, session state, hook logs and translation
-  records, keep their form, so that either can follow the other on a machine.
+  `python-final`. Full compatibility with it is not a goal, but the tool reads
+  what it left in linked clones and sidecars, such as `owned.json` and
+  translation records.
 - **Layout**: the comment at the head of each module under `src/` says what it
   holds.
 - **Git**: 2.54 or later, the first to run hooks named in its config, as the

@@ -8,7 +8,7 @@
 //! record left with nothing to keep is deleted. See "Ownership" in
 //! docs/design.md.
 //!
-//! The Python version reads and writes the same files.
+//! A clone that the Python version linked has records of the same form.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -298,7 +298,7 @@ fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
 
 /// Where the common record keeps the sidecars that the clone was linked to
 /// before, since a `link` that could not write an item left their paths in
-/// it. The Python version keeps the list, but neither reads nor extends it.
+/// it.
 const EARLIER: &str = "earlier";
 
 /// Whether `value`, where there is one, is a list whose every element is
@@ -636,7 +636,7 @@ mod tests {
         assert!(any(dir.path()).unwrap());
     }
 
-    /// A record as the Python version writes it, with a key no version knows.
+    /// A record as the Python version wrote it, with a key no version knows.
     const PYTHON: &str = r#"{
   "items": [
     {

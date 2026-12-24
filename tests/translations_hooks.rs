@@ -230,16 +230,6 @@ impl Tx {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    /// Changes the state of Claude Code's session with `change`.
-    fn edit_state(&self, change: impl FnOnce(&mut Value)) {
-        let path = self.at("foo-local/.state/sessions/claude-s1.json");
-        let mut state = fs::read_to_string(&path)
-            .map(|text| serde_json::from_str(&text).unwrap())
-            .unwrap_or_else(|_| json!({}));
-        change(&mut state);
-        put(&path, state.to_string());
-    }
-
     /// Makes the sidecar's `.untranslated` unreadable, so that no
     /// translation can be checked, until [`Tx::readable`].
     fn unreadable(&self) {
@@ -801,25 +791,6 @@ fn antigravity_continues_only_a_turn_that_stopped_normally() {
     tx.edit_as("antigravity", &tx.readme(), "# foo\n\nMore.\n", "");
     let out = tx.call("antigravity", "Stop", json!({"executionNum": 0}));
     assert_eq!(decision(&out), None);
-}
-
-#[test]
-fn a_block_an_earlier_version_gave_is_not_repeated() {
-    // The state as the Python version leaves it after it blocked.
-    let tx = Tx::new();
-    tx.edit("# foo\n\nMore.\n");
-    let real = tx.real(&tx.readme());
-    let root = tx.real(&tx.at("foo"));
-    let entry = json!({"sha": tx.digest(), "worktree": root, "stop": "blocked"});
-    tx.edit_state(|state| state["written"] = json!({real.clone(): entry}));
-    let out = tx.stop(false);
-    assert_eq!(decision(&out), None);
-    assert!(
-        out.notices().contains("still has no matching translation"),
-        "{:?}",
-        out.json
-    );
-    assert_eq!(tx.stop(false).json, json!({}));
 }
 
 // --- What a shell command changed --------------------------------------------
