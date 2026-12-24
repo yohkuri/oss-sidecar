@@ -378,6 +378,9 @@ you commit or push contains:
 - the sidecar's directory name
 - a word in the manifest's `[guard] forbid`
 
+It does not know the name of the sidecar's own repository. Where that differs
+from the directory name, add it to `forbid`.
+
 At commit time it checks the staged added lines, the names of added, copied
 and renamed files, symlink targets, and the message. Before a push it checks
 every commit not yet published, with its full message, the destination ref

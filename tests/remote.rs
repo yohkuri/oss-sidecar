@@ -555,7 +555,8 @@ fn a_creation_that_failed() {
             &[
                 &unknown,
                 why,
-                "make sure that an empty private repository is there",
+                "make sure that an empty private repository is there for it, under another \
+                 name if this one is taken, then ",
                 &by_hand,
             ],
         );

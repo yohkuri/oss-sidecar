@@ -2058,8 +2058,8 @@ oss-sidecar --version                                      print the version
   configuration, `https` when unset; any value but `ssh` or `https` is refused.
   It shows `host/owner/name` on stderr and asks; declining writes nothing.
 
-  Once the sidecar is built, it records the first commit and the branch `HEAD`
-  names, and creates the repository with
+  Once the sidecar is built, `new` records its first commit and the branch
+  `HEAD` names, and creates the repository with
   `gh api --hostname <host> --method POST user/repos`, with `name`,
   `private: true` and `auto_init: false`, and goes on only when the reply has an
   integer `id` and the `full_name` `owner/name`. Just before the push it reads

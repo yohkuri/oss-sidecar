@@ -127,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_one_that_made_a_directory_is_told_so() {
+    fn a_directory_that_is_there_already_is_no_error() {
         let dir = TestDir::new();
         make_dir(&dir.at("new")).unwrap();
         assert!(std::fs::metadata(dir.at("new")).unwrap().is_dir());
