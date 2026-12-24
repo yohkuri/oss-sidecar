@@ -6,7 +6,6 @@
 mod support;
 
 use std::ffi::OsStr;
-use std::fmt::Write;
 use std::os::unix::fs::symlink;
 
 use oss_sidecar::agents::Agent;
@@ -35,30 +34,8 @@ fn json_cases_match_python() {
 fn text_cases_match_python() {
     check("text.json", |operation, row| {
         Some(Ok(match operation {
-            "splitlines" => Value::from(text::splitlines(str_arg(row, 0))),
-            "strip" => Value::from(text::strip(str_arg(row, 0))),
             "one_line" => Value::from(text::one_line(str_arg(row, 0))),
-            "casefold" => Value::from(text::casefold(str_arg(row, 0))),
             "nfc" => Value::from(text::nfc(str_arg(row, 0))),
-            "isspace" => {
-                let spaces = (0..=0x10ffff_u32)
-                    .filter(|&c| char::from_u32(c).is_some_and(text::is_space))
-                    .map(Value::from)
-                    .collect();
-                Value::Array(spaces)
-            }
-            "bytes.strip" => {
-                let raw = hex(&row["args"][0]);
-                let stripped = text::strip_bytes(&raw);
-                let mut digits = String::with_capacity(stripped.len() * 2);
-                for b in stripped {
-                    write!(digits, "{b:02x}").unwrap();
-                }
-                serde_json::json!({ "hex": digits })
-            }
-            // A str is UTF-8 here, so readable() would return it unchanged;
-            // text that is not UTF-8 waits for the guard's port.
-            "readable" | "readable_bytes" => return None,
             "shlex.quote" => Value::from(shlex::quote(str_arg(row, 0))),
             "shlex.split" => {
                 return Some(shlex::split(str_arg(row, 0)).map(Value::from).ok_or(()));
@@ -78,9 +55,7 @@ fn realpath_among(path: &str, links: &Value) -> Result<Value, ()> {
         symlink(target, posix_path::join(&base, name)).expect("a new link");
     }
     let real = posix_path::realpath(&posix_path::join(&base, path)).map_err(drop)?;
-    posix_path::relpath(&real, &base)
-        .map(Value::from)
-        .map_err(drop)
+    Ok(Value::from(posix_path::below(&real, &base)))
 }
 
 #[test]
@@ -137,7 +112,6 @@ fn path_cases_match_python() {
                 Ok(Value::from(joined))
             }
             "abspath" => result(posix_path::abspath(arg(0))),
-            "relpath" => result(posix_path::relpath(arg(0), arg(1))),
             "expanduser" => result(posix_path::expanduser(arg(0), Some(OsStr::new(arg(1))))),
             "realpath" => realpath_among(arg(0), &args[1]),
             // Run by tests/which_vectors.rs, as it changes the working

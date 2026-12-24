@@ -628,9 +628,10 @@ where the two are the same.
   call that does not return, and exits at most 1.5 seconds after the deadline,
   also when the agent does not read what it writes. A save of the session's
   state that has begun its last step, the rename, is let finish for up to a
-  second. Every Git command a hook runs takes
-  `--no-optional-locks`, so `git status` neither writes the index nor holds
-  `index.lock` against the agent's own commit (docs), and
+  second. A signal that ends the tool itself, such as SIGINT, does not reach the
+  Git command it waits for, which ends by itself. Every Git command a hook runs
+  takes `--no-optional-locks`, so `git status` neither writes the index nor
+  holds `index.lock` against the agent's own commit (docs), and
   `-c core.fsmonitor=false`, so a sidecar that turns fsmonitor on gets no daemon
   started by a hook. `GIT_NO_LAZY_FETCH=1` keeps a partial clone from fetching
   missing objects over the network and writing packs; a command that needs them
@@ -2307,10 +2308,10 @@ oss-sidecar --version                                      print the version
   Claude Code and Codex an unlinked repository never starts the tool.
 - **Releases** hold an executable for macOS on Apple silicon and for Linux on
   x86-64 and arm64. The Linux ones are linked statically with musl, so they run
-  whatever C library the system has. musl looks up a home directory, for `~user`
-  in `--exe` or when `HOME` is unset, in `/etc/passwd` and through a running
-  `nscd` (source), so without `nscd` it does not find a user that only another
-  source, such as LDAP, knows.
+  whatever C library the system has. When `HOME` is empty or unset, musl looks
+  up the home directory in `/etc/passwd` and through a running `nscd` (source),
+  so without `nscd` it does not find a user that only another source, such as
+  LDAP, knows.
 - **Priorities**: what matters is the tool's own ease of use and the simplicity
   of its design and implementation. Extreme inputs are not a goal, and tests and
   reviews follow the same priority. Decisions that fail safe are kept, and so is

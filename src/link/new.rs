@@ -365,11 +365,8 @@ fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
         // Below a file, so that Git finds none.
         ("GIT_GRAFT_FILE", "/dev/null/grafts"),
     ]);
-    let call = Call {
-        env: Some(&env),
-        ..Call::CHECKED
-    };
-    let listed = git.run(&["ls-tree", "-r", "-z", "HEAD"], store, call)?;
+    let git = Git::new(git.deadline(), &env);
+    let listed = git.run(&["ls-tree", "-r", "-z", "HEAD"], store, Call::CHECKED)?;
     let listed = git::decode(&listed.stdout)?;
     // "<mode> <type> <object>\t<path>", by the path in NFC: Git on macOS
     // turns names in NFD into NFC (core.precomposeUnicode).
@@ -405,7 +402,7 @@ fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
         return Err(why.into());
     }
     for path in READ {
-        let blob = git.run(&["cat-file", "blob", entries[path].1], store, call)?;
+        let blob = git.run(&["cat-file", "blob", entries[path].1], store, Call::CHECKED)?;
         if blob.stdout != files[path] {
             let why = format!(
                 "the first commit holds another {path} than the one written; a Git hook or filter \

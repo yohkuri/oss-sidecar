@@ -17,7 +17,6 @@ use serde_json::{Map, Value, json};
 
 use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, dirname, join, realpath};
-use crate::base::text::{self, repr};
 use crate::fsx::{self, FileType};
 use crate::git::{self, Git, is_object_id};
 use crate::manifest::HandoffSettings;
@@ -271,7 +270,7 @@ fn first_line(path: &str) -> Option<String> {
 pub fn head_commit(git: &Git, worktree: &str) -> Result<Option<String>, git::Error> {
     let args = ["rev-parse", "-q", "--verify", "HEAD^{commit}"];
     if let Some(output) = git.ask(&args, worktree)? {
-        let head = text::strip(git::decode(&output.stdout)?);
+        let head = git::decode(&output.stdout)?.trim();
         if !head.is_empty() {
             return Ok(Some(head.to_owned()));
         }
@@ -622,7 +621,7 @@ fn lint_header<'a>(
         let value = lines
             .next()
             .and_then(|line| line.strip_prefix(key)?.strip_prefix(": "))
-            .filter(|value| !text::strip(value).is_empty());
+            .filter(|value| !value.trim().is_empty());
         if value.is_none() {
             report.problem("header", format!("{path}: line {n} must be `{key}: ...`"));
         }
@@ -643,10 +642,7 @@ fn lint_header<'a>(
             }
             Ok(false) => report.problem(
                 "header",
-                format!(
-                    "{path}: line 1: {} is not a full branch ref, refs/heads/...",
-                    repr(branch)
-                ),
+                format!("{path}: line 1: '{branch}' is not a full branch ref, refs/heads/..."),
             ),
             Err(e) => report.unchecked(
                 "unchecked",
@@ -657,10 +653,7 @@ fn lint_header<'a>(
     if let Some(head) = head.filter(|h| *h != UNBORN && !is_object_id(h)) {
         report.problem(
             "header",
-            format!(
-                "{path}: line 2: {} is neither a full commit id nor {UNBORN}",
-                repr(head)
-            ),
+            format!("{path}: line 2: '{head}' is neither a full commit id nor {UNBORN}"),
         );
     }
 }
@@ -685,19 +678,19 @@ fn lint_sections(path: &str, found: &Outline, settings: &HandoffSettings, report
         let (n, title) = (section.line, section.title.as_str());
         match settings.sections.iter().position(|s| s == title) {
             None => {
-                let names: Vec<String> = settings.sections.iter().map(|s| repr(s)).collect();
+                let names: Vec<String> =
+                    settings.sections.iter().map(|s| format!("'{s}'")).collect();
                 report.problem(
                     "section",
                     format!(
-                        "{path}: line {n}: section {} is not one of {}",
-                        repr(title),
+                        "{path}: line {n}: section '{title}' is not one of {}",
                         names.join(", ")
                     ),
                 );
             }
             Some(i) if seen[i] => report.problem(
                 "section",
-                format!("{path}: line {n}: section {} again", repr(title)),
+                format!("{path}: line {n}: section '{title}' again"),
             ),
             Some(i) => seen[i] = true,
         }
@@ -707,8 +700,7 @@ fn lint_sections(path: &str, found: &Outline, settings: &HandoffSettings, report
             report.problem(
                 "too-long",
                 format!(
-                    "{path}: line {n}: section {} has {} lines; at most {max}",
-                    repr(title),
+                    "{path}: line {n}: section '{title}' has {} lines; at most {max}",
                     section.count
                 ),
             );
@@ -1426,7 +1418,7 @@ mod tests {
         let report = Lint::new().main(plain_note("refs/heads/main\0", HEAD));
         assert_eq!(
             found(&report, "header"),
-            ["line 1: 'refs/heads/main\\x00' is not a full branch ref, refs/heads/..."]
+            ["line 1: 'refs/heads/main\0' is not a full branch ref, refs/heads/..."]
         );
     }
 

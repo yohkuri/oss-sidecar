@@ -12,7 +12,7 @@ use crate::report::Report;
 pub(super) fn run(dry_run: bool) -> Result<Printed> {
     with_git_writing(|git, cwd| {
         let top = worktree_root(git, cwd)?;
-        let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
+        let home = posix_path::home(env::var_os("HOME").as_deref())?;
         let mut report = Report {
             dry_run,
             ..Report::new()

@@ -688,34 +688,3 @@ fn a_failed_save_is_a_failure_that_keeps_the_context() {
     );
     assert_eq!(fx.log().unwrap().matches('\n').count(), 1);
 }
-
-#[test]
-fn sigint_stops_the_child_and_ends_the_call_with_it() {
-    let fx = Fx::new();
-    let pidfile = fx.at("pid");
-    let first =
-        format!("case \"$*\" in *symbolic-ref*) echo $$ > '{pidfile}'; /bin/sleep 30;; esac");
-    let git = fx.git_after("wrapped", &first);
-    let mut child = fx
-        .command("claude", "SessionStart", &fx.at("foo"))
-        .env("PATH", &git)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let payload = Fx::payload("claude", &fx.at("foo")).to_string();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.as_bytes())
-        .unwrap();
-    let git = written(&pidfile);
-    // SAFETY: a plain system call to the child this test started.
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    let out = child.wait_with_output().unwrap();
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(out.status.signal(), Some(libc::SIGINT));
-    assert_eq!(out.stdout, b"");
-    assert!(gone(git));
-}

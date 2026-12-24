@@ -16,9 +16,9 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
+use crate::base;
 use crate::base::env::var;
-use crate::base::posix_path::{abspath, basename, dirname, join, normpath, user_home};
-use crate::base::{self, text};
+use crate::base::posix_path::{self, abspath, basename, dirname, join, normpath};
 use crate::fsx::{FileType, Found, path_kind, read_regular};
 
 /// The key that makes Codex look for the project root in another way.
@@ -140,13 +140,9 @@ pub fn home(env: &[(OsString, OsString)]) -> Result<String, Error> {
         }
         return Ok(home.to_owned());
     }
-    let home = user_home(var(env, "HOME")).and_then(|home| home.map(|h| abspath(&h)).transpose());
+    let home = posix_path::home(var(env, "HOME")).and_then(|home| abspath(&home));
     match home {
-        Ok(Some(home)) => Ok(join(&home, ".codex")),
-        Ok(None) => Err(Error::NoHome(
-            "Codex finds no home directory: HOME is empty or unset, and the account has none"
-                .to_owned(),
-        )),
+        Ok(home) => Ok(join(&home, ".codex")),
         Err(e) => Err(Error::NoHome(format!("the home directory: {e}"))),
     }
 }
@@ -167,9 +163,8 @@ fn projects(data: &Table) -> Result<BTreeMap<String, Level>, String> {
             Some(Some(Value::String(level))) if level == "trusted" => Level::Trusted,
             Some(Some(Value::String(level))) if level == "untrusted" => Level::Untrusted,
             _ => {
-                let key = text::repr(key);
                 return Err(format!(
-                    "projects.{key} is not a project with a trust_level Codex reads"
+                    "projects.'{key}' is not a project with a trust_level Codex reads"
                 ));
             }
         };
@@ -308,7 +303,7 @@ fn line(directory: &str, name: &str) -> Option<String> {
     let Ok(Found::File(data)) = read_regular(directory, name) else {
         return None;
     };
-    let text = text::strip(str::from_utf8(&data).ok()?);
+    let text = str::from_utf8(&data).ok()?.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
 

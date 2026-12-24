@@ -23,7 +23,7 @@ pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
     let exe = executable(exe, home.as_deref(), None)?;
     // The home the snippet writes as $HOME: the shell's, not the one a `~`
     // in --exe named.
-    let home = posix_path::expanduser("~", home.as_deref())?;
+    let home = posix_path::home(home.as_deref())?;
     let exe = prelude::word(&exe, &home);
     let snippet = match target {
         Target::Agent(agent) => snippet(agent, &exe),

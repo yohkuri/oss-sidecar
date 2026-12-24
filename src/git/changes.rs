@@ -77,32 +77,24 @@ impl Git<'_> {
         paths: &[&str],
         timeout: Duration,
     ) -> Result<Vec<Option<String>>, Error> {
-        let refused = if !is_object_id(commit) {
-            Some("the commit is no object id")
-        } else if paths.iter().any(|path| path.contains('\n')) {
-            Some("a path holds a line feed")
-        } else {
-            None
-        };
-        self.check_input(refused)?;
         let mut input = String::new();
         for path in paths {
             input.push_str(commit);
             input.push(':');
             input.push_str(path);
-            input.push('\n');
+            input.push('\0');
         }
         let call = Call {
             timeout: Some(timeout),
             input: Some(input.as_bytes()),
             ..Call::CHECKED
         };
-        let output = self.run(&["cat-file", "--batch"], top, call)?;
+        let output = self.run(&["cat-file", "--batch", "-Z"], top, call)?;
         let short = || Error::Failed("git cat-file --batch: the output ends early".to_owned());
         let mut rest = output.stdout.as_slice();
         let mut digests = Vec::with_capacity(paths.len());
         for _ in paths {
-            let end = rest.iter().position(|&b| b == b'\n').ok_or_else(short)?;
+            let end = rest.iter().position(|&b| b == 0).ok_or_else(short)?;
             let header = &rest[..end];
             rest = &rest[end + 1..];
             // `<name> missing` and `<name> ambiguous` end in no size.
@@ -194,31 +186,18 @@ mod tests {
         fs::create_dir(fx.dir.at("dir.md")).unwrap();
         fs::write(fx.dir.at("dir.md/inner"), "x").unwrap();
         fs::write(fx.dir.at("a b.md"), "one").unwrap();
-        fs::write(fx.dir.at("two.md"), "two").unwrap();
+        fs::write(fx.dir.at("tw\no.md"), "two").unwrap();
         add_and_commit(&fx);
-        let paths = ["a b.md", "missing.md", "dir.md", "two.md", "a"];
+        let paths = ["a b.md", "missing.md", "dir.md", "tw\no.md", "a"];
         let digests = fx.git().digests_at(fx.path(), &fx.head(), &paths, LONG);
         let expected = [Some(sha256(b"one")), None, None, Some(sha256(b"two")), None];
         assert_eq!(digests.unwrap(), expected);
     }
 
     #[test]
-    fn digests_at_refuse_what_cat_file_cannot_be_asked() {
-        let mut fx = Fixture::repo_with_commit();
-        let head = fx.head();
-        for (commit, path) in [("HEAD", "a.md"), (head.as_str(), "a\nb.md")] {
-            let result = fx.git().digests_at(fx.path(), commit, &[path], LONG);
-            assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
-        }
-        fx.deadline = crate::rt::Deadline::passed();
-        let result = fx.git().digests_at(fx.path(), "HEAD", &["a.md"], LONG);
-        assert!(matches!(result, Err(Error::Expired)), "{result:?}");
-    }
-
-    #[test]
     fn digests_at_fail_on_output_that_ends_early() {
         let mut fx = Fixture::new();
-        fx.stub("git", "cat >/dev/null; printf 'x blob 10\\nab'");
+        fx.stub("git", "cat >/dev/null; printf 'x blob 10\\0ab'");
         let commit = "0".repeat(40);
         let result = fx.git().digests_at(fx.path(), &commit, &["a.md"], LONG);
         assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");

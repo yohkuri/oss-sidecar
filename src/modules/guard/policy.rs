@@ -3,7 +3,6 @@
 use super::{Problem, Repo, Result, Stop};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
-use crate::base::text;
 use crate::git::Git;
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
@@ -35,7 +34,7 @@ impl Word {
             Kind::Forbidden => "the forbidden word",
         };
         Problem {
-            text: format!("{place}: holds {label} {}", text::repr(&self.text)),
+            text: format!("{place}: holds {label} '{}'", self.text),
             can_be_allowed: self.kind == Kind::Name,
         }
     }

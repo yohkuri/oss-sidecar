@@ -5,7 +5,7 @@ use std::ffi::OsString;
 
 use super::{Printed, Result, run_with_git};
 use crate::NAME;
-use crate::base::posix_path::expanduser;
+use crate::base::posix_path;
 use crate::doctor::{checkout, git_hooks, global, sidecar};
 use crate::git::{Git, environment};
 use crate::prelude::STORE_KEY;
@@ -27,7 +27,7 @@ enum Place {
 pub(super) fn run(hooks: bool) -> Result<Printed> {
     // Whatever repository the environment names, and fetching nothing.
     run_with_git(environment(), |git, cwd| {
-        let home = expanduser("~", env::var_os("HOME").as_deref())?;
+        let home = posix_path::home(env::var_os("HOME").as_deref())?;
         let env: Vec<_> = env::vars_os().collect();
         let mut report = Report::new();
         let place = check_place(git, &env, cwd, &home, &mut report).unwrap_or_else(|why| {

@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use toml::{Table, Value};
 
-use crate::base::{self, posix_path, text};
+use crate::base::{self, posix_path};
 use crate::markdown::heading_title;
 use crate::public::{RepoId, parse_public};
 
@@ -269,7 +269,7 @@ fn positive_integer(value: &Value) -> Option<i64> {
 /// A string that is one whole line: not empty, without a line break.
 fn one_line(value: &Value) -> Option<&str> {
     let s = value.as_str()?;
-    (!s.is_empty() && !s.contains(text::is_line_break)).then_some(s)
+    (!s.is_empty() && !s.contains(['\n', '\r'])).then_some(s)
 }
 
 fn check_handoff(table: &Value) -> Result<HandoffSettings, &'static str> {
@@ -282,11 +282,7 @@ fn check_handoff(table: &Value) -> Result<HandoffSettings, &'static str> {
     else {
         return Err(SECTIONS);
     };
-    let section = |s| {
-        one_line(s)
-            .filter(|s| !text::strip(s).is_empty())
-            .ok_or(SECTIONS)
-    };
+    let section = |s| one_line(s).filter(|s| !s.trim().is_empty()).ok_or(SECTIONS);
     let sections = [section(a)?, section(b)?, section(c)?];
     let [a, b, c] = sections;
     if a == b || b == c || a == c {
@@ -550,7 +546,6 @@ forbid = ["notes/"]
                     "[guard]\nforbid = [\"\"]",
                     "[guard]\nforbid = \"x\"",
                     "[guard]\nforbid = [\"a\\nb\"]",
-                    "[guard]\nforbid = [\"a\\u2028\"]",
                     "guard = []",
                 ],
             ),

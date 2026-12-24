@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use super::run::{Call, Error, Git};
-use crate::base::text;
 use crate::rt::Expired;
 use crate::rt::proc::{self, Options};
 
@@ -30,20 +29,10 @@ impl Git<'_> {
     }
 
     /// The remote's first fetch URL, with `url.<base>.insteadOf` applied;
-    /// None when Git names none, or a URL of more than one line, which
-    /// Python would cut at its first. An empty URL is empty, while Python
-    /// takes it for none: neither matches.
+    /// None when Git names none.
     pub fn remote_fetch_url(&self, cwd: &str, name: &str) -> Result<Option<String>, Error> {
         // A name may start with `-`.
-        let args = ["remote", "get-url", "--", name];
-        let Some(output) = self.find(&args, cwd)? else {
-            return Ok(None);
-        };
-        let mut url = String::from_utf8(output.stdout).map_err(|_| Error::NotUtf8)?;
-        if url.ends_with('\n') {
-            url.pop();
-        }
-        Ok((!url.contains('\n')).then_some(url))
+        self.find_text(&["remote", "get-url", "--", name], cwd)
     }
 
     /// Every URL that Git pushes to through the remote, with
@@ -143,14 +132,14 @@ impl Git<'_> {
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
         let (mut hostname, mut port) = (None, None);
-        for line in text::splitlines(&stdout) {
+        for line in stdout.lines() {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
             let found = match key {
                 "hostname" => &mut hostname,
                 "port" => &mut port,
                 _ => continue,
             };
-            found.get_or_insert_with(|| text::strip(value));
+            found.get_or_insert_with(|| value.trim());
         }
         let Ok(port) = port.map_or(Ok(SSH_PORT), str::parse) else {
             return Ok(None);
@@ -204,16 +193,6 @@ mod tests {
         assert_eq!(url("origin").as_deref(), Some("https://h.example/o/n"));
         assert_eq!(url("-dash").as_deref(), Some("https://h.example/o/d"));
         assert_eq!(url("missing"), None);
-    }
-
-    #[test]
-    fn a_fetch_url_of_more_than_one_line_is_none() {
-        let fx = Fixture::repo();
-        for url in ["https://h.example/o/n\nx", "https://h.example/o/n\n"] {
-            fx.setup(&["config", "remote.origin.url", url]);
-            let got = fx.git().remote_fetch_url(fx.path(), "origin").unwrap();
-            assert_eq!(got, None, "{url:?}");
-        }
     }
 
     #[test]
@@ -275,13 +254,9 @@ mod tests {
         let missing = join(fx.path(), "missing");
         let git = fx.git();
         let not_started = |result: &Result<Option<String>, Error>| {
-            matches!(
-                result,
-                Err(Error::Child {
-                    source: proc::Error::NotStarted(_),
-                    ..
-                })
-            )
+            result
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("could not start"))
         };
         let url = git.remote_fetch_url(&missing, "origin");
         assert!(not_started(&url), "{url:?}");

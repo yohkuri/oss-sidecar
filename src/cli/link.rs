@@ -35,7 +35,7 @@ pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
             return Err(why.into());
         }
         let store = here.filter(|_| in_sidecar);
-        let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
+        let home = posix_path::home(env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
         let store = store.as_deref();
         let done = connect::link(git, &home, store, &top, allow_name, false, &mut report);

@@ -8,7 +8,6 @@ use super::message;
 use super::policy::{Policy, first_in};
 use super::published::Published;
 use super::{Problem, Repo, Result, Stop};
-use crate::base::text;
 use crate::git::{Call, Git, is_object_id};
 
 const REWRITE_COMMIT: &str = "write the commit again with i18n.commitEncoding unset";
@@ -71,8 +70,8 @@ pub fn updates(input: &[u8]) -> Result<Vec<Update<'_>>> {
     match unread {
         None => Ok(updates),
         Some(line) => Err(Stop::new(format!(
-            "cannot read what Git pushes from {}",
-            text::repr(&String::from_utf8_lossy(line))
+            "cannot read what Git pushes from '{}'",
+            String::from_utf8_lossy(line)
         ))),
     }
 }

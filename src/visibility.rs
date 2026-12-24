@@ -5,7 +5,7 @@
 //! another host. See Visibility under CLI in docs/design.md.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::git::{Git, SSH_PORT, SSH_TIMEOUT};
 use crate::github::{self, LATE, Repository, is_host, is_word, redact};
@@ -40,7 +40,7 @@ type Answer = (State, String);
 /// The environment of `git` must not choose another repository, as
 /// `GIT_DIR` would.
 pub fn check(git: &Git, store: &str) -> Result<Vec<Finding>, Expired> {
-    let deadline = Deadline::armed(Instant::now(), TIMEOUT)?;
+    let deadline = Deadline::after(TIMEOUT);
     Ok(check_by(&git.by(&deadline), store))
 }
 

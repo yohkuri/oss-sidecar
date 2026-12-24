@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::env::var;
+use crate::base::json;
 use crate::base::posix_path::{isabs, join, utf8};
 use crate::base::which::which;
-use crate::base::{json, text};
 use crate::codex::live::{self, Status};
 use crate::codex::{args, trust};
 use crate::fsx::read_file;
@@ -383,9 +383,9 @@ fn check_shell(env: Env, report: &mut Report) {
     match ran {
         Err(why) => report.unchecked("shell", format!("{run}: {why}")),
         Ok(output) if !output.stdout.is_empty() => {
-            let shown = text::repr(&start(&output.stdout));
+            let shown = start(&output.stdout);
             let why = format!(
-                "{run} printed {shown}; Codex runs hooks this way if it uses this shell, \
+                "{run} printed '{shown}'; Codex runs hooks this way if it uses this shell, \
                  and the text turns their JSON into plain context"
             );
             report.problem("shell", why);

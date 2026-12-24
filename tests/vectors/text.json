@@ -1,128 +1,4 @@
 {
-  "bytes_strip_ascii": {
-    "args": [
-      {
-        "hex": "0b20097b7d0d0a0c"
-      }
-    ],
-    "expected": {
-      "hex": "7b7d"
-    },
-    "operation": "bytes.strip"
-  },
-  "bytes_strip_blank": {
-    "args": [
-      {
-        "hex": "200a20"
-      }
-    ],
-    "expected": {
-      "hex": ""
-    },
-    "operation": "bytes.strip"
-  },
-  "bytes_strip_other": {
-    "args": [
-      {
-        "hex": "1c7b7da0"
-      }
-    ],
-    "expected": {
-      "hex": "1c7b7da0"
-    },
-    "operation": "bytes.strip"
-  },
-  "casefold_breaks": {
-    "args": [
-      "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm"
-    ],
-    "expected": "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm",
-    "operation": "casefold"
-  },
-  "casefold_carriage": {
-    "args": [
-      "\r\r\n\n\r"
-    ],
-    "expected": "\r\r\n\n\r",
-    "operation": "casefold"
-  },
-  "casefold_case": {
-    "args": [
-      "Straße Σﬁ CAFÉ 가"
-    ],
-    "expected": "strasse σfi café 가",
-    "operation": "casefold"
-  },
-  "casefold_controls": {
-    "args": [
-      "\u0000\u001b\\  "
-    ],
-    "expected": "\u0000\u001b\\  ",
-    "operation": "casefold"
-  },
-  "casefold_empty": {
-    "args": [
-      ""
-    ],
-    "expected": "",
-    "operation": "casefold"
-  },
-  "casefold_spaces": {
-    "args": [
-      "\u001c 　a b\t​"
-    ],
-    "expected": "\u001c 　a b\t​",
-    "operation": "casefold"
-  },
-  "casefold_trailing": {
-    "args": [
-      "a\n\nb\n"
-    ],
-    "expected": "a\n\nb\n",
-    "operation": "casefold"
-  },
-  "casefold_unicode_16": {
-    "args": [
-      "꟎ ᫙〯"
-    ],
-    "expected": "꟎ ᫙〯",
-    "operation": "casefold"
-  },
-  "isspace": {
-    "args": [],
-    "expected": [
-      9,
-      10,
-      11,
-      12,
-      13,
-      28,
-      29,
-      30,
-      31,
-      32,
-      133,
-      160,
-      5760,
-      8192,
-      8193,
-      8194,
-      8195,
-      8196,
-      8197,
-      8198,
-      8199,
-      8200,
-      8201,
-      8202,
-      8232,
-      8233,
-      8239,
-      8287,
-      12288
-    ],
-    "operation": "isspace"
-  },
   "line_control": {
     "args": [
       "a\nb\t "
@@ -347,50 +223,6 @@
     "expected": "'文.md'",
     "operation": "shlex.quote"
   },
-  "raw": {
-    "args": [
-      {
-        "hex": "61ff"
-      }
-    ],
-    "expected": "a\\udcff",
-    "operation": "readable_bytes"
-  },
-  "read_control": {
-    "args": [
-      "a\nb\t "
-    ],
-    "expected": "a\nb\t ",
-    "operation": "readable"
-  },
-  "read_empty": {
-    "args": [
-      ""
-    ],
-    "expected": "",
-    "operation": "readable"
-  },
-  "read_quote": {
-    "args": [
-      "it's here"
-    ],
-    "expected": "it's here",
-    "operation": "readable"
-  },
-  "read_safe": {
-    "args": [
-      "docs/a.md"
-    ],
-    "expected": "docs/a.md",
-    "operation": "readable"
-  },
-  "read_unicode": {
-    "args": [
-      "文.md"
-    ],
-    "expected": "文.md",
-    "operation": "readable"
-  },
   "split_control": {
     "args": [
       "'a\nb\t '"
@@ -559,151 +391,6 @@
       "文.md"
     ],
     "operation": "shlex.split"
-  },
-  "splitlines_breaks": {
-    "args": [
-      "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm"
-    ],
-    "expected": [
-      "a",
-      "b",
-      "c",
-      "d",
-      "e",
-      "f",
-      "g",
-      "h",
-      "i",
-      "j",
-      "k",
-      "l\u001fm"
-    ],
-    "operation": "splitlines"
-  },
-  "splitlines_carriage": {
-    "args": [
-      "\r\r\n\n\r"
-    ],
-    "expected": [
-      "",
-      "",
-      "",
-      ""
-    ],
-    "operation": "splitlines"
-  },
-  "splitlines_case": {
-    "args": [
-      "Straße Σﬁ CAFÉ 가"
-    ],
-    "expected": [
-      "Straße Σﬁ CAFÉ 가"
-    ],
-    "operation": "splitlines"
-  },
-  "splitlines_controls": {
-    "args": [
-      "\u0000\u001b\\  "
-    ],
-    "expected": [
-      "\u0000\u001b",
-      "\\  "
-    ],
-    "operation": "splitlines"
-  },
-  "splitlines_empty": {
-    "args": [
-      ""
-    ],
-    "expected": [],
-    "operation": "splitlines"
-  },
-  "splitlines_spaces": {
-    "args": [
-      "\u001c 　a b\t​"
-    ],
-    "expected": [
-      "",
-      " 　a b",
-      "\t​"
-    ],
-    "operation": "splitlines"
-  },
-  "splitlines_trailing": {
-    "args": [
-      "a\n\nb\n"
-    ],
-    "expected": [
-      "a",
-      "",
-      "b"
-    ],
-    "operation": "splitlines"
-  },
-  "splitlines_unicode_16": {
-    "args": [
-      "꟎ ᫙〯"
-    ],
-    "expected": [
-      "꟎ ᫙〯"
-    ],
-    "operation": "splitlines"
-  },
-  "strip_breaks": {
-    "args": [
-      "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm"
-    ],
-    "expected": "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm",
-    "operation": "strip"
-  },
-  "strip_carriage": {
-    "args": [
-      "\r\r\n\n\r"
-    ],
-    "expected": "",
-    "operation": "strip"
-  },
-  "strip_case": {
-    "args": [
-      "Straße Σﬁ CAFÉ 가"
-    ],
-    "expected": "Straße Σﬁ CAFÉ 가",
-    "operation": "strip"
-  },
-  "strip_controls": {
-    "args": [
-      "\u0000\u001b\\  "
-    ],
-    "expected": "\u0000\u001b\\",
-    "operation": "strip"
-  },
-  "strip_empty": {
-    "args": [
-      ""
-    ],
-    "expected": "",
-    "operation": "strip"
-  },
-  "strip_spaces": {
-    "args": [
-      "\u001c 　a b\t​"
-    ],
-    "expected": "a b\t​",
-    "operation": "strip"
-  },
-  "strip_trailing": {
-    "args": [
-      "a\n\nb\n"
-    ],
-    "expected": "a\n\nb",
-    "operation": "strip"
-  },
-  "strip_unicode_16": {
-    "args": [
-      "꟎ ᫙〯"
-    ],
-    "expected": "꟎ ᫙〯",
-    "operation": "strip"
   },
   "unclosed": {
     "args": [

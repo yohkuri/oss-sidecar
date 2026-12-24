@@ -1,10 +1,7 @@
 //! What Git says about itself and the repository around a directory:
 //! Python's `git.version`, `git_dir`, `has_head` and `OBJECT_ID`.
 
-use regex::Regex;
-
 use super::run::{Call, Error, Git};
-use crate::base::text;
 
 /// The oldest Git the tool works with, as major and minor: the first that
 /// runs hooks named in its config, as the guard is registered.
@@ -21,10 +18,15 @@ pub fn is_object_id(text: &str) -> bool {
 /// The version in `git --version`, as its first `major.minor[.patch]`,
 /// with a missing patch level read as 0.
 fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    let pattern = Regex::new(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?").expect("a valid pattern");
-    let found = pattern.captures(text)?;
-    let number = |i| found.get(i).map_or(Ok(0), |m| m.as_str().parse());
-    Some((number(1).ok()?, number(2).ok()?, number(3).ok()?))
+    let version = text.split(' ').find(|word| word.contains('.'))?;
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((
+        major,
+        minor,
+        parts.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+    ))
 }
 
 impl Git<'_> {
@@ -32,12 +34,8 @@ impl Git<'_> {
     /// is read.
     fn version(&self) -> Result<(u32, u32, u32), Error> {
         let text = self.out(&["--version"], "/", Call::CHECKED)?;
-        parse_version(&text).ok_or_else(|| {
-            Error::Failed(format!(
-                "cannot read the Git version from {}",
-                text::repr(&text)
-            ))
-        })
+        parse_version(&text)
+            .ok_or_else(|| Error::Failed(format!("cannot read the Git version from '{text}'")))
     }
 
     /// Refuses a Git older than [`MIN_VERSION`].

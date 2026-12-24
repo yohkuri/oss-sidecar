@@ -133,7 +133,7 @@ impl Plan {
         let args = ["config", "get", "git_protocol", "--host", &host];
         let protocol = github::print(git, &host, &args, GH_TIMEOUT)
             .map_err(|why| failed("gh's git_protocol", why))?;
-        let ssh = match text::strip(&String::from_utf8_lossy(&protocol)) {
+        let ssh = match String::from_utf8_lossy(&protocol).trim() {
             "" | "https" => false,
             "ssh" => true,
             _ => {
@@ -425,7 +425,7 @@ fn reason(output: &Output) -> Option<String> {
         .iter()
         .find_map(|error| {
             let text = error.as_str().or_else(|| error["message"].as_str())?;
-            Some(text::strip(text)).filter(|text| !text.is_empty())
+            Some(text.trim()).filter(|text| !text.is_empty())
         })
         .map(redact)
 }

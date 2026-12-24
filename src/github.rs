@@ -7,7 +7,6 @@ use std::io;
 use std::time::Duration;
 
 use crate::base::json::{self, Value};
-use crate::base::text;
 use crate::git::Git;
 use crate::rt::proc::{self, Options, Output};
 
@@ -178,7 +177,7 @@ pub fn failure(output: &Output) -> String {
 /// The lines on the stderr of a program that are not blank.
 pub(crate) fn said(output: &Output) -> Vec<String> {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let lines = stderr.lines().map(text::strip);
+    let lines = stderr.lines().map(str::trim);
     let lines = lines.filter(|line| !line.is_empty());
     lines.map(str::to_owned).collect()
 }
@@ -191,7 +190,7 @@ pub fn redact(text: &str) -> String {
     while let Some(at) = rest.find("://") {
         let (before, after) = rest.split_at(at + "://".len());
         shown.push_str(before);
-        let end = after.find(|c| c == '/' || text::is_space(c));
+        let end = after.find(|c: char| c == '/' || c.is_whitespace());
         let authority = &after[..end.unwrap_or(after.len())];
         rest = &after[authority.rfind('@').map_or(0, |at| at + 1)..];
     }

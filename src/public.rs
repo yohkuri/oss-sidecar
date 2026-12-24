@@ -9,7 +9,6 @@
 
 use std::fmt;
 
-use crate::base::text;
 use crate::git::{self, Git, SSH_PORT};
 use crate::rt::Expired;
 
@@ -71,7 +70,7 @@ pub fn valid_components<S: AsRef<str>>(parts: &[S]) -> bool {
 /// Whether a part can be a host or path component: not empty, not `.` or
 /// `..`, and without whitespace or a control character below U+0020.
 fn valid_component(p: &str) -> bool {
-    !p.is_empty() && p != "." && p != ".." && !p.chars().any(|c| text::is_space(c) || c < '\u{20}')
+    !p.is_empty() && p != "." && p != ".." && !p.chars().any(|c| c.is_whitespace() || c < '\u{20}')
 }
 
 /// `host/owner/name`, with more path components allowed for nested groups.
@@ -122,7 +121,7 @@ fn path_components(path: &str) -> Option<Vec<String>> {
 pub fn parse_url(url: &str) -> Option<RepoId> {
     // A URL would end its path at `#` or `?`, while Git may pass them on
     // as part of it.
-    let refused = |c| matches!(c, '#' | '?') || text::is_space(c) || char::is_control(c);
+    let refused = |c| matches!(c, '#' | '?') || c.is_whitespace() || char::is_control(c);
     if url.chars().any(refused) {
         return None;
     }

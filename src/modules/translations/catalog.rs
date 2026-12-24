@@ -8,7 +8,7 @@ use super::record::{self, RECORD, Record, set_path};
 use super::{UNTRANSLATED, translation_name};
 use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, join, normpath};
-use crate::base::text::{casefold, nfc};
+use crate::base::text::nfc;
 use crate::fsx::{self, Found};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
@@ -406,7 +406,7 @@ pub(super) fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
 
 /// A name as one that ignores case and Unicode normalization compares it.
 fn folded_name(name: &str) -> String {
-    casefold(&nfc(name))
+    nfc(name).to_lowercase()
 }
 
 /// A path as the sidecar's file system compares names: folding case where
