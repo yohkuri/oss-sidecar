@@ -237,21 +237,21 @@ tracked:
   project's own `GEMINI.md` or `.codex/` is left alone, and `link` and `doctor`
   report it. One of yours that Git shows as untracked stays shown: the tool does
   not hide it, and so has that item only in a worktree whose own rules ignore
-  it, until yours is committed or gone and you run `oss-sidecar link` again.
-  In `.codex/`, that is so of a `config.toml` alone: your other files there
-  always stay in sight of Git.
-  Without the item, Antigravity gets the path of `config.md` at session start
-  instead. While yours is a `.codex/`, Codex cannot write the sidecar:
-  `oss-sidecar codex` refuses to start beside it, and in any worktree if it is
-  in the main checkout. It starts once yours is committed or moved out. Of one
-  of yours that the tool's pattern already hides, `link` and `doctor` say so;
-  `git add -f` takes it in.
+  it, until yours is committed or gone and you run `oss-sidecar link` again. In
+  `.codex/`, that is so of a `config.toml` alone: the tool hides none of your
+  other files there. Without the item, Antigravity gets the path of `config.md`
+  at session start instead. While yours is a `.codex/`, Codex cannot write the
+  sidecar: `oss-sidecar codex` refuses to start beside it, and in any worktree
+  if it is in the main checkout. It starts once yours is committed or moved out.
+  Of one of yours that the tool's pattern already hides, `link` and `doctor` say
+  so; `git add -f` takes it in.
 - **A clone that 0.2.0 or an earlier version linked** still hides all of
   `.codex/`, a draft of yours included, which a pull may then overwrite;
   `doctor` says so. Run `oss-sidecar unlink` in it and then, in the sidecar,
-  `oss-sidecar link <checkout>`, once, with this version. Use none of the
-  earlier ones from then on: their `unlink` cannot finish what this version
-  linked.
+  `oss-sidecar link <checkout>`, once, with this version. If `unlink` says that
+  `/.codex/` stays in `.git/info/exclude`, take that line out before you `link`.
+  Use none of the earlier ones from then on: their `unlink` cannot finish what
+  this version linked.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.

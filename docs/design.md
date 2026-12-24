@@ -322,10 +322,12 @@ These are the user's own instructions for this project, from <config.md path> in
   and `doctor` say why. Once the other one is gone, or committed, `link` makes
   the item. Two things are hidden all the same: one made by hand that leads to
   the sidecar, as Git must not get that either, which also keeps the pattern at
-  `unlink`; and `.claude/settings.local.json` with your own entries in it, since
-  it is for this machine alone. A pattern stays once it is there. So what you
-  put in place of the tool's item later is hidden, as `link` and `doctor` say
-  except beside files of the project's in `.codex/`, and so is yours in one
+  `unlink` (beside files of the project's in `.codex/`, `link` adds none for it,
+  so it is hidden only once another worktree needs the pattern, and told of
+  either way); and `.claude/settings.local.json` with your own entries in it,
+  since it is for this machine alone. A pattern stays once it is there. So what
+  you put in place of the tool's item later is hidden, as `link` and `doctor`
+  say except beside files of the project's in `.codex/`, and so is yours in one
   worktree when the rules of another stopped ignoring the tool's item first.
 - Where Git shows a `GEMINI.md` or `.codex/config.toml` that the tool made, and
   `link` cannot hide it, `link` takes it away, since `git add` would take it.
@@ -342,9 +344,10 @@ These are the user's own instructions for this project, from <config.md path> in
   reports it and names both commands. It is not replaced in place, since that
   could hide a file that Git shows by then, or show one that it hid. Where
   `unlink` says that the pattern stays, since a `config.toml` of yours is there,
-  it is for you to remove. In a clone linked with the narrower pattern, the
-  `unlink` of those versions leaves the `.codex/` and exits 1 each time, with
-  the file in sight of Git; the `unlink` of a later version finishes it.
+  it is for you to remove before that `link`. In a clone linked with the
+  narrower pattern, the `unlink` of those versions leaves the `.codex/` and
+  exits 1 each time, with the file in sight of Git; the `unlink` of a later
+  version finishes it.
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
   seen to lint such files. That is how `link` hides the connection files, so
   `doctor` says nothing of it; such a tool needs a rule of its own. `npm pack`

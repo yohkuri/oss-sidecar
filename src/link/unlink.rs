@@ -636,12 +636,17 @@ impl Unlinking<'_> {
             && !self.gone.contains(&config)
             && !kept.is_some_and(|kept| kept.contains(codex::PATH))
             && names_sidecar(&tree.top, codex::PATH, &stores)
-            && standing(self.git, &tree.top, standing::CODEX_CONFIG)
-                .is_ok_and(|found| found != Standing::Tracked)
         {
-            still.insert(codex::PATH);
-            let why = format!("{config}: not the tool's; unlink leaves it{LEADS}");
-            self.report.add("left", why);
+            let found = standing(self.git, &tree.top, standing::CODEX_CONFIG);
+            let why = if matches!(found, Ok(Standing::Tracked)) {
+                "Git tracks it, and it holds the sidecar's path, so take that out of it before you \
+                 commit it"
+                    .to_owned()
+            } else {
+                still.insert(codex::PATH);
+                format!("not the tool's; unlink leaves it{LEADS}")
+            };
+            self.report.add("left", format!("{config}: {why}"));
         }
         for path in present.into_iter().filter(|path| !tracked.contains(path)) {
             if path != codex::PATH || codex::has_config(&tree.top) {

@@ -57,7 +57,8 @@ pub fn check(
         let why = format!(
             "/{} in {file}: from an earlier version, it hides your own files there too, which Git \
              may then overwrite, as on a pull; run {NAME} unlink and then, in the sidecar, {NAME} \
-             link {}, once",
+             link {}, once. If unlink says that the pattern stays, take that line out of the file \
+             before you link",
             codex::PATH,
             quote(top)
         );
@@ -164,6 +165,8 @@ impl Items<'_> {
             // What stands in the way of `.codex/` is what `inspect` finds, and
             // what the project tracks is told before.
             Standing::Ignored | Standing::Blocked | Standing::Tracked => return Ok(true),
+            // It is told of as what it is.
+            Standing::Shown if whose == Whose::Foreign => return Ok(true),
             Standing::Shown => {
                 let takes = match whose {
                     Whose::Tools => {
@@ -172,8 +175,6 @@ impl Items<'_> {
                     Whose::Foreign | Whose::Other => String::new(),
                 };
                 let why = match self.unhidden.get(paths.item) {
-                    // It is told of as what it is.
-                    Some(_) if whose == Whose::Foreign => return Ok(true),
                     Some(theirs) if whose == Whose::Tools => format!(
                         "Git does not ignore it, so git add takes it; {takes}to hide it would \
                          hide {} too, not the tool's",

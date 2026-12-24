@@ -277,6 +277,30 @@ fn a_config_that_leads_to_the_sidecar_stays_hidden_beside_the_projects_files() {
 }
 
 #[test]
+fn a_config_that_git_tracks_is_told_while_it_holds_the_sidecars_path() {
+    // Added by hand beside the project's files, or the project's own.
+    for own in [false, true] {
+        let fx = Fresh::new();
+        let config = "foo/.codex/config.toml";
+        put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+        if own {
+            put(&fx.at(config), "model = 'x'\n");
+        }
+        fx.git(&["-C", "foo", "add", ".codex"]);
+        fx.commit("theirs");
+        assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+        put(&fx.at(config), fx.codex(&fx.at("foo-local")) + "# mine\n");
+        if !own {
+            fx.git(&["-C", "foo", "add", ".codex"]);
+        }
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        ran.says("left", &[&fx.at(config), "before you commit it"]);
+        assert!(!fx.read("foo/.git/info/exclude").contains(".codex"));
+    }
+}
+
+#[test]
 fn a_draft_in_a_codex_left_behind_needs_no_pattern() {
     let fx = Fresh::new();
     fx.worktree("wt");
@@ -582,8 +606,11 @@ fn what_someone_put_in_an_items_place_is_let_go() {
 #[test]
 fn what_git_no_longer_ignores_goes_too() {
     let fx = Fresh::linked();
-    let shown = format!("!/GEMINI.md\n!/.codex/\n!/{SETTINGS}\n");
+    let shown = format!("/.gitignore\n!/GEMINI.md\n!/.codex/config.toml\n!/{SETTINGS}\n");
     put(&fx.at("foo/.gitignore"), shown);
+    let args = ["ls-files", "--others", "--exclude-standard"];
+    let untracked = fx.git(&[&["-C", "foo"], &args[..]].concat());
+    assert_eq!(untracked.lines().count(), 3, "{untracked}");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     fx.clean("foo");

@@ -1228,6 +1228,18 @@ fn the_wide_pattern_of_an_earlier_version_is_told_until_it_is_gone() {
 }
 
 #[test]
+fn a_codex_of_the_users_is_told_also_where_a_rule_shows_a_config_there() {
+    let fx = linked();
+    // Not removed, since one made again may get the same inode.
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    put(&fx.at("foo/.codex/skills/a"), "draft\n");
+    put(&fx.at("foo/.gitignore"), "!/.codex/config.toml\n");
+    fx.run("foo", &["link"]);
+    let codex = fx.at("foo/.codex/");
+    finds(&fx, 1, &[&format!("foreign: {codex}: not the tool's")]);
+}
+
+#[test]
 fn a_sidecar_that_link_has_not_verified_is_told() {
     let fx = linked();
     let foo = fx.at("foo");
