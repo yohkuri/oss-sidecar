@@ -47,8 +47,8 @@ impl Git<'_> {
     ///
     /// Git exits alike outside a repository, in a Git directory and where it
     /// cannot read the config, so all of these are None. That suits a
-    /// search; what must stop when Git fails, as the guard, asks otherwise,
-    /// and `doctor` with [`Git::toplevel_or_failure`].
+    /// search; a command that runs in the worktree asks with
+    /// [`Git::toplevel_or_failure`].
     pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
         let args = ["rev-parse", "--show-toplevel"];
         let Some(output) = self.find(&args, cwd)? else {

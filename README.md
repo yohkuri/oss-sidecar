@@ -289,12 +289,10 @@ sidecar needs a grant.
 - **`oss-sidecar codex [args...]`** starts Codex with `--add-dir <sidecar>` for
   a new session. Use it in place of `codex`. It passes `resume` and `fork`
   through without the grant, since the session they continue may belong to
-  another checkout. It refuses `-C`, `--cd`, `--worktree`, `--remote`,
-  `--cloud`, other subcommands such as `login`, and an option it does not know
-  unless given as `--name=value`. It also refuses while a `.codex/` there holds
+  another checkout, and says so. It refuses `-C`, `--cd`, `--worktree`,
+  `--remote`, `--cloud` and other subcommands such as `login`; every other
+  option goes to Codex as it is. It also refuses while a `.codex/` there holds
   untracked files other than the tool's, and says why.
-- **It reads Codex's arguments as one Codex version does**, and names that
-  version when it refuses an option it does not know.
 - **`/cd` in Codex takes the grant along** to another checkout. Quit and run
   `oss-sidecar codex` there instead.
 - **A checkout you trust** also grants the sidecar to sessions started without
@@ -310,8 +308,11 @@ sidecar needs a grant.
   you when that happens; pass them with `--add-dir` instead.
 - **A resumed session keeps the grant it started with**, even after
   `oss-sidecar unlink`.
-- When a write to the sidecar fails with `operation not permitted`, restart
-  through `oss-sidecar codex`. The agent is told to say so.
+- When a write to the sidecar fails with `operation not permitted`, start a new
+  session with `oss-sidecar codex`; resuming the old one keeps its permissions.
+  The agent is told to say so. In a checkout you have not trusted, `codex exec`
+  is read-only unless you pass a sandbox that writes, such as
+  `--sandbox workspace-write`, and the grant alone does not change that.
 
 ## Handoff notes
 

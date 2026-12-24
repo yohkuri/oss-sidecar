@@ -30,7 +30,7 @@ use clap::{Arg, ArgAction, Command, value_parser};
 
 use crate::agents::Agent;
 use crate::base::{posix_path, text};
-use crate::git::Git;
+use crate::git::{Git, environment};
 use crate::link::new::Wanted;
 use crate::manifest::Manifest;
 use crate::prelude::{GUARD_EVENTS, REPO_ENV};
@@ -196,10 +196,19 @@ fn command() -> Command {
                 .about("Remove the translations of sets that no branch derives where another set keeps them")
                 .arg(dry_run),
         );
-    // For the help: `run` takes it before the parser.
+    // For the help: `run` takes all else before the parser.
     let codex = Command::new("codex")
         .about("Check .codex/, then start Codex with the sidecar writable")
-        .arg(Arg::new("args").num_args(0..).help("Codex's arguments"));
+        .arg(
+            Arg::new("args")
+                .num_args(0..)
+                .help("Codex's arguments, but none that start a session elsewhere"),
+        )
+        .after_help(
+            "A new session gets --add-dir with the sidecar; one that is resumed or forked keeps\n\
+             its own permissions. Refused are -C, --cd, --worktree, --remote and --cloud, and\n\
+             subcommands that start no session. For Codex's own options, run codex --help.",
+        );
     let doctor = Command::new("doctor")
         .about("Say what is wrong with the link, the sidecar and the hooks, and change nothing")
         .arg(
@@ -241,8 +250,9 @@ fn exit_status(result: std::thread::Result<u8>) -> u8 {
 
 fn run(args: Vec<OsString>) -> u8 {
     // All that follows is Codex's, a `--` that the parser would take away
-    // included.
-    if args.first().is_some_and(|first| first == "codex") {
+    // included. Alone, --help asks what this command does.
+    let help = |args: &[OsString]| matches!(args, [arg] if arg == "--help" || arg == "-h");
+    if args.first().is_some_and(|first| first == "codex") && !help(&args[1..]) {
         return finish("codex", codex::run(&args[1..]));
     }
     let args = std::iter::once(OsString::from(crate::NAME)).chain(args);
@@ -344,17 +354,16 @@ fn paths(command: &clap::ArgMatches) -> Vec<&str> {
 }
 
 /// Runs a command that only reads and asks Git, which must be new enough,
-/// from the working directory. In a partial clone, Git says that an object
-/// is missing rather than fetching it.
+/// from the working directory, about the repository there: one that the
+/// environment names is that of a Git hook or alias that runs the command, or
+/// one in which what the project tracks would not show. In a partial clone,
+/// Git says that an object is missing rather than fetching it.
 fn with_git<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
-    let mut env: Vec<_> = env::vars_os().collect();
-    env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
-    run_with_git(env, command)
+    run_with_git(environment(), command)
 }
 
 /// Runs a command as [`with_git`] does, but one that changes things, for
-/// which Git fetches what it needs. The environment does not choose another
-/// repository or index, in which what the project tracks would not show.
+/// which Git fetches what it needs.
 fn with_git_writing<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
     let mut env: Vec<_> = env::vars_os().collect();
     env.retain(|(key, _)| !REPO_ENV.iter().any(|name| key == name));
@@ -373,7 +382,7 @@ fn run_with_git<T>(
 
 /// The root of the working tree that holds `cwd`.
 fn worktree_root(git: &Git, cwd: &str) -> Result<String> {
-    let top = git.toplevel(cwd)?;
+    let top = git.toplevel_or_failure(cwd)?;
     top.ok_or_else(|| format!("{cwd} is not inside a Git working tree").into())
 }
 

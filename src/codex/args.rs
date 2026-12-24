@@ -1,24 +1,57 @@
 //! Codex's command line, read as far as it takes to tell whether the session
 //! it starts is a new one in this directory.
 //!
-//! The options and subcommands are those of the codex-cli version that
-//! `codex-args.json` names, from its `--help` and its source, hidden ones
-//! included. `probes/codex_args.py` compares the file with an installed
-//! Codex. It lists:
-//!
-//! - `short`: the long name of each one-letter option,
-//! - `values`: the options that take a value,
-//! - `flags`: those that take none,
-//! - `elsewhere`: those that start the session elsewhere than in the
-//!   checkout it is started from,
-//! - `subcommands`: the top-level ones that are not followed here. Codex no
-//!   longer has `apply` and `cloud`, but an older one would run them.
+//! An option that is not named here goes to Codex as it is, so that a newer
+//! Codex takes its new options. Whether the word after one is its value is not
+//! known then, and such a word is never taken for a subcommand.
 
 use crate::NAME;
-use crate::base::json::{Value, loads_text};
 use crate::codex::trust::MARKERS;
 
-const TABLE: &[u8] = include_bytes!("codex-args.json");
+/// The one-letter options whose value may follow in the same word, whose
+/// letters are then no options.
+const WITH_VALUE: &str = "acimops";
+
+/// The options that start the session elsewhere than in the checkout it is
+/// started from. Codex no longer has `--cloud`.
+const ELSEWHERE: [&str; 4] = ["cd", "cloud", "remote", "worktree"];
+
+/// The top-level subcommands, hidden ones and aliases included, that start no
+/// session here. Codex no longer has `apply` and `cloud`, but an older one
+/// would run them.
+const SUBCOMMANDS: [&str; 31] = [
+    "a",
+    "agents",
+    "app",
+    "app-server",
+    "apply",
+    "archive",
+    "cloud",
+    "cloud-tasks",
+    "completion",
+    "debug",
+    "delete",
+    "doctor",
+    "exec-server",
+    "execpolicy",
+    "features",
+    "git-credential",
+    "help",
+    "login",
+    "logout",
+    "mcp",
+    "migrate-nfs-db",
+    "migrate-rollouts",
+    "plugin",
+    "queue",
+    "remote-control",
+    "responses-api-proxy",
+    "review",
+    "sandbox",
+    "tcp-tunnel",
+    "unarchive",
+    "update",
+];
 
 /// What a command line asks of Codex.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,101 +65,91 @@ pub struct Launch {
     pub profiles: Vec<String>,
 }
 
-/// Where in the command line the next word is.
-#[derive(Clone, Copy)]
-enum Level {
-    Top,
-    Exec,
-    /// After the last subcommand.
-    Inner,
-}
-
-/// The codex-cli version whose options are known here.
-pub fn version() -> String {
-    Table::known().version().to_owned()
-}
-
-struct Table(Value);
-
-impl Table {
-    fn known() -> Table {
-        Table(loads_text(TABLE).expect("the table is JSON"))
-    }
-
-    fn has(&self, list: &str, name: &str) -> bool {
-        let names = self.0[list].as_array();
-        names.is_some_and(|names| names.iter().any(|known| known == name))
-    }
-
-    /// The version it follows.
-    fn version(&self) -> &str {
-        self.0["version"].as_str().unwrap_or_default()
-    }
-}
-
 /// Reads `args`, Codex's arguments, or says why Codex is not to be started
 /// with them.
 ///
-/// An unknown option is refused, since the word after it may be its value or
-/// a subcommand. So that no misreading grants a continued session anything,
-/// a word `resume` or `fork` counts as the subcommand wherever it is before
-/// `--`.
+/// So that no misreading grants a continued session anything, a word `resume`
+/// or `fork` counts as the subcommand wherever it is before `--`.
 pub fn parse(args: &[impl AsRef<str>]) -> Result<Launch, String> {
-    let table = Table::known();
     // Codex takes no `--` for the value of an option.
     let args = args
         .split(|arg| arg.as_ref() == "--")
         .next()
         .unwrap_or_default();
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let mut launch = Launch {
-        new: !args
-            .iter()
-            .any(|arg| matches!(arg.as_ref(), "resume" | "fork")),
+        new: !args.iter().any(|arg| matches!(*arg, "resume" | "fork")),
         markers: false,
         profiles: Vec::new(),
     };
-    let mut level = Level::Top;
-    // Whether the words up to the next option are more values of --image.
-    let mut images = false;
-    let mut words = args.iter().map(AsRef::as_ref);
-    while let Some(word) = words.next() {
+    let mut exec = false;
+    // Whether the word may be the value of the option before it.
+    let mut value = false;
+    for (at, word) in args.iter().enumerate() {
+        let next = args.get(at + 1).copied().unwrap_or_default();
         if let Some(option) = word.strip_prefix("--") {
-            let (name, value) = match option.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (option, None),
-            };
-            images = takes_value(&table, name, word)? && launch.option(name, value, &mut words);
+            value = !option.contains('=');
+            let (name, given) = option.split_once('=').unwrap_or((option, next));
+            launch.option(name, given)?;
         } else if let Some(letters) = word.strip_prefix('-').filter(|rest| !rest.is_empty()) {
-            images = false;
-            for (at, letter) in letters.char_indices() {
-                let long = &table.0["short"][letter.to_string()];
-                let name = long.as_str().unwrap_or_default();
-                if takes_value(&table, name, &format!("-{letter}"))? {
-                    let rest = &letters[at + letter.len_utf8()..];
-                    let value = Some(rest).filter(|rest| !rest.is_empty());
-                    let value = value.map(|value| value.strip_prefix('=').unwrap_or(value));
-                    images = launch.option(name, value, &mut words);
-                    break;
-                }
+            value = launch.letters(letters, next)?;
+        } else {
+            // Also after an option, which may take none. The words after it
+            // are its own.
+            exec |= matches!(*word, "exec" | "e");
+            if !exec && !value && SUBCOMMANDS.contains(word) {
+                return Err(format!(
+                    "{NAME} codex starts sessions; run codex {word} directly"
+                ));
             }
-        } else if !images {
-            level = subcommand(&table, level, word)?;
+            value = false;
         }
     }
     Ok(launch)
 }
 
 impl Launch {
-    /// Takes in the option `name` with its value: the one it came with, or
-    /// the next of `words`. Returns whether words that follow are values of
-    /// it too, as with `--image` when none came with it.
-    fn option<'a>(
-        &mut self,
-        name: &str,
-        with: Option<&'a str>,
-        words: &mut impl Iterator<Item = &'a str>,
-    ) -> bool {
-        let value = with.or_else(|| words.next()).unwrap_or_default();
+    /// Takes in the one-letter options `letters`, which `next` follows.
+    /// Returns whether that may be the value of the last one.
+    fn letters(&mut self, letters: &str, next: &str) -> Result<bool, String> {
+        for (at, letter) in letters.char_indices() {
+            let rest = &letters[at + letter.len_utf8()..];
+            let given = match rest {
+                "" => next,
+                rest => rest.strip_prefix('=').unwrap_or(rest),
+            };
+            match letter {
+                'C' => self.option("cd", given)?,
+                'c' => self.option("config", given)?,
+                'p' => self.option("profile", given)?,
+                _ => {}
+            }
+            if !rest.is_empty() && (WITH_VALUE.contains(letter) || rest.starts_with('=')) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Takes in the option `name`, whose value is `value` if it takes one, or
+    /// refuses one that starts the session elsewhere.
+    fn option(&mut self, name: &str, value: &str) -> Result<(), String> {
+        if ELSEWHERE.contains(&name) {
+            return Err(match name {
+                "cd" => format!(
+                    "-C and --cd start Codex in another directory than the one {NAME} codex \
+                     checks; cd there and run it again"
+                ),
+                "worktree" => format!(
+                    "--worktree starts Codex in a checkout {NAME} codex has not checked; \
+                     run it in that checkout instead"
+                ),
+                _ => format!(
+                    "--{name} runs the session outside this machine or on another server, \
+                     where {NAME} codex can check nothing; run codex directly"
+                ),
+            });
+        }
         match name {
             "config" => {
                 let key = value.split('=').next().unwrap_or_default();
@@ -135,67 +158,12 @@ impl Launch {
             "profile" => self.profiles.push(value.to_owned()),
             _ => {}
         }
-        name == "image" && with.is_none()
+        Ok(())
     }
-}
-
-/// Whether the option `name`, given as `shown`, takes a value. Refuses one
-/// that starts the session elsewhere, and one that Codex does not have,
-/// unless its value comes with it: then the next word is none.
-fn takes_value(table: &Table, name: &str, shown: &str) -> Result<bool, String> {
-    if table.has("elsewhere", name) {
-        return Err(match name {
-            "cd" => format!(
-                "-C and --cd start Codex in another directory than the one {NAME} codex checks; \
-                 cd there and run it again"
-            ),
-            "worktree" => format!(
-                "--worktree starts Codex in a checkout {NAME} codex has not checked; \
-                 run it in that checkout instead"
-            ),
-            _ => format!(
-                "--{name} runs the session outside this machine or on another server, \
-                 where {NAME} codex can check nothing; run codex directly"
-            ),
-        });
-    }
-    if table.has("values", name) {
-        return Ok(true);
-    }
-    let long = shown.starts_with("--");
-    if table.has("flags", name) || long && shown.contains('=') {
-        return Ok(false);
-    }
-    let version = table.version();
-    let advice = match long {
-        true => format!("; give it as {shown}=<value> if it takes one"),
-        false => String::new(),
-    };
-    Err(format!(
-        "{shown} is no option of codex-cli {version}, whose options {NAME} codex knows, \
-         so it cannot tell whether the next argument is its value{advice}"
-    ))
-}
-
-/// The level after `word`, a subcommand or part of a prompt.
-fn subcommand(table: &Table, level: Level, word: &str) -> Result<Level, String> {
-    Ok(match (level, word) {
-        (Level::Top, "exec" | "e") => Level::Exec,
-        (Level::Top | Level::Exec, "resume" | "fork") | (Level::Exec, "review") => Level::Inner,
-        (Level::Exec, "help") => return Err("run codex exec help directly".to_owned()),
-        (Level::Top, _) if table.has("subcommands", word) => {
-            return Err(format!(
-                "{NAME} codex starts sessions; run codex {word} directly"
-            ));
-        }
-        _ => level,
-    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     fn read(args: &[&str]) -> Result<Launch, String> {
@@ -245,18 +213,18 @@ mod tests {
         is_new(true, &["--", "-C"]);
     }
 
-    /// Each as codex-cli 0.179.0 read it (measured).
+    /// Codex takes the words up to the next option for more images, where this
+    /// takes them for a subcommand: refused in vain, never granted in error.
     #[test]
-    fn an_image_option_alone_takes_words_up_to_the_next_option() {
-        is_new(true, &["-i", "a.png", "b.png", "login"]);
-        is_new(true, &["--image", "a.png", "-", "login"]);
-        is_new(true, &["exec", "-i", "a.png", "-", "help"]);
-        refused(&["-i", "a.png", "-m", "o3", "login"], "codex login");
+    fn only_the_first_word_after_an_option_may_be_its_value() {
+        is_new(true, &["-i", "login"]);
+        is_new(true, &["--image", "login"]);
+        refused(&["-i", "a.png", "login"], "codex login");
         for one in ["-ia.png", "-i=a.png", "--image=a.png"] {
             refused(&[one, "login"], "codex login");
-            refused(&[one, "b.png", "login"], "codex login");
-            refused(&["exec", one, "help"], "codex exec help");
         }
+        is_new(true, &["exec", "-i", "a.png", "b.png", "login"]);
+        is_new(true, &["--oss", "exec", "review"]);
     }
 
     #[test]
@@ -313,8 +281,8 @@ mod tests {
             refused(&[name], &format!("run codex {name} directly"));
         }
         refused(&["a prompt", "mcp"], "codex mcp");
-        refused(&["exec", "help"], "codex exec help");
         is_new(true, &["exec", "login"]);
+        is_new(true, &["exec", "help"]);
     }
 
     #[test]
@@ -339,31 +307,28 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_option_is_refused_without_its_value() {
-        let error = read(&["--new-flag", "go"]).unwrap_err();
-        for part in ["--new-flag=<value>", "codex-cli 0."] {
-            assert!(error.contains(part), "{error}");
+    fn an_option_not_named_here_goes_to_codex() {
+        for args in [
+            &["--new-flag", "go"][..],
+            &["--new-flag", "login"],
+            &["--new=1", "go"],
+            &["-x"],
+            &["-é"],
+            &["-x=C", "go"],
+            &["exec", "--effort", "high", "go"],
+            &["--yolo", "--not-so-yolo", "go"],
+        ] {
+            is_new(true, args);
         }
-        refused(&["-x"], "-x is no option");
-        refused(&["-é"], "-é is no option");
-        refused(&["-=x"], "-= is no option");
-        is_new(true, &["--new=1", "go"]);
-        // Hidden aliases, and options newer than the Python version's table.
-        is_new(true, &["--yolo", "--not-so-yolo", "go"]);
-        is_new(true, &["exec", "--no-subagents", "--env", "exec", "go"]);
-    }
-
-    #[test]
-    fn the_table_names_each_option_once() {
-        let table: Value = loads_text(TABLE).unwrap();
-        let mut options = HashSet::new();
-        for list in ["values", "flags", "elsewhere"] {
-            for name in table[list].as_array().unwrap() {
-                assert!(options.insert(name.as_str().unwrap()), "{name}");
-            }
-        }
-        for name in table["short"].as_object().unwrap().values() {
-            assert!(options.contains(name.as_str().unwrap()), "{name}");
-        }
+        // What is known beside it still counts.
+        is_new(false, &["--new-flag", "resume"]);
+        refused(&["--new-flag", "-C", "x"], "-C and --cd");
+        refused(&["-xC", "x"], "-C and --cd");
+        assert!(
+            read(&["--new-flag", "-c", "project_root_markers=[]"])
+                .unwrap()
+                .markers
+        );
+        assert_eq!(read(&["-xp", "w"]).unwrap().profiles, ["w"]);
     }
 }

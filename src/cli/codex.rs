@@ -8,14 +8,14 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use super::roots::{Place, checked_link, place};
-use super::{Printed, Result, line, run_with_git};
+use super::{Printed, Result, line, with_git};
 use crate::NAME;
 use crate::base::posix_path::{below, utf8};
 use crate::base::which::which;
 use crate::codex::args::{self, Launch};
 use crate::codex::layers::{self, Loaded};
 use crate::codex::trust::{self, MARKERS};
-use crate::git::{Git, environment};
+use crate::git::Git;
 use crate::ownership::Record;
 
 /// Starts Codex with `args`, and so returns only when it did not. Codex gets
@@ -25,20 +25,23 @@ pub(super) fn run(args: &[OsString]) -> Result<Printed> {
     // An option or subcommand that is not UTF-8 is none that Codex has.
     let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
     let launch = args::parse(&words)?;
-    // The checks are about the checkout that Codex starts in, whatever
-    // repository the environment names, and fetch nothing.
-    let (store, loaded) = run_with_git(environment(), |git, cwd| check(git, cwd, &launch))?;
+    let (store, loaded) = with_git(|git, cwd| check(git, cwd, &launch))?;
     if !loaded.foreign.is_empty() {
         return Ok(refused(&loaded.foreign));
     }
     let codex = which("codex", None).ok_or("codex is not on PATH")?;
     if !loaded.tracked.is_empty() {
         let warning = format!(
-            "the current branch tracks {}; Codex loads it where it trusts the checkout, \
+            "Git tracks {}; Codex loads it where it trusts the checkout, \
              and the tool never overwrites it",
             loaded.tracked.join(", ")
         );
         io::stderr().write_all(line(&format!("{NAME} codex: {warning}")).as_bytes())?;
+    }
+    if !launch.new {
+        let why = "a session that is resumed or forked keeps its own permissions, so nothing \
+                   was added; to write to the sidecar, start a new one";
+        io::stderr().write_all(line(&format!("{NAME} codex: {why}")).as_bytes())?;
     }
     let mut command = Command::new(&codex);
     if launch.new {

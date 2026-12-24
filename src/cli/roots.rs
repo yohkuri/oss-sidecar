@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use super::{Printed, Result, with_git};
-use crate::base::{posix_path, text};
+use crate::base::posix_path;
 use crate::git::Git;
 use crate::prelude::STORE_KEY;
 use crate::public::mismatch;
@@ -44,8 +44,11 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
     }
     // Git gets the path as it was given: `..` after a symlink is for the
     // system to follow.
-    if let Some(store) = git.toplevel(cwd)?.filter(|top| manifest::present(top)) {
-        let Some(top) = git.toplevel(checkout)? else {
+    if let Some(store) = git
+        .toplevel_or_failure(cwd)?
+        .filter(|top| manifest::present(top))
+    {
+        let Some(top) = git.toplevel_or_failure(checkout)? else {
             return Err(format!("{checkout} is not inside a Git working tree").into());
         };
         let public = manifest::load(&store)?.public;
@@ -67,7 +70,7 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
 /// The root of the worktree that holds `cwd`, linked or not; when that is
 /// the sidecar, of its one checkout a search finds.
 fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
-    let Some(top) = git.toplevel(cwd)? else {
+    let Some(top) = git.toplevel_or_failure(cwd)? else {
         return Err(format!("{cwd} is neither a sidecar nor inside a checkout").into());
     };
     if !manifest::present(&top) {
@@ -76,15 +79,15 @@ fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
     let public = manifest::load(&top)?.public;
     let mut notes = Vec::new();
     let found = locate::matching(git, &top, &public, &mut notes);
-    // Whatever the search comes to, and not on stdout, which holds only the
-    // path.
+    if let Ok([only]) = found.as_deref() {
+        return Ok(only.clone());
+    }
+    // What may have kept it from being found.
     for note in notes {
-        writeln!(io::stderr(), "{}", text::one_line(&note))?;
+        let note = super::line(&format!("{} where: {note}", crate::NAME));
+        io::stderr().write_all(note.as_bytes())?;
     }
-    match found?.as_slice() {
-        [only] => Ok(only.clone()),
-        found => Err(format!("found {} checkouts of {public}", found.len()).into()),
-    }
+    Err(format!("found {} checkouts of {public}", found?.len()).into())
 }
 
 /// The root of the sidecar that `cwd` is in, or that its checkout's link
@@ -96,20 +99,17 @@ fn store_of(git: &Git, cwd: &str) -> Result<String> {
     }
 }
 
-/// The root of the sidecar that the link of the worktree at `top` leads to,
-/// which has to be in order: a script goes on to use it.
+/// The root of the sidecar that the link of the worktree at `top` leads to.
+/// What is wrong with a module's table in the manifest does not matter here.
 fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
     let target = checked_link(git, linked, top)?.target;
-    let problems = target.manifest.problems();
-    if !problems.is_empty() {
-        return Err(link::broken(&problems.join("; ")).into());
-    }
+    target.manifest.require_supported()?;
     Ok(target.store)
 }
 
 /// Where `cwd` is, which must be a sidecar or a linked checkout.
 pub(super) fn place(git: &Git, cwd: &str) -> Result<Place> {
-    if let Some(top) = git.toplevel(cwd)? {
+    if let Some(top) = git.toplevel_or_failure(cwd)? {
         if manifest::present(&top) {
             return Ok(Place::Sidecar(top));
         }

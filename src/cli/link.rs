@@ -17,7 +17,7 @@ use crate::{locate, manifest};
 /// the sidecar, the one checkout that a search finds.
 pub(super) fn run(checkout: Option<&str>, allow_name: bool) -> Result<Printed> {
     with_git_writing(|git, cwd| {
-        let here = git.toplevel(cwd)?;
+        let here = git.toplevel_or_failure(cwd)?;
         let in_sidecar = here.as_deref().is_some_and(manifest::present);
         let top = match (checkout, &here) {
             (Some(path), _) => toplevel(git, path)?,
@@ -68,12 +68,14 @@ pub(super) fn toplevel(git: &Git, start: &str) -> Result<String> {
 /// to tell the user otherwise.
 fn search(git: &Git, store: &str) -> Result<std::result::Result<String, Printed>> {
     let public = manifest::load(store)?.public;
-    let mut lines = Vec::new();
-    let found = locate::matching(git, store, &public, &mut lines)?;
+    let mut notes = Vec::new();
+    let found = locate::matching(git, store, &public, &mut notes)?;
     if let [only] = found.as_slice() {
         return Ok(Ok(only.clone()));
     }
     let name = crate::NAME;
+    let notes = notes.iter().map(|note| format!("{name} link: {note}"));
+    let mut lines: Vec<String> = notes.collect();
     if found.is_empty() {
         let how = format!("run {name} link <checkout> with its path");
         lines.push(format!("{name} link: found no checkout of {public}; {how}"));

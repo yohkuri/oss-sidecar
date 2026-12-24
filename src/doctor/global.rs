@@ -14,7 +14,7 @@ use crate::base::json;
 use crate::base::posix_path::{isabs, join, utf8};
 use crate::base::which::{executable_file, which};
 use crate::codex::live::{self, Status};
-use crate::codex::{args, trust};
+use crate::codex::trust;
 use crate::fsx::read_file;
 use crate::prelude;
 use crate::report::Report;
@@ -310,13 +310,6 @@ fn ask_codex(hits: &[Hit], env: Env, report: &mut Report) {
             return;
         }
     };
-    let known = args::version();
-    if let Some(version) = answer.version.as_ref().filter(|version| **version != known) {
-        let note = format!(
-            "codex: {exe} is codex-cli {version}, and {NAME} codex knows the options of {known}"
-        );
-        report.add("note", note);
-    }
     if answer.feature == Some(false) {
         report.problem("disabled", "codex: features.hooks is off, so no hook runs");
         return;

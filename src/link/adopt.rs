@@ -89,7 +89,7 @@ fn adoptable(git: &Git, store: &str) -> Result<String> {
     if path_kind(&real)? != Some(FileType::Directory) {
         return Err(format!("{store} is not a directory").into());
     }
-    let top = git.toplevel(&real)?;
+    let top = git.toplevel_or_failure(&real)?;
     if !top.is_some_and(|top| same_path(&top, &real).unwrap_or(false)) {
         return Err(format!("{store} is not the root of a Git working tree").into());
     }

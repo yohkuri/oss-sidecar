@@ -33,7 +33,7 @@ pub const ANTIGRAVITY_ENTRY: &str = "oss-sidecar";
 /// What Codex is told at session start, since the hook cannot tell whether
 /// the session was started with the grant.
 pub const CODEX_GRANT: &str = "Writing the sidecar needs a grant. If a write there fails with \
-     `operation not permitted`, say so and suggest restarting through `oss-sidecar codex`.";
+     `operation not permitted`, say so and suggest a new session with `oss-sidecar codex`.";
 
 impl Agent {
     pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Antigravity];

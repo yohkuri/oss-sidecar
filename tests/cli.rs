@@ -402,15 +402,14 @@ fn where_store_checks_the_link() {
         fx.at("moved")
     ));
     fx.link(&fx.at("foo-local"));
-    fx.manifest(1, "[handoff]\n");
-    broken("[handoff] sections must be three non-empty, one-line strings");
     fx.manifest(2, "");
     let (code, out, err) = fx.where_store("foo");
     assert_eq!((code, out), (Some(2), String::new()));
-    assert!(
-        err.contains("check out: manifest version 2 is newer"),
-        "{err}"
-    );
+    assert!(err.contains("version 2 is newer"), "{err}");
+    // An invalid table of a module is not in the way.
+    fx.manifest(1, "[handoff]\n");
+    let want = (Some(0), fx.at("foo-local\n"), String::new());
+    assert_eq!(fx.where_store("foo"), want);
     // Git's failure says nothing about the link.
     fx.manifest(1, "");
     let mut command = fx.command("foo", &["where", "store"]);
@@ -430,7 +429,55 @@ fn where_refuses_an_old_git() {
     );
 }
 
-const NO_GHQ: &str = "ghq is not installed; looked only beside the sidecar\n";
+#[test]
+fn where_goes_by_the_directory_not_by_what_git_gives_a_hook() {
+    let fx = Linked::new();
+    fx.git(&[
+        "-C",
+        "foo-local",
+        "worktree",
+        "add",
+        "-q",
+        "--orphan",
+        "../w",
+    ]);
+    let where_from = |cwd: &str, args: &[&str]| {
+        let mut command = fx.command(cwd, &[&["where"], args].concat());
+        // As Git sets it in a hook of the sidecar's linked worktree.
+        told(command.env("GIT_DIR", fx.at("foo-local/.git/worktrees/w")))
+    };
+    let want = |path: &str| (Some(0), fx.at(path) + "\n", String::new());
+    assert_eq!(where_from("foo", &["store"]), want("foo-local"));
+    assert_eq!(where_from("foo-local", &["public"]), want("foo"));
+    assert_eq!(where_from("foo-local", &["public", "../foo"]), want("foo"));
+}
+
+#[test]
+fn a_config_that_git_cannot_read_is_told_as_such() {
+    let fx = Linked::new();
+    let config = fx.at("foo/.git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}[bad\n")).unwrap();
+    for args in [
+        &["where", "store"][..],
+        &["where", "public"],
+        &["link"],
+        &["unlink"],
+        &["codex"],
+        &["handoff", "check"],
+        &["tr", "status"],
+    ] {
+        let (code, out, err) = fx.run("foo", args);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
+        assert!(err.contains("bad config line"), "{args:?}: {err}");
+    }
+    // Not passed over for the sidecar that the checkout given is linked to.
+    std::fs::write(&config, text).unwrap();
+    std::fs::write(fx.at("foo-local/.git/config"), "[bad\n").unwrap();
+    let (code, _, err) = fx.run("foo-local", &["where", "public", "../foo"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("bad config line"), "{err}");
+}
 
 #[test]
 fn where_public_prints_the_root_of_the_checkout() {
@@ -443,7 +490,8 @@ fn where_public_prints_the_root_of_the_checkout() {
         let want = (Some(0), fx.at(top) + "\n", String::new());
         assert_eq!(fx.run(cwd, &["where", "public"]), want, "{cwd}");
     }
-    let want = (Some(0), fx.at("foo\n"), NO_GHQ.to_owned());
+    // The search says nothing of ghq, which is not there, once it found one.
+    let want = (Some(0), fx.at("foo\n"), String::new());
     assert_eq!(fx.run("foo-local", &["where", "public"]), want);
     let home = fx.at("home");
     let want = where_error(&format!(
@@ -543,20 +591,27 @@ fn where_public_tells_what_the_search_left_out() {
     let fx = Linked::new();
     let public = || fx.run("foo-local", &["where", "public"]);
     let none = "oss-sidecar where: found 0 checkouts of github.com/example/foo\n";
-    let failed = "ghq failed; looked only beside the sidecar\n";
-    let want = (Some(0), fx.at("foo\n"), failed.to_owned());
+    let failed = "oss-sidecar where: ghq failed; looked only beside the sidecar\n";
+    let found = (Some(0), fx.at("foo\n"), String::new());
+    std::fs::rename(fx.at("foo"), fx.at("away")).unwrap();
     // It fails, or prints a path that is not UTF-8.
     for body in ["exit 1", "printf '\\377\\n'"] {
         let script = format!("#!/bin/sh\n{body}\n");
         support::executable(&fx.at("bin/ghq"), &script, 0o755);
+        let want = (Some(2), String::new(), format!("{failed}{none}"));
         assert_eq!(public(), want, "{body}");
+        // One that is found is all that is told.
+        std::fs::rename(fx.at("away"), fx.at("foo")).unwrap();
+        assert_eq!(public(), found, "{body}");
+        std::fs::rename(fx.at("foo"), fx.at("away")).unwrap();
     }
+    std::fs::rename(fx.at("away"), fx.at("foo")).unwrap();
     // With a provisional binding too: only its path links such a checkout.
     fx.git(&["-C", "foo", "remote", "remove", "origin"]);
     let id = "github.com/example/foo";
     fx.git(&["-C", "foo", "config", "oss-sidecar.public", id]);
     let no_remote = format!(
-        "{failed}{}: no remote, so it was left out of the search\n",
+        "{failed}oss-sidecar where: {}: no remote, so it was left out of the search\n",
         fx.at("foo")
     );
     let want = (Some(2), String::new(), format!("{no_remote}{none}"));

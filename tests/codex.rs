@@ -74,7 +74,8 @@ fn a_new_session_gets_the_sidecar_and_a_continued_one_does_not() {
     for args in [
         &[][..],
         &["exec", "--json", "go"],
-        &["--help"],
+        &["exec", "--help"],
+        &["exec", "--effort", "high", "go"],
         &["--", "-C"],
         &["--add-dir", "/a", "-p", "nosuch"],
     ] {
@@ -85,9 +86,26 @@ fn a_new_session_gets_the_sidecar_and_a_continued_one_does_not() {
         &["exec", "fix it", "fork", "id"],
         &["-m", "fork", "--", "x"],
     ] {
-        assert_eq!(starts(&fx, "foo", args), args);
+        let (code, out, err) = fx.run("foo", &[&["codex"], args].concat());
+        assert_eq!(code, Some(0), "{args:?}: {err}");
+        assert_eq!(out.lines().collect::<Vec<_>>(), args);
+        let why = "oss-sidecar codex: a session that is resumed or forked keeps its own";
+        assert!(err.starts_with(why) && err.lines().count() == 1, "{err}");
     }
     assert!(refused(&fx, "foo", &["-C", "/tmp"]).contains("--cd"));
+}
+
+#[test]
+fn help_alone_tells_what_the_command_does() {
+    // Also where it would start nothing.
+    let fx = ready();
+    for (cwd, arg) in [("foo", "--help"), (".", "-h")] {
+        let (code, out, err) = fx.run(cwd, &["codex", arg]);
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        for part in ["--add-dir", "--worktree", "run codex --help"] {
+            assert!(out.contains(part), "{out}");
+        }
+    }
 }
 
 #[test]
@@ -240,6 +258,19 @@ fn what_the_branch_tracks_is_told_and_starts() {
     // Of the directory that is left nothing is tracked.
     fs::remove_file(path).unwrap();
     foreign(&fx, "foo", "foo/.codex/rules/", "an empty directory");
+}
+
+#[test]
+fn what_only_the_main_checkouts_branch_tracks_is_not_the_worktrees() {
+    let fx = ready();
+    fx.worktree("wt");
+    assert_eq!(fx.link("wt", &[]).code, Some(0));
+    put(&fx.at("foo/.codex/hooks.json"), "{}");
+    fx.git(&["-C", "foo", "add", "-f", ".codex/hooks.json"]);
+    let (code, _, err) = fx.run("wt", &["codex"]);
+    assert_eq!(code, Some(0), "{err}");
+    let want = format!("codex: Git tracks {};", fx.at("foo/.codex/hooks.json"));
+    assert!(err.contains(&want), "{err}");
 }
 
 #[test]

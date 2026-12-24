@@ -278,7 +278,7 @@ These are the user's own instructions for this project, from <config.md path> in
 - **Antigravity** gets the first sentence only when `GEMINI.md` was missing at
   launch: when the worktree's `GEMINI.md` is not a symlink to `config.md`.
 - **Codex** also gets: "Writing the sidecar needs a grant. If a write there
-  fails with `operation not permitted`, say so and suggest restarting through
+  fails with `operation not permitted`, say so and suggest a new session with
   `oss-sidecar codex`." The hook cannot tell whether the session has the grant
   (see [Operation](#operation)).
 - **Notices for you**, such as uncommitted changes to `config.md`, go through
@@ -1095,33 +1095,28 @@ other keys, another root, `rules/`, a symlink, or any other file.
   top level too, and keep the user's own `--add-dir` (codex-cli 0.179.0,
   measured). It passes `resume`, `fork`, `exec resume` and `exec fork` through
   without adding `--add-dir`, since the session they continue may belong to
-  another checkout. It refuses `-C` and `--cd` in every form, such as `-C<dir>`
-  and `--cd=<dir>`, which would start the session in another directory, and any
-  other subcommand. It also refuses `--worktree`, which starts the session in a
-  checkout Codex creates or picks from the saved session, `--remote`, which runs
-  it on an app server whose files the wrapper cannot check, and `--cloud`, which
-  runs it on Codex Cloud. `exec review` is a new session and gets the grant. It
-  reads the arguments by the options and subcommands of codex-cli 0.179.0,
-  hidden ones and aliases included, as clap does: a subcommand may follow the
-  prompt, and `-i` or `--image` takes values up to the next option, but only one
-  when the value comes with it, as in `-i<file>`, or after `exec resume` and
-  `exec fork` (measured). `apply` and `cloud`, which 0.179.0 no longer has, are
-  still refused for an older Codex. The tables are in
-  `src/codex/codex-args.json`. It refuses an option it does not know, unless
-  given as `--name=value`, since it cannot tell whether the next argument is
-  that option's value, and says which version it knows. So a newer Codex can
-  still be misread through a new subcommand that continues a session, or a known
-  option whose number of values changed, either way. It does not look at the
-  version when it starts Codex, since a warning would not stop such a session
-  and Codex changes its version often; `doctor --global` notes a version other
-  than the tables'. `probes/codex_args.py` compares an installed Codex's
-  `--help` with the tables. Any argument `resume` or `fork` before `--`
-  withholds the grant, even where clap would read it as something else, so that
-  a misreading never grants a continued session. The check covers the checkout
-  it starts in, where `exec fork` runs too (source); a session resumed or forked
-  otherwise may run where Codex's saved session says. It does not predict
-  Codex's trust decision. The same root given both ways works (measured:
-  `codex-branch-replaces-config`).
+  another checkout, and says on stderr that nothing was added. It refuses `-C`
+  and `--cd` in every form, such as `-C<dir>` and `--cd=<dir>`, which would
+  start the session in another directory, and any other subcommand. It also
+  refuses `--worktree`, which starts the session in a checkout Codex creates or
+  picks from the saved session, `--remote`, which runs it on an app server whose
+  files the wrapper cannot check, and `--cloud`, which runs it on Codex Cloud.
+  `exec review` is a new session and gets the grant. The subcommands it refuses
+  are those of codex-cli 0.179.0, hidden ones and aliases included, and `apply`
+  and `cloud`, which an older Codex has. An option it does not know goes to
+  Codex as it is: Codex adds options often, 0.180.0 eight to `exec` alone, and
+  refusing them made the wrapper unusable until the next release. It keeps no
+  list of which options take a value, so the word after any option may be its
+  value, and is then not taken for a subcommand to refuse. What this gives up is
+  small: an option added later that starts the session elsewhere passes with the
+  grant, which lets that session write this sidecar and nothing more, and a
+  subcommand right after an option passes too. Any argument `resume` or `fork`
+  before `--` withholds the grant, even where clap would read it as something
+  else, so that a misreading never grants a continued session. The check covers
+  the checkout it starts in, where `exec fork` runs too (source); a session
+  resumed or forked otherwise may run where Codex's saved session says. It does
+  not predict Codex's trust decision. The same root given both ways works
+  (measured: `codex-branch-replaces-config`).
 - **Codex takes the wrapper's place** in the same process, with the environment
   it was given, though the checks run Git without the variables that select
   another repository. It finds SIGCHLD and SIGPIPE at their defaults, as a shell
@@ -1146,7 +1141,7 @@ other keys, another root, `rules/`, a symlink, or any other file.
   the grant in each case.
 - **The SessionStart injection** cannot tell whether the session has the grant,
   so it says how to notice: a write refused with `operation not permitted` means
-  no grant, and restarting through `oss-sidecar codex` fixes that (see
+  no grant, and a new session with `oss-sidecar codex` has one (see
   [Injected context](#injected-context)).
 - **Launches that bypass the wrapper.** A new session started from the desktop
   app, or by a tool that runs plain `codex`, has the grant only through option
@@ -2086,23 +2081,24 @@ oss-sidecar --version                                      print the version
   `--remote`, publication comes next, before the link.
 
   It then links as `link` does, under the clone's lock. If linking fails, the
-  sidecar stays, and `oss-sidecar link <checkout>` run from it resumes. `new`,
-  `adopt` and `link` run Git without the variables that select another
-  repository, such as `GIT_DIR`.
+  sidecar stays, and `oss-sidecar link <checkout>` run from it resumes.
 
 - **Output.** Every command exits 0 when nothing needs attention, 1 when
   something does, and 2 when it could not do its work, for example on a link
   that fails its check; 2 wins when both apply, and every finding is still
   printed. An unexpected error also exits 2, and so does a command whose stdout
-  or stderr has lost its reader, as under `| head`. A command interrupted with
-  Ctrl-C exits 130 and prints nothing more. It first stops the program it was
-  waiting for, which may run in a session of its own that Ctrl-C does not reach,
-  and `new` removes a sidecar that is not finished yet; what a command had
-  finished stays. One started with SIGINT ignored goes on. `doctor`,
-  `tr status`, `handoff check` and `handoff lint` print one line per finding,
-  starting with its state. `--dry-run` prints the actions without taking them.
-  `guard` exits 1 to stop the Git command, `hook` always exits 0, and `codex`
-  exits 2 when it does not start Codex and otherwise as Codex does.
+  or stderr has lost its reader, as under `| head`. A command is about the
+  repository that holds the directory it runs in, whatever repository `GIT_DIR`
+  and the like name, as they do in a Git hook or an alias; only `guard` takes
+  them as its hook got them. A command interrupted with Ctrl-C exits 130 and
+  prints nothing more. It first stops the program it was waiting for, which may
+  run in a session of its own that Ctrl-C does not reach, and `new` removes a
+  sidecar that is not finished yet; what a command had finished stays. One
+  started with SIGINT ignored goes on. `doctor`, `tr status`, `handoff check`
+  and `handoff lint` print one line per finding, starting with its state.
+  `--dry-run` prints the actions without taking them. `guard` exits 1 to stop
+  the Git command, `hook` always exits 0, and `codex` exits 2 when it does not
+  start Codex and otherwise as Codex does.
 
 - **Finding the checkout.** Run from the sidecar without an argument, `link`
   looks in two places: the directory beside the sidecar named after the last
@@ -2113,16 +2109,17 @@ oss-sidecar --version                                      print the version
   With exactly one, it links that one. With none or several, it links nothing,
   prints the command to run, for each checkout it found, and exits 2; it does
   not ask. It then also says when `ghq` is missing or fails, so that finding
-  none is not taken for a full search. A candidate with no remote is never
-  linked by this search, since `public` cannot be checked against it. A checkout
-  in neither place is not found; pass its path. Run from a linked checkout,
-  `link` repairs every worktree of the clone it can reach. A worktree that was
-  moved without `git worktree move` is not one of them, since Git still has it
-  at its old path, and `git worktree prune` would delete its Git directory,
-  index and all. For it, `link`, `unlink`, `new` and `adopt` change nothing,
-  name `git worktree repair` and exit 2, and `doctor` reports it. Run from a
-  checkout that is not linked yet, or whose sidecar is gone from where the link
-  says, it prints the command to run in the sidecar.
+  none is not taken for a full search; where it finds one, neither it nor
+  `where public` says anything of the search. A candidate with no remote is
+  never linked by this search, since `public` cannot be checked against it. A
+  checkout in neither place is not found; pass its path. Run from a linked
+  checkout, `link` repairs every worktree of the clone it can reach. A worktree
+  that was moved without `git worktree move` is not one of them, since Git still
+  has it at its old path, and `git worktree prune` would delete its Git
+  directory, index and all. For it, `link`, `unlink`, `new` and `adopt` change
+  nothing, name `git worktree repair` and exit 2, and `doctor` reports it. Run
+  from a checkout that is not linked yet, or whose sidecar is gone from where
+  the link says, it prints the command to run in the sidecar.
 
 - **`setup`** prints JSON to merge into the agent's user configuration: the
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry
@@ -2138,7 +2135,8 @@ oss-sidecar --version                                      print the version
   current worktree's root in a checkout, and in the sidecar the one checkout
   that the same search as `link` finds; with none or several it fails.
   `where public <checkout>` checks the given checkout against `public` and
-  prints its root. The sidecar keeps no list of its clones.
+  prints its root. An invalid table of a module in the manifest is not in the
+  way of either. The sidecar keeps no list of its clones.
 
 - **Another machine.** Clone both repositories, side by side or with `ghq get`,
   and run `oss-sidecar link` from the sidecar. Git brings the manifest,
@@ -2260,18 +2258,16 @@ oss-sidecar --version                                      print the version
   they do, and with `--global` it starts `codex app-server`, which writes
   Codex's own files (see [Weak points](#weak-points)). Like a hook, it lets no
   partial clone fetch missing objects; `link` and `unlink`, which write anyway,
-  let Git fetch. It checks the repository that holds the directory it runs in,
-  whatever repository `GIT_DIR` and the like name. Where a check gets no answer,
-  as when Git cannot read a config or the sidecar is not the root of a
-  repository, it says so and goes on with the others. Its advice follows what
-  `link` would do. Of a path that Git does not ignore, it says whether `link`
-  can add it to `info/exclude`, or names the rule that outranks one there, such
-  as a negation in a `.gitignore`. Run in a linked checkout, it checks the link
-  and whether Git runs the guard's hooks there. When the link checks out, it
-  also checks the sidecar, whether `link` has verified it, without which the
-  guard stops every commit, each reachable worktree's connection items against
-  the ownership records, the settings file Claude Code reads, and what Codex
-  trusts and loads in those worktrees (see
+  let Git fetch. Where a check gets no answer, as when Git cannot read a config
+  or the sidecar is not the root of a repository, it says so and goes on with
+  the others. Its advice follows what `link` would do. Of a path that Git does
+  not ignore, it says whether `link` can add it to `info/exclude`, or names the
+  rule that outranks one there, such as a negation in a `.gitignore`. Run in a
+  linked checkout, it checks the link and whether Git runs the guard's hooks
+  there. When the link checks out, it also checks the sidecar, whether `link`
+  has verified it, without which the guard stops every commit, each reachable
+  worktree's connection items against the ownership records, the settings file
+  Claude Code reads, and what Codex trusts and loads in those worktrees (see
   [Keeping `.codex/` the tool's own](#keeping-codex-the-tools-own)). When a
   record or Git's answer for one of the worktrees cannot be read, it leaves the
   items of all of them, and what Codex loads there, unchecked, as `link` stops
@@ -2451,10 +2447,6 @@ oss-sidecar --version                                      print the version
     tool sets up. When an agent's version changes, `probes/compare.py status`
     lists the scenarios to run again; see
     [Running the probes](#running-the-probes).
-  - `probes/codex_args.py` lists what an installed Codex's `--help` shows and
-    the argument tables of `oss-sidecar codex`, `src/codex/codex-args.json`,
-    lack or read with another number of values. Run it when Codex is updated,
-    then update the file, its version included, from the help and the source.
 
 ## Not measured yet
 

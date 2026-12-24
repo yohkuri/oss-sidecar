@@ -8,7 +8,6 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
-use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
 use support::linked::{IDENTITY, Linked, project, put, told};
@@ -121,18 +120,17 @@ fn running(file: &str) -> Vec<Value> {
         .to_vec()
 }
 
-/// A Codex of the version known, with hooks on, that lists `hooks` and gives
+/// A Codex with hooks on, that lists `hooks` and gives
 /// `warnings`.
 fn codex(fx: &Linked, hooks: Vec<Value>, warnings: &[&str]) {
     let list = json!({"hooks": hooks, "warnings": warnings, "errors": []});
-    codex_of(fx, &known(), true, list);
+    codex_of(fx, true, list);
 }
 
-fn codex_of(fx: &Linked, version: &str, feature: bool, list: Value) {
-    let user_agent = format!("oss-sidecar/{version} (test)");
+fn codex_of(fx: &Linked, feature: bool, list: Value) {
     let feature = json!({"name": "hooks", "enabled": feature});
     let [first, features, hooks] = [
-        json!({"id": 1, "result": {"userAgent": user_agent}}),
+        json!({"id": 1, "result": {"userAgent": "oss-sidecar/1.2.3 (test)"}}),
         json!({"id": 2, "result": {"data": [feature]}}),
         json!({"id": 3, "result": {"data": [list]}}),
     ]
@@ -465,26 +463,10 @@ fn a_codex_hook_outside_a_matcher_group_is_told() {
 fn with_the_feature_off_codex_runs_none() {
     let fx = home();
     register(&fx, "codex", CODEX, same);
-    codex_of(&fx, &known(), false, json!({"hooks": []}));
+    codex_of(&fx, false, json!({"hooks": []}));
     let (code, findings) = doctor(&fx, &[]);
     let off = "disabled: codex: features.hooks is off, so no hook runs".to_owned();
     assert_eq!((code, asked(&findings)), (1, &[off][..]));
-}
-
-#[test]
-fn another_version_of_codex_is_a_note() {
-    let fx = home();
-    register(&fx, "codex", CODEX, same);
-    let list = json!({"hooks": running(&fx.at(CODEX))});
-    codex_of(&fx, "9.9.9", true, list);
-    let (code, findings) = doctor(&fx, &[]);
-    let want = format!(
-        "note: codex: {} is codex-cli 9.9.9, and oss-sidecar codex knows the options of {}",
-        fx.at("bin/codex"),
-        known()
-    );
-    assert!(findings.contains(&want), "{findings:?}");
-    assert_eq!(code, 0);
 }
 
 #[test]

@@ -310,7 +310,7 @@ fn a_search_that_does_not_settle_it_says_what_to_run() {
     fs::remove_dir_all(fx.at("foo")).unwrap();
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(2));
-    let want = "ghq is not installed; looked only beside the sidecar\n\
+    let want = "oss-sidecar link: ghq is not installed; looked only beside the sidecar\n\
                 oss-sidecar link: found no checkout of github.com/example/foo; \
                 run oss-sidecar link <checkout> with its path\n";
     assert_eq!(ran.err, want);
