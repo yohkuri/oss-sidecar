@@ -469,10 +469,157 @@ fn what_the_tool_wrote_stays_recorded_where_the_project_tracks_it() {
     fx.git(&["-C", "foo", "add", "-f", "GEMINI.md", ".codex/config.toml"]);
     let ran = fx.link("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("skipped", &["GEMINI.md", "still in it"]);
-    ran.says("skipped", &[".codex/", "still in it"]);
+    ran.says("tracked", &["GEMINI.md", "git rm --cached"]);
+    ran.says("tracked", &[".codex/config.toml", "git rm --cached"]);
     assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
     assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+
+    // Also where Git has files of the project's, and only the worktree those.
+    let fx = Fresh::linked();
+    let target = fs::read_link(fx.at("foo/GEMINI.md")).unwrap();
+    let config = fx.read("foo/.codex/config.toml");
+    fx.take_over("foo");
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    symlink(target, fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/.codex/config.toml"), config);
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("skipped", &["GEMINI.md", "git restore"]);
+    ran.says("skipped", &[".codex/", "git restore"]);
+    assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
+}
+
+#[test]
+fn beside_files_of_the_projects_the_tools_config_goes() {
+    let fx = Fresh::linked();
+    put(&fx.at("foo/.codex/skills/x/SKILL.md"), "theirs\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("removed", &[".codex/config.toml"]);
+    ran.says("note", &[".codex/", "the project tracks it"]);
+    ran.says("dropped", &[DENY]);
+    assert_eq!(fx.recorded(), ["GEMINI.md"]);
+    assert!(fx.exists("foo/.codex/skills/x/SKILL.md"));
+}
+
+#[test]
+fn a_copy_of_the_tools_codex_is_still_the_tools() {
+    let fx = Fresh::linked();
+    // As in a copy of the checkout, or one brought back from a backup.
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    let config = fx.read("codex/config.toml");
+    put(&fx.at("foo/.codex/config.toml"), config);
+    let before = fx.record();
+    let ran = fx.link("foo", &[]);
+    assert_eq!((ran.code, ran.states()), (Some(0), vec!["ok"; 3]));
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    // The record is of the new one, so that a hook has nothing to look into.
+    assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
+    assert_ne!(fx.record(), before);
+}
+
+/// The checkout `foo` and a worktree `wt`, whose own rules ignore the items:
+/// `foo` has the user's there, and `wt` the tool's.
+fn both_ignored() -> Fresh {
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    for worktree in ["foo", "wt"] {
+        ignore(&fx, worktree, "/.gitignore\n/GEMINI.md\n/.codex/\n");
+    }
+    put(&fx.at("foo/GEMINI.md"), "mine\n");
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(1));
+    fx.connected("wt", "foo-local");
+    assert_eq!(fx.excluded(), ["/.claude/settings.local.json"]);
+    fx
+}
+
+fn ignore(fx: &Fresh, worktree: &str, rules: &str) {
+    put(&fx.at(&format!("{worktree}/.gitignore")), rules);
+}
+
+#[test]
+fn the_tools_items_go_where_git_shows_them_and_hiding_them_would_hide_the_users() {
+    let fx = both_ignored();
+    ignore(&fx, "foo", "/.gitignore\n");
+    // Those in the worktree are still ignored, so they stay.
+    assert_eq!(fx.link("foo", &[]).code, Some(1));
+    fx.connected("wt", "foo-local");
+    ignore(&fx, "wt", "/.gitignore\n/.codex/\n");
+    let (_, out, _) = fx.run("wt", &["doctor"]);
+    assert!(
+        out.contains("git add takes it; oss-sidecar link takes it away"),
+        "{out}"
+    );
+    let ran = fx.link("foo", &[]);
+    ran.says("removed", &[&fx.at("wt/GEMINI.md")]);
+    ran.says(
+        "skipped",
+        &[&fx.at("wt/GEMINI.md"), &fx.at("foo/GEMINI.md")],
+    );
+    assert!(fx.exists("wt/.codex/config.toml"));
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+
+    ignore(&fx, "wt", "/.gitignore\n");
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("removed", &[&fx.at("wt/.codex/config.toml")]);
+    ran.says("dropped", &[DENY]);
+    fx.clean("wt");
+    assert_eq!(fx.git(&["-C", "wt", "status", "--porcelain"]), "");
+    let shown = fx.git(&["-C", "foo", "status", "--porcelain"]);
+    assert_eq!(shown, "?? .codex/\n?? GEMINI.md");
+    assert_eq!(fx.read("foo/GEMINI.md"), "mine\n");
+
+    // Once the worktree's rules ignore them again, they come back.
+    ignore(&fx, "wt", "/.gitignore\n/GEMINI.md\n/.codex/\n");
+    fx.link("foo", &[]);
+    fx.connected("wt", "foo-local");
+}
+
+#[test]
+fn what_others_put_in_the_tools_codex_stays_where_git_shows_it() {
+    for (file, left) in [
+        ("extra", vec!["extra"]),
+        ("config.toml", vec!["config.toml"]),
+    ] {
+        let fx = both_ignored();
+        put(&fx.at(&format!("wt/.codex/{file}")), "theirs\n");
+        for worktree in ["foo", "wt"] {
+            ignore(&fx, worktree, "/.gitignore\n");
+        }
+        let ran = fx.link("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        assert_eq!(support::names(&fx.at("wt/.codex")), left);
+        assert_eq!(fx.read(&format!("wt/.codex/{file}")), "theirs\n");
+        assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    }
+}
+
+#[test]
+fn what_leads_to_the_sidecar_is_hidden_whoever_made_it() {
+    let fx = Fresh::new();
+    symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap();
+    let config = fx.codex(&fx.at("foo-local")) + "# mine\n";
+    put(&fx.at("foo/.codex/config.toml"), config);
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("foreign", &["GEMINI.md", "do not add it to Git"]);
+    ran.says("foreign", &[".codex/", "do not add it to Git"]);
+    assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_file_of_the_users_that_the_tools_pattern_hides_is_told() {
+    let fx = Fresh::linked();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/GEMINI.md"), "mine\n");
+    let hidden = "Git ignores it by the tool's pattern";
+    fx.link("foo", &[])
+        .says("foreign", &["GEMINI.md", hidden, "git add -f"]);
+    let (_, out, _) = fx.run("foo", &["doctor"]);
+    assert!(out.contains(hidden), "{out}");
 }
 
 #[test]

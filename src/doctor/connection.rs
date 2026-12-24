@@ -13,7 +13,8 @@ use crate::connection::{codex, exclude, gemini};
 use crate::fsx::path_kind;
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
-    Worktree, legacy, reachable, report_used, settings_failed, shown_for, unhidden,
+    Worktree, foreign, gives_away, legacy, reachable, report_used, settings_failed, shown_for,
+    tracks_config, unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -115,59 +116,40 @@ struct Items<'a> {
 }
 
 impl Items<'_> {
-    /// Whether the tracked item at `path` gives the sidecar away, or may, and
-    /// says in which files. What is in the worktree does not tell: a branch
-    /// may track a file of its own there, and a leak may be gone from it.
+    /// Whether the tracked item at `path` gives the sidecar away, as
+    /// [`gives_away`] has it.
     fn gives_away(&mut self, tree: &Worktree, path: &str) -> bool {
-        let files = match self.git.committed_with(&tree.top, path, self.store) {
-            Ok(files) => files,
-            // As where a partial clone lacks a blob. `link` reads none, and
-            // so goes on.
-            Err(e) => {
-                let why = format!("whether it holds the sidecar's path is unknown; {e}");
-                self.unread(&join(&tree.top, path), why);
-                return true;
-            }
-        };
-        for file in &files {
-            let why = "the index or HEAD holds the sidecar's path; take the file out of the index \
-                       with git rm --cached if it is still there, or only the path out of a file \
-                       of the project's own, commit that, and push no commit that holds the path";
-            self.report
-                .problem("tracked", format!("{}: {why}", join(&tree.top, file)));
-        }
-        !files.is_empty()
+        let stores = self.records.common().stores().chain([self.store]);
+        let stores: Vec<&str> = stores.collect();
+        gives_away(self.git, &tree.top, path, &stores, self.report)
     }
 
     /// Whether `link` may write the item with these paths, which stands as
-    /// `standing`; otherwise it says why not, and with `lost`, that nothing
-    /// is there of what the record lists.
+    /// `standing`; otherwise it says why not, and with `ours`, that it takes
+    /// the tool's own item away.
     fn may_write(
         &mut self,
         tree: &Worktree,
         paths: Paths,
         standing: Standing,
-        lost: bool,
+        ours: bool,
     ) -> Result<bool> {
         let path = paths[0];
         let shown = join(&tree.top, path);
         match standing {
-            // What stands in the way of `.codex/` is what `inspect` finds.
-            Standing::Ignored | Standing::Blocked => return Ok(true),
-            Standing::Tracked if self.gives_away(tree, path) => {}
-            Standing::Tracked => {
-                let why = "the project tracks it, so link writes nothing there";
-                self.report.add("note", format!("{shown}: {why}"));
-                if lost {
-                    let why = "the record lists it as the tool's still";
-                    let why = format!("{shown}: {why}; {NAME} link takes it off");
-                    self.report.problem("stale", why);
-                }
-            }
+            // What stands in the way of `.codex/` is what `inspect` finds, and
+            // what the project tracks is told before.
+            Standing::Ignored | Standing::Blocked | Standing::Tracked => return Ok(true),
             Standing::Shown => {
                 let why = match self.unhidden.get(path) {
                     // `inspect` finds that it is not the tool's.
                     Some(theirs) if theirs.contains(&shown) => return Ok(true),
+                    Some(theirs) if ours => format!(
+                        "Git does not ignore it, so git add takes it; {NAME} link takes it away \
+                         unless someone changed it, since to hide it would hide {} too, not the \
+                         tool's",
+                        theirs.join(" and ")
+                    ),
                     Some(theirs) => shown_for(theirs),
                     None => {
                         let why = self.why_shown(tree, paths)?;
@@ -179,6 +161,24 @@ impl Items<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Tells of the item at `path` that the project tracks, and returns
+    /// whether the record, which lists it if `recorded`, keeps it: `left`
+    /// says that `link` leaves something of the tool's in the worktree.
+    fn tracked(&mut self, tree: &Worktree, path: &str, recorded: bool, left: bool) -> bool {
+        if self.gives_away(tree, path) {
+            return recorded;
+        }
+        let shown = join(&tree.top, path);
+        let why = "the project tracks it, so link writes nothing there";
+        self.report.add("note", format!("{shown}: {why}"));
+        if recorded && !left {
+            let why = "the record lists it as the tool's still";
+            let why = format!("{shown}: {why}; {NAME} link takes it off");
+            self.report.problem("stale", why);
+        }
+        recorded && left
     }
 
     /// Whether `link` can have Git ignore the item, and the rule that keeps
@@ -224,17 +224,22 @@ impl Items<'_> {
     }
 
     /// `then` is what comes of it.
-    fn foreign(&mut self, path: &str, then: &str) {
-        let why = format!("not the tool's; left alone{then}. Once it is gone, link makes its own");
-        self.report.problem("foreign", format!("{path}: {why}"));
+    fn foreign(&mut self, tree: &Worktree, path: &'static str, then: &str) {
+        let why = foreign(tree, path, self.store, self.block, then);
+        self.report.problem("foreign", why);
     }
 
     fn gemini(&mut self, tree: &Worktree) -> Result<()> {
         let path = join(&tree.top, gemini::PATH);
         let item = self.records.worktree(&tree.git_dir).item(gemini::PATH);
         let found = gemini::inspect(&tree.top, item, self.store);
-        let lost = item.is_some() && found.as_ref().is_ok_and(|found| !found.leads_to_sidecar());
-        if !self.may_write(tree, standing::GEMINI, tree.standings.gemini, lost)? {
+        if tree.standings.gemini == Standing::Tracked {
+            let left = !matches!(&found, Ok(found) if !found.leads_to_sidecar());
+            self.tracked(tree, gemini::PATH, item.is_some(), left);
+            return Ok(());
+        }
+        let ours = matches!(found, Ok(gemini::State::Ours | gemini::State::Stale { .. }));
+        if !self.may_write(tree, standing::GEMINI, tree.standings.gemini, ours)? {
             return Ok(());
         }
         match found {
@@ -242,7 +247,7 @@ impl Items<'_> {
             Ok(gemini::State::Ours) => {}
             Ok(gemini::State::Used) => report_used(self.report, &path),
             Ok(gemini::State::Absent) => self.missing(&path),
-            Ok(gemini::State::Foreign) => self.foreign(&path, ""),
+            Ok(gemini::State::Foreign) => self.foreign(tree, gemini::PATH, ""),
             Ok(gemini::State::Stale { .. }) => self.stale(&path),
         }
         Ok(())
@@ -254,12 +259,16 @@ impl Items<'_> {
         let path = join(&tree.top, codex::PATH);
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
         let found = codex::inspect(&tree.top, item, self.store);
-        let holds = |found| codex::holds_config(found).unwrap_or(true);
-        let lost = item.is_some() && found.as_ref().is_ok_and(|found| !holds(found));
-        if !self.may_write(tree, standing::CODEX, tree.standings.codex, lost)? {
-            // `link` takes off the record only what the project tracks.
-            let dropped = lost && tree.standings.codex == Standing::Tracked;
-            return Ok(item.is_some() && !dropped);
+        if tree.standings.codex == Standing::Tracked {
+            let left = match found.and_then(|found| codex::holds_config(&found)) {
+                Ok(held) => held && tracks_config(self.git, &tree.top)?,
+                Err(_) => true, // `link` stops at it
+            };
+            return Ok(self.tracked(tree, codex::PATH, item.is_some(), left));
+        }
+        let ours = matches!(found, Ok(codex::State::Ours(_)));
+        if !self.may_write(tree, standing::CODEX, tree.standings.codex, ours)? {
+            return Ok(item.is_some());
         }
         match found {
             Err(e) => {
@@ -272,7 +281,8 @@ impl Items<'_> {
             }
             Ok(codex::State::Used) => report_used(self.report, &path),
             Ok(codex::State::Foreign) => {
-                self.foreign(&path, &format!(", and {NAME} codex refuses to start"));
+                let then = format!(", and {NAME} codex refuses to start");
+                self.foreign(tree, codex::PATH, &then);
             }
             Ok(codex::State::Ours(ours)) => {
                 if let Err(e) = self.own_codex(tree, &path, &ours) {

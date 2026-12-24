@@ -14,6 +14,7 @@ use super::template::{File, Template};
 use super::{Checkout, Reach, astray, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
+use crate::connection::exclude;
 use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
 use crate::git::{Call, Git, SSH_TIMEOUT};
 use crate::manifest::{self, MANIFEST_PATH};
@@ -106,9 +107,16 @@ pub fn new(
         && shows(git, &outer, &real)?
     {
         let name = crate::NAME;
+        let ignore = match real.strip_prefix(&outer) {
+            Some(below) => {
+                let file = exclude::path(&git.common_dir(&outer)?);
+                format!("add {below}/ to {file} and run this again, or ")
+            }
+            None => String::new(),
+        };
         let why = format!(
-            "{real} would be in the working tree of {outer}, whose git add would take it; make a \
-             Git repository with a config.md outside that, and run {name} adopt <sidecar> {}",
+            "{real} would be in the working tree of {outer}, whose git add would take it; {ignore}\
+             make a Git repository with a config.md outside that, and run {name} adopt <sidecar> {}",
             quote(top)
         );
         return Err(why.into());
@@ -246,17 +254,15 @@ pub(super) fn check_first(
     let top = checkout.top;
     let linked = git.config_get(top, STORE_KEY)?;
     let reached = checkout.reach(git)?;
-    let roots = reached.iter().filter_map(|(_, reach)| match reach {
-        Reach::Here { path, .. } => Some(path.as_str()),
+    let here = |(_, reach): &(bool, Reach)| match reach {
+        Reach::Here { path, git_dir } => Some((path.clone(), git_dir.clone())),
         _ => None,
-    });
-    if let Some(why) = astray(top, roots) {
+    };
+    let (roots, git_dirs): (Vec<_>, Vec<_>) = reached.iter().filter_map(here).unzip();
+    if let Some(why) = astray(top, roots.iter().map(String::as_str)) {
         return Err(why.into());
     }
-    let git_dirs = reached.iter().filter_map(|(_, reach)| match reach {
-        Reach::Here { git_dir, .. } => Some(git_dir.as_str()),
-        _ => None,
-    });
+    let git_dirs = git_dirs.iter().map(String::as_str);
     let records = Records::load(&checkout.common_dir, git_dirs)?;
     let planned = match provisional {
         Some(_) => git.config_get(top, PROVISIONAL_KEY)?,

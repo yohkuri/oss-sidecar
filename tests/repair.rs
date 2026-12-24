@@ -486,6 +486,20 @@ fn a_symlinked_codex_is_told() {
 }
 
 #[test]
+fn what_git_shows_is_neither_made_nor_restored() {
+    let fx = repaired();
+    put(&fx.at("wt/.gitignore"), "!/GEMINI.md\n!/.codex/\n");
+    fs::remove_file(fx.at("wt/GEMINI.md")).unwrap();
+    fs::remove_file(fx.at("wt/.codex/config.toml")).unwrap();
+    for when in [When::SessionStart, When::AfterTool] {
+        let found = repair(&fx, "wt", when);
+        assert!(found.done.is_empty(), "{found:?}");
+    }
+    assert!(names(&fx.at("wt/.codex")).is_empty());
+    assert!(!names(&fx.at("wt")).contains(&"GEMINI.md".to_owned()));
+}
+
+#[test]
 fn a_tracked_codex_is_left_alone() {
     let fx = new_worktree();
     put(&fx.at("wt/.codex/config.toml"), "theirs\n");

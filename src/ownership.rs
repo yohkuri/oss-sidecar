@@ -44,7 +44,8 @@ impl Error {
         Error(format!(
             "{path}: {why}; to start over, move this file away and run {name} link: it then takes \
              what the tool made before for yours, so a later {name} unlink leaves that for you to \
-             remove"
+             remove: GEMINI.md and .codex/ in each worktree, the sidecar and Edit(/.codex/**) in \
+             .claude/settings.local.json, and the tool's block in .git/info/exclude"
         ))
     }
 }
@@ -143,6 +144,13 @@ impl Record {
     /// The real path of the sidecar that the last `link` verified.
     pub fn store(&self) -> Option<&str> {
         self.0.get("store")?.as_str()
+    }
+
+    /// The real paths of the sidecar, if any, and of those before it: what
+    /// the tool made names one of them.
+    pub fn stores(&self) -> impl Iterator<Item = &str> {
+        let earlier = self.list(EARLIER).iter().filter_map(Value::as_str);
+        self.store().into_iter().chain(earlier)
     }
 
     /// Names the sidecar that a `link` verified. The one it takes the place

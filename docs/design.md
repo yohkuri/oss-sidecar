@@ -311,17 +311,28 @@ These are the user's own instructions for this project, from <config.md path> in
   overwrites a file that it ignores without asking: a pull that brought a
   `GEMINI.md` replaced a draft hidden so (seen with Git 2.54). While Git shows
   something of someone else's at one of these two paths, in any worktree that
-  `link` can reach, `link` therefore adds no pattern for that path and makes the
-  item in no worktree, and it and `doctor` say why. Once that is gone, `link`
-  makes the item. `.claude/settings.local.json` is hidden with your own entries
-  in it, since it is for this machine alone.
+  `link` can reach, `link` therefore adds no pattern for that path. It makes the
+  item only where the worktree's or your own rules ignore it, and where Git
+  shows one that it made before, as after such a rule went, it takes that away,
+  since `git add` would take it; `link` and `doctor` say why. Once the other one
+  is gone, or committed, `link` makes the item. Two things are hidden all the
+  same: one made by hand that leads to the sidecar, as Git must not get that
+  either, and `.claude/settings.local.json` with your own entries in it, since
+  it is for this machine alone. A pattern stays once it is there. So what you
+  put in place of the tool's item later is hidden, as `link` and `doctor` say,
+  and so is yours in one worktree when the rules of another stopped ignoring the
+  tool's item first. Between a rule going and the next `link`, only the
+  [guard](#guard) keeps the tool's item out of a commit.
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
   seen to lint such files. That is how `link` hides the connection files, so
   `doctor` says nothing of it; such a tool needs a rule of its own. `npm pack`
   is one: with no `files` in `package.json`, it packed `.codex/config.toml` and
   `.claude/settings.local.json`, which hold the sidecar's path, and left out
-  both when `files` did not name them, or when `.npmignore` listed them
-  (measured by hand, npm 11.21.3). A symlink such as `GEMINI.md` was not packed.
+  both when `files` did not name them, or when `.npmignore` listed them. But
+  beside an `.npmignore`, npm does not read `.gitignore`: a new one with only
+  those two paths let in a `.env` that `.gitignore` had kept out, while adding
+  them to `.gitignore` did not (measured by hand, npm 11.21.3). A symlink such
+  as `GEMINI.md` was not packed.
 - For a new project, put `.claude/settings.local.json`, a local name Claude Code
   itself defines, in the public `.gitignore`. Projects often track `GEMINI.md`
   and `.codex/config.toml` for shared use, so those go into `info/exclude`
@@ -353,13 +364,18 @@ These are the user's own instructions for this project, from <config.md path> in
   common Git directory; in the main worktree the two are one file. A command
   that finds a record it cannot read as one stops, and says how to start over:
   with that file moved away, `link` runs again and takes what is there for
-  someone else's, so what the tool made before is yours to remove. Git never
-  pushes these directories, and removing or pruning a linked worktree deletes
-  its record with it.
+  someone else's, so what the tool made before is yours to remove, the block in
+  `info/exclude` and the entries in `settings.local.json` included. `unlink`
+  names them as long as the block is there. Git never pushes these directories,
+  and removing or pruning a linked worktree deletes its record with it.
 - **What is the tool's.** An item is the tool's only if the record lists it and
-  it still matches its fingerprint. An item identical to what the tool would
-  write but not recorded, such as a hand-built one or one whose record was lost,
-  is used but not owned: `unlink` leaves it and reports it.
+  it still matches its fingerprint. A `.codex/` that the record lists is the
+  tool's in another directory, too, while it holds only the `config.toml` that
+  the tool wrote: a checkout that was copied, moved to another volume or brought
+  back from a backup has new inodes, and `link` then records the new one. An
+  item identical to what the tool would write but not recorded, such as a
+  hand-built one or one whose record was lost, is used but not owned: `unlink`
+  leaves it and reports it.
 - **Writing.** The tool creates an item without overwriting, so creation fails
   if the path appears meanwhile, and never writes through a symlinked parent
   directory. It records an item as pending before creating it and as done after,
@@ -391,13 +407,19 @@ These are the user's own instructions for this project, from <config.md path> in
   without asking. The item is no longer the tool's once no symlink into the
   sidecar is there or no `config.toml` as the tool writes it; that `.codex/` is
   still the directory the tool made says nothing then, since Git writes into it.
-  `link` and `unlink` then drop it from the record. So they do with an item that
-  a file, a symlink or a directory of someone else's took the place of. When no
-  worktree has a `.codex/` of the tool's any more, `link` also takes out the
-  deny for it, if the tool added it, but not while a worktree is out of reach.
-  Until one of them runs, `doctor` reports the record. What the tool wrote and
-  the project tracks, as after a `git add -f`, stays in the record, and both
-  report it.
+  Where the project tracks other files in `.codex/` but no `config.toml`, `link`
+  and `unlink` remove the tool's from beside them; to write the sidecar there,
+  start Codex with `oss-sidecar codex`. `link` and `unlink` then drop it from
+  the record. So they do with an item that a file, a symlink or a directory of
+  someone else's took the place of. When no worktree has a `.codex/` of the
+  tool's any more, `link` also takes out the deny for it, if the tool added it,
+  but not while a worktree is out of reach. Until one of them runs, `doctor`
+  reports the record. While a tracked path in the index or at HEAD holds the
+  path of the sidecar or of an earlier one, as after a `git add -f`, the item
+  stays in the record, whatever is in the worktree, and both report it: the
+  guard goes on checking the clone, and stops a push of that commit. So does an
+  item that the tool wrote and that is in the worktree in place of the project's
+  own.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -435,9 +457,9 @@ These are the user's own instructions for this project, from <config.md path> in
 The tool owns at most two things in it: the sidecar's entry in
 `permissions.additionalDirectories`, and `Edit(/.codex/**)` in
 `permissions.deny` where it owns `.codex/` (see
-[Codex write access](#codex-write-access)). `link` only adds them, but for a
-deny of its own that nothing needs any more (see [Ownership](#ownership)), and
-leaves every key Claude Code wrote untouched.
+[Codex write access](#codex-write-access)). `link` adds them, takes out its own
+that nothing needs any more, a previous sidecar's entry and the deny (see
+[Ownership](#ownership)), and leaves every key Claude Code wrote untouched.
 
 Only `link` and `unlink` write the file, never a hook. Since 2.1.211 a new
 worktree needs no write, and an automatic write that races a save by Claude Code
@@ -480,8 +502,9 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
   worktrees, since the link is shared. It works from the ownership records
   alone, so it also works after the sidecar was moved or deleted, and can run
   again after a partial failure. `unlink --dry-run` prints what it would do. In
-  a clone with no link and no records, it says so, writes nothing and exits 0;
-  in a sidecar, it exits 2, since the link is in the checkout.
+  a clone with no link and no records, it says so, names the tool's block in
+  `info/exclude` if one is left there, writes nothing and exits 0; in a sidecar,
+  it exits 2, since the link is in the checkout.
 - **Lock.** `link`, `unlink` and hooks that write a connection item take an
   `flock` on `oss-sidecar/lock` in the common Git directory, and re-read the
   link once they hold it. A hook waits at most one second for the lock, and less
@@ -525,13 +548,14 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      whose directory is missing, which Git lists as `prunable`, or as `locked`
      if someone locked it (measured: `git-worktree` saw both labels), a
      `.codex/` of the tool's with other files in it or a `config.toml` that
-     someone changed, what the tool wrote where the project tracks it now, and
-     any error keep their entries, with the deny and the patterns that guard and
-     hide what they list. They are reported, and make `unlink` exit 1, or 2
-     after an error. For a worktree that moved, `git worktree repair` run there
-     lets the next `unlink` reach it; for one that is gone for good,
-     `git worktree prune` deletes its Git directory and its record, after which
-     `unlink` closes the rest.
+     someone changed, a tracked path that holds the sidecar's in the index or at
+     HEAD, what the tool wrote in place of the project's own file, and any error
+     keep their entries, with the deny and the patterns that guard and hide what
+     they list. They are reported, and make `unlink` exit 1, or 2 after an
+     error. For a worktree that moved, `git worktree repair` run there lets the
+     next `unlink` reach it; for one that is gone for good, `git worktree prune`
+     deletes its Git directory and its record, after which `unlink` closes the
+     rest.
 - **What stays.** The sidecar and everything in it, including foreign `.codex/`
   content moved into `.state/`, whose paths `unlink` prints while something is
   there; items the tool does not own, which it lists; the public `.gitignore`;
@@ -1984,9 +2008,10 @@ oss-sidecar --version                                      print the version
   directory, `new` refuses and asks to be run from the main checkout. It also
   refuses a place in the working tree of another repository that does not ignore
   it, as beside a submodule, where a `git add` would take the sidecar, its name
-  included. This is only a default: `adopt` takes a sidecar at any path under
-  any name, and the tool never infers a link from names. The link is
-  `oss-sidecar.store` and its check against `public`.
+  included; for a home directory that is a repository, say, it names the line
+  for that one's `info/exclude`. This is only a default: `adopt` takes a sidecar
+  at any path under any name, and the tool never infers a link from names. The
+  link is `oss-sidecar.store` and its check against `public`.
 
 - **Agents and templates.** `link` connects all three agents; there is no choice
   per agent. `new` takes `--template <name>` from

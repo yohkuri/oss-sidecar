@@ -4,10 +4,11 @@
 //! off. See "Unlinking" in docs/design.md.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io;
 
-use super::connect::{Gone, report_settings, settings_failed, settings_gone};
+use super::connect::{
+    Gone, IN_PLACE, gives_away, remove_codex, report_settings, settings_failed, settings_gone,
+};
 use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
 use crate::connection::settings::{self, Changed, Owned, Settings};
@@ -45,8 +46,10 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
     let common_dir = git.common_dir(top)?;
     // Before the lock, whose file would be the first thing of the tool's there.
     if git.config_names(top, KEYS)?.is_empty() && all_records(&common_dir)?.is_empty() {
-        let why = "not linked, so there is nothing to take away";
-        report.add("note", format!("{top}: {why}"));
+        if !unrecorded(&common_dir, report)? {
+            let why = "not linked, so there is nothing to take away";
+            report.add("note", format!("{top}: {why}"));
+        }
         return Ok(());
     }
     {
@@ -107,6 +110,20 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
     let note = "Codex sessions resumed later keep the sidecar grant they started with";
     report.add("note", note);
     Ok(())
+}
+
+/// Tells of the tool's block in the clone's exclude file where no record
+/// lists it, as after a record was moved away, and returns whether it did.
+fn unrecorded(common_dir: &str, report: &mut Report) -> io::Result<bool> {
+    let left = !exclude::read(common_dir)?.is_empty();
+    if left {
+        let file = exclude::path(common_dir);
+        let why = "no record lists the tool's block there, so it is for you to remove, as are \
+                   GEMINI.md, .codex/ and the tool's entries in .claude/settings.local.json, if \
+                   they are there";
+        report.add("left", format!("{file}: {why}"));
+    }
+    Ok(left)
 }
 
 /// The records of the clone and of each of its worktrees.
@@ -193,8 +210,14 @@ impl Unlinking<'_> {
             for item in &items {
                 let name = text(item, "path").unwrap_or_default();
                 let (path, gone) = match name {
-                    gemini::PATH => (gemini::PATH, self.gemini(&top, item, &store)),
-                    codex::NAME => (codex::PATH, self.codex(&top, item, &store)),
+                    gemini::PATH => {
+                        let kept = self.leaked(&top, gemini::PATH);
+                        (gemini::PATH, !kept && self.gemini(&top, item, &store))
+                    }
+                    codex::NAME => {
+                        let kept = self.leaked(&top, codex::PATH);
+                        (codex::PATH, !kept && self.codex(&top, item, &store))
+                    }
                     _ => {
                         let why = "an item this version does not know; its record keeps it";
                         self.report.problem("kept", format!("{top}: {name}: {why}"));
@@ -248,16 +271,27 @@ impl Unlinking<'_> {
             .extend(PATHS);
     }
 
+    /// Whether Git holds what the tool made at `path` in the worktree at
+    /// `top`, as [`gives_away`] has it: the record stays while it does,
+    /// whatever is in the worktree, and with it the guard.
+    fn leaked(&mut self, top: &str, path: &str) -> bool {
+        let stores: Vec<&str> = self.records.common().stores().collect();
+        let leaked = gives_away(self.git, top, path, &stores, self.report);
+        if leaked {
+            let path = join(top, path);
+            let why = "left alone until that is settled; then unlink again";
+            self.report.problem("kept", format!("{path}: {why}"));
+        }
+        leaked
+    }
+
     /// Whether the tool may remove its item at `path`, untracked as Git says
     /// right now; otherwise it says why not. One that Git no longer ignores
     /// goes too: it is the likeliest to be committed.
     fn may_remove(&mut self, path: &str, top: &str, paths: Paths) -> bool {
         let why = match standing(self.git, top, paths) {
             Ok(Standing::Ignored | Standing::Shown) => return true,
-            Ok(Standing::Tracked) => {
-                "the project tracks it now, while what the tool wrote is still in it; once that \
-                 is gone, unlink again"
-            }
+            Ok(Standing::Tracked) => IN_PLACE,
             Ok(Standing::Blocked) => "something else is in the way now",
             Err(e) => {
                 self.report.unchecked("error", format!("{path}: {e}"));
@@ -265,7 +299,7 @@ impl Unlinking<'_> {
             }
         };
         self.report
-            .problem("kept", format!("{path}: left alone, since {why}"));
+            .problem("kept", format!("{path}: {why}; then unlink again"));
         false
     }
 
@@ -280,13 +314,12 @@ impl Unlinking<'_> {
     /// [`Unlinking::left_behind`] tells of it.
     fn gemini(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, gemini::PATH);
-        let current = match gemini::inspect(top, Some(item), store) {
+        let found = match gemini::inspect(top, Some(item), store) {
             Err(e) => return self.failed(&path, &e),
-            Ok(gemini::State::Absent | gemini::State::Used | gemini::State::Foreign) => {
-                return true;
-            }
-            Ok(gemini::State::Ours) => gemini::target(store),
-            Ok(gemini::State::Stale { current }) => current,
+            Ok(found) => found,
+        };
+        let Some(current) = found.ours(store) else {
+            return true;
         };
         if !self.may_remove(&path, top, standing::GEMINI) {
             return false;
@@ -308,58 +341,48 @@ impl Unlinking<'_> {
     /// [`Unlinking::gemini`] does.
     fn codex(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, codex::PATH);
-        let found = codex::inspect(top, Some(item), store);
-        let found = found.and_then(|found| Ok((codex::holds_config(&found)?, found)));
-        let (left, ours) = match found {
+        let ours = match codex::inspect(top, Some(item), store) {
             Err(e) => return self.failed(&path, &e),
-            Ok((left, codex::State::Ours(ours))) => (left, ours),
+            Ok(codex::State::Ours(ours)) => ours,
             Ok(_) => return true,
         };
-        // Git put the project's files into the directory the tool made.
-        if !left
-            && matches!(
-                standing(self.git, top, standing::CODEX),
-                Ok(Standing::Tracked)
-            )
-        {
-            return true;
-        }
-        if !self.may_remove(&path, top, standing::CODEX) {
+        let theirs = match standing(self.git, top, standing::CODEX) {
+            Err(e) => {
+                self.report.unchecked("error", format!("{path}: {e}"));
+                return false;
+            }
+            Ok(standing) => standing == Standing::Tracked,
+        };
+        let gone = if theirs {
+            // Git put the project's files into the directory the tool made,
+            // whose own may still be beside them.
+            self.config_among_theirs(top, &ours)
+        } else if self.may_remove(&path, top, standing::CODEX) {
+            let gone = remove_codex(&ours, top, self.report);
+            if matches!(gone, Ok(true)) {
+                self.gone.insert(path.clone());
+            }
+            gone
+        } else {
             return false;
-        }
-        match self.remove_codex(top, &path, &ours) {
-            Err(e) => self.failed(&path, &e),
-            Ok(gone) => gone,
-        }
+        };
+        gone.unwrap_or_else(|e| self.failed(&path, &e))
     }
 
-    fn remove_codex(&mut self, top: &str, path: &str, ours: &codex::Ours) -> io::Result<bool> {
-        let config = join(top, codex::CONFIG_PATH);
-        match ours.config()? {
-            codex::Config::Missing => {}
-            codex::Config::Current | codex::Config::Stale => {
-                if !self.report.dry_run {
-                    ours.remove_config()?;
-                }
-                self.report.did(Action::Removed, config);
-            }
-            codex::Config::Changed => {
-                let why = "changed since the tool wrote it; left alone";
-                self.report.problem("changed", format!("{config}: {why}"));
-                return Ok(false);
-            }
+    /// Removes the tool's `config.toml` from a `.codex/` of the project's, and
+    /// returns whether nothing of the tool's is left there.
+    fn config_among_theirs(&mut self, top: &str, ours: &codex::Ours) -> io::Result<bool> {
+        if !ours.holds_config()? {
+            return Ok(true);
         }
-        let extra = ours.extra()?;
-        if !extra.is_empty() {
-            let why = format!("holds files the tool did not write ({})", extra.join(", "));
-            self.report.problem("kept", format!("{path}: {why}"));
+        let config = join(top, codex::CONFIG_PATH);
+        if !self.may_remove(&config, top, standing::CODEX_CONFIG) {
             return Ok(false);
         }
         if !self.report.dry_run {
-            fs::remove_dir(join(top, codex::NAME))?;
+            ours.remove_config()?;
         }
-        self.report.did(Action::Removed, path);
-        self.gone.insert(path.to_owned());
+        self.report.did(Action::Removed, config);
         Ok(true)
     }
 
@@ -465,6 +488,9 @@ impl Unlinking<'_> {
         owned: &Owned,
         deny: bool,
     ) -> std::result::Result<Option<(Settings, Changed)>, settings::Error> {
+        if self.leaked(top, settings::PATH) {
+            return Ok(None);
+        }
         let settings = Settings::open(top)?;
         let change = owned.release(deny);
         let changed = settings.preview(&change)?;
@@ -492,6 +518,7 @@ impl Unlinking<'_> {
             self.left_behind(index, &mut still);
         }
         let Some(mut entry) = self.records.common().shared_entry("exclude").cloned() else {
+            unrecorded(self.common_dir, self.report)?;
             return Ok(());
         };
         let (remaining, ours): (Vec<&str>, Vec<&str>) =

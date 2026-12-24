@@ -38,6 +38,8 @@ pub(crate) const GEMINI: Paths = &[gemini::PATH];
 /// Git may ignore the directory and still show the file, as under
 /// `/.codex/*` with `!/.codex/config.toml`.
 pub(crate) const CODEX: Paths = &[codex::PATH, codex::CONFIG_PATH];
+/// The file alone, where the project may track others beside it.
+pub(crate) const CODEX_CONFIG: Paths = &[codex::CONFIG_PATH];
 pub(crate) const SETTINGS: Paths = &[settings::PATH];
 
 /// The sidecar's own directories for what stays on this machine.

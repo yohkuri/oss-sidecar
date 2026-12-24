@@ -235,9 +235,13 @@ tracked:
   Code saves there.
 - **It never overwrites something it did not make.** A path already holding the
   project's own `GEMINI.md` or `.codex/` is left alone, and `link` and `doctor`
-  report it. One of yours that Git shows as untracked stays shown, and until it
-  is gone the tool makes that item in no worktree. Antigravity then gets the
-  path of `config.md` at session start instead.
+  report it. One of yours that Git shows as untracked stays shown: the tool does
+  not hide it, and so has that item only in a worktree whose own rules ignore
+  it, until yours is committed or gone and you run `oss-sidecar link` again.
+  Without the item, Antigravity gets the path of `config.md` at session start
+  instead, and Codex needs `oss-sidecar codex` to write the sidecar. Of one of
+  yours that the tool's pattern already hides, `link` and `doctor` say so;
+  `git add -f` takes it in.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.
@@ -249,8 +253,11 @@ tracked:
   `.claude/settings.local.json` in the public `.gitignore`. **`npm pack` and
   `npm publish` are among them**: without `files` in `package.json`, the package
   gets `.codex/config.toml` and `.claude/settings.local.json`, which hold the
-  sidecar's path. List the package's files there, or put both paths in
-  `.npmignore`. The guard does not see packages.
+  sidecar's path. List the package's files there. Otherwise put both paths in
+  the public `.gitignore`, or in `.npmignore` if the project has one already:
+  npm does not read a `.gitignore` beside an `.npmignore`, so a new one would
+  let in what the `.gitignore` keeps out, such as `.env`. The guard does not see
+  packages.
 
 ## Agents
 
@@ -462,9 +469,10 @@ tool's. Changing a template does not change sidecars made from it.
   manifest and links it. It needs a `config.md` at the sidecar's root, and
   refuses a sidecar whose remote is not private. With `--template <name>` it
   takes the template's modules; it copies no other file. It commits nothing and
-  lists what to commit. Once the global hooks reach your agents, remove the old
-  `CLAUDE.local.md` or `AGENTS.override.md`, and any sidecar paths in Codex's
-  user-level `writable_roots`, by hand.
+  lists what to commit. Once the global hooks reach your agents, remove by hand
+  the old `CLAUDE.local.md` or `AGENTS.override.md`, a `GEMINI.md` or
+  `.codex/config.toml` of your own that leads to the sidecar, which `link` then
+  makes, and any sidecar paths in Codex's user-level `writable_roots`.
 - **Removing a worktree** needs no `unlink`: `git worktree remove` deletes the
   connection with it. After moving one without `git worktree move`, run
   `git worktree repair` in it before `oss-sidecar link`; `git worktree prune`

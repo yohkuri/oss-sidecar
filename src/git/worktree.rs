@@ -150,7 +150,8 @@ impl Git<'_> {
     /// it cannot be known from there.
     ///
     /// With `git init --separate-git-dir`, Git lists the Git directory as
-    /// the main worktree, and only the main worktree itself knows its root.
+    /// the main worktree, and with `core.worktree`, the directory around the
+    /// Git directory; only the main worktree itself knows its root.
     pub fn main_root(
         &self,
         top: &str,
@@ -160,11 +161,13 @@ impl Git<'_> {
         let Some(main) = listed.first().filter(|main| !main.bare) else {
             return Ok(None);
         };
-        if !same(&main.path, common)? {
-            return Ok(Some(main.path.clone()));
+        let apart = same(&main.path, common)?;
+        // One that Git lists where it is needs no further call.
+        let is_top = |tree: &Worktree| same_path(&tree.path, top).unwrap_or(false);
+        if (apart || !listed.iter().any(is_top)) && same(&self.git_dir(top)?, common)? {
+            return Ok(Some(top.to_owned()));
         }
-        let at_main = same(&self.git_dir(top)?, common)?;
-        Ok(at_main.then(|| top.to_owned()))
+        Ok((!apart).then(|| main.path.clone()))
     }
 }
 

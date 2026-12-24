@@ -1013,11 +1013,12 @@ fn what_others_made_is_left() {
     symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at("foo/.codex/config.toml"), "model = \"x\"\n");
     let gemini = format!(
-        "foreign: {foo}/GEMINI.md: not the tool's; left alone. Once it is gone, link makes its own"
+        "foreign: {foo}/GEMINI.md: not the tool's; left alone; it leads to the sidecar, so do not \
+         add it to Git. Once it is gone, link makes its own"
     );
     let codex = format!(
         "foreign: {foo}/.codex/: not the tool's; left alone, and oss-sidecar codex refuses to \
-         start. Once"
+         start"
     );
     finds(&fx, 1, &[&gemini, &codex]);
     fs::rename(fx.at("foo/.codex"), fx.at("elsewhere")).unwrap();
@@ -1120,7 +1121,8 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
 fn a_file_of_the_projects_own_gives_nothing_away() {
     let fx = linked();
     let foo = fx.at("foo");
-    // The tool's config.toml stays beside it, as after a switch of branches.
+    // The tool's config.toml stays beside it until link, as after a switch of
+    // branches.
     put(&fx.at("foo/.codex/rules.md"), "theirs\n");
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at("foo/GEMINI.md"), "theirs\n");
@@ -1128,12 +1130,11 @@ fn a_file_of_the_projects_own_gives_nothing_away() {
     fx.commit("a");
     let theirs = |item| format!("note: {foo}/{item}: the project tracks it, so link writes nothi");
     let (gemini, codex) = (theirs("GEMINI.md"), theirs(".codex/"));
-    let stale = format!("stale: {foo}/GEMINI.md: the record lists it as the tool's still");
-    finds(&fx, 1, &[&gemini, &stale, &codex]);
-    let mut record = fx.record();
-    let items = record["items"].as_array_mut().unwrap();
-    items.retain(|item| item["path"] != "GEMINI.md");
-    fx.set_record(&record);
+    let stale = |item| format!("stale: {foo}/{item}: the record lists it as the tool's still");
+    let (no_gemini, no_codex) = (stale("GEMINI.md"), stale(".codex/"));
+    let deny = "stale: deny Edit(/.codex/**) in";
+    finds(&fx, 1, &[&gemini, &no_gemini, &codex, &no_codex, deny]);
+    link(&fx, "foo-local");
     finds(&fx, 0, &[&gemini, &codex]);
 
     // Nothing else gives Claude Code the sidecar.
@@ -1435,9 +1436,12 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
         fx.git(&["-C", "foo", "add", "-f", path]);
     }
     let kept = format!("note: {foo}/.codex/: the project tracks it");
+    // Until link, which takes the tool's file from beside those.
+    let stale = format!("stale: {foo}/.codex/: the record lists it");
+    let deny = "stale: deny Edit(/.codex/**) in".to_owned();
     put(&fx.at(CONFIG), "");
     let untrusted = format!("note: codex: {foo}: not trusted");
-    finds(&fx, 0, &[&kept, &untrusted]);
+    finds(&fx, 1, &[&kept, &stale, &deny, &untrusted]);
     let config = format!("{ROOTS}{}", project(&fx.at("foo"), "trusted"));
     put(&fx.at(CONFIG), config);
     let loaded = |dir: &str| {
@@ -1449,7 +1453,9 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     let [root, pkg] = [foo.clone(), format!("{foo}/pkg")].map(|dir| loaded(&dir));
     // The tool's file is still there, and so takes the place of the roots.
     let replaced = "note: codex: where it is trusted, .codex/config.toml takes the place of";
-    finds(&fx, 0, &[&kept, &trusted(&fx), &root, &pkg, replaced]);
+    let trust = trusted(&fx);
+    let want = [&kept, &stale, &deny, &trust, &root, &pkg, replaced];
+    finds(&fx, 1, &want);
     // Files that are not the branch's, beside those that are.
     for file in ["rules/b.rules", "rules/c.rules"] {
         put(&fx.at(&format!("foo/.codex/{file}")), "");
@@ -1461,22 +1467,13 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     );
     let nested = format!("nested: {foo}/pkg/.codex/hooks.json: not tracked");
     let want = [
-        &kept,
-        &trusted(&fx),
-        &root,
-        &foreign,
-        &pkg,
-        &nested,
-        replaced,
+        &kept, &stale, &deny, &trust, &root, &foreign, &pkg, &nested, replaced,
     ];
     finds(&fx, 1, &want);
     // A config.toml of someone else's is told of, too, and not taken for one
     // that grants.
     put(&fx.at("foo/.codex/config.toml"), "");
     let foreign = format!("foreign: {foo}/.codex/config.toml and 2 more there: not tracked");
-    let stale = format!("stale: {foo}/.codex/: the record lists it");
-    let deny = "stale: deny Edit(/.codex/**) in".to_owned();
-    let trust = trusted(&fx);
     let want = [&kept, &stale, &deny, &trust, &root, &foreign, &pkg, &nested];
     finds(&fx, 1, &want.map(String::as_str));
     // Neither is one that does not read, which hides nothing else.

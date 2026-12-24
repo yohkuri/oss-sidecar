@@ -41,6 +41,16 @@ impl State {
     pub fn leads_to_sidecar(&self) -> bool {
         matches!(self, State::Ours | State::Stale { .. } | State::Used)
     }
+
+    /// Where the tool's symlink points, for the sidecar at `store`; None
+    /// when what is there is not the tool's.
+    pub fn ours(self, store: &str) -> Option<String> {
+        match self {
+            State::Ours => Some(target(store)),
+            State::Stale { current } => Some(current),
+            State::Absent | State::Used | State::Foreign => None,
+        }
+    }
 }
 
 /// Where the tool's symlink points for the sidecar at `store`.

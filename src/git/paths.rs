@@ -117,9 +117,14 @@ impl Git<'_> {
     }
 
     /// The files at `path` or below it, in any case, whose content in the
-    /// index or at HEAD of the worktree at `top` holds `text`, and the
+    /// index or at HEAD of the worktree at `top` holds one of `texts`, and the
     /// symlinks there that lead to it. One that Git cannot read is an error.
-    pub fn committed_with(&self, top: &str, path: &str, text: &str) -> Result<Vec<String>, Error> {
+    pub fn committed_with(
+        &self,
+        top: &str,
+        path: &str,
+        texts: &[&str],
+    ) -> Result<Vec<String>, Error> {
         let spec = in_any_case(path);
         let listed = |args: &[&str]| -> Result<String, Error> {
             let args = [args, &["-z", "--", &spec]].concat();
@@ -159,8 +164,7 @@ impl Git<'_> {
         let mut found = Vec::new();
         for (name, id) in blobs {
             let blob = self.run(&["cat-file", "blob", &id], top, Call::CHECKED)?;
-            let mut parts = blob.stdout.windows(text.len());
-            if parts.any(|part| part == text.as_bytes()) {
+            if texts.iter().any(|text| holds(&blob.stdout, text)) {
                 found.push(name);
             }
         }
@@ -279,6 +283,11 @@ fn at_or_below(name: &str, path: &str, ignore_case: bool) -> bool {
     name == path || below(name, path).is_some()
 }
 
+/// Whether `text`, which is not empty, is somewhere in `data`.
+pub fn holds(data: &[u8], text: &str) -> bool {
+    data.windows(text.len()).any(|part| part == text.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -326,7 +335,7 @@ mod tests {
     #[test]
     fn what_the_index_and_head_hold_is_read() {
         let fx = Fixture::repo();
-        let with = |path| fx.git().committed_with(fx.path(), path, "/p/foo-local");
+        let with = |path| fx.git().committed_with(fx.path(), path, &["/p/foo-local"]);
         assert_eq!(with("GEMINI.md").unwrap(), [""; 0]);
         fs::create_dir(fx.dir.at(".codex")).unwrap();
         symlink("/p/foo-local/config.md", fx.dir.at("Gemini.md")).unwrap();

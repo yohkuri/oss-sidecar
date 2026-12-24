@@ -142,7 +142,10 @@ fn a_place_in_another_working_tree_is_refused() {
     );
     failed_without_sidecar(&fx, &ran, &why);
     assert!(ran.err.contains("oss-sidecar adopt <sidecar>"), "{ran:?}");
-    put(&fx.at(".gitignore"), "/foo-local/\n");
+    let exclude = fx.at(".git/info/exclude");
+    let rule = format!("add /foo-local/ to {exclude} and run this again");
+    assert!(ran.err.contains(&rule), "{ran:?}");
+    put(&exclude, "/foo-local/\n");
     let ran = new(&fx, &["foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
 }
