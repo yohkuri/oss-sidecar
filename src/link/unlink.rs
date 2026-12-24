@@ -26,10 +26,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// it.
 const KEYS: &str = r"^oss-sidecar\.";
 
-/// The path of each item in a worktree, as Git is asked about it and as the
-/// clone's exclude file has it after a slash.
-const PATHS: [&str; 3] = [gemini::PATH, codex::PATH, settings::PATH];
-
 /// A worktree whose directory is there and is that worktree.
 struct Tree {
     top: String,
@@ -183,7 +179,7 @@ struct Unlinking<'a> {
     records: Records,
     report: &'a mut Report,
     /// The items left, and the settings that keep entries of the tool's,
-    /// as [`PATHS`] has them, by the Git directory of their worktree.
+    /// each by its own path, by the Git directory of their worktree.
     kept: BTreeMap<String, BTreeSet<&'static str>>,
     /// What is gone, or would be.
     gone: BTreeSet<String>,
@@ -269,7 +265,7 @@ impl Unlinking<'_> {
         self.kept
             .entry(git_dir.to_owned())
             .or_default()
-            .extend(PATHS);
+            .extend(standing::ITEMS.map(|paths| paths.item));
     }
 
     /// Whether Git holds what the tool made at `path` in the worktree at
@@ -549,8 +545,8 @@ impl Unlinking<'_> {
         };
         let (remaining, ours): (Vec<&str>, Vec<&str>) =
             exclude::recorded(&entry).partition(|pattern| {
-                let path = pattern.strip_prefix('/');
-                path.is_some_and(|path| still.contains(path))
+                let mut items = standing::ITEMS.iter();
+                items.any(|paths| paths.hidden_by(pattern) && still.contains(paths.item))
             });
         let open = !self.kept.is_empty();
         let marks = if open {
@@ -607,7 +603,7 @@ impl Unlinking<'_> {
     fn left_behind(&mut self, index: usize, still: &mut BTreeSet<&'static str>) {
         let tree = &self.trees[index];
         let mut present: Vec<&'static str> = Vec::new();
-        for path in PATHS {
+        for path in standing::ITEMS.map(|paths| paths.item) {
             let at = join(&tree.top, path);
             match path_kind(&at) {
                 Ok(None) => {}
@@ -643,11 +639,14 @@ impl Unlinking<'_> {
             && standing(self.git, &tree.top, standing::CODEX_CONFIG)
                 .is_ok_and(|found| found != Standing::Tracked)
         {
+            still.insert(codex::PATH);
             let why = format!("{config}: not the tool's; unlink leaves it{LEADS}");
             self.report.add("left", why);
         }
         for path in present.into_iter().filter(|path| !tracked.contains(path)) {
-            still.insert(path);
+            if path != codex::PATH || codex::has_config(&tree.top) {
+                still.insert(path);
+            }
             let owned = kept.is_some_and(|kept| kept.contains(path));
             if !owned && path != settings::PATH {
                 let at = join(&tree.top, path);

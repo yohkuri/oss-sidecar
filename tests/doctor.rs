@@ -1159,14 +1159,19 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
         let why = "outranks the one that link adds, so link writes nothing there";
         shown(item, &format!("{rule} {why}"))
     };
+    let taken = |item, rule: &str| {
+        let takes = "oss-sidecar link takes it away unless someone changed it, since";
+        outranked(item, &format!("{takes} {rule}"))
+    };
     let settings = ".claude/settings.local.json";
+    let config = ".codex/config.toml";
     let excluded = fs::read_to_string(fx.at(EXCLUDE)).unwrap();
 
-    let ignore = "!/GEMINI.md\n!/.codex/\n!settings.local.json\n";
+    let ignore = "!/GEMINI.md\n!/.codex/config.toml\n!settings.local.json\n";
     put(&fx.at("foo/.gitignore"), ignore);
     let want = [
-        outranked("GEMINI.md", "!/GEMINI.md in .gitignore"),
-        outranked(".codex/", "!/.codex/ in .gitignore"),
+        taken("GEMINI.md", "!/GEMINI.md in .gitignore"),
+        taken(config, "!/.codex/config.toml in .gitignore"),
         outranked(settings, "!settings.local.json in .gitignore"),
     ];
     let want: Vec<&str> = want.iter().map(String::as_str).collect();
@@ -1174,27 +1179,26 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
     // Also before link has added its own.
     put(&fx.at(EXCLUDE), "");
     finds(&fx, 1, &want);
-    // Git does not name the rule of a directory that is not there.
+    // Without the item, there is none to take away.
     put(&fx.at(EXCLUDE), &excluded);
     fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
-    let unnamed = outranked(".codex/", "another rule");
-    finds(&fx, 1, &[want[0], &unnamed, want[2]]);
+    let absent = outranked(config, "!/.codex/config.toml in .gitignore");
+    finds(&fx, 1, &[want[0], &absent, want[2]]);
     fs::rename(fx.at("codex"), fx.at("foo/.codex")).unwrap();
 
     // A rule after the tool's in the same file.
     fs::remove_file(fx.at("foo/.gitignore")).unwrap();
     put(&fx.at(EXCLUDE), format!("{excluded}!/GEMINI.md\n"));
-    let later = outranked("GEMINI.md", "!/GEMINI.md in .git/info/exclude");
+    let later = taken("GEMINI.md", "!/GEMINI.md in .git/info/exclude");
     finds(&fx, 1, &[&later]);
 
-    // The user's own file counts for less, and so does a rule for the file
-    // in the directory that the tool's rule is for.
+    // The user's own file counts for less, and so does a rule for the
+    // directory of the file that the tool's rule is for.
     put(&fx.at(EXCLUDE), "");
     put(&fx.at("ignore"), "!GEMINI.md\n");
     fx.git(&["config", "--global", "core.excludesFile", &fx.at("ignore")]);
-    let ignore = "/.codex/*\n!/.codex/config.toml\n";
-    put(&fx.at("foo/.gitignore"), ignore);
-    let want = [adds("GEMINI.md"), adds(".codex/"), adds(settings)];
+    put(&fx.at("foo/.gitignore"), "!/.codex/\n");
+    let want = [adds("GEMINI.md"), adds(config), adds(settings)];
     finds(&fx, 1, &want.each_ref().map(String::as_str));
     link(&fx, "foo-local");
     finds(&fx, 0, &[]);

@@ -219,11 +219,10 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
     })
 }
 
-/// Whether the `.codex/` in the worktree at `top` holds `config.toml` and
-/// nothing else.
-pub fn is_config_alone(top: &str) -> bool {
-    let names = Dir::open(&join(top, NAME)).and_then(|dir| dir.names());
-    names.is_ok_and(|names| names == [CONFIG.as_str()])
+/// Whether the `.codex/` in the worktree at `top` holds a `config.toml`,
+/// whoever made it, or may: also where it cannot be looked at.
+pub fn has_config(top: &str) -> bool {
+    !matches!(path_kind(&join(top, CONFIG_PATH)), Ok(None))
 }
 
 /// Whether the tool's `.codex/` in the worktree at `top`, which `item`

@@ -296,9 +296,10 @@ These are the user's own instructions for this project, from <config.md path> in
   pattern matched (measured: `git-ignore`). A directory is checked with a
   trailing slash: under `/.codex/`, `git check-ignore -q .codex` exits 1 while
   the directory does not exist, and `.codex/` exits 0 (measured:
-  `git-guard-edges`). `.codex/` counts as ignored only when its `config.toml` is
-  ignored too: under `/.codex/*` with `!/.codex/config.toml`, Git ignores the
-  directory and shows the file.
+  `git-guard-edges`). For `.codex/`, the question whether the project has it is
+  asked of the whole directory, but whether Git ignores it only of its
+  `config.toml`, the one file that the tool writes there: under `/.codex/*` with
+  `!/.codex/config.toml`, Git ignores the directory and shows the file.
 - A check made once at `link` time does not hold. A `.gitignore` negation
   overrides `info/exclude` (measured: `git-ignore`), branches can carry
   different rules, and a branch switch replaces an ignored file with a tracked
@@ -306,25 +307,44 @@ These are the user's own instructions for this project, from <config.md path> in
 - Names the public `.gitignore` does not cover go into `.git/info/exclude`, as
   patterns anchored at the worktree root (`/GEMINI.md`), inside a block the tool
   marks. Worktrees share that file, and it hid a `.codex/config.toml` copied
-  into a linked worktree (measured: `codex-project-trust`). So a pattern would
-  also hide a `GEMINI.md` or `.codex/` of yours that is not tracked yet, and Git
-  overwrites a file that it ignores without asking: a pull that brought a
-  `GEMINI.md` replaced a draft hidden so (seen with Git 2.54). While Git shows
-  something of someone else's at one of these two paths, in any worktree that
-  `link` can reach, `link` therefore adds no pattern for that path. It makes the
-  item only where the worktree's or your own rules ignore it, and where Git
-  shows one that it made before, as after such a rule went, it takes that away,
-  since `git add` would take it (a `.codex/` also where only its `config.toml`
-  is ignored); `link` and `doctor` say why. Once the other one is gone, or
-  committed, `link` makes the item. Two things are hidden all the same: one made
-  by hand that leads to the sidecar, as Git must not get that either, but no
-  `.codex/` with other files in it, which may be drafts of yours; and
-  `.claude/settings.local.json` with your own entries in it, since it is for
-  this machine alone. A pattern stays once it is there. So what you put in place
-  of the tool's item later is hidden, as `link` and `doctor` say, and so is
-  yours in one worktree when the rules of another stopped ignoring the tool's
-  item first. Between a rule going and the next `link`, only the [guard](#guard)
-  keeps the tool's item out of a commit.
+  into a linked worktree (measured: `codex-project-trust`). Git overwrites a
+  file that it ignores without asking: a pull that brought a `GEMINI.md`
+  replaced a draft hidden so (seen with Git 2.54). So a pattern names no more
+  than what the tool writes, for `.codex/` its `config.toml` alone. Earlier
+  versions hid the whole directory, and with it a draft beside files of the
+  project's there, which a pull then replaced; now Git shows the draft, and
+  refuses the pull (seen with Git 2.54).
+- A pattern would still hide a `GEMINI.md` or `.codex/config.toml` of yours that
+  is not tracked yet. While Git shows someone else's at one of these two paths,
+  in any worktree that `link` can reach, `link` therefore adds no pattern for
+  that path, also where the project tracks other files in that `.codex/`. It
+  makes the item only where the worktree's or your own rules ignore it; `link`
+  and `doctor` say why. Once the other one is gone, or committed, `link` makes
+  the item. Two things are hidden all the same: one made by hand that leads to
+  the sidecar, as Git must not get that either, which also keeps the pattern at
+  `unlink`; and `.claude/settings.local.json` with your own entries in it, since
+  it is for this machine alone. A pattern stays once it is there. So what you
+  put in place of the tool's item later is hidden, as `link` and `doctor` say
+  except beside files of the project's in `.codex/`, and so is yours in one
+  worktree when the rules of another stopped ignoring the tool's item first.
+- Where Git shows a `GEMINI.md` or `.codex/config.toml` that the tool made, and
+  `link` cannot hide it, `link` takes it away, since `git add` would take it.
+  That is so after a rule that ignored it went, if the pattern would hide yours,
+  and after one like `!/.codex/config.toml` came, which outranks the pattern;
+  with such a rule there from the start, `link` makes none. `oss-sidecar codex`
+  gives Codex the sidecar without it. Until that `link`, and after one that
+  moved a `.codex/.gitignore` of yours that alone ignored the file, only the
+  [guard](#guard) keeps the tool's item out of a commit. The guard is also what
+  stops a copy of the file, such as a `.codex/config.toml.bak` of an editor's,
+  which no pattern hides.
+- A clone that 0.2.0 or an earlier version linked keeps their `/.codex/` until
+  `unlink` takes it out; `link` then adds the narrower one. It is not replaced
+  in place, since that could hide a file that Git shows by then, or show one
+  that it hid. Where `unlink` says that the pattern stays, since a `config.toml`
+  of yours is there, it is for you to remove. In a clone linked with the
+  narrower pattern, the `unlink` of those versions leaves the `.codex/` and
+  exits 1 each time, with the file in sight of Git; the `unlink` of a later
+  version finishes it.
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
   seen to lint such files. That is how `link` hides the connection files, so
   `doctor` says nothing of it; such a tool needs a rule of its own. `npm pack`

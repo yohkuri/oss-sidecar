@@ -228,7 +228,7 @@ tracked:
 | `GEMINI.md`, a symlink to `config.md` | Antigravity reads your instructions as a rule file |
 | `.codex/config.toml` | Lets Codex write the sidecar, in a checkout you trust |
 | Entries in `.claude/settings.local.json` | Lets Claude Code use the sidecar, and denies its edits to `.codex/` |
-| A block in `.git/info/exclude` | Ignores `GEMINI.md`, `.codex/` and `.claude/settings.local.json` where the project's `.gitignore` does not |
+| A block in `.git/info/exclude` | Ignores `GEMINI.md`, `.codex/config.toml` and `.claude/settings.local.json` where the project's `.gitignore` does not |
 
 - **Your own entries stay.** The tool adds only its two entries to
   `settings.local.json` and leaves the rest, including the permissions Claude
@@ -238,12 +238,19 @@ tracked:
   report it. One of yours that Git shows as untracked stays shown: the tool does
   not hide it, and so has that item only in a worktree whose own rules ignore
   it, until yours is committed or gone and you run `oss-sidecar link` again.
+  In `.codex/`, that is so of a `config.toml` alone: your other files there
+  always stay in sight of Git.
   Without the item, Antigravity gets the path of `config.md` at session start
   instead. While yours is a `.codex/`, Codex cannot write the sidecar:
   `oss-sidecar codex` refuses to start beside it, and in any worktree if it is
   in the main checkout. It starts once yours is committed or moved out. Of one
   of yours that the tool's pattern already hides, `link` and `doctor` say so;
   `git add -f` takes it in.
+- **A clone that 0.2.0 or an earlier version linked** still hides all of
+  `.codex/`, a draft of yours included, which a pull may then overwrite. Run
+  `oss-sidecar unlink` and then `oss-sidecar link` there, once, with this
+  version, and use none of the earlier ones from then on: their `unlink` cannot
+  finish what this version linked.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.

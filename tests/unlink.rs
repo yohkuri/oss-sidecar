@@ -186,7 +186,10 @@ fn what_changed_stays_and_a_later_unlink_takes_the_rest() {
     assert_eq!(fx.settings(), json!({"permissions": {"deny": [DENY]}}));
     let mut excluded = fx.excluded();
     excluded.sort();
-    assert_eq!(excluded, ["/.claude/settings.local.json", "/.codex/"]);
+    assert_eq!(
+        excluded,
+        ["/.claude/settings.local.json", "/.codex/config.toml"]
+    );
     let record = fx.record();
     assert_eq!(record["store"], json!(fx.at("foo-local")));
     assert_eq!(fx.recorded(), [".codex"]);
@@ -252,6 +255,37 @@ fn a_pattern_that_hides_a_file_left_behind_is_handed_over() {
     assert!(!exclude.contains("oss-sidecar"));
     assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
     assert!(!fx.has_record());
+}
+
+#[test]
+fn a_config_that_leads_to_the_sidecar_stays_hidden_beside_the_projects_files() {
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+    fx.git(&["-C", "foo", "add", ".codex"]);
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    // Made by hand: unlink leaves it, and the guard no longer stops it.
+    let config = fx.codex(&fx.at("foo-local")) + "# mine\n";
+    put(&fx.at("foo/.codex/config.toml"), config);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &["foo/.codex/config.toml", "do not add it to Git"]);
+    ran.says("note", &["/.codex/config.toml stays in"]);
+    let args = ["ls-files", "--others", "--exclude-standard"];
+    assert_eq!(fx.git(&[&["-C", "foo"], &args[..]].concat()), "");
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn a_draft_in_a_codex_left_behind_needs_no_pattern() {
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    put(&fx.at("foo/.codex/skills/a"), "draft\n");
+    fx.link("foo-local", &[]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &[&fx.at("foo/.codex/"), "not the tool's"]);
+    assert!(!fx.read("foo/.git/info/exclude").contains(".codex"));
 }
 
 #[test]

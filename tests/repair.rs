@@ -488,7 +488,10 @@ fn a_symlinked_codex_is_told() {
 #[test]
 fn what_git_shows_is_neither_made_nor_restored() {
     let fx = repaired();
-    put(&fx.at("wt/.gitignore"), "!/GEMINI.md\n!/.codex/\n");
+    put(
+        &fx.at("wt/.gitignore"),
+        "!/GEMINI.md\n!/.codex/config.toml\n",
+    );
     fs::remove_file(fx.at("wt/GEMINI.md")).unwrap();
     fs::remove_file(fx.at("wt/.codex/config.toml")).unwrap();
     for when in [When::SessionStart, When::AfterTool] {

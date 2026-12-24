@@ -23,7 +23,10 @@ use crate::git::{self, Git};
 use crate::rt::Deadline;
 
 /// The name of the sidecar's directory of what is private to this machine.
-pub const STATE: &str = standing::STATE[0].split_at(standing::STATE[0].len() - 1).0;
+pub const STATE: &str = standing::STATE
+    .item
+    .split_at(standing::STATE.item.len() - 1)
+    .0;
 const SESSIONS: &str = "sessions";
 const MAX_ID: usize = 128;
 /// How often a name that a writer renames over is opened again.
