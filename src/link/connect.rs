@@ -3,15 +3,15 @@
 //! "Linking" in docs/design.md. `doctor` finds the worktrees, and tells of
 //! some things, as this does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
-use super::{Checkout, Reach, mismatch, replaces, sidecar};
+use super::{Checkout, Reach, astray, away, mismatch, replaces, sidecar};
 use crate::base::posix_path::{basename, join, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
-use crate::connection::settings::{self, Changed, Owned, Settings};
+use crate::connection::settings::{self, Changed, Deny, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, Standings, standing, standings};
 use crate::connection::{self, codex, exclude, gemini};
 use crate::fsx::{FileType, contains, path_kind};
@@ -35,6 +35,19 @@ fn items(standings: &Standings) -> [(&'static str, Standing); 3] {
         (codex::PATH, standings.codex),
         (settings::PATH, standings.settings),
     ]
+}
+
+/// Why nothing is written at a path of the project's.
+const TRACKED: &str = "the project tracks it, so nothing is written there";
+
+/// Why Git shows an item that would be the tool's, because of what is at
+/// `theirs`.
+pub(crate) fn shown_for(theirs: &[String]) -> String {
+    let theirs = theirs.join(" and ");
+    format!(
+        "Git does not ignore it, and link does not hide it, since that would hide {theirs} too, \
+         not the tool's; nothing is written there"
+    )
 }
 
 /// Symlinks that people make by hand to have an agent read the sidecar, and
@@ -104,6 +117,9 @@ pub fn link(
     };
     checkout.allows(&target.store, home)?;
     let mut worktrees = reachable(git, &checkout, report)?;
+    if let Some(why) = astray(top, worktrees.iter().map(|tree| tree.top.as_str())) {
+        return Err(why.into());
+    }
     // All of them before anything is changed, so that one that cannot be
     // read stops the command first.
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
@@ -145,6 +161,7 @@ pub fn link(
         store,
         common_dir: &checkout.common_dir,
         records,
+        unhidden: BTreeMap::new(),
         report,
     };
     connection.follow_settings(&worktrees)?;
@@ -156,15 +173,20 @@ pub fn link(
     let mut owns_codex = Vec::new();
     for tree in &worktrees {
         connection.gemini(tree)?;
-        owns_codex.push((tree, connection.codex(tree)?));
+        connection.codex(tree)?;
+        // Also one that could not be read, or that Git shows.
+        let record = connection.records.worktree(&tree.git_dir);
+        owns_codex.push((tree, record.item(codex::NAME).is_some()));
         legacy(store, &tree.top, connection.report)?;
     }
     if let Some(main) = &checkout.main {
         let each = settings::per_worktree(main, home)?;
         let any = owns_codex.iter().any(|(_, owns)| *owns);
+        let shared = Deny::of(any, checkout.all_reached(&worktrees));
         for (tree, owns) in owns_codex {
             if each || tree.main {
-                connection.settings(tree, if each { owns } else { any })?;
+                let own = Deny::of(owns, true);
+                connection.settings(tree, if each { own } else { shared })?;
             }
         }
     }
@@ -211,12 +233,9 @@ pub(crate) fn reachable(
             }
             Reach::Away {
                 path,
-                why: NoWorktree::Missing,
-            } => {
-                let why = "if it is gone for good, git worktree prune drops its record too";
-                report.add("skipped", format!("{path}: {}; {why}", NoWorktree::Missing));
-            }
-            Reach::Away { path, why } => report.problem("skipped", format!("{path}: {why}")),
+                why: why @ NoWorktree::Missing,
+            } => report.add("skipped", away(&path, why)),
+            Reach::Away { path, why } => report.problem("skipped", away(&path, why)),
             Reach::Here { path, git_dir } => found.push(Worktree {
                 standings: standings(git, &path)?,
                 top: path,
@@ -226,6 +245,44 @@ pub(crate) fn reachable(
         }
     }
     Ok(found)
+}
+
+/// The items that `link` lets Git show in every worktree, each with the paths
+/// of what is there and not the tool's: a pattern would hide that too,
+/// and Git overwrites a file that it ignores without asking, as on a pull.
+/// `block` has the patterns that are there already.
+pub(crate) fn unhidden(
+    worktrees: &[Worktree],
+    records: &Records,
+    store: &str,
+    block: &[String],
+) -> BTreeMap<&'static str, Vec<String>> {
+    let mut found: BTreeMap<_, Vec<String>> = BTreeMap::new();
+    for tree in worktrees {
+        let record = records.worktree(&tree.git_dir);
+        for (path, standing) in items(&tree.standings) {
+            if standing != Standing::Shown || block.contains(&format!("/{path}")) {
+                continue;
+            }
+            // One that cannot be read is told of later.
+            let foreign = match path {
+                gemini::PATH => {
+                    let found = gemini::inspect(&tree.top, record.item(path), store);
+                    matches!(found, Ok(gemini::State::Foreign))
+                }
+                codex::PATH => {
+                    let found = codex::inspect(&tree.top, record.item(codex::NAME), store);
+                    matches!(found, Ok(codex::State::Foreign))
+                }
+                // The user's own file, too, is one for this machine alone.
+                _ => false,
+            };
+            if foreign {
+                found.entry(path).or_default().push(join(&tree.top, path));
+            }
+        }
+    }
+    found
 }
 
 /// Lets the guard pass the sidecar's directory name `name` in the clone, if
@@ -263,18 +320,20 @@ struct Connection<'a> {
     store: &'a str,
     common_dir: &'a str,
     records: Records,
+    /// As [`unhidden`] gives them.
+    unhidden: BTreeMap<&'static str, Vec<String>>,
     report: &'a mut Report,
 }
 
 impl Connection<'_> {
     /// Brings the entry of the main worktree's settings to where its file
-    /// and Git directory are now, once both are gone from where the record
-    /// says, as when the clone moved. Those of linked worktrees that are
-    /// gone so are dropped, since `git worktree remove` deletes both: one
+    /// and Git directory are now, when the clone moved. Those of linked
+    /// worktrees whose file and Git directory are gone are dropped, since `git worktree remove` deletes both: one
     /// made again under the same name is not taken for the removed one.
     fn follow_settings(&mut self, worktrees: &[Worktree]) -> Result<()> {
         let entries = self.records.common().shared();
-        let entries = entries.filter_map(|entry| Some((settings_gone(entry)?, entry.clone())));
+        let entries = entries
+            .filter_map(|entry| Some((settings_gone(entry, self.common_dir)?, entry.clone())));
         let entries: Vec<(Gone, Entry)> = entries.collect();
         for (gone, mut entry) in entries {
             let before = text(&entry, "id").unwrap_or_default().to_owned();
@@ -297,13 +356,16 @@ impl Connection<'_> {
     }
 
     /// Adds the patterns of the items that Git would show in any worktree to
-    /// the clone's exclude file, and returns whether there were any to add.
+    /// the clone's exclude file, but not one that would hide what is not the
+    /// tool's, and returns whether there were any to add.
     fn exclude(&mut self, worktrees: &[Worktree]) -> Result<bool> {
         let present = exclude::read(self.common_dir)?;
+        self.unhidden = unhidden(worktrees, &self.records, self.store, &present);
         let mut missing: Vec<String> = Vec::new();
         for (path, standing) in worktrees.iter().flat_map(|tree| items(&tree.standings)) {
             let pattern = format!("/{path}");
             if standing == Standing::Shown
+                && !self.unhidden.contains_key(path)
                 && !missing.contains(&pattern)
                 && !present.contains(&pattern)
             {
@@ -339,29 +401,47 @@ impl Connection<'_> {
         Ok(true)
     }
 
-    /// Whether the tool may have an item at `path`, which stands as
-    /// `standing`; otherwise it says why not.
-    fn may_write(&mut self, path: &str, standing: Standing) -> bool {
-        let (state, why) = match standing {
-            Standing::Ignored => return true,
-            Standing::Tracked => (
-                "skipped",
-                "the project tracks it, so nothing is written there",
-            ),
-            Standing::Blocked => ("foreign", "not a directory the tool made; left alone"),
-            Standing::Shown => (
-                "skipped",
-                "another rule keeps Git from ignoring it (see doctor), so nothing is written there",
-            ),
+    /// Whether the tool may have the item at `path` in the worktree, which
+    /// stands as `standing`; otherwise it says why not.
+    fn may_write(&mut self, tree: &Worktree, path: &str, standing: Standing) -> bool {
+        let (state, why) = match (standing, self.unhidden.get(path)) {
+            (Standing::Ignored, _) => return true,
+            (Standing::Tracked, _) => ("skipped", TRACKED.to_owned()),
+            (Standing::Blocked, _) => {
+                let why = "not a directory the tool made; left alone";
+                ("foreign", why.to_owned())
+            }
+            (Standing::Shown, Some(theirs)) => ("skipped", shown_for(theirs)),
+            (Standing::Shown, None) => {
+                let why = "another rule keeps Git from ignoring it (see doctor), so nothing is \
+                           written there";
+                ("skipped", why.to_owned())
+            }
         };
+        let path = join(&tree.top, path);
         self.report.problem(state, format!("{path}: {why}"));
         false
     }
 
     /// [`Connection::may_write`], asking Git again, right before writing.
-    fn may_still_write(&mut self, path: &str, tree: &Worktree, paths: Paths) -> Result<bool> {
+    fn may_still_write(&mut self, tree: &Worktree, paths: Paths) -> Result<bool> {
         let standing = standing(self.git, &tree.top, paths)?;
-        Ok(self.may_write(path, standing))
+        Ok(self.may_write(tree, paths[0], standing))
+    }
+
+    /// Reports an item that the project tracks. The record lets go of it,
+    /// unless what the tool made is still there, as `left` says.
+    fn tracked(&mut self, tree: &Worktree, item: &str, path: &str, left: bool) -> Result<()> {
+        if left {
+            let why = "the project tracks it, but what the tool writes there is still in it; left \
+                       alone, and doctor says whether Git holds the sidecar's path";
+            self.report.problem("skipped", format!("{path}: {why}"));
+            return Ok(());
+        }
+        self.records
+            .change_worktree(&tree.git_dir, |record| record.drop_item(item))?;
+        self.report.add("note", format!("{path}: {TRACKED}"));
+        Ok(())
     }
 
     /// Reports an item that was not made, as `failed` says, and returns the
@@ -392,13 +472,21 @@ impl Connection<'_> {
 
     fn gemini(&mut self, tree: &Worktree) -> Result<()> {
         let path = join(&tree.top, gemini::PATH);
-        if !self.may_write(&path, tree.standings.gemini) {
-            return Ok(());
-        }
         let item = self.records.worktree(&tree.git_dir).item(gemini::PATH);
-        let stale = match gemini::inspect(&tree.top, item, self.store) {
+        let found = match gemini::inspect(&tree.top, item, self.store) {
             Err(e) => return self.not_written(&path, e.into()),
-            Ok(gemini::State::Ours) => {
+            Ok(found) => found,
+        };
+        match tree.standings.gemini {
+            Standing::Tracked => {
+                return self.tracked(tree, gemini::PATH, &path, found.leads_to_sidecar());
+            }
+            Standing::Shown if found == gemini::State::Foreign => {}
+            standing if !self.may_write(tree, gemini::PATH, standing) => return Ok(()),
+            _ => {}
+        }
+        let stale = match found {
+            gemini::State::Ours => {
                 // A call cut off before it recorded so may have made it.
                 let done = gemini::done(self.store);
                 self.records
@@ -406,12 +494,12 @@ impl Connection<'_> {
                 self.report.add("ok", path);
                 return Ok(());
             }
-            Ok(gemini::State::Used) => return self.not_ours(tree, gemini::PATH, &path, true),
-            Ok(gemini::State::Foreign) => return self.not_ours(tree, gemini::PATH, &path, false),
-            Ok(gemini::State::Absent) => None,
-            Ok(gemini::State::Stale { current }) => Some(current),
+            gemini::State::Used => return self.not_ours(tree, gemini::PATH, &path, true),
+            gemini::State::Foreign => return self.not_ours(tree, gemini::PATH, &path, false),
+            gemini::State::Absent => None,
+            gemini::State::Stale { current } => Some(current),
         };
-        if !self.may_still_write(&path, tree, standing::GEMINI)? {
+        if !self.may_still_write(tree, standing::GEMINI)? {
             return Ok(());
         }
         let (stale, records) = (stale.as_deref(), &mut self.records);
@@ -430,28 +518,34 @@ impl Connection<'_> {
         }
     }
 
-    /// Returns whether the worktree's `.codex/` is the tool's afterwards.
-    fn codex(&mut self, tree: &Worktree) -> Result<bool> {
+    /// Afterwards, the record says whether the worktree's `.codex/` is the
+    /// tool's.
+    fn codex(&mut self, tree: &Worktree) -> Result<()> {
         let path = join(&tree.top, codex::PATH);
-        if !self.may_write(&path, tree.standings.codex) {
-            return Ok(false);
-        }
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
-        let ours = match codex::inspect(&tree.top, item, self.store) {
-            Err(e) => {
-                self.not_written(&path, e.into())?;
-                return Ok(false);
+        let found = codex::inspect(&tree.top, item, self.store);
+        let found = found.and_then(|found| Ok((codex::holds_config(&found)?, found)));
+        let (left, found) = match found {
+            Err(e) => return self.not_written(&path, e.into()),
+            Ok(found) => found,
+        };
+        match tree.standings.codex {
+            Standing::Tracked => return self.tracked(tree, codex::NAME, &path, left),
+            Standing::Shown if matches!(found, codex::State::Foreign) => {}
+            standing if !self.may_write(tree, codex::PATH, standing) => {
+                if standing == Standing::Blocked {
+                    let drop = |record: &mut ownership::Record| record.drop_item(codex::NAME);
+                    self.records.change_worktree(&tree.git_dir, drop)?;
+                }
+                return Ok(());
             }
-            Ok(codex::State::Absent) => return self.new_codex(tree, &path),
-            Ok(codex::State::Used) => {
-                self.not_ours(tree, codex::NAME, &path, true)?;
-                return Ok(false);
-            }
-            Ok(codex::State::Foreign) => {
-                self.not_ours(tree, codex::NAME, &path, false)?;
-                return Ok(false);
-            }
-            Ok(codex::State::Ours(ours)) => ours,
+            _ => {}
+        }
+        let ours = match found {
+            codex::State::Absent => return self.new_codex(tree, &path),
+            codex::State::Used => return self.not_ours(tree, codex::NAME, &path, true),
+            codex::State::Foreign => return self.not_ours(tree, codex::NAME, &path, false),
+            codex::State::Ours(ours) => ours,
         };
         let in_order = |ours: &codex::Ours| -> io::Result<bool> {
             Ok(ours.extra()?.is_empty() && ours.config()? == codex::Config::Current)
@@ -462,32 +556,27 @@ impl Connection<'_> {
                 self.report.add("ok", path.as_str());
                 ours.record_done(&tree.git_dir, &mut self.records)
             }
-            Ok(false) if !self.may_still_write(&path, tree, standing::CODEX)? => return Ok(false),
+            Ok(false) if !self.may_still_write(tree, standing::CODEX)? => return Ok(()),
             Ok(false) => self.restore_codex(tree, &path, &ours),
         };
-        if let Err(e) = made {
-            self.not_written(&path, e)?;
+        match made {
+            Err(e) => self.not_written(&path, e),
+            Ok(()) => Ok(()),
         }
-        Ok(true)
     }
 
-    fn new_codex(&mut self, tree: &Worktree, path: &str) -> Result<bool> {
-        if !self.may_still_write(path, tree, standing::CODEX)? {
-            return Ok(false);
+    fn new_codex(&mut self, tree: &Worktree, path: &str) -> Result<()> {
+        if !self.may_still_write(tree, standing::CODEX)? {
+            return Ok(());
         }
         let made = codex::create(&tree.top, &tree.git_dir, self.store, &mut self.records);
         match made {
-            Err(e) => {
-                self.not_written(path, e)?;
-                // A directory that it made and recorded is the tool's, also
-                // without its file.
-                let record = self.records.worktree(&tree.git_dir);
-                Ok(record.item(codex::NAME).is_some())
-            }
+            // A directory that it made is recorded, also without its file.
+            Err(e) => self.not_written(path, e),
             Ok(()) => {
                 let config = join(&tree.top, codex::CONFIG_PATH);
                 self.report.add("created", config);
-                Ok(true)
+                Ok(())
             }
         }
     }
@@ -546,16 +635,16 @@ impl Connection<'_> {
         }
     }
 
-    /// Puts the sidecar, and with `deny` the rule against editing `.codex/`,
-    /// into the worktree's settings, and takes out a sidecar the tool put
-    /// there before.
-    fn settings(&mut self, tree: &Worktree, deny: bool) -> Result<()> {
+    /// Puts the sidecar into the worktree's settings, does with the rule
+    /// against editing `.codex/` as `deny` says, and takes out a sidecar the
+    /// tool put there before.
+    fn settings(&mut self, tree: &Worktree, deny: Deny) -> Result<()> {
         let settings = match Settings::open(&tree.top) {
             Err(e) => return self.settings_failed(&e),
             Ok(settings) => settings,
         };
         let path = settings.path();
-        if !self.may_write(path, tree.standings.settings) {
+        if !self.may_write(tree, settings::PATH, tree.standings.settings) {
             return Ok(());
         }
         let id = settings::id(&tree.git_dir);
@@ -566,7 +655,7 @@ impl Connection<'_> {
             Ok(changed) => changed,
         };
         if !changed.is_empty() {
-            if !self.may_still_write(path, tree, standing::SETTINGS)? {
+            if !self.may_still_write(tree, standing::SETTINGS)? {
                 return Ok(());
             }
             let planned = owned.planned(path, &changed);
@@ -580,7 +669,7 @@ impl Connection<'_> {
         if changed.is_empty() {
             self.report.add("ok", path);
         }
-        let done = owned.done(path, &changed, self.store);
+        let done = owned.done(path, &changed, self.store, deny);
         self.records.change_common(|record| match done {
             Some(done) => record.put_shared(&id, done),
             None => record.drop_shared(&id),
@@ -639,22 +728,22 @@ pub(super) enum Gone {
     Moved,
 }
 
-/// What became of the worktree whose settings `entry` is of, once its Git
-/// directory and its file are both gone; None while either is there.
-pub(super) fn settings_gone(entry: &Entry) -> Option<Gone> {
-    let gone = |path: Option<&str>| {
-        path.is_some_and(|path| path_kind(path).is_ok_and(|kind| kind.is_none()))
-    };
-    let git_dir = text(entry, "git_dir");
-    if !gone(git_dir) || !gone(text(entry, "file")) {
-        return None;
+/// What became of the worktree whose settings `entry` is of, which the clone
+/// with the common Git directory `common_dir` records; None where nothing
+/// did.
+///
+/// A main worktree is always this clone's, so its entry is of another place
+/// only once the clone moved, or was copied, whatever is there by now, such
+/// as a new clone. A linked worktree is gone once its Git directory and its
+/// file both are.
+pub(super) fn settings_gone(entry: &Entry, common_dir: &str) -> Option<Gone> {
+    let git_dir = text(entry, "git_dir")?;
+    let (parent, _) = split(git_dir);
+    if basename(parent) != "worktrees" {
+        return (git_dir != common_dir).then_some(Gone::Moved);
     }
-    let (parent, _) = split(git_dir.unwrap_or_default());
-    Some(if basename(parent) == "worktrees" {
-        Gone::Removed
-    } else {
-        Gone::Moved
-    })
+    let gone = |path: &str| path_kind(path).is_ok_and(|kind| kind.is_none());
+    (gone(git_dir) && text(entry, "file").is_some_and(gone)).then_some(Gone::Removed)
 }
 
 /// Reports settings that were not read or not written.

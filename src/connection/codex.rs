@@ -203,6 +203,18 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
     Ok(if used { State::Used } else { State::Foreign })
 }
 
+/// Whether what [`inspect`] found holds a `config.toml` as the tool writes it
+/// or wrote it. Once the project tracks something there, only this tells
+/// whether anything of the tool's is left: Git puts the project's files into
+/// the very directory that the tool made.
+pub fn holds_config(state: &State) -> io::Result<bool> {
+    Ok(match state {
+        State::Absent | State::Foreign => false,
+        State::Used => true,
+        State::Ours(ours) => matches!(ours.config()?, Config::Current | Config::Stale),
+    })
+}
+
 /// Whether the tool's `.codex/` in the worktree at `top`, which `item`
 /// records, holds anything but what the tool last wrote there, or, given the
 /// sidecar `store` that the link names, what it would write for that one.

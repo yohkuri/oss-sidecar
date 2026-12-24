@@ -18,7 +18,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::base::posix_path;
-use crate::fsx::contains;
+use crate::fsx::{contains, same_path};
 use crate::git::{self, Git, NoWorktree, SSH_TIMEOUT, Worktree};
 use crate::manifest::{self, Manifest};
 use crate::public::{self, RepoId};
@@ -159,6 +159,36 @@ enum Reach {
     },
 }
 
+/// What to tell of the worktree that is not at `path`, as `why` says.
+fn away(path: &str, why: NoWorktree) -> String {
+    let next = match why {
+        NoWorktree::Missing => {
+            "; if it moved, run git worktree repair where it is now, and if it is gone for good, \
+             git worktree prune drops its record too"
+        }
+        NoWorktree::NotARoot => {
+            "; if the main checkout moved, git worktree repair run there mends it"
+        }
+        NoWorktree::OtherRepository | NoWorktree::OtherWorktree => "",
+    };
+    format!("{path}: {why}{next}")
+}
+
+/// Why the worktree at `top`, for which a command runs, is none of those that
+/// it reached, whose roots are `reached`, or None when it is one. Git lists a
+/// linked worktree where it was made until it is told of a move, and prunes
+/// one that is not there, with its index.
+pub(crate) fn astray<'r>(top: &str, reached: impl IntoIterator<Item = &'r str>) -> Option<String> {
+    let mut reached = reached.into_iter();
+    if reached.any(|root| same_path(root, top).unwrap_or(false)) {
+        return None;
+    }
+    Some(format!(
+        "{top}: Git has this worktree at another path; if it was moved without git worktree move, \
+         run git worktree repair in it, and then this again"
+    ))
+}
+
 /// The clone that a worktree belongs to.
 pub(crate) struct Checkout<'t> {
     /// The root of that worktree.
@@ -221,6 +251,11 @@ impl<'t> Checkout<'t> {
             found.push((main, reach));
         }
         Ok(found)
+    }
+
+    /// Whether `reached` is all of the worktrees that Git lists.
+    pub(crate) fn all_reached(&self, reached: &[connect::Worktree]) -> bool {
+        reached.len() == self.worktrees.len()
     }
 
     /// Refuses a sidecar that would not stay private at the real path

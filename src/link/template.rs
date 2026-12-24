@@ -14,7 +14,7 @@ use crate::base::posix_path::join;
 use crate::base::shlex::quote;
 use crate::base::toml;
 use crate::connection::gemini::{CONFIG_MD, size_problem};
-use crate::fsx::{Component, Dir, Found};
+use crate::fsx::{Component, Dir, Found, Mode};
 use crate::manifest::{self, MANIFEST_PATH, SUPPORTED_VERSION};
 use crate::public::RepoId;
 
@@ -64,12 +64,29 @@ by every agent.
   approaches and why, hypotheses not yet tested, and the next steps.
 ";
 
+/// A file of a template.
+#[derive(Clone, Debug, Default)]
+pub struct File {
+    pub content: Vec<u8>,
+    /// Whether its owner may execute it.
+    pub executable: bool,
+}
+
+impl From<Vec<u8>> for File {
+    fn from(content: Vec<u8>) -> File {
+        File {
+            content,
+            executable: false,
+        }
+    }
+}
+
 /// The files of a template, by their path with slashes: the manifest's
 /// tables at [`MANIFEST_PATH`], and `config.md`, among them.
 #[derive(Debug)]
 pub struct Template {
     pub name: String,
-    pub files: BTreeMap<String, Vec<u8>>,
+    pub files: BTreeMap<String, File>,
 }
 
 impl Template {
@@ -79,7 +96,7 @@ impl Template {
         Template {
             name: "built-in".to_owned(),
             files: files
-                .map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec()))
+                .map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec().into()))
                 .into(),
         }
     }
@@ -114,7 +131,7 @@ impl Template {
     /// tables. Anything `link` or `doctor` would refuse is an error.
     pub fn manifest(&self, public: &RepoId) -> Result<String> {
         let at = format!("the {} template's {MANIFEST_PATH}", self.name);
-        let fragment = &self.files[MANIFEST_PATH];
+        let fragment = &self.files[MANIFEST_PATH].content;
         let fragment = str::from_utf8(fragment).map_err(|e| format!("{at}: {e}"))?;
         // On its own first, so that a message names the template's lines.
         let own = toml::parse(fragment).map_err(|e| format!("{at}: {e}"))?;
@@ -155,12 +172,7 @@ pub fn bare_manifest(public: &RepoId) -> String {
 /// Reads the files below `dir`, at `rel` in the template and shown as
 /// `shown_dir`, into `files`. Empty directories are left out: a clone would
 /// not have them.
-fn walk(
-    dir: &Dir,
-    shown_dir: &str,
-    rel: &str,
-    files: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<()> {
+fn walk(dir: &Dir, shown_dir: &str, rel: &str, files: &mut BTreeMap<String, File>) -> Result<()> {
     let names = dir.names().map_err(|e| format!("{shown_dir}: {e}"))?;
     for name in names {
         let shown = join(shown_dir, &name);
@@ -189,7 +201,14 @@ fn walk(
                 let Found::File(content) = dir.read(component).map_err(failed)? else {
                     return Err(format!("{shown}: changed while it was read").into());
                 };
-                files.insert(path, content);
+                let executable = stat.mode().contains(Mode::from(0o100));
+                files.insert(
+                    path,
+                    File {
+                        content,
+                        executable,
+                    },
+                );
             }
             kind => {
                 let kind = match kind {
@@ -217,7 +236,7 @@ mod tests {
     fn manifest(fragment: &[u8]) -> Result<String> {
         let template = Template {
             name: "mine".to_owned(),
-            files: BTreeMap::from([(MANIFEST_PATH.to_owned(), fragment.to_vec())]),
+            files: BTreeMap::from([(MANIFEST_PATH.to_owned(), fragment.to_vec().into())]),
         };
         template.manifest(&parse_public("github.com/a/b").unwrap())
     }
@@ -230,7 +249,7 @@ mod tests {
         let text = manifest(tables.as_bytes()).unwrap();
         assert_eq!(text, format!("{HEADER}\n{tables}\n"));
         assert_eq!(manifest(b"\n").unwrap(), HEADER);
-        assert!(manifest(Template::builtin().files[MANIFEST_PATH].as_slice()).is_ok());
+        assert!(manifest(&Template::builtin().files[MANIFEST_PATH].content).is_ok());
     }
 
     #[test]

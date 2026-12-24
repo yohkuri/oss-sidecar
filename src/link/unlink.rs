@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 
 use super::connect::{Gone, report_settings, settings_failed, settings_gone};
-use super::{Checkout, Reach};
+use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
 use crate::connection::settings::{self, Changed, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
@@ -43,6 +43,12 @@ struct Tree {
 /// it again goes on from there.
 pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<()> {
     let common_dir = git.common_dir(top)?;
+    // Before the lock, whose file would be the first thing of the tool's there.
+    if git.config_names(top, KEYS)?.is_empty() && all_records(&common_dir)?.is_empty() {
+        let why = "not linked, so there is nothing to take away";
+        report.add("note", format!("{top}: {why}"));
+        return Ok(());
+    }
     {
         // A dry run does not even make the lock's file.
         let _lock = (!report.dry_run)
@@ -51,9 +57,12 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         let checkout = Checkout::with(git, top, common_dir)?;
         // All of them before anything is changed, so that one that cannot
         // be read stops the command first.
-        let git_dirs = ownership::git_dirs(&checkout.common_dir)?;
-        let records = Records::load(&checkout.common_dir, git_dirs.iter().map(String::as_str))?;
-        // First, so that the hooks stop injecting and repairing.
+        let records = all_records(&checkout.common_dir)?;
+        let trees = reachable(git, &checkout, &records, report)?;
+        if let Some(why) = astray(top, trees.iter().map(|tree| tree.top.as_str())) {
+            return Err(why.into());
+        }
+        // First of the changes, so that the hooks stop injecting and repairing.
         for key in git.config_names(top, KEYS)? {
             if !report.dry_run {
                 git.config_unset(top, &key)?;
@@ -64,7 +73,6 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             Some(main) => settings::per_worktree(main, home)?,
             None => true,
         };
-        let trees = reachable(git, &checkout, &records, report)?;
         let mut unlinking = Unlinking {
             git,
             common_dir: &checkout.common_dir,
@@ -88,6 +96,9 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             unlinking.records.close()?;
         }
         for path in moved {
+            if path_kind(&path)?.is_none() {
+                continue;
+            }
             let note = format!("moved aside earlier, still in the sidecar: {path}");
             unlinking.report.add("note", note);
         }
@@ -96,6 +107,13 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
     let note = "Codex sessions resumed later keep the sidecar grant they started with";
     report.add("note", note);
     Ok(())
+}
+
+/// The records of the clone and of each of its worktrees.
+fn all_records(common_dir: &str) -> Result<Records> {
+    let git_dirs = ownership::git_dirs(common_dir)?;
+    let git_dirs = git_dirs.iter().map(String::as_str);
+    Ok(Records::load(common_dir, git_dirs)?)
 }
 
 /// The worktrees whose directory is there and is that worktree, each with
@@ -115,7 +133,7 @@ fn reachable(
                 why: NoWorktree::Missing,
                 ..
             } => {}
-            Reach::Away { path, why } => report.problem("skipped", format!("{path}: {why}")),
+            Reach::Away { path, why } => report.problem("skipped", away(&path, why)),
             Reach::Here { path, git_dir } => {
                 let same = |recorded: &&str| same_path(recorded, &git_dir).unwrap_or(false);
                 if let Some(recorded) = records.git_dirs().find(same) {
@@ -205,8 +223,9 @@ impl Unlinking<'_> {
             }
             (true, true) => "the main worktree cannot be reached; run unlink again once it is back",
             (false, _) => {
-                "no worktree that can be reached has this Git directory; if its worktree is \
-                 gone for good, run git worktree prune, and unlink again"
+                "no worktree that can be reached has this Git directory; if its worktree moved, \
+                 run git worktree repair where it is now, or if it is gone for good, git worktree \
+                 prune, and then unlink again"
             }
         };
         let what = format!("its record keeps {count} item(s)");
@@ -229,13 +248,16 @@ impl Unlinking<'_> {
             .extend(PATHS);
     }
 
-    /// Whether the tool may remove its item at `path`, still ignored and
-    /// untracked as Git says right now; otherwise it says why not.
+    /// Whether the tool may remove its item at `path`, untracked as Git says
+    /// right now; otherwise it says why not. One that Git no longer ignores
+    /// goes too: it is the likeliest to be committed.
     fn may_remove(&mut self, path: &str, top: &str, paths: Paths) -> bool {
         let why = match standing(self.git, top, paths) {
-            Ok(Standing::Ignored) => return true,
-            Ok(Standing::Tracked) => "the project tracks it now",
-            Ok(Standing::Shown) => "Git does not ignore it now",
+            Ok(Standing::Ignored | Standing::Shown) => return true,
+            Ok(Standing::Tracked) => {
+                "the project tracks it now, while what the tool wrote is still in it; once that \
+                 is gone, unlink again"
+            }
             Ok(Standing::Blocked) => "something else is in the way now",
             Err(e) => {
                 self.report.unchecked("error", format!("{path}: {e}"));
@@ -243,7 +265,7 @@ impl Unlinking<'_> {
             }
         };
         self.report
-            .problem("kept", format!("{path}: {why}; left alone"));
+            .problem("kept", format!("{path}: left alone, since {why}"));
         false
     }
 
@@ -254,19 +276,17 @@ impl Unlinking<'_> {
     }
 
     /// Removes the tool's `GEMINI.md` in the worktree at `top`, and returns
-    /// whether it is gone.
+    /// whether it is gone. Something else in its place is not the tool's, so
+    /// [`Unlinking::left_behind`] tells of it.
     fn gemini(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, gemini::PATH);
         let current = match gemini::inspect(top, Some(item), store) {
             Err(e) => return self.failed(&path, &e),
-            Ok(gemini::State::Absent) => return true,
+            Ok(gemini::State::Absent | gemini::State::Used | gemini::State::Foreign) => {
+                return true;
+            }
             Ok(gemini::State::Ours) => gemini::target(store),
             Ok(gemini::State::Stale { current }) => current,
-            Ok(gemini::State::Used | gemini::State::Foreign) => {
-                let why = "no longer the tool's; left alone";
-                self.report.problem("changed", format!("{path}: {why}"));
-                return false;
-            }
         };
         if !self.may_remove(&path, top, standing::GEMINI) {
             return false;
@@ -284,19 +304,26 @@ impl Unlinking<'_> {
 
     /// Removes the tool's `.codex/` in the worktree at `top`, or its
     /// `config.toml` where others put files beside it, and returns whether
-    /// the directory is gone.
+    /// the directory is gone, or no longer the tool's, as
+    /// [`Unlinking::gemini`] does.
     fn codex(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, codex::PATH);
-        let ours = match codex::inspect(top, Some(item), store) {
+        let found = codex::inspect(top, Some(item), store);
+        let found = found.and_then(|found| Ok((codex::holds_config(&found)?, found)));
+        let (left, ours) = match found {
             Err(e) => return self.failed(&path, &e),
-            Ok(codex::State::Absent) => return true,
-            Ok(codex::State::Ours(ours)) => ours,
-            Ok(codex::State::Used | codex::State::Foreign) => {
-                let why = "replaced since the tool made it; left alone";
-                self.report.problem("changed", format!("{path}: {why}"));
-                return false;
-            }
+            Ok((left, codex::State::Ours(ours))) => (left, ours),
+            Ok(_) => return true,
         };
+        // Git put the project's files into the directory the tool made.
+        if !left
+            && matches!(
+                standing(self.git, top, standing::CODEX),
+                Ok(Standing::Tracked)
+            )
+        {
+            return true;
+        }
         if !self.may_remove(&path, top, standing::CODEX) {
             return false;
         }
@@ -384,8 +411,8 @@ impl Unlinking<'_> {
         Ok(())
     }
 
-    /// The worktree whose settings the entry is of. One whose Git directory
-    /// and file are both gone was removed, or with the main one, moved.
+    /// The worktree whose settings the entry is of, as [`settings_gone`] has
+    /// it where none has that Git directory.
     fn place(&self, entry: &Entry) -> Place {
         let Some(git_dir) = text(entry, "git_dir") else {
             return Place::Unknown;
@@ -394,7 +421,7 @@ impl Unlinking<'_> {
         if let Some(index) = self.trees.iter().position(same) {
             return Place::In(index);
         }
-        match settings_gone(entry) {
+        match settings_gone(entry, self.common_dir) {
             None => Place::Unknown,
             Some(Gone::Removed) => Place::Removed,
             Some(Gone::Moved) => {
@@ -565,8 +592,8 @@ impl Unlinking<'_> {
     }
 }
 
-/// Reports the stash entries that hold a connection file, which would bring
-/// it back.
+/// Reports the stash entries that would bring a connection file back, but
+/// not those that change one of the project's own.
 fn stashed(git: &Git, top: &str, report: &mut Report) {
     let connection = |path: &String| {
         path == gemini::PATH || path == settings::PATH || path.starts_with(codex::PATH)
@@ -574,7 +601,7 @@ fn stashed(git: &Git, top: &str, report: &mut Report) {
     let found = git.stash_refs(top).and_then(|refs| {
         let mut found = Vec::new();
         for stash in refs {
-            let mut held = git.stash_paths(top, &stash)?;
+            let mut held = git.stash_adds(top, &stash)?;
             held.retain(connection);
             if !held.is_empty() {
                 found.push((stash, held));

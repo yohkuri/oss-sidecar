@@ -90,6 +90,35 @@ fn a_worktree_that_is_not_there_is_passed_over() {
 }
 
 #[test]
+fn a_worktree_moved_without_git_is_told_to_repair_first() {
+    let fx = Fresh::linked();
+    fx.worktree("wt");
+    fx.link("foo", &[]);
+    fs::rename(fx.at("wt"), fx.at("moved")).unwrap();
+    fs::remove_file(fx.at("moved/GEMINI.md")).unwrap();
+    let record = fx.record();
+    let moved = fx.at("moved");
+    let repair = "run git worktree repair in it";
+    for command in ["link", "unlink"] {
+        let ran = Ran::of(&mut fx.command("moved", &[command]));
+        assert_eq!(ran.code, Some(2), "{ran:?}");
+        assert!(ran.err.contains(&moved) && ran.err.contains(repair));
+        assert_eq!(fx.record(), record);
+        assert_ne!(fx.config(), "");
+    }
+    let (code, out, _) = fx.run("moved", &["doctor"]);
+    assert_ne!(code, Some(0));
+    assert!(out.contains(repair), "{out}");
+    // Before anything that names what drops its index.
+    let ran = fx.link("foo", &[]);
+    ran.says("skipped", &["if it moved, run git worktree repair"]);
+
+    fx.git(&["-C", "moved", "worktree", "repair"]);
+    assert_eq!(fx.link("moved", &[]).code, Some(0));
+    fx.connected("moved", "foo-local");
+}
+
+#[test]
 fn the_main_worktree_of_a_separate_git_directory_is_found_from_itself() {
     let fx = Fresh::separate_git_dir();
     let ran = fx.link("foo-local", &[]);
@@ -179,6 +208,25 @@ fn the_settings_follow_a_checkout_that_moved_with_its_sidecar() {
     let entry = shared(&record, &fx.at("new/foo/.git"));
     assert_eq!(entry["added"], permissions);
     assert_eq!(entry["file"], json!(fx.at(&format!("new/foo/{SETTINGS}"))));
+}
+
+#[test]
+fn a_new_clone_in_the_old_place_keeps_the_settings_from_nothing() {
+    for relink in [true, false] {
+        let fx = Fresh::linked();
+        fs::rename(fx.at("foo"), fx.at("old")).unwrap();
+        fx.clone("foo", Some("https://github.com/example/foo.git"));
+        if relink {
+            assert_eq!(fx.link("old", &[]).code, Some(0));
+            let record = fx.json("old/.git/oss-sidecar/owned.json");
+            let entry = shared(&record, &fx.at("old/.git"));
+            assert_eq!(entry["file"], json!(fx.at(&format!("old/{SETTINGS}"))));
+        }
+        let ran = fx.unlink("old", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        fx.clean("old");
+        assert!(!fx.exists("old/.git/oss-sidecar/owned.json"));
+    }
 }
 
 #[test]
@@ -330,6 +378,104 @@ fn items_of_others_are_left_alone() {
 }
 
 #[test]
+fn what_is_not_the_tools_is_not_hidden_from_git() {
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    put(&fx.at("foo/GEMINI.md"), "mine\n");
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    // Else a pull could overwrite them without asking.
+    let shown = fx.git(&["-C", "foo", "status", "--porcelain"]);
+    assert_eq!(shown, "?? .codex/\n?? GEMINI.md");
+    assert_eq!(fx.excluded(), ["/.claude/settings.local.json"]);
+    // The worktrees share the patterns, so none has an item there.
+    for item in ["GEMINI.md", ".codex/"] {
+        let (theirs, ours) = (fx.at(&format!("foo/{item}")), fx.at(&format!("wt/{item}")));
+        ran.says("foreign", &[&theirs, "left alone"]);
+        let why = format!("that would hide {theirs} too");
+        ran.says("skipped", &[&ours, &why]);
+        let (_, out, _) = fx.run("foo", &["doctor"]);
+        let told = |parts: &[&str]| {
+            let holds = |line: &&str| parts.iter().all(|part| line.contains(part));
+            assert!(out.lines().any(|line| holds(&line)), "{parts:?}: {out}");
+        };
+        told(&["foreign", &theirs]);
+        told(&["not-ignored", &ours, &why]);
+    }
+    fx.clean("wt");
+
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    fs::remove_dir_all(fx.at("foo/.codex")).unwrap();
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    for worktree in ["foo", "wt"] {
+        fx.connected(worktree, "foo-local");
+    }
+}
+
+#[test]
+fn what_the_project_took_over_leaves_the_record_and_the_deny() {
+    let fx = Fresh::linked();
+    fx.take_over("foo");
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("note", &["GEMINI.md", "the project tracks it"]);
+    ran.says("note", &[".codex/", "the project tracks it"]);
+    ran.says("dropped", &[DENY]);
+    assert!(fx.recorded().is_empty());
+    let directories = json!({"additionalDirectories": [fx.at("foo-local")]});
+    assert_eq!(fx.settings(), json!({"permissions": directories}));
+    let record = fx.record();
+    assert_eq!(shared(&record, &fx.at("foo/.git"))["added"], directories);
+    assert_eq!(fx.link("foo", &[]).states(), ["note", "note", "ok"]);
+    let (code, out, _) = fx.run("foo", &["doctor"]);
+    assert!(!out.contains("stale"), "{code:?} {out}");
+}
+
+#[test]
+fn a_codex_replaced_by_a_symlink_leaves_the_record_and_the_deny() {
+    let fx = Fresh::linked();
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    symlink(fx.at("home"), fx.at("foo/.codex")).unwrap();
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("foreign", &[".codex/", "not a directory"]);
+    assert_eq!(fx.recorded(), ["GEMINI.md"]);
+    assert_eq!(fx.settings()["permissions"].get("deny"), None);
+}
+
+#[test]
+fn the_deny_stays_while_a_codex_of_the_tools_may_be_somewhere() {
+    let fx = Fresh::linked();
+    fx.worktree("wt");
+    fx.link("foo", &[]);
+    fx.take_over("foo");
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    // Out of reach, it is not known.
+    fs::rename(fx.at("wt"), fx.at("away")).unwrap();
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    fs::remove_dir_all(fx.at("away")).unwrap();
+    fx.git(&["-C", "foo", "worktree", "prune"]);
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    assert_eq!(fx.settings()["permissions"].get("deny"), None);
+}
+
+#[test]
+fn what_the_tool_wrote_stays_recorded_where_the_project_tracks_it() {
+    let fx = Fresh::linked();
+    fx.git(&["-C", "foo", "add", "-f", "GEMINI.md", ".codex/config.toml"]);
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("skipped", &["GEMINI.md", "still in it"]);
+    ran.says("skipped", &[".codex/", "still in it"]);
+    assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+}
+
+#[test]
 fn what_is_as_the_tool_makes_it_is_used_but_not_its_own() {
     let fx = Fresh::new();
     let store = fx.at("foo-local");
@@ -365,7 +511,7 @@ fn what_the_project_tracks_is_not_touched() {
     let ran = fx.link("foo-local", &[]);
     assert_eq!(
         (ran.code, ran.states()),
-        (Some(1), vec!["set", "skipped", "skipped", "skipped"])
+        (Some(1), vec!["set", "note", "note", "skipped"])
     );
     assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
     assert!(!fx.exists("foo/.codex/config.toml"));
@@ -568,6 +714,7 @@ fn a_codex_that_cannot_be_read_stays_the_tools() {
 fn settings_kept_with_each_worktree_deny_where_the_codex_is_the_tools() {
     let fx = Fresh::new();
     fx.worktree("wt");
+    put(&fx.at("foo/.git/info/exclude"), "/.codex/\n");
     put(&fx.at("wt/.codex/config.toml"), "mine\n");
     // Claude Code does not share those of a checkout that is the home.
     let link = |fx: &Fresh| fx.per_worktree("foo-local", &["link", "../foo"]);

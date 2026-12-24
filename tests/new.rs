@@ -130,6 +130,32 @@ fn from_a_linked_worktree_it_goes_beside_the_main_checkout() {
     }
 }
 
+#[test]
+fn a_place_in_another_working_tree_is_refused() {
+    let fx = checkout();
+    // As the parent of a submodule has it.
+    fx.git(&["init", "-q", "."]);
+    let ran = new(&fx, &["foo"]);
+    let why = format!(
+        "foo-local would be in the working tree of {}, whose git add",
+        fx.at("").trim_end_matches('/')
+    );
+    failed_without_sidecar(&fx, &ran, &why);
+    assert!(ran.err.contains("oss-sidecar adopt <sidecar>"), "{ran:?}");
+    put(&fx.at(".gitignore"), "/foo-local/\n");
+    let ran = new(&fx, &["foo"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+}
+
+#[test]
+fn a_worktree_moved_without_git_is_refused_first() {
+    let fx = checkout();
+    fx.worktree("wt");
+    fs::rename(fx.at("wt"), fx.at("moved")).unwrap();
+    let ran = new(&fx, &["moved"]);
+    failed_without_sidecar(&fx, &ran, "run git worktree repair in it");
+}
+
 // --- the public ID ----------------------------------------------------------
 
 #[test]
@@ -450,6 +476,9 @@ fn a_personal_template() {
         ],
     );
     fs::create_dir_all(format!("{root}/keep/empty")).unwrap();
+    let script = format!("{root}/scripts/run");
+    put(&script, "");
+    executable(&script, "#!/bin/sh\n", 0o700);
     let ran = new(&fx, &["foo", "--template", "ja"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &[&fx.at("foo-local"), "from the ja template"]);
@@ -459,10 +488,19 @@ fn a_personal_template() {
     let ignored = ".DS_Store\n/.state/\n/translations/\n";
     assert_eq!(read(".gitignore"), ignored);
     let files = ".gitignore\n.sidecar/manifest.toml\n.untranslated\nconfig.md\n\
-                 docs/translations/notes.md";
+                 docs/translations/notes.md\nscripts/run";
     assert_eq!(
         git_in(&fx, "foo-local", &["ls-tree", "-r", "--name-only", "HEAD"]),
         files
+    );
+    let executables = git_in(&fx, "foo-local", &["ls-files", "-s"]);
+    let executables: Vec<&str> = executables
+        .lines()
+        .filter(|line| line.starts_with("100755"))
+        .collect();
+    assert!(
+        matches!(executables[..], [only] if only.ends_with("scripts/run")),
+        "{executables:?}"
     );
     // A clone would not have it.
     assert!(!fs::exists(fx.at("foo-local/keep")).unwrap());

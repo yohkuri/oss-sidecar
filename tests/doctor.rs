@@ -927,7 +927,7 @@ fn the_items_of_every_worktree_are_checked() {
     put(&index, held);
 
     fs::remove_dir_all(&wt).unwrap();
-    let gone = format!("skipped: {wt}: its directory is missing; if it is gone for good, git wor");
+    let gone = format!("skipped: {wt}: its directory is missing; if it moved, run git worktree");
     finds(&fx, 0, &[&gone]);
     // Its record, which `unlink` tells of, is not read.
     put(&fx.at("foo/.git/worktrees/wt/oss-sidecar/owned.json"), "{");
@@ -997,6 +997,14 @@ fn what_others_made_is_left() {
     let fx = linked();
     let foo = fx.at("foo");
     edit_record(&fx, |record| record["items"] = json!([]));
+    // The rule against editing a `.codex/` goes with the tool's.
+    let deny = "stale: deny Edit(/.codex/**) in";
+    let (_, found) = wrong(&fx, "foo");
+    assert!(
+        found[2].starts_with(deny) && found[2].contains("none any more"),
+        "{found:?}"
+    );
+    link(&fx, "foo-local");
     let used = |item| format!("used: {foo}/{item}: as the tool would make it, but made by some");
     finds(&fx, 0, &[&used("GEMINI.md"), &used(".codex/")]);
 
@@ -1120,6 +1128,12 @@ fn a_file_of_the_projects_own_gives_nothing_away() {
     fx.commit("a");
     let theirs = |item| format!("note: {foo}/{item}: the project tracks it, so link writes nothi");
     let (gemini, codex) = (theirs("GEMINI.md"), theirs(".codex/"));
+    let stale = format!("stale: {foo}/GEMINI.md: the record lists it as the tool's still");
+    finds(&fx, 1, &[&gemini, &stale, &codex]);
+    let mut record = fx.record();
+    let items = record["items"].as_array_mut().unwrap();
+    items.retain(|item| item["path"] != "GEMINI.md");
+    fx.set_record(&record);
     finds(&fx, 0, &[&gemini, &codex]);
 
     // Nothing else gives Claude Code the sidecar.
@@ -1460,11 +1474,15 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     // that grants.
     put(&fx.at("foo/.codex/config.toml"), "");
     let foreign = format!("foreign: {foo}/.codex/config.toml and 2 more there: not tracked");
-    let want = [&kept, &trusted(&fx), &root, &foreign, &pkg, &nested];
+    let stale = format!("stale: {foo}/.codex/: the record lists it");
+    let deny = "stale: deny Edit(/.codex/**) in".to_owned();
+    let trust = trusted(&fx);
+    let want = [&kept, &stale, &deny, &trust, &root, &foreign, &pkg, &nested];
     finds(&fx, 1, &want.map(String::as_str));
     // Neither is one that does not read, which hides nothing else.
     let own = fx.at("foo/.codex/config.toml");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o000)).unwrap();
+    let want = [&kept, &trust, &root, &foreign, &pkg, &nested];
     finds(&fx, 1, &want.map(String::as_str));
     put(&fx.at(CONFIG), "");
     let note = |file: &str| {

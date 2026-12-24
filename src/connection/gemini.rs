@@ -36,6 +36,13 @@ pub enum State {
     Foreign,
 }
 
+impl State {
+    /// Whether a symlink into the sidecar is there, as the tool makes it.
+    pub fn leads_to_sidecar(&self) -> bool {
+        matches!(self, State::Ours | State::Stale { .. } | State::Used)
+    }
+}
+
 /// Where the tool's symlink points for the sidecar at `store`.
 pub fn target(store: &str) -> String {
     join(store, CONFIG_MD)

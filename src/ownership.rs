@@ -37,6 +37,16 @@ impl Error {
     fn new(path: &str, why: impl fmt::Display) -> Error {
         Error(format!("{path}: {why}"))
     }
+
+    /// Of a record that holds what the tool does not write, with the way out.
+    fn broken(path: &str, why: impl fmt::Display) -> Error {
+        let name = crate::NAME;
+        Error(format!(
+            "{path}: {why}; to start over, move this file away and run {name} link: it then takes \
+             what the tool made before for yours, so a later {name} unlink leaves that for you to \
+             remove"
+        ))
+    }
 }
 
 impl fmt::Display for Error {
@@ -80,7 +90,7 @@ impl Record {
             return Ok(Record::empty());
         };
         match shape_problem(&data) {
-            Some(problem) => Err(Error::new(&path, problem)),
+            Some(problem) => Err(Error::broken(&path, problem)),
             None => Ok(Record(data)),
         }
     }
@@ -280,8 +290,8 @@ fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
     let Some(data) = fsx::read_file(path).map_err(|e| Error::new(path, e))? else {
         return Ok(None);
     };
-    let unknown = || Error::new(path, "not an ownership record");
-    let Value::Object(record) = json::loads_text(&data).map_err(|e| Error::new(path, e))? else {
+    let unknown = || Error::broken(path, "not an ownership record");
+    let Value::Object(record) = json::loads_text(&data).map_err(|e| Error::broken(path, e))? else {
         return Err(unknown());
     };
     match record.get("version").map_or(Some(VERSION), Value::as_u64) {
@@ -416,6 +426,12 @@ impl Records {
     /// The Git directories whose records were loaded, in order.
     pub fn git_dirs(&self) -> impl Iterator<Item = &str> {
         self.worktrees.keys().map(String::as_str)
+    }
+
+    /// Whether no record loaded has anything of the tool's left, nor names a
+    /// sidecar.
+    pub fn is_empty(&self) -> bool {
+        self.common.is_empty() && self.worktrees.values().flatten().all(Record::is_empty)
     }
 
     /// Forgets the sidecars, the earlier ones and what was moved into them,
@@ -600,6 +616,14 @@ mod tests {
         Ok(stores.map(|stores| stores.current))
     }
 
+    /// Why the record does not read, before the way out.
+    fn broken(record: &str) -> String {
+        let why = read(record).unwrap_err();
+        let (why, how) = why.split_once("; to start over, ").unwrap();
+        assert!(how.contains("move this file away and run oss-sidecar link"));
+        why.to_owned()
+    }
+
     #[test]
     fn the_record_names_the_sidecar() {
         let record = r#"{"items": [], "store": "/s/foo-local", "version": 1}"#;
@@ -611,18 +635,19 @@ mod tests {
     #[test]
     fn a_record_that_cannot_be_read_is_an_error() {
         for record in ["[]", r#"{"version": 0}"#, r#"{"version": "1"}"#] {
-            assert_eq!(read(record), Err("not an ownership record".into()));
+            assert_eq!(broken(record), "not an ownership record");
         }
+        assert_eq!(broken(r#"{"store": 1}"#), "store is not a path");
         assert_eq!(
-            read(r#"{"store": 1}"#),
-            Err("store is not a path".to_owned())
+            broken(r#"{"store": "/s", "earlier": "/old"}"#),
+            "earlier is not a list of paths"
         );
-        assert_eq!(
-            read(r#"{"store": "/s", "earlier": "/old"}"#),
-            Err("earlier is not a list of paths".to_owned())
-        );
-        assert!(read(r#"{"version": 2}"#).unwrap_err().contains("upgrade"));
-        assert!(read("{").is_err());
+        // One of a newer version is in order.
+        let newer = read(r#"{"version": 2}"#).unwrap_err();
+        assert!(newer.contains("upgrade") && !newer.contains("start over"));
+        for record in ["{", ""] {
+            broken(record);
+        }
     }
 
     #[test]

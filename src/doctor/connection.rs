@@ -1,18 +1,21 @@
 //! Whether what `link` makes in the worktrees of a clone is there and in
 //! order, and whether the clone gives any of it away.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 
 use crate::NAME;
 use crate::base::posix_path::{basename, isabs, join};
-use crate::connection::settings::{self, Entries, Owned, Settings};
+use crate::connection::settings::{self, DENY, Deny, Entries, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing};
 use crate::connection::{codex, exclude, gemini};
 use crate::fsx::path_kind;
 use crate::git::{Git, IgnoreRule};
-use crate::link::Checkout;
-use crate::link::connect::{Worktree, legacy, reachable, report_used, settings_failed};
+use crate::link::connect::{
+    Worktree, legacy, reachable, report_used, settings_failed, shown_for, unhidden,
+};
+use crate::link::{Checkout, astray};
 use crate::ownership::Records;
 use crate::report::Report;
 
@@ -32,6 +35,9 @@ pub fn check(
 ) -> Result<Vec<String>> {
     let checkout = Checkout::find(git, top)?;
     let worktrees = reachable(git, &checkout, report)?;
+    if let Some(why) = astray(top, worktrees.iter().map(|tree| tree.top.as_str())) {
+        report.problem("skipped", why);
+    }
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
     let records = Records::load(&checkout.common_dir, git_dirs)?;
     let verified = records.common().store();
@@ -49,6 +55,7 @@ pub fn check(
         store,
         records: &records,
         block: &block,
+        unhidden: unhidden(&worktrees, &records, store, &block),
         report,
     };
     let mut owns_codex = Vec::new();
@@ -76,9 +83,11 @@ pub fn check(
     if let Some(main) = &checkout.main {
         let each = settings::per_worktree(main, home)?;
         let any = owns_codex.iter().any(|(_, owns, _)| *owns);
+        let shared = Deny::of(any, checkout.all_reached(&worktrees));
         for (tree, owns, given_away) in owns_codex {
             if (each || tree.main) && !given_away {
-                items.settings(tree, if each { owns } else { any })?;
+                let own = Deny::of(owns, true);
+                items.settings(tree, if each { own } else { shared })?;
             }
         }
     } else {
@@ -100,6 +109,8 @@ struct Items<'a> {
     records: &'a Records,
     /// The patterns of the tool's in the clone's exclude file.
     block: &'a [String],
+    /// As [`unhidden`] gives them.
+    unhidden: BTreeMap<&'static str, Vec<String>>,
     report: &'a mut Report,
 }
 
@@ -129,8 +140,15 @@ impl Items<'_> {
     }
 
     /// Whether `link` may write the item with these paths, which stands as
-    /// `standing`; otherwise it says why not.
-    fn may_write(&mut self, tree: &Worktree, paths: Paths, standing: Standing) -> Result<bool> {
+    /// `standing`; otherwise it says why not, and with `lost`, that nothing
+    /// is there of what the record lists.
+    fn may_write(
+        &mut self,
+        tree: &Worktree,
+        paths: Paths,
+        standing: Standing,
+        lost: bool,
+    ) -> Result<bool> {
         let path = paths[0];
         let shown = join(&tree.top, path);
         match standing {
@@ -140,11 +158,24 @@ impl Items<'_> {
             Standing::Tracked => {
                 let why = "the project tracks it, so link writes nothing there";
                 self.report.add("note", format!("{shown}: {why}"));
+                if lost {
+                    let why = "the record lists it as the tool's still";
+                    let why = format!("{shown}: {why}; {NAME} link takes it off");
+                    self.report.problem("stale", why);
+                }
             }
             Standing::Shown => {
-                let why = self.why_shown(tree, paths)?;
-                let why = format!("{shown}: Git does not ignore it, so git add takes it; {why}");
-                self.report.problem("not-ignored", why);
+                let why = match self.unhidden.get(path) {
+                    // `inspect` finds that it is not the tool's.
+                    Some(theirs) if theirs.contains(&shown) => return Ok(true),
+                    Some(theirs) => shown_for(theirs),
+                    None => {
+                        let why = self.why_shown(tree, paths)?;
+                        format!("Git does not ignore it, so git add takes it; {why}")
+                    }
+                };
+                self.report
+                    .problem("not-ignored", format!("{shown}: {why}"));
             }
         }
         Ok(false)
@@ -199,12 +230,14 @@ impl Items<'_> {
     }
 
     fn gemini(&mut self, tree: &Worktree) -> Result<()> {
-        if !self.may_write(tree, standing::GEMINI, tree.standings.gemini)? {
-            return Ok(());
-        }
         let path = join(&tree.top, gemini::PATH);
         let item = self.records.worktree(&tree.git_dir).item(gemini::PATH);
-        match gemini::inspect(&tree.top, item, self.store) {
+        let found = gemini::inspect(&tree.top, item, self.store);
+        let lost = item.is_some() && found.as_ref().is_ok_and(|found| !found.leads_to_sidecar());
+        if !self.may_write(tree, standing::GEMINI, tree.standings.gemini, lost)? {
+            return Ok(());
+        }
+        match found {
             Err(e) => self.unread(&path, e),
             Ok(gemini::State::Ours) => {}
             Ok(gemini::State::Used) => report_used(self.report, &path),
@@ -218,13 +251,21 @@ impl Items<'_> {
     /// Returns whether the worktree's `.codex/` is the tool's, or will be
     /// once `link` makes it, which then also needs its rule in the settings.
     fn codex(&mut self, tree: &Worktree) -> Result<bool> {
-        if !self.may_write(tree, standing::CODEX, tree.standings.codex)? {
-            return Ok(false);
-        }
         let path = join(&tree.top, codex::PATH);
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
-        match codex::inspect(&tree.top, item, self.store) {
-            Err(e) => self.unread(&path, e),
+        let found = codex::inspect(&tree.top, item, self.store);
+        let holds = |found| codex::holds_config(found).unwrap_or(true);
+        let lost = item.is_some() && found.as_ref().is_ok_and(|found| !holds(found));
+        if !self.may_write(tree, standing::CODEX, tree.standings.codex, lost)? {
+            // `link` takes off the record only what the project tracks.
+            let dropped = lost && tree.standings.codex == Standing::Tracked;
+            return Ok(item.is_some() && !dropped);
+        }
+        match found {
+            Err(e) => {
+                self.unread(&path, e);
+                return Ok(item.is_some());
+            }
             Ok(codex::State::Absent) => {
                 self.missing(&path);
                 return Ok(true);
@@ -264,9 +305,9 @@ impl Items<'_> {
         Ok(())
     }
 
-    /// Checks the worktree's settings, which with `deny` need the rule
-    /// against editing `.codex/`: what `link` would change there is wrong.
-    fn settings(&mut self, tree: &Worktree, deny: bool) -> Result<()> {
+    /// Checks the worktree's settings, where `link` does with the rule against
+    /// editing `.codex/` as `deny` says: what it would change there is wrong.
+    fn settings(&mut self, tree: &Worktree, deny: Deny) -> Result<()> {
         // First, as `link` does: it says why it does not go through a
         // `.claude` that is a symlink.
         let settings = match Settings::open(&tree.top) {
@@ -284,7 +325,7 @@ impl Items<'_> {
                 .problem("tracked", format!("{}: {why}", settings.path()));
             return Ok(());
         }
-        if !self.may_write(tree, standing::SETTINGS, standing)? {
+        if !self.may_write(tree, standing::SETTINGS, standing, false)? {
             return Ok(());
         }
         let owned = Owned::new(self.records.common(), &tree.git_dir);
@@ -296,24 +337,24 @@ impl Items<'_> {
             Ok(changed) => changed,
         };
         let path = settings.path();
-        let mut tell = |state, entries: &Entries, then: &str| {
+        let mut tell = |state, entries: &Entries, then: &dyn Fn(&str) -> String| {
             for (list, entries) in entries {
                 for entry in entries {
-                    let why = format!("{list} {entry} in {path}{then}");
+                    let why = format!("{list} {entry} in {path}: {}", then(list));
                     self.report.problem(state, why);
                 }
             }
         };
-        tell(
-            "missing",
-            &changed.added,
-            &format!(": not there; {NAME} link adds it"),
-        );
-        tell(
-            "stale",
-            &changed.removed,
-            &format!(": for another sidecar; {NAME} link drops it"),
-        );
+        tell("missing", &changed.added, &|_| {
+            format!("not there; {NAME} link adds it")
+        });
+        tell("stale", &changed.removed, &|list| {
+            let why = match list {
+                DENY => "for a .codex/ of the tool's, and there is none any more",
+                _ => "for another sidecar",
+            };
+            format!("{why}; {NAME} link drops it")
+        });
         if changed.is_empty() {
             self.report.add("ok", path);
         }

@@ -78,6 +78,29 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What `link` makes of the rule against editing `.codex/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deny {
+    /// A `.codex/` of the tool's is there.
+    Add,
+    /// One may be, in a worktree that is out of reach.
+    Leave,
+    /// There is none, and the rule goes if the tool added it.
+    Drop,
+}
+
+impl Deny {
+    /// For a file whose rule covers worktrees of which `any` has a `.codex/`
+    /// of the tool's, and `all` could be looked at.
+    pub fn of(any: bool, all: bool) -> Deny {
+        match (any, all) {
+            (true, _) => Deny::Add,
+            (false, false) => Deny::Leave,
+            (false, true) => Deny::Drop,
+        }
+    }
+}
+
 /// What to change in the file.
 #[derive(Clone, Debug, Default)]
 pub struct Change {
@@ -202,10 +225,10 @@ impl Owned {
         left
     }
 
-    /// The change that puts the sidecar at `store` into the settings, and
-    /// with `deny` the rule against editing `.codex/`, and takes out a
-    /// sidecar the tool put there before.
-    pub fn change(&self, store: &str, deny: bool) -> Change {
+    /// The change that puts the sidecar at `store` into the settings, does
+    /// with the rule against editing `.codex/` as `deny` says, and takes out
+    /// a sidecar the tool put there before.
+    pub fn change(&self, store: &str, deny: Deny) -> Change {
         let mut stale = self.added.get(DIRECTORIES).cloned().unwrap_or_default();
         stale.retain(|directory| directory != store);
         let mut change = Change::default();
@@ -213,8 +236,14 @@ impl Owned {
         change
             .add
             .insert(DIRECTORIES.to_owned(), vec![store.to_owned()]);
-        if deny {
-            change.deny_codex();
+        match deny {
+            Deny::Add => change.deny_codex(),
+            Deny::Leave => {}
+            Deny::Drop => {
+                let mut denied = self.added.get(DENY).cloned().unwrap_or_default();
+                denied.retain(|rule| rule == CODEX_DENY);
+                change.remove.insert(DENY.to_owned(), denied);
+            }
         }
         change
     }
@@ -225,11 +254,16 @@ impl Owned {
         self.entry(path, changed, self.added_with(changed))
     }
 
-    /// The record once the file at `path` was changed as `changed` says,
-    /// for the sidecar at `store`, or None when nothing of the tool's is
-    /// left there.
-    pub fn done(&self, path: &str, changed: &Changed, store: &str) -> Option<Entry> {
+    /// The record once the file at `path` was changed as `changed` says, by
+    /// [`Owned::change`] for the sidecar at `store` with `deny`, or None when
+    /// nothing of the tool's is left there.
+    pub fn done(&self, path: &str, changed: &Changed, store: &str, deny: Deny) -> Option<Entry> {
         let mut added = self.added_with(changed);
+        if deny == Deny::Drop
+            && let Some(denied) = added.get_mut(DENY)
+        {
+            denied.retain(|rule| rule != CODEX_DENY);
+        }
         if let Some(directories) = added.get_mut(DIRECTORIES) {
             directories.retain(|directory| directory == store);
         }
