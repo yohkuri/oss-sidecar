@@ -302,8 +302,9 @@ impl Publication<'_> {
         // Whatever `gh` says, GitHub may have made it.
         let unknown = |why: String| {
             format!(
-                "whether {repository} was created is unknown: {why}; create a private \
-                 repository unless it is there, then {}",
+                "whether {repository} was created is unknown: {why}; make sure that an \
+                 empty private repository is there for it, under another name if this one is \
+                 taken, then {}",
                 self.by_hand("<its URL>", branch)
             )
         };

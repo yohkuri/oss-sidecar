@@ -4,6 +4,7 @@
 //! written to the original meanwhile.
 
 use std::io;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::standing::{STATE, Standing, standing};
 use crate::base::posix_path::join;
@@ -36,9 +37,8 @@ impl Aside {
         let mut path = store.to_owned();
         for part in [".state", "moved"] {
             path = join(&path, part);
-            let part = Component::new(part).ok_or(io::ErrorKind::InvalidFilename)?;
             dir = dir
-                .child(part, Some(PRIVATE))
+                .child(Component::of(part), Some(PRIVATE))
                 .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
         }
         Ok(Aside { dir, path })
@@ -46,8 +46,12 @@ impl Aside {
 
     /// Moves `name` out of `from`, into a new directory of its own, and
     /// returns its new path. When it cannot be moved, it stays.
+    ///
+    /// The directory's number starts from the time, so that a path that the
+    /// record of a clone still names is not used again once it was deleted.
     pub fn take(&self, from: &Dir, name: Component) -> io::Result<String> {
-        let mut n = 1;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let mut n = now.map_or(1, |now| now.as_secs());
         let (number, place) = loop {
             let number = n.to_string();
             match self.dir.make(Component::of(&number), PRIVATE) {
@@ -103,8 +107,10 @@ mod tests {
             let aside = open(&fx).unwrap();
             aside.take(&from, Component::of("a")).unwrap()
         });
-        let place = fx.dir.at(".state/moved");
-        assert_eq!(moved, [format!("{place}/1/a"), format!("{place}/2/a")]);
+        assert_ne!(moved[0], moved[1]);
+        assert!(moved[0].starts_with(&fx.dir.at(".state/moved/")));
+        // Nor of one that was deleted since, whose path a record may name.
+        assert!(!fs::exists(fx.dir.at(".state/moved/1")).unwrap());
         assert_eq!(fs::read(&moved[0]).unwrap(), b"one");
         assert_eq!(fs::read(&moved[1]).unwrap(), b"two");
         // A directory goes with what it holds.
@@ -112,7 +118,6 @@ mod tests {
         fs::write(fx.dir.at("from/rules/x"), "").unwrap();
         let aside = open(&fx).unwrap();
         let rules = aside.take(&from, Component::of("rules")).unwrap();
-        assert!(rules.ends_with("/moved/3/rules"), "{rules}");
         assert_eq!(names(&rules), ["x"]);
         assert!(names(&fx.dir.at("from")).is_empty());
     }

@@ -31,8 +31,7 @@ pub enum State {
     Unchecked,
 }
 
-/// What is known of a repository: the state, and the visibility that GitHub
-/// gave or why it is unknown.
+/// What is known of a repository, and how to say so.
 type Answer = (State, String);
 
 /// A finding for each push URL of the remotes of the sidecar at `store`.

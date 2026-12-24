@@ -247,12 +247,12 @@ mod tests {
         dir
     }
 
-    /// The record of the `.codex/` that is there now, as holding `content`.
     /// What the record says of which directory `.codex` in `dir` is.
     fn directory_fingerprint(dir: &TestDir) -> Entry {
         fingerprint(&fstat(&Dir::open(&dir.at(NAME)).unwrap()).unwrap())
     }
 
+    /// The record of the `.codex/` that is there now, as holding `content`.
     fn done(dir: &TestDir, content: &str) -> Entry {
         let mut item = directory_fingerprint(dir);
         item.insert("state".to_owned(), "done".into());

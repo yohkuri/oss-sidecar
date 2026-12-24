@@ -435,6 +435,10 @@ needs:
   in
 - `config.md`, at most 24,000 bytes, the most Antigravity reads of a rule file
 
+`new` commits every file of the template, also those that its `.gitignore` or
+your own ignore rules cover, so keep nothing there that should not get into
+the sidecar.
+
 The built-in template turns on handoff with English sections and adds the
 path of the handoff directory to the guard's words. The language of the
 sidecar and of the handoff's sections is the template's choice, not the

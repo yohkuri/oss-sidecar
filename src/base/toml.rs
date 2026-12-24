@@ -24,8 +24,6 @@ fn message(text: &str, error: &toml::de::Error) -> String {
     };
     let before = text.get(..span.start).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
-    // The parser skips a leading byte order mark; an editor shows none.
-    let before = before.strip_prefix('\u{feff}').unwrap_or(before);
     let last = before.rsplit('\n').next().unwrap_or("");
     let column = last.chars().count() + 1;
     format!("{message} (at line {line}, column {column})")

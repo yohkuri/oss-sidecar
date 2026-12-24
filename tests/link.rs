@@ -747,6 +747,24 @@ fn a_pending_record_takes_nothing_of_others() {
 }
 
 #[test]
+fn items_left_pending_follow_a_sidecar_that_moved() {
+    let fx = Fresh::linked();
+    // As a link cut off once it had made them leaves the record.
+    let mut record = fx.record();
+    for item in record["items"].as_array_mut().unwrap() {
+        item["state"] = "pending".into();
+        item.as_object_mut().unwrap().remove("sha256");
+    }
+    fx.set_record(&record);
+    fx.move_sidecar("elsewhere");
+    let ran = fx.link("elsewhere", &["../foo"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    // Whose the file is was not recorded yet, so it is kept.
+    ran.says("moved", &[".codex/config.toml", "elsewhere/.state/moved/"]);
+    fx.connected("foo", "elsewhere");
+}
+
+#[test]
 fn a_config_written_in_part_is_made_again() {
     let fx = Fresh::new();
     if fx.as_root() {

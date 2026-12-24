@@ -358,8 +358,9 @@ These are the user's own instructions for this project, from <config.md path> in
   tool created, a hook restores only `config.toml`, moving a changed one, or
   whatever else is there, into the sidecar's `.state/moved/`, and reports any
   other file there; `oss-sidecar link` moves those. Each goes by one rename into
-  a new directory of its own. When `.state/` is on another file system, the file
-  stays and the tool says so: a copy removed afterwards would lose what was
+  a new directory of its own, numbered from the time, so that a path that a
+  record names is not used again. When `.state/` is on another file system, the
+  file stays and the tool says so: a copy removed afterwards would lose what was
   written to the original meanwhile. The tool moves content only into a
   `.state/` that is ignored and untracked in the sidecar. A replaced `.codex/`
   directory is reported instead. A missing instruction symlink is reported, and
@@ -1998,12 +1999,12 @@ oss-sidecar --version                                      print the version
   or stderr has lost its reader, as under `| head`. A command interrupted with
   Ctrl-C exits 130 and prints nothing more. It first stops the program it was
   waiting for, which may run in a session of its own that Ctrl-C does not reach,
-  and `new` removes a sidecar whose first commit is not checked yet; what a
-  command had finished stays. One started with SIGINT ignored goes on.
-  `doctor`, `tr status`, `handoff check` and `handoff lint` print one line per
-  finding, starting with its state. `--dry-run` prints the actions without
-  taking them. `guard` exits 1 to stop the Git command, `hook` always exits 0,
-  and `codex` exits 2 when it does not start Codex and otherwise as Codex does.
+  and `new` removes a sidecar that is not finished yet; what a command had
+  finished stays. One started with SIGINT ignored goes on. `doctor`,
+  `tr status`, `handoff check` and `handoff lint` print one line per finding,
+  starting with its state. `--dry-run` prints the actions without taking them.
+  `guard` exits 1 to stop the Git command, `hook` always exits 0, and `codex`
+  exits 2 when it does not start Codex and otherwise as Codex does.
 
 - **Finding the checkout.** Run from the sidecar without an argument, `link`
   looks in two places: the directory beside the sidecar named after the last
@@ -2057,7 +2058,7 @@ oss-sidecar --version                                      print the version
   configuration, `https` when unset; any value but `ssh` or `https` is refused.
   It shows `host/owner/name` on stderr and asks; declining writes nothing.
 
-  Once the first commit is checked, it records that commit and the branch `HEAD`
+  Once the sidecar is built, it records the first commit and the branch `HEAD`
   names, and creates the repository with
   `gh api --hostname <host> --method POST user/repos`, with `name`,
   `private: true` and `auto_init: false`, and goes on only when the reply has an
@@ -2071,10 +2072,11 @@ oss-sidecar --version                                      print the version
   none.
 
   When the creation fails, the report says that its outcome is unknown, whatever
-  the error, and gives the reason as below. Every `gh` call, and the push with
-  its credential helper, runs without `GH_DEBUG` and `DEBUG`, either of which
-  can make `gh` write its request log before the line that the report gives (gh
-  2.106.1, source and measured).
+  the error, and gives the reason as below. Its steps to go on by hand ask for
+  an empty private repository, under another name if the name is taken. Every
+  `gh` call, and the push with its credential helper, runs without `GH_DEBUG`
+  and `DEBUG`, either of which can make `gh` write its request log before the
+  line that the report gives (gh 2.106.1, source and measured).
 
   The push runs apart from your Git configuration and from what can change where
   it goes or what it runs. Git gets `GIT_CONFIG_GLOBAL=/dev/null` and

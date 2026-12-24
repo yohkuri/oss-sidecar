@@ -255,7 +255,7 @@ fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
             .and_then(|mut file| file.write_all(content))
             .map_err(|e| format!("{store}/{path}: {e}"))?;
     }
-    // Whatever the user's own ignore rules say.
+    // Whatever the template's and the user's own ignore rules say.
     git.run(&["add", "--all", "--force"], store, Call::CHECKED)?;
     git.run(
         &["commit", "--quiet", "-m", COMMIT_MESSAGE],
@@ -294,7 +294,8 @@ fn create(dir: &Dir, path: &str) -> io::Result<File> {
 pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
     let bare = |line: &[u8]| {
         String::from_utf8_lossy(line)
-            .trim()
+            // What Git passes over: a space before or a tab is part of a rule.
+            .trim_end_matches([' ', '\r'])
             .trim_matches('/')
             .to_owned()
     };
@@ -333,7 +334,12 @@ mod tests {
                 ".state\n!translations/\n/translations/\n",
             ),
             // Nothing to add changes nothing, a missing line feed included.
-            ("/.state/\r\ntranslations/", "/.state/\r\ntranslations/"),
+            ("/.state/ \r\ntranslations/", "/.state/ \r\ntranslations/"),
+            // To Git, these are rules for other names.
+            (
+                " /.state/\ntranslations/\t\n",
+                " /.state/\ntranslations/\t\n/.state/\n/translations/\n",
+            ),
         ] {
             let mut content = content.as_bytes().to_vec();
             add_rules(&mut content);

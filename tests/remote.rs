@@ -552,7 +552,12 @@ fn a_creation_that_failed() {
         );
         fx.not_published(
             &ran,
-            &[&unknown, why, "create a private repository", &by_hand],
+            &[
+                &unknown,
+                why,
+                "make sure that an empty private repository is there",
+                &by_hand,
+            ],
         );
         assert!(!ran.err.contains("is created"), "{ran:?}");
         assert!(!fx.asked().contains(&READ.to_owned()));

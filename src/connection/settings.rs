@@ -83,7 +83,8 @@ impl std::error::Error for Error {}
 pub struct Change {
     pub add: Entries,
     pub remove: Entries,
-    /// Delete the file when nothing is left in it, as one the tool made.
+    /// Delete the file when nothing is left in it, as one the tool made, and
+    /// then `.claude` when it is empty.
     pub delete_if_empty: bool,
 }
 

@@ -98,13 +98,12 @@ pub fn path_kind(path: &str) -> io::Result<Option<FileType>> {
     }
 }
 
-/// Makes the directory `path` unless something is there, and returns whether
-/// it did. Its parent has to exist.
-pub fn make_dir(path: &str) -> io::Result<bool> {
+/// Makes the directory `path` unless something is there. Its parent has to
+/// exist.
+pub fn make_dir(path: &str) -> io::Result<()> {
     match std::fs::create_dir(path) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        made => made,
     }
 }
 
@@ -130,8 +129,9 @@ mod tests {
     #[test]
     fn only_the_one_that_made_a_directory_is_told_so() {
         let dir = TestDir::new();
-        assert!(make_dir(&dir.at("new")).unwrap());
-        assert!(!make_dir(&dir.at("new")).unwrap());
+        make_dir(&dir.at("new")).unwrap();
+        assert!(std::fs::metadata(dir.at("new")).unwrap().is_dir());
+        make_dir(&dir.at("new")).unwrap();
         assert!(make_dir(&dir.at("gone/new")).is_err());
     }
 }
