@@ -397,7 +397,8 @@ The snippet from `oss-sidecar setup git` runs the guard on `pre-commit`,
 link, or with what an unfinished `unlink` left, and stops the command when what
 you commit or push contains:
 
-- the sidecar's absolute path, or its `~/` form
+- the sidecar's absolute path, or its `~/` form, also where your home directory
+  is a symlink
 - the sidecar's directory name
 - a word in the manifest's `[guard] forbid`
 
@@ -416,7 +417,8 @@ not fetched the public repository, the first push checks the whole history.
   GitHub.
 - **A name meant to be public.** When the project holds the sidecar's directory
   name on purpose, `oss-sidecar link --allow-name` lets it pass in that clone. A
-  later `link` without the option checks the name again.
+  later `link` without the option checks the name again. For a forbidden word,
+  take it out of `[guard] forbid`; the built-in template puts `handoff/` there.
 
 ## Commands
 
@@ -436,11 +438,12 @@ not fetched the public repository, the first push checks the whole history.
 | `oss-sidecar --version` | Prints the version |
 
 Every command exits 0 when nothing needs attention, 1 when something does, 2
-when it could not do its work, and 130 when interrupted. `doctor`, `tr status`
-and the `handoff` commands print one line per finding. `oss-sidecar hook` and
-`oss-sidecar guard` are what the registered hooks call; you do not run them
-yourself. `guard` exits 1 to stop the Git command, and `hook` always exits 0.
-`codex` exits 2 when it does not start Codex, and otherwise as Codex does.
+when it could not do its work, and 130 when interrupted, or 143 or 129 when
+SIGTERM or SIGHUP ended it. `doctor`, `tr status` and the `handoff` commands
+print one line per finding. `oss-sidecar hook` and `oss-sidecar guard` are what
+the registered hooks call; you do not run them yourself. `guard` exits 1 to stop
+the Git command, and `hook` always exits 0. `codex` exits 2 when it does not
+start Codex, and otherwise as Codex does.
 
 ### Finding the checkout
 

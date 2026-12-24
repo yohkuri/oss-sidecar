@@ -84,7 +84,7 @@ pub enum Error {
     Expired,
     /// The child took longer than its timeout.
     Timeout,
-    /// A SIGINT came, which ends the command once [`interrupt::hold`] does.
+    /// A signal came, which ends the command once [`interrupt::hold`] does.
     Interrupted,
     /// It could not start.
     NotStarted(io::Error),
@@ -155,7 +155,7 @@ pub fn run<S: AsRef<OsStr>>(
     finished
 }
 
-/// `Interrupted` once a SIGINT is pending.
+/// `Interrupted` once a signal is pending.
 fn check_interrupt() -> Result<(), Error> {
     if interrupt::pending() {
         return Err(Error::Interrupted);
@@ -314,7 +314,7 @@ pub(super) fn pollfd(fd: Option<i32>, events: libc::c_short) -> libc::pollfd {
 }
 
 /// Waits until a pipe is ready; `Timeout` once `limit` has passed, and
-/// `Interrupted` after a SIGINT.
+/// `Interrupted` after a signal.
 fn poll(fds: &mut [libc::pollfd], limit: Option<Instant>) -> Result<(), Error> {
     loop {
         check_interrupt()?;
@@ -322,7 +322,7 @@ fn poll(fds: &mut [libc::pollfd], limit: Option<Instant>) -> Result<(), Error> {
         if left == Some(Duration::ZERO) {
             return Err(Error::Timeout);
         }
-        // A SIGINT ends the wait, but not one that came just before it.
+        // A signal ends the wait, but not one that came just before it.
         if interrupt::taken_over() {
             left = Some(left.map_or(LONGEST_PAUSE, |left| left.min(LONGEST_PAUSE)));
         }
@@ -379,7 +379,7 @@ fn feed(pipe: &mut Option<ChildStdin>, input: &mut &[u8]) -> Result<(), Error> {
 }
 
 /// The child's exit code once it exits, reaped; `Timeout` when `limit`
-/// comes first, and `Interrupted` after a SIGINT. Without a limit a SIGINT
+/// comes first, and `Interrupted` after a signal. Without a limit a signal
 /// does not end the wait: from a terminal, the child had it too.
 fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Result<i32, Error> {
     let Some(limit) = limit else {

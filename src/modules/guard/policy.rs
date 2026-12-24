@@ -1,6 +1,6 @@
 //! What the guard looks for in a clone.
 
-use super::{Problem, Repo, Result, Stop};
+use super::{Problem, Repo, Result, Stop, WayOut};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
 use crate::git::Git;
@@ -35,7 +35,11 @@ impl Word {
         };
         Problem {
             text: format!("{place}: holds {label} '{}'", self.text),
-            can_be_allowed: self.kind == Kind::Name,
+            way_out: match self.kind {
+                Kind::Path | Kind::EarlierPath => None,
+                Kind::Name => Some(WayOut::AllowName),
+                Kind::Forbidden => Some(WayOut::NotForbidden),
+            },
         }
     }
 
@@ -165,18 +169,17 @@ fn verified(
     Ok(Some(manifest))
 }
 
-/// `path` as the tool or a person may write it: as it is, from `~`, with
-/// `homes` the home directory as given and as its real path, and each escaped
-/// as in the JSON and TOML strings the tool writes. Some may be the same.
+/// `path` as the tool or a person may write it: as it is, from `~` and from
+/// each of `homes`, the home directory as given and as its real path, and each
+/// escaped as in the JSON and TOML strings the tool writes. Some may be the
+/// same.
 fn path_forms(path: &str, homes: &[&str]) -> Vec<String> {
     let mut forms = vec![path.to_owned()];
-    for home in homes {
-        let home = home.trim_end_matches('/');
-        if !home.is_empty()
-            && let Some(rest) = below(path, home)
-        {
-            forms.push(format!("~/{rest}"));
-        }
+    let homes = homes.iter().map(|home| home.trim_end_matches('/'));
+    let homes: Vec<&str> = homes.filter(|home| !home.is_empty()).collect();
+    for rest in homes.iter().filter_map(|home| below(path, home)) {
+        let from = ["~"].into_iter().chain(homes.iter().copied());
+        forms.extend(from.map(|home| format!("{home}/{rest}")));
     }
     let escaped = |form: &String| {
         let quoted = Value::from(form.as_str()).to_string();
@@ -195,6 +198,7 @@ mod tests {
     fn a_path_is_written_in_several_forms() {
         let mut forms = path_forms("/home/u/a\"b", &["/home/u/"]);
         forms.sort();
+        forms.dedup();
         assert_eq!(
             forms,
             ["/home/u/a\"b", "/home/u/a\\\"b", "~/a\"b", "~/a\\\"b"]
@@ -210,5 +214,9 @@ mod tests {
         let real_home = realpath(&home).unwrap();
         let forms = path_forms(&format!("{real}/foo-local"), &[&home, &real_home]);
         assert!(forms.contains(&"~/foo-local".to_owned()), "{forms:?}");
+        assert!(forms.contains(&format!("{home}/foo-local")), "{forms:?}");
+        // The link names it from the home as given.
+        let forms = path_forms(&format!("{home}/foo-local"), &[&home, &real_home]);
+        assert!(forms.contains(&format!("{real}/foo-local")), "{forms:?}");
     }
 }

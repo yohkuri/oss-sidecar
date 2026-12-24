@@ -1887,9 +1887,11 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   clone's `.git/config` that this clone skips it. The record,
   `oss-sidecar.allowName`, holds the name itself, so a link to a sidecar under
   another name checks that one. A `link` without the option clears the record
-  and says so. No hook sets it: one that did would let a staged leak exempt
-  itself. Every match stops the command. There are no warnings: hook output is
-  easy to miss, and agents rarely read it.
+  and says so. A stop for the name says so, and one for a forbidden word names
+  the manifest that lists it, since a template may have put it there. No hook
+  sets it: one that did would let a staged leak exempt itself. Every match stops
+  the command. There are no warnings: hook output is easy to miss, and agents
+  rarely read it.
 - **`pre-commit` and `pre-merge-commit`.** Staged added lines, the paths of
   added, copied and renamed files, and symlink targets. Renames are detected, so
   a file moved as it is adds no line; a copy's lines count as added. Every file
@@ -2093,12 +2095,13 @@ oss-sidecar --version                                      print the version
   them as its hook got them. A command interrupted with Ctrl-C exits 130 and
   prints nothing more. It first stops the program it was waiting for, which may
   run in a session of its own that Ctrl-C does not reach, and `new` removes a
-  sidecar that is not finished yet; what a command had finished stays. One
-  started with SIGINT ignored goes on. `doctor`, `tr status`, `handoff check`
-  and `handoff lint` print one line per finding, starting with its state.
-  `--dry-run` prints the actions without taking them. `guard` exits 1 to stop
-  the Git command, `hook` always exits 0, and `codex` exits 2 when it does not
-  start Codex and otherwise as Codex does.
+  sidecar that is not finished yet; what a command had finished stays. SIGTERM
+  and SIGHUP, as when the terminal closes, do the same, with 143 and 129. One of
+  the three that was ignored when the command started, as under `nohup`, stays
+  so. `doctor`, `tr status`, `handoff check` and `handoff lint` print one line
+  per finding, starting with its state. `--dry-run` prints the actions without
+  taking them. `guard` exits 1 to stop the Git command, `hook` always exits 0,
+  and `codex` exits 2 when it does not start Codex and otherwise as Codex does.
 
 - **Finding the checkout.** Run from the sidecar without an argument, `link`
   looks in two places: the directory beside the sidecar named after the last

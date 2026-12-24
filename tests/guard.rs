@@ -260,7 +260,8 @@ fn a_commit_that_adds_a_trace_stops() {
             "c d.txt:2: holds the forbidden word '秘密'",
             "pre-commit stopped: the commit would carry the sidecar's traces into the public \
              repository. Remove them, or, if the directory name is meant to be public, run \
-             oss-sidecar link --allow-name",
+             oss-sidecar link --allow-name, or, if the forbidden word is meant to be public, take \
+             it out of [guard] forbid in the sidecar's .sidecar/manifest.toml",
         ]
     );
     fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", NAME);
@@ -288,6 +289,12 @@ fn the_path_is_found_from_a_home_that_is_a_symlink() {
     fx.record(&format!(r#"{{"version": 1, "store": "{store}"}}"#));
     fx.stage("a.txt", "~/notes/config.md\n");
     assert_eq!(fx.found(), ["a.txt:1: holds the sidecar's path '~/notes'"]);
+    // By the name of the symlink, which nothing the tool keeps has.
+    fx.git(&["config", "oss-sidecar.allowName", "notes"]);
+    let given = fx.0.at("home/notes");
+    fx.stage("a.txt", format!("{given}/config.md\n"));
+    let want = format!("a.txt:1: holds the sidecar's path '{given}'");
+    assert_eq!(fx.found(), [want]);
 }
 
 #[test]
@@ -321,7 +328,9 @@ fn a_name_allowed_in_the_clone_passes() {
         said[0].contains("the forbidden word 'foo-local'"),
         "{said:?}"
     );
-    assert!(said.last().unwrap().ends_with("Remove them"), "{said:?}");
+    let last = said.last().unwrap();
+    assert!(!last.contains("--allow-name"), "{last}");
+    assert!(last.contains("take it out of [guard] forbid"), "{last}");
     fx.0.manifest(1, "");
     // The exception is for that name only.
     fx.git(&["config", "oss-sidecar.allowName", "other"]);

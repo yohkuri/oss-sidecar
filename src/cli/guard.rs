@@ -7,7 +7,8 @@ use std::io::{self, Read};
 use super::{Printed, Result};
 use crate::base::{posix_path, text};
 use crate::git::Git;
-use crate::modules::guard::{self, Problem};
+use crate::manifest::MANIFEST_PATH;
+use crate::modules::guard::{self, Problem, WayOut};
 use crate::rt::Deadline;
 
 /// Checks what Git is about to do for its hook `hook`, and exits 0 to let it
@@ -17,13 +18,19 @@ pub(super) fn run(hook: &str, args: &[OsString]) -> Result<Printed> {
     let stopped = match check(hook, args) {
         Ok(problems) if problems.is_empty() => return Ok(Printed::default()),
         Ok(problems) => {
-            let allow = if problems.iter().any(|problem| problem.can_be_allowed) {
-                format!(
+            let has = |way| problems.iter().any(|problem| problem.way_out == Some(way));
+            let mut allow = String::new();
+            if has(WayOut::AllowName) {
+                allow += &format!(
                     ", or, if the directory name is meant to be public, run {name} link --allow-name"
-                )
-            } else {
-                String::new()
-            };
+                );
+            }
+            if has(WayOut::NotForbidden) {
+                allow += &format!(
+                    ", or, if the forbidden word is meant to be public, take it out of [guard] \
+                     forbid in the sidecar's {MANIFEST_PATH}"
+                );
+            }
             let (what, remedy) = if hook == "pre-push" {
                 let remedy = "For a ref, push to another name; for a commit or a tag, rewrite \
                               it and each tag that names it, since a later commit that removes \
