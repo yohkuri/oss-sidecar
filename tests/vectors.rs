@@ -1,6 +1,6 @@
-//! The cases in tests/vectors that `difftest/vectors.py` generates from the
-//! Python reference, run against the ported functions. A file's operations
-//! that are not ported yet are listed and skipped; an unknown one fails.
+//! The cases in tests/vectors, whose results were recorded from the Python
+//! version, run against the functions ported from it. A file's operations
+//! that this does not run are listed and skipped; an unknown one fails.
 //! The `which` cases are in tests/which_vectors.rs.
 
 mod support;
@@ -69,7 +69,7 @@ fn text_cases_match_python() {
 }
 
 /// `realpath` of `path` among the fixture's symlinks, relative to the
-/// fixture as the generator writes it.
+/// fixture as the case holds it.
 fn realpath_among(path: &str, links: &Value) -> Result<Value, ()> {
     let dir = TestDir::new();
     let base = posix_path::realpath(dir.path()).expect("a readable directory");
@@ -206,7 +206,7 @@ fn public_cases_match_python() {
     });
 }
 
-/// The TOML data the generator writes as `{"entries": [[key, value], ...]}`,
+/// The TOML data the cases hold as `{"entries": [[key, value], ...]}`,
 /// which keeps the keys' order.
 fn toml_table(value: &Value) -> toml::Table {
     let entries = value["entries"].as_array().expect("entries");
