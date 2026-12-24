@@ -39,9 +39,9 @@ type Answer = (State, String);
 /// A finding for each push URL of the remotes of the sidecar at `store`.
 /// The environment of `git` must not choose another repository, as
 /// `GIT_DIR` would.
-pub fn check(git: &Git, store: &str) -> Result<Vec<Finding>, Expired> {
+pub fn check(git: &Git, store: &str) -> Vec<Finding> {
     let deadline = Deadline::after(TIMEOUT);
-    Ok(check_by(&git.by(&deadline), store))
+    check_by(&git.by(&deadline), store)
 }
 
 /// [`check`] by the deadline of `git`, past which nothing more is asked.
@@ -319,7 +319,7 @@ mod tests {
         }
 
         fn check(&self) -> Vec<Finding> {
-            check(&self.0.git(), self.0.path()).unwrap()
+            check(&self.0.git(), self.0.path())
         }
 
         /// The state of each finding.

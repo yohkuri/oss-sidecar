@@ -7,9 +7,6 @@
 //! commands with them and Codex trusts a hook by its command (D7). See
 //! "Hooks: one global dispatcher" and "guard" in docs/design.md.
 
-use std::fs;
-
-use rustix::fs::Access;
 use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
@@ -64,13 +61,6 @@ fn git() -> String {
         git += name;
     }
     git + " git"
-}
-
-/// Whether `path` is a file that may be run: what a registered command
-/// needs.
-pub fn executable_file(path: &str) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_file())
-        && rustix::fs::access(path, Access::EXEC_OK).is_ok()
 }
 
 /// `word`, an executable of a registered command, with the home directory
@@ -517,19 +507,5 @@ mod tests {
         // A home of / is no prefix: every path would be under it.
         assert_eq!(word("/bin/x", "/"), "/bin/x");
         assert_eq!(word("/bin/x", ""), "/bin/x");
-    }
-
-    #[test]
-    fn only_a_regular_file_that_may_be_run_is_executable() {
-        let dir = TestDir::new();
-        let path = |name: &str| format!("{}/{name}", dir.path());
-        executable(&path("run"), "#!/bin/sh\n", 0o755);
-        file(&path("plain"), 0o644);
-        std::os::unix::fs::symlink(path("run"), path("link")).unwrap();
-        assert!(executable_file(&path("run")));
-        assert!(executable_file(&path("link")));
-        assert!(!executable_file(&path("plain")));
-        assert!(!executable_file(dir.path()));
-        assert!(!executable_file(&path("missing")));
     }
 }

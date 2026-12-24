@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::NAME;
 use crate::base::posix_path::isabs;
+use crate::base::which::executable_file;
 use crate::git::{self, Git};
 use crate::prelude::{self, GUARD_EVENTS};
 use crate::report::Report;
@@ -75,7 +76,7 @@ fn check_hook(event: &str, hook: &Hook, home: &str, report: &mut Report) {
     let Hook {
         key, exe, command, ..
     } = hook;
-    if isabs(exe) && !prelude::executable_file(exe) {
+    if isabs(exe) && !executable_file(exe) {
         let why = format!(
             "git {event}: {exe}, which {key} runs, is not an executable file; a hook that {NAME} \
              setup git printed then stops Git in each clone that the guard checks"

@@ -126,7 +126,7 @@ fn adoptable(git: &Git, store: &str) -> Result<String> {
 /// Refuses a sidecar that pushes to a repository known not to be private,
 /// and reports what is known of the others.
 fn check_visibility(git: &Git, store: &str, report: &mut Report) -> Result<()> {
-    let findings = visibility::check(git, store)?;
+    let findings = visibility::check(git, store);
     let open: Vec<&str> = findings
         .iter()
         .filter(|finding| finding.state == State::NotPrivate)

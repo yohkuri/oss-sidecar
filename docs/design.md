@@ -2311,7 +2311,8 @@ oss-sidecar --version                                      print the version
   whatever C library the system has. When `HOME` is empty or unset, musl looks
   up the home directory in `/etc/passwd` and through a running `nscd` (source),
   so without `nscd` it does not find a user that only another source, such as
-  LDAP, knows.
+  LDAP, knows. With no home directory from `HOME` or the account, hooks give no
+  context, and the commands that need one fail.
 - **Priorities**: what matters is the tool's own ease of use and the simplicity
   of its design and implementation. Extreme inputs are not a goal, and tests and
   reviews follow the same priority. Decisions that fail safe are kept, and so is
@@ -2328,9 +2329,11 @@ oss-sidecar --version                                      print the version
   word. The tool's commands, `setup git` included, refuse an older Git, except
   `setup` for an agent, which runs no Git, and `guard`, which checks what it is
   given all the same. Agent hooks do not look at the version either. Of what
-  else the tool uses, `core.commentString` needs 2.45, and an older Git may not
-  know `GIT_NO_LAZY_FETCH`, without which a partial clone fetches the objects a
-  hook or `doctor` reads (seen with Git 2.36.6).
+  else the tool uses, `core.commentString` needs 2.45, and `cat-file -Z` needs
+  2.42 (docs), without which Stop passes over the documents that a shell command
+  changed. An older Git may not know `GIT_NO_LAZY_FETCH`, without which a
+  partial clone fetches the objects a hook or `doctor` reads (seen with Git
+  2.36.6).
 - **GitHub CLI**: optional. `new --remote` needs `gh`, logged in to the host;
   without it the visibility check is unchecked.
 - **Templates**: the tool ships a minimal one, and reads personal ones from

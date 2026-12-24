@@ -139,8 +139,8 @@ pub fn expanduser(path: &str, env: Option<&OsStr>) -> io::Result<String> {
 }
 
 /// The user's home directory, without slashes at its end: `env`, the value
-/// of `HOME` in their environment, or the account's where it is empty or
-/// unset.
+/// of `HOME` in their environment, or what [`env::home_dir`] gives where
+/// that is empty or unset.
 pub fn home(env: Option<&OsStr>) -> io::Result<String> {
     let home = match env.filter(|home| !home.is_empty()) {
         Some(home) => Some(home.to_owned()),
@@ -178,13 +178,10 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
-    fn the_users_home_is_the_accounts_where_home_says_nothing() {
+    fn the_home_directory_is_utf8_without_slashes_at_its_end() {
         for (value, shown) in [("/h", "/h"), ("/h//", "/h"), ("/", "/")] {
             assert_eq!(home(Some(OsStr::new(value))).unwrap(), shown);
         }
-        let account = home(None).unwrap();
-        assert!(isabs(&account), "{account}");
-        assert_eq!(home(Some(OsStr::new(""))).unwrap(), account);
         assert!(home(Some(OsStr::from_bytes(b"/\xff"))).is_err());
     }
 

@@ -388,7 +388,8 @@ mod tests {
         );
         assert_eq!(text.unwrap(), "\na ");
         let bytes = git.out(&with_alias("printf '\\377'"), fx.path(), Call::CHECKED);
-        assert!(matches!(bytes, Err(Error::Failed(_))), "{bytes:?}");
+        let why = bytes.unwrap_err().to_string();
+        assert_eq!(why, "git printed text that is not UTF-8");
         // An unchecked failure still has its output read.
         let failed = with_alias("printf 'b\\n'; exit 1");
         assert_eq!(git.out(&failed, fx.path(), Call::UNCHECKED).unwrap(), "b");

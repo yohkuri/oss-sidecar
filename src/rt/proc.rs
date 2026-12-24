@@ -314,8 +314,7 @@ pub(super) fn pollfd(fd: Option<i32>, events: libc::c_short) -> libc::pollfd {
 }
 
 /// Waits until a pipe is ready; `Timeout` once `limit` has passed, and
-/// `Interrupted` after a SIGINT. A wait that returns late, with the pipes at
-/// their end, is caught by [`wait`].
+/// `Interrupted` after a SIGINT.
 fn poll(fds: &mut [libc::pollfd], limit: Option<Instant>) -> Result<(), Error> {
     loop {
         check_interrupt()?;

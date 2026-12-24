@@ -20,14 +20,14 @@ pub fn which(command: &str, path: Option<&OsStr>) -> Option<String> {
         .split(|&b| b == b':')
         .filter_map(|dir| str::from_utf8(dir).ok())
         .map(|dir| posix_path::join(dir, command))
-        .find(|candidate| is_executable(candidate))
+        .find(|candidate| executable_file(candidate))
 }
 
-/// Whether the file exists through any symlinks, `access` grants its
-/// execution, and it is not a directory.
-fn is_executable(candidate: &str) -> bool {
-    fs::metadata(candidate).is_ok_and(|m| !m.is_dir())
-        && rustix::fs::access(candidate, Access::EXEC_OK).is_ok()
+/// Whether `path` is a file, through any symlinks, that this process may
+/// execute.
+pub fn executable_file(path: &str) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file())
+        && rustix::fs::access(path, Access::EXEC_OK).is_ok()
 }
 
 #[cfg(test)]

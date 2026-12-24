@@ -12,7 +12,7 @@ use crate::agents::Agent;
 use crate::base::env::var;
 use crate::base::json;
 use crate::base::posix_path::{isabs, join, utf8};
-use crate::base::which::which;
+use crate::base::which::{executable_file, which};
 use crate::codex::live::{self, Status};
 use crate::codex::{args, trust};
 use crate::fsx::read_file;
@@ -251,7 +251,7 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
             report.problem("duplicate", why);
         }
         for hit in hits {
-            if isabs(&hit.exe) && !prelude::executable_file(&hit.exe) {
+            if isabs(&hit.exe) && !executable_file(&hit.exe) {
                 let why = format!(
                     "{name} {event}: {} is not an executable file, so the hook does nothing",
                     hit.exe
