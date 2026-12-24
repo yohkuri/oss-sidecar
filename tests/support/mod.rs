@@ -16,7 +16,7 @@ mod testdir;
 pub mod translated;
 
 #[allow(unused_imports)]
-pub use testdir::{TestDir, executable, fifo, file, mode, names};
+pub use testdir::{TestDir, executable, mode, names};
 
 /// The number that a script of the test writes to `file`, once it has.
 pub fn written(file: &str) -> i32 {

@@ -9,6 +9,8 @@
 # below are the exception: they are those of the copy of this script being run.
 set -e
 CDPATH= cd -- "$(dirname -- "$0")/.."
+# ty would look there for modules, and fail when it is gone
+unset VIRTUAL_ENV
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -33,9 +35,9 @@ case $# in
 esac
 cargo fmt --check
 cargo clippy --quiet --locked --all-targets -- -D warnings
-uvx ruff@0.17.6 format --check probes
-uvx ruff@0.17.6 check probes
-uvx ty@1.2.0 check --python-version 3.14 probes
+uvx ruff@0.17.6 format --check --config probes/ruff.toml probes
+uvx ruff@0.17.6 check --config probes/ruff.toml probes
+uvx ty@1.2.0 check --project probes
 # npx installs this exact version, which pins the markdownlint it runs. The
 # names go in as they are, so a name that markdownlint-cli2 would read as a
 # glob, or the shell npx goes through would expand, is refused rather than

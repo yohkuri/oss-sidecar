@@ -817,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn a_first_record_is_one_both_versions_read() {
+    fn a_first_record_has_the_version_and_an_empty_list() {
         let dir = TestDir::new();
         let mut record = Record::load(dir.path()).unwrap();
         record.set_store("/s/foo-local");

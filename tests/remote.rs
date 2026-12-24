@@ -576,6 +576,7 @@ fn a_config_that_a_hook_changed_stops_it_before_the_creation() {
     assert_eq!(ran.code, Some(1), "{ran:?}");
     let why = "holds url.https://h.example/.insteadof, as a Git hook";
     ran.says("not-published", &[why, &format!("{NAME} was not created")]);
+    assert!(!format!("{ran:?}").contains("secret"), "{ran:?}");
     assert_eq!(fx.asked(), [USER, PROTOCOL]);
     fx.is_linked();
 }
@@ -649,6 +650,7 @@ fn a_failed_push_leaves_no_origin() {
     let by_hand = format!("remote add origin {URL}, then oss-sidecar doctor");
     fx.not_published(&ran, &[&failed, why, "is unknown", &by_hand]);
     ran.says("created", &[NAME, "private"]);
+    assert!(!format!("{ran:?}").contains("secret"), "{ran:?}");
     assert!(!ran.err.contains("is pushed"), "{ran:?}");
 
     // To go on over SSH, which `gh` is set to use.

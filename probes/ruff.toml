@@ -1,3 +1,4 @@
-# The version that the probes need; without this file, ruff would also read the
-# user's own settings.
+# scripts/check names this file, so that ruff reads neither the user's own
+# settings nor those of a directory above the checkout.
+required-version = "==0.17.6"
 target-version = "py314"

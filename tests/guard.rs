@@ -278,6 +278,19 @@ fn the_path_is_found_from_the_home_directory() {
 }
 
 #[test]
+fn the_path_is_found_from_a_home_that_is_a_symlink() {
+    let fx = Guarded::new();
+    fs::rename(fx.0.at("home"), fx.0.at("real")).unwrap();
+    symlink("real", fx.0.at("home")).unwrap();
+    let store = fx.0.at("real/notes");
+    fs::rename(fx.store(), &store).unwrap();
+    fx.0.link(&store);
+    fx.record(&format!(r#"{{"version": 1, "store": "{store}"}}"#));
+    fx.stage("a.txt", "~/notes/config.md\n");
+    assert_eq!(fx.found(), ["a.txt:1: holds the sidecar's path '~/notes'"]);
+}
+
+#[test]
 fn a_link_through_a_symlink_has_two_names() {
     let fx = Guarded::new();
     symlink("foo-local", fx.0.at("shortcut")).unwrap();
@@ -800,6 +813,9 @@ fn what_is_published_or_at_the_destination_is_skipped() {
     fx.git(&["update-ref", "refs/remotes/origin/feature/x", &bad]);
     assert_eq!(found(FORK, &[new]), 0);
     assert_eq!(found([FORK[1], FORK[1]], &[new]), 0);
+    // Also where that remote pushes elsewhere.
+    fx.git(&["config", "remote.origin.pushurl", FORK[1]]);
+    assert_eq!(found(FORK, &[new]), 0);
     // Without a manifest, no remote is public.
     fs::remove_file(fx.0.at("foo-local/.sidecar/manifest.toml")).unwrap();
     assert_eq!(found(FORK, &[new]), 1);
@@ -846,6 +862,25 @@ fn a_pushed_merge_answers_for_what_is_not_published() {
     fx.git(&["update-ref", "refs/remotes/origin/main", "up"]);
     assert_eq!(found("HEAD refs/heads/main 0"), [evil.as_str()]);
     assert_eq!(found("HEAD refs/heads/main up"), [evil]);
+}
+
+#[test]
+fn a_pushed_merge_of_several_branches_answers_for_each() {
+    let fx = Guarded::new();
+    for name in ["one", "two"] {
+        fx.git(&["switch", "-q", "-c", name, "main"]);
+        fx.commit(&format!("{name}.txt"), "foo-local\n");
+        fx.git(&["update-ref", &format!("refs/remotes/origin/{name}"), name]);
+    }
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("mine.txt", "mine\n");
+    fx.git(&["merge", "-q", "--no-edit", "one", "two"]);
+    let found = || fx.found_in_push(FORK, &["HEAD refs/heads/main 0"]);
+    assert!(found().is_empty());
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/two"]);
+    let ids = ["HEAD", "two"].map(|rev| fx.id(rev));
+    let want = ids.map(|id| format!("{} two.txt:1: {NAME}", short(&id)));
+    assert_eq!(found(), want);
 }
 
 #[test]

@@ -88,7 +88,7 @@ the pull request held the same tree. To run them on `main` by hand, use
   x86-64 Linux with musl and macOS on Apple silicon. The third, Linux on arm64,
   is only built and started, by `release.yml`.
 - `git-oldest`: on Ubuntu, `cargo test --locked` with glibc and with Git 2.54.1,
-  the oldest that the tool supports, built from source.
+  built from source. 2.54 is the oldest Git that the tool supports.
 
 A pull request that changes how releases are built, or `Cargo.toml` or
 `Cargo.lock`, also runs the `build` jobs of `release.yml`; see

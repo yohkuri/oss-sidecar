@@ -632,7 +632,7 @@ mod tests {
 
     const SECTIONS: [&str; 3] = ["Next", "Dropped", "Done"];
 
-    /// Python's `handoff_note` in tests/helpers.py.
+    /// A note with this header and body.
     fn note(branch: &str, head: &str, body: &str) -> String {
         format!("branch: {branch}\nhead: {head}\n\n{body}")
     }
