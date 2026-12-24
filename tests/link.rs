@@ -11,7 +11,7 @@ use serde_json::json;
 use support::fresh::{
     DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere, shared,
 };
-use support::linked::{project, put};
+use support::linked::{IDENTITY, project, put};
 use support::mode;
 
 // --- ordinary use -------------------------------------------------------------
@@ -581,6 +581,26 @@ fn the_projects_own_files_in_codex_are_not_read_one_by_one() {
     let ran = fx.link_with("foo-local", &["../foo"], &count);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     assert!(!fx.exists("read"));
+}
+
+#[test]
+fn a_codex_that_is_a_submodule_is_the_projects() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+    fx.git(&["-C", "foo/.codex", "init", "-q"]);
+    fx.git(&["-C", "foo/.codex", "add", "."]);
+    let commit = ["-C", "foo/.codex", "commit", "-q", "-m", "a"];
+    fx.git(&[&IDENTITY[..], &commit].concat());
+    fx.git(&["-C", "foo", "add", ".codex"]);
+    fx.commit("submodule");
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("note", &[".codex/", "the project tracks it"]);
+    let (_, out, _) = fx.run("foo", &["doctor"]);
+    assert!(!out.contains("unchecked"), "{out}");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
 }
 
 #[test]

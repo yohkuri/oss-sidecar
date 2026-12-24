@@ -308,8 +308,12 @@ pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
         let leads = |store: &&str| contains(store, &at).unwrap_or(false);
         return symlink && stores.iter().any(leads);
     }
-    let config = read_regular(top, codex::CONFIG_PATH);
-    matches!(config, Ok(Found::File(data)) if stores.iter().any(|store| holds(&data, store)))
+    let file = match path {
+        codex::PATH => codex::CONFIG_PATH,
+        path => path,
+    };
+    let found = read_regular(top, file);
+    matches!(found, Ok(Found::File(data)) if stores.iter().any(|store| holds(&data, store)))
 }
 
 /// What to tell of the item at `path` in the worktree, which is not the
@@ -397,6 +401,11 @@ pub(crate) fn among_theirs<'f>(
             )
         }
     };
+    let leads = names_sidecar(top, codex::PATH, stores);
+    if !written && !leads {
+        // Nor can Git be asked about it where `.codex` is a submodule.
+        return Ok(AmongTheirs::Nothing);
+    }
     if standing(git, top, standing::CODEX_CONFIG)? == Standing::Tracked {
         return Ok(match written {
             true => AmongTheirs::Left(IN_PLACE),
@@ -405,7 +414,7 @@ pub(crate) fn among_theirs<'f>(
     }
     Ok(match found {
         codex::State::Ours(ours) if written => AmongTheirs::Config(ours),
-        _ if names_sidecar(top, codex::PATH, stores) => AmongTheirs::Left(
+        _ if leads => AmongTheirs::Left(
             "it leads to the sidecar, and is not the tool's, or was changed since, so do not add \
              it to Git; move it out, or take the sidecar's path out of it",
         ),

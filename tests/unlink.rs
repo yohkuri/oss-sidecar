@@ -364,6 +364,9 @@ fn beside_files_of_the_projects_the_tools_config_goes() {
     let fx = Fresh::linked();
     put(&fx.at("foo/.codex/skills/x/SKILL.md"), "theirs\n");
     fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
+    let planned = fx.unlink("foo", &["--dry-run"]);
+    planned.says("would-remove", &[".codex/config.toml"]);
+    assert!(!planned.states().contains(&"left"), "{planned:?}");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("removed", &[".codex/config.toml"]);
@@ -428,13 +431,28 @@ fn settings_of_the_projects_without_the_sidecars_path_are_let_go() {
 
     // But not where the worktree has the path in place of those.
     let fx = Fresh::linked();
-    let ours = fx.read(&format!("foo/{SETTINGS}"));
-    put(&fx.at(&format!("foo/{SETTINGS}")), "{}\n");
+    let path = fx.at(&format!("foo/{SETTINGS}"));
+    let store = fx.at("foo-local");
+    let mut mixed = fx.settings();
+    put(&path, "{}\n");
     fx.commit_item(SETTINGS);
-    put(&fx.at(&format!("foo/{SETTINGS}")), ours);
+    // Entries of the user's among them, of which one has the path, too.
+    let rules = [json!("Bash(mine)"), json!(format!("Read({store}/**)"))];
+    mixed["permissions"]["allow"] = json!(rules);
+    for directories in [json!([store]), json!([])] {
+        mixed["permissions"]["additionalDirectories"] = directories;
+        put(&path, mixed.to_string());
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("kept", &[SETTINGS, "leave your own entries"]);
+        assert_eq!(fx.settings(), mixed);
+        assert!(fx.has_record());
+    }
+    mixed["permissions"]["allow"] = json!(["Bash(mine)"]);
+    put(&path, mixed.to_string());
     let ran = fx.unlink("foo", &[]);
-    assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[SETTINGS, "git restore"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.settings(), mixed);
 }
 
 #[test]

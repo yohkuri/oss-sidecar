@@ -376,7 +376,10 @@ impl Unlinking<'_> {
                         return false;
                     }
                     Ok(AmongTheirs::Config(ours)) => {
-                        remove_config(ours, top, self.report).map(|()| true)
+                        remove_config(ours, top, self.report).map(|()| {
+                            self.gone.insert(join(top, codex::CONFIG_PATH));
+                            true
+                        })
                     }
                 }
             }
@@ -502,16 +505,23 @@ impl Unlinking<'_> {
         let settings = Settings::open(top)?;
         let change = owned.release(deny);
         let changed = settings.preview(&change)?;
+        let found = standing(self.git, top, standing::SETTINGS);
+        if matches!(found, Ok(Standing::Tracked)) {
+            // The project's own, a rule against editing `.codex/` included,
+            // but for the sidecar's path. The user's entries may be in it too.
+            let stores: Vec<&str> = self.records.common().stores().collect();
+            if names_sidecar(top, settings::PATH, &stores) {
+                let path = settings.path();
+                let why = "the project tracks it, and it holds the sidecar's path in the worktree, \
+                           though not in Git; take that out of it, and leave your own entries \
+                           there, then unlink again";
+                self.report.problem("kept", format!("{path}: {why}"));
+                return Ok(None);
+            }
+            return Ok(Some((settings, Changed::default())));
+        }
         if changed.is_empty() && !changed.deleted {
             return Ok(Some((settings, changed)));
-        }
-        let found = standing(self.git, top, standing::SETTINGS);
-        // What the project tracks is its own, a rule against editing `.codex/`
-        // included, but for the sidecar's path.
-        if matches!(found, Ok(Standing::Tracked))
-            && !changed.removed.contains_key(settings::DIRECTORIES)
-        {
-            return Ok(Some((settings, Changed::default())));
         }
         if !self.may_remove_as(settings.path(), found) {
             return Ok(None);
@@ -625,14 +635,15 @@ impl Unlinking<'_> {
         let kept = self.kept.get(&tree.git_dir);
         let stores: Vec<&str> = self.records.common().stores().collect();
         // Beside files of the project's, where only the file may be the user's.
+        let config = join(&tree.top, codex::CONFIG_PATH);
         if tracked.contains(&codex::PATH)
+            && !self.gone.contains(&config)
             && !kept.is_some_and(|kept| kept.contains(codex::PATH))
             && names_sidecar(&tree.top, codex::PATH, &stores)
             && standing(self.git, &tree.top, standing::CODEX_CONFIG)
                 .is_ok_and(|found| found != Standing::Tracked)
         {
-            let at = join(&tree.top, codex::CONFIG_PATH);
-            let why = format!("{at}: not the tool's; unlink leaves it{LEADS}");
+            let why = format!("{config}: not the tool's; unlink leaves it{LEADS}");
             self.report.add("left", why);
         }
         for path in present.into_iter().filter(|path| !tracked.contains(path)) {
