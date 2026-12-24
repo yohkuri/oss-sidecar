@@ -45,7 +45,8 @@ cargo test --locked
 The probes have tests of their own, which start no agent:
 
 ```sh
-python3 -m unittest discover -b -s probes
+python3 -m unittest discover -b -s probes             # all of them
+python3 -m unittest discover -b -s probes -k <name>   # those whose name has it
 ```
 
 The tests of the Python version:

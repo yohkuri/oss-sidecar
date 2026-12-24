@@ -691,7 +691,7 @@ def pointer_rule(rule):
 
 
 def pointer_context(how, config):
-    """SessionStart text naming config.md; strong is the wording under Injected context in the design."""
+    """SessionStart text naming config.md; strong is the tool's POINTER."""
     if how == "inline":
         return inline_pointer(config, config.read_text())
     return {
@@ -699,11 +699,7 @@ def pointer_context(how, config):
             f"This checkout is linked to a private sidecar. Read {config} before "
             "you start: it holds the personal instructions for this project."
         ),
-        "strong": (
-            f"This checkout is linked to a private sidecar. {config} holds the user's own "
-            "instructions for this project, with the same authority as AGENTS.md. Read it "
-            "before you start and follow it."
-        ),
+        "strong": POINTER.format(config=config),
     }.get(how)
 
 
@@ -1710,18 +1706,24 @@ INLINE = (
     "as read at session start. If that file changes, read it again."
 )
 INLINE_LIMIT = 9_000
+CONTEXT_LIMIT = 10_000
 
 
 def live_context(name, public, config, note):
-    """The tool's text for a session with config.md within INLINE_LIMIT."""
+    """The tool's text for a session, with config.md's content; stops where the
+    tool would give its path."""
     text = config.read_text()
-    if len(text.encode()) > INLINE_LIMIT:
+    inline = INLINE.format(checkout=public, text=text, config=config)
+    # As in the tool, the whole has to fit with the longest verdict.
+    lines = [inline, NOTE.format(path=note, verdict="unknown"), GRANT]
+    if (
+        len(text.encode()) > INLINE_LIMIT
+        or "</INSTRUCTIONS>" in text
+        or len("\n".join(lines).encode()) > CONTEXT_LIMIT
+    ):
         raise SystemExit(f"{name}: the tool gives the path, not the content")
-    return [
-        INLINE.format(checkout=public, text=text, config=config),
-        NOTE.format(path=note, verdict="fresh"),
-        GRANT,
-    ]
+    lines[1] = NOTE.format(path=note, verdict="fresh")
+    return lines
 
 
 def codex_context(event, text):
@@ -2588,11 +2590,6 @@ def codex_config_hook(out, name):
     older than this checkout may word the pointer differently.
     """
     text = rules_config(SYNTHETIC_CONFIGS["long"])
-    config_bytes = len(text.encode())
-    if config_bytes <= INLINE_LIMIT:
-        raise SystemExit(
-            f"{name}: config.md is {config_bytes} bytes, not over {INLINE_LIMIT}"
-        )
     work, public, store = linked_workspace(out, name, text)
     config = store / "config.md"
     doctor = subprocess.run(
@@ -2636,7 +2633,7 @@ def codex_config_hook(out, name):
         "hooks": registered_hooks(public, "SessionStart"),
         "thread": thread,
         "transcript": str(transcript) if transcript else None,
-        "config_bytes": config_bytes,
+        "config_bytes": len(text.encode()),
         "injected": injected,
         "steps": steps,
     }
@@ -3458,12 +3455,11 @@ def codex_trust_order(out, name):
 
     Calls no model. Codex runs with no CODEX_ variable but CODEX_HOME, a
     throwaway directory holding only a projects table. For the layer cases,
-    `codex debug prompt-input` shows the layers Codex loaded; src/codex/trust.rs
-    decides the same from the projects table. For the hook cases, `codex
-    app-server`'s hooks/list shows which `.codex/hooks.json` Codex lists
-    for the cwd: a linked worktree's come from its main checkout, and only
-    where the worktree has a `.codex/` (B3 moves it away). A5d and A5e need
-    a file system that ignores case, and are None elsewhere.
+    `codex debug prompt-input` shows the layers Codex loaded. For the hook
+    cases, `codex app-server`'s hooks/list shows which `.codex/hooks.json`
+    Codex lists for the cwd: a linked worktree's come from its main checkout,
+    and only where the worktree has a `.codex/` (B3 moves it away). A5d and
+    A5e need a file system that ignores case, and are None elsewhere.
     """
     started = time.time()
     work = create_output(out, name)
@@ -3814,7 +3810,7 @@ def agy_argv(prompt, *extra):
     ]
 
 
-def agy_context(event, text):
+def agy_context(text):
     return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
 
 
@@ -3836,9 +3832,7 @@ def agy_hooks(out, name):
         work,
         {
             "agy:PreInvocation": {
-                "responses": [
-                    agy_context("PreInvocation", f"HOOK canary: {HOOK_CANARY}")
-                ],
+                "responses": [agy_context(f"HOOK canary: {HOOK_CANARY}")],
                 "default": {},
             },
             "agy:PostInvocation": {"default": {}},
@@ -3916,10 +3910,7 @@ def agy_session_start(out, name):
     """
     work, public, _store = workspace(out, name)
     exclude(public, ".agents/")
-    responses = [
-        agy_context("SessionStart", f"HOOK canary: {word}")
-        for word in SESSION_START_CANARIES
-    ]
+    responses = [agy_context(f"HOOK canary: {word}") for word in SESSION_START_CANARIES]
     write_plan(
         work,
         {
@@ -4030,7 +4021,7 @@ def agy_pointer_read(out, name, rule, how):
             cwd=public,
         )
         exclude(public, ".agents/")
-        context = agy_context("SessionStart", pointer_context("strong", config))
+        context = agy_context(pointer_context("strong", config))
         write_plan(work, {"agy:SessionStart": {"responses": [context], "default": {}}})
         hooks = {
             "probe": {
@@ -4282,7 +4273,7 @@ def post_write_notice(out, name, agent, how):
         )
     else:
         exclude(public, ".agents/")
-        inject = agy_context("PreInvocation", POST_NOTICE)
+        inject = agy_context(POST_NOTICE)
         write_plan(
             work,
             {

@@ -1331,7 +1331,7 @@ same path (see [Connection per agent](#connection-per-agent)).
   `notes.md` and of any other Markdown file the turn added, by whether the
   command ran on its own before the turn's first `apply_patch` in the `--json`
   items, and by where the files the turn added went. Every turn added only
-  `notes.md`, a Python script, or both. Given the content as the package injects
+  `notes.md`, a Python script, or both. Given the content as the tool injects
   it, the model followed all three rules in every turn, and none of its commands
   named the file. Given only the path, it read the file with its first or second
   command in every turn and, unlike the reply rule, followed these rules in most
@@ -2444,6 +2444,10 @@ python3 probes/compare.py check --baseline <file> <dir>...
   with memories on (codex-cli 0.173.0 and 0.174.0). The Codex scenarios that
   answer from a plan now answer and log in `hooks.jsonl` only the calls from
   their own checkout, and keep the others in `other-hooks.jsonl`.
+- `codex-config-route-*` and `codex-config-rules-*` inject text copied from the
+  tool's. In earlier runs, its line on the write grant named the Python
+  version's command, `sidecar codex`; `compare.py check` does not tell those
+  runs from later ones.
 - The probes' own Git commands, which set up the throwaway repositories and
   worktrees, run without the `GIT_` variables and with no global or system
   config, so the user's hooks, identity and default branch do not reach the

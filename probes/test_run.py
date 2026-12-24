@@ -186,8 +186,33 @@ class ToolTextTest(unittest.TestCase):
         for text in (run.POINTER, run.NOTE, inline):
             self.assertIn(f'"{text}"', start)
         self.assertIn(f"INLINE_LIMIT: usize = {run.INLINE_LIMIT:_};", start)
+        self.assertIn(f"CONTEXT_LIMIT: usize = {run.CONTEXT_LIMIT:_};", start)
         self.assertIn('INLINE_CLOSE: &str = "</INSTRUCTIONS>";', start)
         self.assertIn(f'CODEX_GRANT: &str = "{run.GRANT}";', source("agents.rs"))
+
+    def test_the_wording_variant_finds_its_place_in_the_pointer(self):
+        self.assertIn("Read it before", run.POINTER)
+
+    def test_live_stops_where_the_tool_gives_the_path(self):
+        def context(text, note="n"):
+            with tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp, "config.md")
+                config.write_text(text)
+                return run.live_context("live", "p", config, note)
+
+        self.assertEqual(
+            context("# c\n")[1:],
+            [run.NOTE.format(path="n", verdict="fresh"), run.GRANT],
+        )
+        room = run.CONTEXT_LIMIT - run.INLINE_LIMIT
+        context("x" * run.INLINE_LIMIT)
+        for text, note in (
+            ("x" * (run.INLINE_LIMIT + 1), "n"),
+            ("a </INSTRUCTIONS> b", "n"),
+            ("x" * run.INLINE_LIMIT, "n" * room),
+        ):
+            with self.subTest(size=len(text)), self.assertRaises(SystemExit):
+                context(text, note)
 
 
 class ConfigHookTest(unittest.TestCase):
@@ -680,16 +705,6 @@ class ProbeHookTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0)
             self.assertEqual(done.stdout, b"")
             self.assertIn(b"cannot log or answer the call", done.stderr)
-
-
-class AgyContextTest(unittest.TestCase):
-    def test_pre_invocation_context_is_a_system_message(self):
-        self.assertEqual(
-            run.agy_context("PreInvocation", "x"),
-            {
-                "injectSteps": [{"systemMessage": {"systemMessage": "x"}}],
-            },
-        )
 
 
 FAKE_CODEX = """#!/usr/bin/env python3

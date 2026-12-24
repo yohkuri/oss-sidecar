@@ -109,6 +109,7 @@ class IsolatedTestCase(unittest.TestCase):
         write(config, "[init]\n\tdefaultBranch = main\n")
         env = {
             "HOME": self.home,
+            "XDG_CONFIG_HOME": os.path.join(self.home, ".config"),
             "GIT_CONFIG_GLOBAL": config,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CEILING_DIRECTORIES": os.path.dirname(self.tmp),
