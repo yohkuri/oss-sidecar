@@ -16,7 +16,7 @@ use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::exclude;
 use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
-use crate::git::{Call, Git, SSH_TIMEOUT};
+use crate::git::{Call, Git};
 use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
 use crate::ownership::Records;
@@ -202,9 +202,8 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
             .map(|(_, public)| (public, true))
             .ok_or_else(|| format!("{top} has no remote; pass --public <host/owner/name>").into());
     }
-    let resolve = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
     if let Some((given, public)) = public {
-        if !any_remote_matches(git, &public, top, &names, resolve)? {
+        if !any_remote_matches(git, &public, top, &names)? {
             return Err(format!("--public {given}: no remote of {top} names it").into());
         }
         return Ok((public, false));
@@ -215,7 +214,7 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
         let Some(url) = git.remote_fetch_url(top, name)? else {
             continue;
         };
-        if let Some(repo) = portable_id(&url, resolve)?
+        if let Some(repo) = portable_id(&url, |host| git.ssh_hostname(host))?
             && !found.iter().any(|known| known.key() == repo.key())
         {
             found.push(repo);

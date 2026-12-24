@@ -3,7 +3,7 @@
 use super::Result;
 use super::diff::Matches;
 use crate::base::posix_path::below;
-use crate::git::{self, Call, Git, SSH_TIMEOUT};
+use crate::git::{self, Call, Git};
 use crate::public::{RepoId, matches};
 
 /// The remote-tracking refs of the remotes that name the public repository,
@@ -35,9 +35,8 @@ impl<'a> Published<'a> {
             published.remotes.push((name, url));
         }
         for (name, url) in &published.remotes {
-            let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
             if let (Some(public), Some(url)) = (public, url)
-                && matches(public, url, resolve_ssh).map_err(git::Error::from)?
+                && matches(public, url, |host| git.ssh_hostname(host)).map_err(git::Error::from)?
             {
                 published.refs.extend(published.refs_of(name));
             }

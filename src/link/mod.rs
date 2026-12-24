@@ -19,7 +19,7 @@ use std::path::Path;
 
 use crate::base::posix_path;
 use crate::fsx::{contains, same_path};
-use crate::git::{self, Git, NoWorktree, SSH_TIMEOUT, Worktree};
+use crate::git::{self, Git, NoWorktree, Worktree};
 use crate::manifest::{self, Manifest};
 use crate::public::{self, RepoId};
 
@@ -100,7 +100,7 @@ pub struct Linked {
 pub fn resolve_linked(git: &Git, home: &str, linked: &str, top: &str) -> Result<Linked, Error> {
     let target = sidecar(linked)?;
     let checkout = Checkout::find(git, top)?;
-    if let Some(why) = mismatch(git, &target.manifest.public, top)? {
+    if let Some(why) = public::mismatch(git, &target.manifest.public, top)? {
         return Err(Error::Refused(format!("{top}: {why}")));
     }
     checkout.allows(&target.store, home)?;
@@ -135,12 +135,6 @@ pub fn resolve_store(linked: &str) -> Result<String, Error> {
 
 fn unreadable(store: &str, e: io::Error) -> Error {
     Error::Refused(format!("the sidecar {store}: {e}"))
-}
-
-/// Why the worktree at `top` is no checkout of `public`, or None.
-fn mismatch(git: &Git, public: &RepoId, top: &str) -> Result<Option<String>, git::Error> {
-    let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-    public::mismatch(git, public, top, resolve_ssh)
 }
 
 /// Where a worktree that Git lists is.

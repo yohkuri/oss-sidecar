@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::same_path;
-use crate::git::{self, Git, SSH_TIMEOUT};
+use crate::git::{self, Git};
 use crate::public::{RepoId, any_remote_matches};
 use crate::rt::Deadline;
 use crate::rt::proc::{self, Options};
@@ -49,8 +49,7 @@ pub fn matching(
             ));
             continue;
         }
-        let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-        if any_remote_matches(git, public, &top, &names, resolve_ssh)? {
+        if any_remote_matches(git, public, &top, &names)? {
             found.push(top);
         }
     }

@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::{Checkout, Reach, astray, away, mismatch, replaces, sidecar};
+use super::{Checkout, Reach, astray, away, replaces, sidecar};
 use crate::base::posix_path::{basename, join, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
@@ -19,7 +19,7 @@ use crate::fsx::{FileType, Found, contains, path_kind, read_regular};
 use crate::git::{self, Git, NoWorktree, holds};
 use crate::ownership::{self, Entry, Records, entry, text};
 use crate::prelude::STORE_KEY;
-use crate::public::PROVISIONAL_KEY;
+use crate::public::{PROVISIONAL_KEY, mismatch};
 use crate::report::{Action, Report};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

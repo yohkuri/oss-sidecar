@@ -234,11 +234,10 @@ pub fn any_remote_matches(
     public: &RepoId,
     checkout: &str,
     names: &[String],
-    mut resolve_ssh: impl FnMut(&str) -> Resolved,
 ) -> Result<bool, git::Error> {
     for name in names {
         if let Some(url) = git.remote_fetch_url(checkout, name)?
-            && matches(public, &url, &mut resolve_ssh)?
+            && matches(public, &url, |host| git.ssh_hostname(host))?
         {
             return Ok(true);
         }
@@ -255,12 +254,7 @@ pub fn matches_provisional(public: &RepoId, recorded: &str) -> bool {
 /// provisional binding when it has no remote; None when it does. Git's
 /// failure to list the remotes or read the binding is an error, never a
 /// checkout without remotes or a binding.
-pub fn mismatch(
-    git: &Git,
-    public: &RepoId,
-    checkout: &str,
-    resolve_ssh: impl FnMut(&str) -> Resolved,
-) -> Result<Option<String>, git::Error> {
+pub fn mismatch(git: &Git, public: &RepoId, checkout: &str) -> Result<Option<String>, git::Error> {
     let names = git.remotes(checkout)?;
     if names.is_empty() {
         return Ok(match git.config_get(checkout, PROVISIONAL_KEY)? {
@@ -271,7 +265,7 @@ pub fn mismatch(
             )),
         });
     }
-    let found = any_remote_matches(git, public, checkout, &names, resolve_ssh)?;
+    let found = any_remote_matches(git, public, checkout, &names)?;
     Ok((!found).then(|| format!("no remote matches {public}")))
 }
 
@@ -482,7 +476,7 @@ mod tests {
 
     /// Why the fixture's repository is not a checkout of `foo`.
     fn wrong(fx: &Fixture) -> Option<String> {
-        mismatch(&fx.git(), &foo(), fx.path(), aliases).unwrap()
+        mismatch(&fx.git(), &foo(), fx.path()).unwrap()
     }
 
     #[test]
@@ -499,7 +493,8 @@ mod tests {
 
     #[test]
     fn any_remote_of_a_checkout_may_match() {
-        let fx = Fixture::repo();
+        let mut fx = Fixture::repo();
+        fx.stub("ssh", "echo 'hostname github.com'");
         fx.setup(&["config", PROVISIONAL_KEY, "github.com/example/foo"]);
         fx.setup(&["remote", "add", "origin", "https://github.com/me/foo"]);
         let why = "no remote matches github.com/example/foo";
@@ -511,14 +506,14 @@ mod tests {
     #[test]
     fn a_checkout_whose_remotes_git_cannot_list_is_an_error() {
         let fx = Fixture::new();
-        let check = mismatch(&fx.git(), &foo(), fx.path(), aliases);
+        let check = mismatch(&fx.git(), &foo(), fx.path());
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }
 
     #[test]
     fn a_checkout_whose_binding_git_cannot_read_is_an_error() {
         let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
-        let check = mismatch(&fx.git(), &foo(), fx.path(), aliases);
+        let check = mismatch(&fx.git(), &foo(), fx.path());
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }
 

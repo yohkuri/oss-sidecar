@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::{Printed, Result, with_git};
 use crate::base::{posix_path, text};
-use crate::git::{Git, SSH_TIMEOUT};
+use crate::git::Git;
 use crate::prelude::STORE_KEY;
 use crate::public::mismatch;
 use crate::{link, locate, manifest};
@@ -49,8 +49,7 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
             return Err(format!("{checkout} is not inside a Git working tree").into());
         };
         let public = manifest::load(&store)?.public;
-        let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-        return match mismatch(git, &public, &top, resolve_ssh)? {
+        return match mismatch(git, &public, &top)? {
             Some(why) => Err(format!("{top}: {why}").into()),
             None => Ok(top),
         };
