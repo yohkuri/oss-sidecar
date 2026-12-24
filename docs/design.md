@@ -2263,14 +2263,17 @@ oss-sidecar --version                                      print the version
   partial clone fetch missing objects; `link` and `unlink`, which write anyway,
   let Git fetch. Where a check gets no answer, as when Git cannot read a config
   or the sidecar is not the root of a repository, it says so and goes on with
-  the others. Its advice follows what `link` would do. Of a path that Git does
-  not ignore, it says whether `link` can add it to `info/exclude`, or names the
-  rule that outranks one there, such as a negation in a `.gitignore`. Run in a
-  linked checkout, it checks the link and whether Git runs the guard's hooks
-  there. When the link checks out, it also checks the sidecar, whether `link`
-  has verified it, without which the guard stops every commit, each reachable
-  worktree's connection items against the ownership records, the settings file
-  Claude Code reads, and what Codex trusts and loads in those worktrees (see
+  the others. Its advice follows what `link` would do. Of a link that does not
+  check out, it says what to do next: `link` from where the sidecar is now, the
+  manifest's `public` or the remote to correct, or `link` again for a checkout
+  without a remote. Of a path that Git does not ignore, it says whether `link`
+  can add it to `info/exclude`, or names the rule that outranks one there, such
+  as a negation in a `.gitignore`. Run in a linked checkout, it checks the link
+  and whether Git runs the guard's hooks there. When the link checks out, it
+  also checks the sidecar, whether `link` has verified it, without which the
+  guard stops every commit, each reachable worktree's connection items against
+  the ownership records, the settings file Claude Code reads, and what Codex
+  trusts and loads in those worktrees (see
   [Keeping `.codex/` the tool's own](#keeping-codex-the-tools-own)). When a
   record or Git's answer for one of the worktrees cannot be read, it leaves the
   items of all of them, and what Codex loads there, unchecked, as `link` stops
@@ -2298,12 +2301,19 @@ oss-sidecar --version                                      print the version
   hooks. Elsewhere it fails, unless `--global` asks only for the hook
   registration: for each agent whose configuration directory exists, every event
   the snippet registers, its executable, and whether the handler and its matcher
-  still equal what `setup` prints; Claude Code's `disableAllHooks` and Project
+  still equal what `setup` prints. A hook changed by hand counts as one that
+  differs, as long as its command still runs the tool for that event. A
+  registered executable that is not the one that runs `doctor` is noted, for the
+  guard's hooks too, since an older one left in another directory passes
+  otherwise. It also looks at Claude Code's `disableAllHooks` and Project
   instructions; a disabled Antigravity entry; for Codex the hooks in
   `hooks.json` and in `config.toml`, what is under [Weak points](#weak-points)
   and, where one is registered, that `$SHELL -c true` exits 0 and prints
   nothing; and, outside a clone the guard checks, the guard's hooks in the
-  global and system Git config. Each module adds its own checks.
+  global and system Git config. A hook that `hook.<name>.enabled` turns off is
+  told apart from one that is not registered, and so is an event that
+  `hook.<event>.enabled` turns off as a whole, which `git hook list` marks since
+  Git 2.55 (source). Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use super::{codex, connection, sidecar};
 use crate::git::Git;
 use crate::link::{self, connect::ALLOW_KEY};
-use crate::manifest::{Handoff, Manifest};
+use crate::manifest::{self, Handoff, Manifest};
 use crate::modules::guard::directory_name;
 use crate::modules::{handoff, translations};
 use crate::public::PROVISIONAL_KEY;
@@ -25,9 +25,17 @@ pub fn check(
     let link::Target { store, manifest } = match link::resolve(git, home, linked, top) {
         Ok(found) => found,
         Err(why) => {
+            // The guard goes on without a sidecar that is not there.
+            let gone = matches!(why, link::Error::Manifest(manifest::Error::Unreadable(_)));
+            let guard = match gone {
+                true => "",
+                false => ", and the guard stops every commit and push",
+            };
+            let next = link::mend(git, linked, top, &why);
+            let next = next.map_or_else(String::new, |next| format!(". To mend it, {next}"));
             let why = format!(
                 "the link does not check out: {why}; hooks inject nothing and repair nothing \
-                 until it does"
+                 until it does{guard}{next}"
             );
             return report.unchecked("failed", why);
         }

@@ -79,10 +79,16 @@ fn check_layers(
         }
         let trusted = trusts(dir);
         if found.tracked && trusted {
+            // It refuses to start while there are others, told of below.
+            let start = match found.untracked.is_empty() {
+                true => {
+                    format!(", and start Codex with {NAME} codex to have it write to the sidecar")
+                }
+                false => String::new(),
+            };
             let why = format!(
                 "{path}/: the current branch tracks it, and Codex trusts it, so sessions \
-                 started in {dir} or below load it; review it, and start Codex with {NAME} codex \
-                 to have it write to the sidecar"
+                 started in {dir} or below load it; review it{start}"
             );
             report.add("loaded", why);
         }

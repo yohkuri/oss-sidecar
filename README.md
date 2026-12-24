@@ -125,7 +125,8 @@ oss-sidecar doctor --global
 
 Run the same commands as for the installation. Then run the `setup` commands
 again and merge what changed: `doctor --global` reports a registered hook that
-differs from what `setup` prints now.
+differs from what `setup` prints now, and notes one that runs another
+`oss-sidecar` than the one you call.
 
 The commands that install a release keep the executable they replace with
 another version. To go back to it:
@@ -479,6 +480,11 @@ tool's. Changing a template does not change sidecars made from it.
   `ghq get`, and run `oss-sidecar link` from the sidecar. Register the hooks
   there too. Translations, hook state, agent trust and Claude Code's saved
   permissions stay per machine.
+- **The sidecar moved.** Run `oss-sidecar link <checkout>` in it, where it is
+  now. Until then agents get nothing from it, and `doctor` says so.
+- **The public repository got another name.** Correct `public` in the manifest
+  and commit it. In a checkout that has no remote yet, also run
+  `oss-sidecar link` there. Until then the guard stops every commit.
 - **A sidecar built by hand.** `oss-sidecar adopt <sidecar> <checkout>` adds a
   manifest and links it. It needs a `config.md` at the sidecar's root, and
   refuses a sidecar whose remote is not private. With `--template <name>` it

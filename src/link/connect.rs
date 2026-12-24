@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::{Checkout, Reach, astray, away, replaces, sidecar};
+use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
 use crate::base::posix_path::{basename, join, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
@@ -220,11 +220,7 @@ fn existing<'l>(linked: &'l str, top: &str) -> Result<&'l str> {
     if Path::new(linked).is_dir() {
         return Ok(linked);
     }
-    let (name, top) = (crate::NAME, quote(top));
-    let why = format!(
-        "the sidecar {linked} is not there; if it moved, run {name} link {top} where it is now"
-    );
-    Err(why.into())
+    Err(format!("the sidecar {linked} is not there; {}", moved(top)).into())
 }
 
 /// The worktrees of the clone whose directory is there and is that worktree.
