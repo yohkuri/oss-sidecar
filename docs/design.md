@@ -436,21 +436,23 @@ These are the user's own instructions for this project, from <config.md path> in
   Where the project tracks other files in `.codex/` but no `config.toml`, `link`
   and `unlink` remove the tool's from beside them; to write the sidecar there,
   start Codex with `oss-sidecar codex`. Then they drop the item from the record.
-  A `config.toml` there that holds the sidecar's path, but was changed or is not
-  the tool's, stays, and `link` and `doctor` report it; if the record lists the
-  `.codex/`, it goes on doing so, and the pattern that hides it stays too.
-  `link` and `unlink` also drop an item whose place a file, a symlink or a
-  directory of someone else's took. When no worktree has a `.codex/` of the
-  tool's any more, `link` also takes out the deny for it, if the tool added it,
-  but not while a worktree is out of reach. Until one of them runs, `doctor`
-  reports the record. While a tracked path in the index or at HEAD holds the
-  path of the sidecar or of an earlier one, as after a `git add -f`, the item
-  stays in the record, whatever is in the worktree, and both report it: the
-  guard goes on checking the clone, and stops a push of that commit. So does an
-  item that the tool wrote and that is in the worktree in place of the project's
-  own. A later commit that takes the path out leaves it in the history, which
-  `unlink` does not look into, so the commit that holds it has to be amended or
-  rebased first.
+  A hook that finds this in `.codex/` drops it too where nothing of the tool's
+  is left there, so that it does not look into it again after every tool call,
+  and otherwise asks for `link`. A `config.toml` there that holds the sidecar's
+  path, but was changed or is not the tool's, stays, and `link` and `doctor`
+  report it; if the record lists the `.codex/`, it goes on doing so, and the
+  pattern that hides it stays too. `link` and `unlink` also drop an item whose
+  place a file, a symlink or a directory of someone else's took. When no
+  worktree has a `.codex/` of the tool's any more, `link` also takes out the
+  deny for it, if the tool added it, but not while a worktree is out of reach.
+  Until one of them runs, `doctor` reports the record. While a tracked path in
+  the index or at HEAD holds the path of the sidecar or of an earlier one, as
+  after a `git add -f`, the item stays in the record, whatever is in the
+  worktree, and both report it: the guard goes on checking the clone, and stops
+  a push of that commit. So does an item that the tool wrote and that is in the
+  worktree in place of the project's own. A later commit that takes the path out
+  leaves it in the history, which `unlink` does not look into, so the commit
+  that holds it has to be amended or rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -748,13 +750,13 @@ where the two are the same.
   the tool with `exec`, so that timeout reaches the tool and not only the shell.
   Codex hashes the timeout into the hook's identity, so changing it later means
   reviewing the hook again (source).
-- **Failure means no decision.** On an error or at the deadline, the
-  dispatcher exits 0 and prints `{}`, or the context prepared so far, such as
+- **Failure means no decision.** On an error or at the deadline, the dispatcher
+  exits 0 and prints `{}`, or the context prepared so far, such as
   SessionStart's or the notices held for the call (below). When a link exists
-  but fails its check, or a call fails, the output also carries one line for
-  you through the agent's notice channel, naming `oss-sidecar doctor`; nothing
-  about the failure reaches the model. An exit code alone is not neutral: exit 2
-  turns a Codex Stop hook's stderr into a continuation prompt, and plain text on
+  but fails its check, or a call fails, the output also carries one line for you
+  through the agent's notice channel, naming `oss-sidecar doctor`; nothing about
+  the failure reaches the model. An exit code alone is not neutral: exit 2 turns
+  a Codex Stop hook's stderr into a continuation prompt, and plain text on
   stdout from a SessionStart hook reaches the model in Claude Code and Codex
   (docs, source). So the prelude exits 0 when the executable is missing, and
   `setup` refuses a path that is not an executable file. Every released version
@@ -766,7 +768,8 @@ where the two are the same.
   verified, and if time remains, the failure is appended to
   `.state/hook-errors.log` in the sidecar, when `.state/` is ignored and
   untracked there and neither it nor the log is a symlink, and `doctor` reports
-  it.
+  it. A call that ran out of time has none left for that, so only its line for
+  you tells of it.
 - **SessionStart prepares the pointer first.** As soon as the link is verified,
   the hook prepares the context that points at `config.md`, adds the current
   branch's handoff path, replaces the pointer with the file's content for Codex
@@ -790,7 +793,12 @@ where the two are the same.
   rather than never. A hook writes into `.state/` only when it is ignored and
   untracked in the sidecar, and only for a session id of letters, digits, `-`
   and `_`, at most 128 of them; without state, the notices that depend on it are
-  not given.
+  not given. Where the sidecar does not ignore `.state/`, SessionStart says so
+  in Claude Code and Codex, and so do `link` and `doctor`. No session's file is
+  ever deleted by the tool. With no session open, you can delete all of
+  `sessions/`; a session resumed later then starts without what it knew. Beside
+  it are `hook-errors.log`, which goes once you read it, and `moved/`, which
+  holds files of yours that were in `.codex/`.
 
 ### Event mapping
 
@@ -1013,17 +1021,18 @@ other keys, another root, `rules/`, a symlink, or any other file.
   move (see [Ownership](#ownership)); otherwise it only reports. Restoring
   writes only what the link implies, so it fits invariant 6. In Codex, the
   session that sees the change has already loaded it; the restore protects the
-  next one. A shell command can change `.codex/` too, so Claude Code's
-  PostToolUse looks after every call of the tools it is registered for, `Write`,
-  `Edit` and `Bash`, not only after a file tool's write; a change through
-  another tool, such as an MCP tool, is restored at Stop. It finds the worktree
-  by looking for `.git` upward, as Git does, and compares the recorded
-  fingerprint and digest with the directory, starting Git and checking the link
-  only when they differ. A problem the hook cannot fix, such as another file in
-  `.codex/`, is told when it first appears, and again only after it cleared;
-  each session start tells them all. In Claude Code 2.1.335, a change made
-  outside any session was restored at the next session start, and the changed
-  file moved to the sidecar's `.state/` (measured).
+  next one, and the hook tells you to start Codex again. A shell command can
+  change `.codex/` too, so Claude Code's PostToolUse looks after every call of
+  the tools it is registered for, `Write`, `Edit` and `Bash`, not only after a
+  file tool's write; a change through another tool, such as an MCP tool, is
+  restored at Stop. It finds the worktree by looking for `.git` upward, as Git
+  does, and compares the recorded fingerprint and digest with the directory,
+  starting Git and checking the link only when they differ. A problem the hook
+  cannot fix, such as another file in `.codex/`, is told when it first appears,
+  and again only after it cleared; each session start tells them all. In Claude
+  Code 2.1.335, a change made outside any session was restored at the next
+  session start, and the changed file moved to the sidecar's `.state/`
+  (measured).
 - **Branches.** When the current branch tracks `.codex/` and the checkout is
   trusted, the hook and `doctor` warn that Codex loads it. In `doctor` the
   warning does not change the exit status, since a project may keep a `.codex/`
@@ -1609,12 +1618,15 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
 
   - the branch or HEAD changed during the session, and the current branch's note
     is missing or stale
-  - the note differs from the version this session last saw, at SessionStart or
-    after one of its own writes: re-read it before rewriting. Of two sessions
-    writing one note, the later write wins; Claude Code's Edit and Write tools
-    do not refuse to overwrite a file changed since it was read (docs). The hook
-    does not see a write through a shell command, or one that spells the note's
-    directory in another case, so such a write counts as another's
+  - the note differs from the version this session last saw, at its first
+    SessionStart, after one of its own writes or when it was last told of a
+    change: re-read it before rewriting. A SessionStart after compaction or on
+    resume does not count as seeing it, since the model may go on from what it
+    knew before. Of two sessions writing one note, the later write wins; Claude
+    Code's Edit and Write tools do not refuse to overwrite a file changed since
+    it was read (docs). The hook does not see a write through a shell command,
+    or one that spells the note's directory in another case, so such a write
+    counts as another's
 
 - **Writes to another branch's note.** After a file-tool write to a note other
   than the current branch's, the hook gives a notice right away, as for a write

@@ -287,6 +287,21 @@ fn it_tells_whether_codex_trusts_the_checkout() {
     assert!(trust().unwrap().contains("is not known"));
 }
 
+#[test]
+fn a_sidecar_that_does_not_ignore_its_state_is_told() {
+    let fx = Fresh::new();
+    put(&fx.at("foo-local/.gitignore"), "/translations/\n");
+    let ran = fx.link("foo-local", &["../foo"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    let want = format!("{}/.state/: not an ignored", fx.at("foo-local"));
+    assert!(
+        ran.lines.iter().any(|line| line.1.contains(&want)),
+        "{ran:?}"
+    );
+    put(&fx.at("foo-local/.gitignore"), "/.state/\n");
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+}
+
 // --- which checkout -----------------------------------------------------------
 
 #[test]

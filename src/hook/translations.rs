@@ -60,7 +60,7 @@ const TURN_START_RESERVE: Duration = Duration::from_millis(500);
 const STOP_LIMIT: Duration = Duration::from_millis(1500);
 const HEAD_LIMIT: Duration = Duration::from_secs(1);
 /// Stop's time left for the check that follows its look.
-const STOP_RESERVE: Duration = Duration::from_secs(2);
+pub(super) const STOP_RESERVE: Duration = Duration::from_secs(2);
 
 /// A written Markdown file in the worktree, by its path from the root and
 /// its real path.
@@ -166,7 +166,7 @@ pub struct Scan {
 
 /// The time a look may take: `limit`, or less, so as to leave `reserve`
 /// of the call's.
-fn time_for(git: &Git, limit: Duration, reserve: Duration) -> Duration {
+pub(super) fn time_for(git: &Git, limit: Duration, reserve: Duration) -> Duration {
     share(git.deadline().remaining(), limit, reserve)
 }
 

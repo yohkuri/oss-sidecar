@@ -147,9 +147,17 @@ fn no_state_where_the_sidecar_does_not_ignore_it() {
     put(&fx.at("foo-local/.gitignore"), "translations/\n");
     fx.commit_sidecar("ignore");
     draft(&fx, "x\n");
-    claude(&fx, "SessionStart");
+    let notices = claude(&fx, "SessionStart").notices();
+    assert!(notices.contains(".state/ is not an ignored"), "{notices}");
     assert_eq!(claude(&fx, "Stop").json, json!({}));
     assert!(!fx.exists("foo-local/.state"));
+    // Also with only the translations to keep state for, and none at all
+    // where the agent shows no notice.
+    fx.manifest(1, "[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
+    let notices = claude(&fx, "SessionStart").notices();
+    assert!(notices.contains(".state/ is not an ignored"), "{notices}");
+    let out = call(&fx, "antigravity", "SessionStart", json!({}));
+    assert_eq!(out.json, json!({}));
 }
 
 #[test]
@@ -211,10 +219,20 @@ fn only_the_first_link_is_looked_at_for_what_is_held() {
 #[test]
 fn events_of_another_agent_are_ignored() {
     let fx = Fx::new();
-    draft(&fx, "x\n");
-    call(&fx, "antigravity", "Stop", json!({}));
-    let out = call(&fx, "codex", "PreInvocation", json!({"invocationNum": 0}));
-    assert_eq!(out.json, json!({}));
+    // With something held for the next call, which each of its own would give.
+    let held = json!({"soon": ["held"], "pending": ["held"]});
+    for (agent, event) in [
+        ("codex", "PreInvocation"),
+        ("antigravity", "UserPromptSubmit"),
+    ] {
+        let path = fx.at(&format!("foo-local/.state/sessions/{agent}-s1.json"));
+        put(&path, held.to_string());
+        let out = call(&fx, agent, event, json!({"invocationNum": 0}));
+        assert_eq!(out.json, json!({}), "{agent}");
+        assert_eq!(state(&fx, agent), Some(held.clone()), "{agent}");
+    }
+    let own = call(&fx, "codex", "UserPromptSubmit", json!({}));
+    assert_eq!(own.context()[..2], ["held", "held"]);
 }
 
 #[test]
@@ -308,12 +326,16 @@ fn a_write_outside_the_notes_checks_no_link() {
     let nested = fx.note_at("sub/x.md");
     put(&nested, "x\n");
     let readme = fx.at("foo/README.md");
-    for path in [fx.at("foo/notes.txt"), nested, readme] {
+    // The link is found, and nothing more, or not even that for a file that
+    // no module reads.
+    for (path, count) in [(fx.at("foo/notes.txt"), 0), (nested, 2), (readme, 2)] {
         let (out, calls) = git_calls(&fx, "claude", "PostToolUse", write_payload(&path));
         assert_eq!(out.json, json!({}), "{path}");
-        // The link is found, and nothing more.
-        assert_eq!(calls.len(), 2, "{path}: {calls:?}");
+        assert_eq!(calls.len(), count, "{path}: {calls:?}");
     }
+    let path = fx.at("foo/notes.txt");
+    let (_, calls) = git_calls(&fx, "antigravity", "PostToolUse", antigravity_write(&path));
+    assert_eq!(calls, Vec::<String>::new());
     assert_eq!(state(&fx, "claude"), None);
 }
 
@@ -510,6 +532,33 @@ fn antigravity_hears_stop_notices_at_the_next_turn_even_after_a_continued_one() 
 }
 
 #[test]
+fn a_note_changed_before_a_compaction_is_told_all_the_same() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    let theirs = |text: &str| {
+        put(
+            &fx.note(),
+            format!("branch: refs/heads/main\nhead: {}\n\n{text}\n", fx.head()),
+        );
+        fx.commit_sidecar(text);
+    };
+    theirs("one");
+    claude(&fx, "SessionStart");
+    let changed = "changed since this session last read or wrote it";
+    let notices = claude(&fx, "Stop").notices();
+    assert!(notices.contains(changed), "{notices}");
+    // Nor does a turn on another branch in between lose it.
+    switch(&fx, &["-b", "topic"]);
+    claude(&fx, "UserPromptSubmit");
+    theirs("two");
+    switch(&fx, &["main"]);
+    claude(&fx, "UserPromptSubmit");
+    let notices = claude(&fx, "Stop").notices();
+    assert!(notices.contains(changed), "{notices}");
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+}
+
+#[test]
 fn a_session_start_again_keeps_the_start() {
     let fx = Fx::new();
     start_with_note(&fx);
@@ -580,6 +629,24 @@ fn a_failed_status_is_told_once() {
         "{notices}"
     );
     assert_eq!(claude_with(&fx, "Stop", first, ROOMY).json, json!({}));
+}
+
+#[test]
+fn a_slow_status_costs_none_of_the_other_notices() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    commit_checkout(&fx, "a.txt");
+    let slow = "case \"$*\" in *'status --porcelain -z --untracked-files=all') \
+                exec /bin/sleep 30;; esac";
+    let out = claude_with(&fx, "Stop", slow, ROOMY);
+    let notices = out.notices();
+    for part in ["note for main is stale", "`git status` took too long in"] {
+        assert!(notices.contains(part), "{notices}");
+    }
+    assert!(!notices.contains("ran out of time"), "{notices}");
+    // Told once, however it gives no answer.
+    let failed = "case \"$*\" in *'status --porcelain -z --untracked-files=all') exit 128;; esac";
+    assert_eq!(claude_with(&fx, "Stop", failed, ROOMY).json, json!({}));
 }
 
 // --- The next turn -----------------------------------------------------------
@@ -719,6 +786,83 @@ fn stop_restores_too() {
         told.contains(&format!("oss-sidecar: restored {}.", config(&fx))),
         "{told:?}"
     );
+}
+
+#[test]
+fn a_deadline_after_the_restore_still_tells_of_it() {
+    let fx = Fx::new();
+    fs::remove_file(config(&fx)).unwrap();
+    // The first that Git is asked in the sidecar comes after the repair.
+    let first = format!(
+        "case $PWD in '{}') exec /bin/sleep 30;; esac",
+        fx.at("foo-local")
+    );
+    let payload = payload("claude", &fx.at("foo"), bash());
+    let out = fx.call_with("claude", "PostToolUse", &payload, &first, "2000");
+    out.assert_timed_out();
+    assert_eq!(fx.read("foo/.codex/config.toml"), want(&fx));
+    let restored = format!("oss-sidecar: restored {}.", config(&fx));
+    assert!(notices(&out).contains(&restored), "{out:?}");
+}
+
+#[test]
+fn drift_is_looked_for_in_the_project_from_elsewhere_too() {
+    let fx = Fx::new();
+    for (cwd, event) in [("foo-local", "PostToolUse"), ("home", "Stop")] {
+        put(&config(&fx), "changed = 1\n");
+        let cwd = fx.at(cwd);
+        let input = payload("claude", &cwd, bash()).to_string();
+        let mut command = fx.command("claude", event, &cwd);
+        command.env("CLAUDE_PROJECT_DIR", fx.at("foo"));
+        run(&mut command, input.as_bytes());
+        assert_eq!(fx.read("foo/.codex/config.toml"), want(&fx), "{event}");
+    }
+}
+
+#[test]
+fn a_codex_that_became_the_projects_is_looked_into_once() {
+    let fx = Fx::new();
+    put(&config(&fx), "theirs = 1\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex/config.toml"]);
+    let recorded = || {
+        let items = fx.record()["items"].clone();
+        let items = items.as_array().unwrap().clone();
+        items.iter().any(|item| item["path"] == ".codex")
+    };
+    assert!(recorded());
+    assert_eq!(call(&fx, "claude", "PostToolUse", bash()).json, json!({}));
+    assert_eq!(fx.read("foo/.codex/config.toml"), "theirs = 1\n");
+    assert!(!recorded());
+    let (_, calls) = git_calls(&fx, "claude", "PostToolUse", bash());
+    assert_eq!(calls, Vec::<String>::new());
+    // As `link` would have left it.
+    let (code, out, err) = fx.run("foo", &["link"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn what_is_left_in_a_codex_of_the_projects_is_told_and_stays_recorded() {
+    let fx = Fx::new();
+    let left = |told: &[String]| {
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("is the project's by now"), "{told:?}");
+        let items = fx.record()["items"].clone();
+        let mut items = items.as_array().unwrap().iter();
+        assert!(items.any(|item| item["path"] == ".codex"));
+    };
+    // The tool's file, beside one of theirs.
+    put(&fx.at("foo/.codex/hooks.json"), "{}");
+    fx.git(&["-C", "foo", "add", ".codex/hooks.json"]);
+    left(&notices(&call(&fx, "claude", "PostToolUse", bash())));
+    assert_eq!(fx.read("foo/.codex/config.toml"), want(&fx));
+    assert_eq!(call(&fx, "claude", "PostToolUse", bash()).json, json!({}));
+    fx.git(&["-C", "foo", "rm", "-q", "--cached", ".codex/hooks.json"]);
+    fs::remove_file(fx.at("foo/.codex/hooks.json")).unwrap();
+    assert_eq!(call(&fx, "claude", "Stop", json!({})).json, json!({}));
+    // The sidecar's path, which got into the index and is gone from the file.
+    fx.git(&["-C", "foo", "add", "-f", ".codex/config.toml"]);
+    put(&config(&fx), "theirs = 1\n");
+    left(&notices(&call(&fx, "claude", "PostToolUse", bash())));
 }
 
 #[test]

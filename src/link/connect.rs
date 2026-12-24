@@ -207,6 +207,16 @@ pub fn link(
             .report
             .problem("missing", format!("{config}: {why}"));
     }
+    // One that Git gives no answer for, doctor tells of.
+    let state = standing(git, store, standing::STATE);
+    if state.is_ok_and(|standing| standing != Standing::Ignored) {
+        let path = join(store, standing::STATE.item);
+        let why = "not an ignored, untracked directory in the sidecar, so hooks keep no state \
+                   there, and tell little; have the sidecar's .gitignore list /.state/";
+        connection
+            .report
+            .problem("not-ignored", format!("{path}: {why}"));
+    }
     // Last, since until then it names the sidecar that a link cut off midway
     // has left things of, whose path the guard has to look for.
     let close = |record: &mut ownership::Record| record.set_store(store);

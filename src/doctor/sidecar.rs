@@ -117,8 +117,10 @@ fn check_directories(git: &Git, store: &str, translations: bool, report: &mut Re
         report.problem("not-ignored", why);
     };
     if !state {
-        let then = "hooks log no failure there, those logged before are not shown here, and \
-                    link moves nothing aside into it";
+        let then = "hooks keep no state there, so they tell nothing of the handoff note, \
+                    uncommitted changes or translations after a session's start, and log no \
+                    failure; those logged before are not shown here, and link moves nothing \
+                    aside into it";
         unusable(STATE.item, then);
     }
     if translations && !kept {

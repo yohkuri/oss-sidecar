@@ -19,10 +19,12 @@ use crate::connection::gemini;
 use crate::connection::settings::{self, CODEX_DENY, Settings};
 use crate::connection::standing::{Standing, Standings, standings};
 use crate::git::{self, Git};
+use crate::link::connect::{AmongTheirs, among_theirs, gives_away};
 use crate::link::{self, Linked};
 use crate::manifest;
 use crate::ownership::{self, Record, Records, is_pending};
 use crate::prelude::STORE_KEY;
+use crate::report::Report;
 
 /// How long a hook waits for `link` or another hook to finish.
 pub const LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -52,6 +54,9 @@ pub struct Found {
     pub problems: Vec<String>,
     /// What only a session start looks for, and tells each time.
     pub start_problems: Vec<String>,
+    /// Whether it wrote `config.toml` in place of another, which a Codex
+    /// session that started before has loaded.
+    pub replaced: bool,
 }
 
 /// Repairs the worktree at `top` toward the sidecar that `linked` verified,
@@ -253,7 +258,7 @@ impl<'r> Repair<'r> {
         }
         let path = join(self.top, gemini::PATH);
         let item = records.worktree(git_dir).item(gemini::PATH);
-        let recorded = item.is_some();
+        let (recorded, pending) = (item.is_some(), item.is_some_and(is_pending));
         let problem = match gemini::inspect(self.top, item, self.store())? {
             gemini::State::Absent if recorded => gone(&path),
             gemini::State::Absent => {
@@ -274,6 +279,12 @@ impl<'r> Repair<'r> {
                 format!(
                     "{path} was changed after the tool made it, and is left alone; run `{NAME} doctor`."
                 )
+            }
+            gemini::State::Ours if pending => {
+                // Made by a call cut off before it recorded so.
+                let done = gemini::done(self.store());
+                records.change_worktree(git_dir, |record| record.put_item(gemini::PATH, done))?;
+                return Ok(());
             }
             gemini::State::Foreign | gemini::State::Ours | gemini::State::Used => return Ok(()),
         };
@@ -300,7 +311,8 @@ impl<'r> Repair<'r> {
                 self.found.problems.push(problem);
                 return Ok(());
             }
-            // Tracked or shown: `link` and `doctor` report it.
+            Standing::Tracked if recorded => return self.tracked_codex(git_dir, records),
+            // `link` and `doctor` report it.
             Standing::Tracked | Standing::Shown => return Ok(()),
         };
         let ours = match state {
@@ -356,6 +368,32 @@ impl<'r> Repair<'r> {
         Ok(())
     }
 
+    /// Has the record let go of a `.codex/` where the project tracks something
+    /// by now, as `link` does, or every call would look into it again. What
+    /// the tool wrote and is still there, and a leak, are left for `link`.
+    fn tracked_codex(&mut self, git_dir: &str, records: &mut Records) -> Result<()> {
+        let stores: Vec<&str> = records.common().stores().collect();
+        let mut leaks = Report::new();
+        let item = records.worktree(git_dir).item(codex::NAME);
+        let found = codex::inspect(self.top, item, self.store())?;
+        let left = gives_away(self.git, self.top, codex::PATH, &stores, &mut leaks)
+            || !matches!(
+                among_theirs(self.git, self.top, &found, &stores)?,
+                AmongTheirs::Nothing
+            );
+        if left {
+            let path = join(self.top, codex::PATH);
+            let problem = format!(
+                "{path} is the project's by now, but the sidecar's path or a file of the tool's \
+                 is left there; run `{NAME} link`, which says what to do."
+            );
+            self.found.problems.push(problem);
+            return Ok(());
+        }
+        records.change_worktree(git_dir, |record| record.drop_item(codex::NAME))?;
+        Ok(())
+    }
+
     fn new_codex(&mut self, git_dir: &str, path: &str, records: &mut Records) -> Result<()> {
         let deny = self.deny();
         match deny.why_not() {
@@ -407,6 +445,7 @@ impl<'r> Repair<'r> {
         if state != Config::Current {
             ours.write()?;
             self.found.done.push(format!("restored {config}."));
+            self.found.replaced = state != Config::Missing;
         }
         // Also where it is current, as after a call cut off before it
         // recorded so; a record as it was is not written again.

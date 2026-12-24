@@ -5,6 +5,7 @@ mod support;
 
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -304,7 +305,7 @@ fn inherited_git_variables_do_not_choose_the_repository() {
 }
 
 #[test]
-fn unlinked_and_other_events_return_nothing() {
+fn without_a_link_or_a_session_nothing_is_returned() {
     let fx = Fx::new();
     let plain = fx.clone("plain", None);
     assert_eq!(fx.start_in("claude", &plain).json, json!({}));
@@ -561,11 +562,21 @@ fn codex_and_antigravity_restore_at_session_start() {
     let fx = Fx::new();
     let config = fx.at("foo/.codex/config.toml");
     let want = fx.read("foo/.codex/config.toml");
-    for agent in ["codex", "antigravity"] {
+    // Codex reads it before the hook runs.
+    let loaded = |out: &Out| {
+        let notices = out.notices();
+        notices.contains("quit Codex and start it again")
+    };
+    for agent in ["codex", "claude", "antigravity"] {
         put(&config, "changed = 1\n");
-        fx.start(agent);
+        let out = fx.start(agent);
         assert_eq!(fx.read("foo/.codex/config.toml"), want, "{agent}");
+        assert_eq!(loaded(&out), agent == "codex", "{agent}: {out:?}");
     }
+    // Nothing was there to load.
+    fs::remove_file(&config).unwrap();
+    let out = fx.start("codex");
+    assert!(out.notices().contains("restored") && !loaded(&out));
 }
 
 #[test]
@@ -638,6 +649,58 @@ fn a_child_that_ignores_sigterm_is_killed_and_the_call_answers() {
         out.took
     );
     assert!(gone(written(&pidfile)));
+}
+
+#[test]
+fn a_reader_that_takes_nothing_does_not_keep_the_call_past_its_deadline() {
+    let fx = Fx::new();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    // Fill it, so that the first byte the hook writes has to wait.
+    let nonblocking = |on: bool| {
+        let flags = if on { libc::O_NONBLOCK } else { 0 };
+        // SAFETY: a plain system call on a descriptor that is open.
+        assert_eq!(
+            unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags) },
+            0
+        );
+    };
+    nonblocking(true);
+    while (&writer).write(&[0; 512]).is_ok() {}
+    while (&writer).write(&[0]).is_ok() {}
+    nonblocking(false);
+    writer.flush().unwrap();
+    let mut command = fx.command("claude", "SessionStart", &fx.at("foo"));
+    let mut child = command
+        .env("OSS_SIDECAR_HOOK_BUDGET_MS", "1000")
+        .stdin(Stdio::piped())
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let payload = Fx::payload("claude", &fx.at("foo")).to_string();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let took = started.elapsed();
+    // It waits until 1.5 seconds past the deadline, with some slack.
+    assert!(took > Duration::from_secs(2), "{took:?}");
+    assert!(took < Duration::from_millis(2500 + 1500), "{took:?}");
+    drop(reader);
+}
+
+#[test]
+fn git_fetches_nothing_that_a_partial_clone_lacks() {
+    let fx = Fx::new();
+    let log = fx.at("log");
+    let first = format!("echo \"${{GIT_NO_LAZY_FETCH-unset}}\" >> '{log}'");
+    fx.start_with("claude", &first, ROOMY);
+    let log = fx.read("log");
+    assert!(log.lines().count() > 3, "{log}");
+    assert!(log.lines().all(|value| value == "1"), "{log}");
 }
 
 #[test]

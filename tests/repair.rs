@@ -513,6 +513,20 @@ fn a_tracked_codex_is_left_alone() {
 }
 
 #[test]
+fn a_made_but_unrecorded_gemini_is_recorded() {
+    let fx = repaired();
+    edit_item(&fx, "GEMINI.md", |item| item["state"] = json!("pending"));
+    let found = repair(&fx, "wt", When::SessionStart);
+    assert_eq!(found, Found::default());
+    assert_eq!(item(&fx.json(WT_RECORD), "GEMINI.md")["state"], "done");
+    // Settled from then on.
+    let calls = git_calls(&fx, |git| {
+        repair_with(&fx, "wt", When::SessionStart, &fx.at("home"), git);
+    });
+    assert_eq!(calls, 0);
+}
+
+#[test]
 fn an_unfinished_codex_is_completed_only_behind_the_deny() {
     let fx = repaired();
     // As a `link` cut off while it wrote the file leaves it.

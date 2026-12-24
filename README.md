@@ -178,7 +178,7 @@ result, then start your agents there as usual. Start Codex through
 | `handoff` | yes | One handoff note per branch, `<name>.md` |
 | `.untranslated` | yes | Public documents to leave untranslated, one path per line |
 | `translations/<name>/` | no | Translations, one *set* per branch |
-| `.state/` | no | Hook state and the hook error log |
+| `.state/` | no | Hook state in `sessions/`, the hook error log, and `moved/`, your own files that were in the way in `.codex/` |
 
 The manifest turns modules on by their tables:
 
@@ -212,6 +212,10 @@ push in that clone.
 **Keep `config.md` under 9,000 bytes.** Past that, Codex gets only its path,
 and followed some rules less reliably that way. Antigravity reads at most
 24,000 bytes of it.
+
+**Do not delete all of `.state/`** to make room: `moved/` holds files of yours.
+`sessions/` grows by a small file per session, and you can delete it while no
+session is open.
 
 **After `new`, the tool commits nothing in the sidecar.** Commit handoff notes
 and edits to `config.md` yourself or through an agent; Codex needs your
@@ -519,8 +523,8 @@ tool's. Changing a template does not change sidecars made from it.
   that points into the sidecar.
 - **Hooks hold an agent only briefly.** A hook that fails or runs out of time
   lets the agent go on and names `oss-sidecar doctor`. Failures go to the
-  sidecar's `.state/hook-errors.log`; `doctor` reports them until you delete the
-  file.
+  sidecar's `.state/hook-errors.log`, but for running out of time, which only
+  the notice tells; `doctor` reports them until you delete the file.
 
 ## Documentation
 

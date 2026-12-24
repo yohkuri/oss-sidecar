@@ -13,20 +13,21 @@
 //! "Event mapping" in docs/design.md.
 
 use std::ffi::OsString;
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use super::repair::{self, When};
 use super::session::{self, NEXT_CALL, State};
 use super::session_start::Told;
-use super::translations::{self, Doc, SetFile, Stopped};
+use super::translations::{self, Doc, STOP_RESERVE, SetFile, Stopped, time_for};
 use super::workspace::{TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify};
 use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, isabs, join, realpath};
-use crate::git::{Call as GitCall, Git, status_paths};
+use crate::git::{self, Call as GitCall, Git, status_paths};
 use crate::manifest::{self, Handoff, Translations};
 use crate::modules::handoff::{self, Verdict};
 
@@ -36,12 +37,15 @@ const SHOWN: usize = 5;
 const HELD_MAX: usize = 20;
 /// The key of Stop's notices, held for the next turn.
 const NEXT_TURN: &str = "pending";
-/// What the state keeps for a `git status` that failed.
+/// The time that `git status` may take in the sidecar at Stop, so that a slow
+/// one costs none of what else Stop tells.
+const STATUS_LIMIT: Duration = Duration::from_millis(1500);
+/// What the state keeps for a `git status` that failed or took too long.
 const STATUS_FAILED: &str = "failed";
 
 /// Fills the call's context and notices for `payload`, after updating the
 /// session's state. Most calls end before anything is checked: a tool call
-/// that wrote nothing a module reads and left `.codex/` as it was, or a
+/// that wrote no Markdown file and left `.codex/` as it was, or a
 /// model call in Antigravity with nothing held.
 pub(super) fn run(
     call: &mut Call,
@@ -54,11 +58,13 @@ pub(super) fn run(
     let post_tool = call.event == "PostToolUse";
     let stop = call.event == "Stop";
     let watch = agent.watches_codex(&call.event);
-    let written = if post_tool {
+    let mut written = if post_tool {
         agent.written(payload)
     } else {
         Vec::new()
     };
+    // Notes, documents and translations all are.
+    written.retain(|path| path.ends_with(".md"));
     if post_tool && written.is_empty() && !watch {
         return Ok(());
     }
@@ -388,18 +394,20 @@ impl Event<'_> {
     /// starts over.
     fn uncommitted(&self, state: &mut State) -> Result<Vec<String>> {
         let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
-        let output = self.git.run(&args, self.store, GitCall::UNCHECKED)?;
-        if output.code != 0 {
-            if state.get("uncommitted").and_then(Value::as_str) == Some(STATUS_FAILED) {
-                return Ok(Vec::new());
-            }
-            state.insert("uncommitted".into(), STATUS_FAILED.into());
-            return Ok(vec![format!(
-                "{PREFIX}`git status` failed in the sidecar {}, so its uncommitted changes are \
-                 unknown; run `{NAME} doctor`.",
-                self.store
-            )]);
-        }
+        let call = GitCall {
+            timeout: Some(time_for(self.git, STATUS_LIMIT, STOP_RESERVE)),
+            ..GitCall::UNCHECKED
+        };
+        let output = match self.git.run(&args, self.store, call) {
+            Ok(output) if output.code == 0 => Ok(output),
+            Ok(_) => Err("failed"),
+            Err(git::Error::Timeout) => Err("took too long"),
+            Err(e) => return Err(e.into()),
+        };
+        let output = match output {
+            Ok(output) => output,
+            Err(why) => return Ok(self.unknown_status(state, why)),
+        };
         if output.stdout.is_empty() {
             state.remove("uncommitted");
             return Ok(Vec::new());
@@ -420,6 +428,20 @@ impl Event<'_> {
             "{PREFIX}the sidecar {} has uncommitted changes: {shown}{more}.",
             self.store
         )])
+    }
+
+    /// The notice of a `git status` in the sidecar that gave no answer, for
+    /// `why`, once until one does.
+    fn unknown_status(&self, state: &mut State, why: &str) -> Vec<String> {
+        if state.get("uncommitted").and_then(Value::as_str) == Some(STATUS_FAILED) {
+            return Vec::new();
+        }
+        state.insert("uncommitted".into(), STATUS_FAILED.into());
+        vec![format!(
+            "{PREFIX}`git status` {why} in the sidecar {}, so its uncommitted changes are \
+             unknown; run `{NAME} doctor`.",
+            self.store
+        )]
     }
 
     /// The context of a call that is no tool call or Stop: what waits for
