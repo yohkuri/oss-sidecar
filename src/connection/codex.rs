@@ -12,7 +12,6 @@ use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind, read_regular};
-use crate::git::holds;
 use crate::ownership::{
     Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
 };
@@ -77,12 +76,6 @@ impl Ours {
             Found::File(data) if self.recorded == Some(sha256(&data)) => Config::Stale,
             Found::File(_) | Found::Other => Config::Changed,
         })
-    }
-
-    /// Whether `config.toml` holds one of `texts`.
-    pub fn config_holds(&self, texts: &[&str]) -> io::Result<bool> {
-        let found = self.dir.read(CONFIG)?;
-        Ok(matches!(found, Found::File(data) if texts.iter().any(|text| holds(&data, text))))
     }
 
     /// Moves `name` out of the directory, and returns its new path.

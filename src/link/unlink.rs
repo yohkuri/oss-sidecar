@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use super::connect::{
-    AmongTheirs, Gone, IN_PLACE, among_theirs, gives_away, left_config, remove_codex,
-    remove_config, report_settings, settings_failed, settings_gone,
+    AmongTheirs, Gone, IN_PLACE, LEADS, among_theirs, gives_away, left_config, names_sidecar,
+    remove_codex, remove_config, report_settings, settings_failed, settings_gone,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
@@ -287,12 +287,11 @@ impl Unlinking<'_> {
     }
 
     /// Whether the tool may remove its item at `path`, untracked as Git says
-    /// right now; otherwise it says why not, or with `tracked`, why it is in
-    /// the way of what the project tracks. One that Git no longer ignores goes
-    /// too: it is the likeliest to be committed.
-    fn may_remove(&mut self, path: &str, top: &str, paths: Paths, tracked: &str) -> bool {
+    /// right now; otherwise it says why not. One that Git no longer ignores
+    /// goes too: it is the likeliest to be committed.
+    fn may_remove(&mut self, path: &str, top: &str, paths: Paths) -> bool {
         let found = standing(self.git, top, paths);
-        self.may_remove_as(path, found, tracked)
+        self.may_remove_as(path, found)
     }
 
     /// [`Unlinking::may_remove`], where Git was just asked how the item
@@ -301,11 +300,10 @@ impl Unlinking<'_> {
         &mut self,
         path: &str,
         found: std::result::Result<Standing, git::Error>,
-        tracked: &str,
     ) -> bool {
         let why = match found {
             Ok(Standing::Ignored | Standing::Shown) => return true,
-            Ok(Standing::Tracked) => tracked,
+            Ok(Standing::Tracked) => IN_PLACE,
             Ok(Standing::Blocked) => "something else is in the way now",
             Err(e) => {
                 self.report.unchecked("error", format!("{path}: {e}"));
@@ -335,7 +333,7 @@ impl Unlinking<'_> {
         let Some(current) = found.ours(store) else {
             return true;
         };
-        if !self.may_remove(&path, top, standing::GEMINI, IN_PLACE) {
+        if !self.may_remove(&path, top, standing::GEMINI) {
             return false;
         }
         // What is there after Git was asked may be another's.
@@ -377,11 +375,13 @@ impl Unlinking<'_> {
                             .problem("kept", format!("{why}; then unlink again"));
                         return false;
                     }
-                    Ok(AmongTheirs::Config) => remove_config(ours, top, self.report).map(|()| true),
+                    Ok(AmongTheirs::Config(ours)) => {
+                        remove_config(ours, top, self.report).map(|()| true)
+                    }
                 }
             }
             found => {
-                if !self.may_remove_as(&path, found, IN_PLACE) {
+                if !self.may_remove_as(&path, found) {
                     return false;
                 }
                 remove_codex(ours, top, self.report).inspect(|gone| {
@@ -501,24 +501,19 @@ impl Unlinking<'_> {
         }
         let settings = Settings::open(top)?;
         let change = owned.release(deny);
-        let mut changed = settings.preview(&change)?;
-        if changed.is_empty() && changed.deleted {
-            // An empty one that the project tracks is the project's.
-            let found = standing(self.git, top, standing::SETTINGS);
-            changed.deleted = !matches!(found, Ok(Standing::Tracked));
-        }
+        let changed = settings.preview(&change)?;
         if changed.is_empty() && !changed.deleted {
             return Ok(Some((settings, changed)));
         }
-        let entries = changed.removed.iter();
-        let entries = entries
-            .flat_map(|(list, entries)| entries.iter().map(move |entry| format!("{list} {entry}")));
-        let tracked = format!(
-            "the project tracks it, with entries of the tool's still in it ({}); take those out \
-             of it and commit that",
-            entries.collect::<Vec<_>>().join(", ")
-        );
-        if !self.may_remove(settings.path(), top, standing::SETTINGS, &tracked) {
+        let found = standing(self.git, top, standing::SETTINGS);
+        // What the project tracks is its own, a rule against editing `.codex/`
+        // included, but for the sidecar's path.
+        if matches!(found, Ok(Standing::Tracked))
+            && !changed.removed.contains_key(settings::DIRECTORIES)
+        {
+            return Ok(Some((settings, Changed::default())));
+        }
+        if !self.may_remove_as(settings.path(), found) {
             return Ok(None);
         }
         let changed = if self.report.dry_run {
@@ -628,13 +623,28 @@ impl Unlinking<'_> {
             }
         };
         let kept = self.kept.get(&tree.git_dir);
+        let stores: Vec<&str> = self.records.common().stores().collect();
+        // Beside files of the project's, where only the file may be the user's.
+        if tracked.contains(&codex::PATH)
+            && !kept.is_some_and(|kept| kept.contains(codex::PATH))
+            && names_sidecar(&tree.top, codex::PATH, &stores)
+            && standing(self.git, &tree.top, standing::CODEX_CONFIG)
+                .is_ok_and(|found| found != Standing::Tracked)
+        {
+            let at = join(&tree.top, codex::CONFIG_PATH);
+            let why = format!("{at}: not the tool's; unlink leaves it{LEADS}");
+            self.report.add("left", why);
+        }
         for path in present.into_iter().filter(|path| !tracked.contains(path)) {
             still.insert(path);
             let owned = kept.is_some_and(|kept| kept.contains(path));
             if !owned && path != settings::PATH {
                 let at = join(&tree.top, path);
-                self.report
-                    .add("left", format!("{at}: not the tool's; unlink leaves it"));
+                // The guard no longer looks for it.
+                let leads = names_sidecar(&tree.top, path, &stores);
+                let leads = if leads { LEADS } else { "" };
+                let why = format!("{at}: not the tool's; unlink leaves it{leads}");
+                self.report.add("left", why);
             }
         }
     }

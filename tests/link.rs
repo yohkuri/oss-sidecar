@@ -513,7 +513,7 @@ fn a_config_someone_changed_beside_the_projects_files_stays_known() {
     put(&fx.at("foo/.codex/config.toml"), config);
     put(&fx.at("foo/.codex/skills/a"), "theirs\n");
     fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
-    let why = "still holds the sidecar's path";
+    let why = "it leads to the sidecar";
     let ran = fx.link("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("skipped", &[".codex/", why]);
@@ -558,6 +558,29 @@ fn a_leak_that_no_record_lists_is_told_as_doctor_tells_it() {
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("tracked", &[".codex/config.toml", "git rm --cached"]);
+
+    // Taken out of Git as it says, it is still there, and still told of.
+    fx.git(&["-C", "foo", "rm", "-q", "--cached", ".codex/config.toml"]);
+    let why = "it leads to the sidecar";
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("skipped", &[".codex/config.toml", why]);
+    let (_, out, _) = fx.run("foo", &["doctor"]);
+    assert!(out.contains(why), "{out}");
+}
+
+#[test]
+fn the_projects_own_files_in_codex_are_not_read_one_by_one() {
+    let fx = Fresh::new();
+    for name in ["a", "b", "c"] {
+        put(&fx.at(&format!("foo/.codex/skills/{name}")), "theirs\n");
+    }
+    fx.git(&["-C", "foo", "add", ".codex"]);
+    let log = fx.at("read");
+    let count = format!("case \"$*\" in *cat-file*) echo >> '{log}';; esac");
+    let ran = fx.link_with("foo-local", &["../foo"], &count);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(!fx.exists("read"));
 }
 
 #[test]

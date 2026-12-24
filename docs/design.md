@@ -413,19 +413,21 @@ These are the user's own instructions for this project, from <config.md path> in
   Where the project tracks other files in `.codex/` but no `config.toml`, `link`
   and `unlink` remove the tool's from beside them; to write the sidecar there,
   start Codex with `oss-sidecar codex`. Then they drop the item from the record.
-  A changed `config.toml` that still holds the sidecar's path stays there,
-  hidden and in the record, and they report it. They also drop an item whose
-  place a file, a symlink or a directory of someone else's took. When no
-  worktree has a `.codex/` of the tool's any more, `link` also takes out the
-  deny for it, if the tool added it, but not while a worktree is out of reach.
-  Until one of them runs, `doctor` reports the record. While a tracked path in
-  the index or at HEAD holds the path of the sidecar or of an earlier one, as
-  after a `git add -f`, the item stays in the record, whatever is in the
-  worktree, and both report it: the guard goes on checking the clone, and stops
-  a push of that commit. So does an item that the tool wrote and that is in the
-  worktree in place of the project's own. A later commit that takes the path out
-  leaves it in the history, which `unlink` does not look into, so the commit
-  that holds it has to be amended or rebased first.
+  A `config.toml` there that holds the sidecar's path, but was changed or is not
+  the tool's, stays, and `link` and `doctor` report it; if the record lists the
+  `.codex/`, it goes on doing so, and the pattern that hides it stays too.
+  `link` and `unlink` also drop an item whose place a file, a symlink or a
+  directory of someone else's took. When no worktree has a `.codex/` of the
+  tool's any more, `link` also takes out the deny for it, if the tool added it,
+  but not while a worktree is out of reach. Until one of them runs, `doctor`
+  reports the record. While a tracked path in the index or at HEAD holds the
+  path of the sidecar or of an earlier one, as after a `git add -f`, the item
+  stays in the record, whatever is in the worktree, and both report it: the
+  guard goes on checking the clone, and stops a push of that commit. So does an
+  item that the tool wrote and that is in the worktree in place of the project's
+  own. A later commit that takes the path out leaves it in the history, which
+  `unlink` does not look into, so the commit that holds it has to be amended or
+  rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -536,8 +538,9 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      only once it is empty, and until then keeps its entry and its deny.
   3. The tool's entries leave each `settings.local.json` it edited, once per
      file. A file the tool created is deleted if nothing else is left in it, and
-     `.claude` with it if that is then empty. The deny for `.codex/` stays while
-     that `.codex/` remains.
+     `.claude` with it if that is then empty. One that the project tracks is
+     left as it is, and its entry closes, unless it holds the sidecar's path.
+     The deny for `.codex/` stays while that `.codex/` remains.
   4. The `info/exclude` block goes last, except the patterns that still hide
      something left behind, the tool's item or a file it does not own. A tracked
      file counts as nothing left behind, since no pattern hides it. Lines

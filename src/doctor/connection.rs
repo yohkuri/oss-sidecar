@@ -288,7 +288,7 @@ impl Items<'_> {
             let stores = stores(self.records, self.store);
             let left = match among_theirs(self.git, &tree.top, &found, &stores)? {
                 AmongTheirs::Left(why) => Some(left_config(&tree.top, why)),
-                AmongTheirs::Config | AmongTheirs::Nothing => None,
+                AmongTheirs::Config(_) | AmongTheirs::Nothing => None,
             };
             return Ok(self.tracked(tree, codex::PATH, item.is_some(), left));
         }

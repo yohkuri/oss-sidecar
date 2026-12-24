@@ -415,22 +415,47 @@ fn where_git_holds_the_sidecars_path_the_record_and_the_guard_stay() {
 }
 
 #[test]
-fn settings_of_the_projects_say_what_to_take_out_of_them() {
+fn settings_of_the_projects_without_the_sidecars_path_are_let_go() {
+    for theirs in [json!({"permissions": {"deny": [DENY]}}), json!({})] {
+        let fx = Fresh::linked();
+        put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
+        fx.commit_item(SETTINGS);
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        assert_eq!(fx.settings(), theirs);
+        assert!(!fx.has_record());
+    }
+
+    // But not where the worktree has the path in place of those.
     let fx = Fresh::linked();
-    let path = format!("foo/{SETTINGS}");
-    put(
-        &fx.at(&path),
-        json!({"permissions": {"deny": [DENY]}}).to_string(),
-    );
+    let ours = fx.read(&format!("foo/{SETTINGS}"));
+    put(&fx.at(&format!("foo/{SETTINGS}")), "{}\n");
     fx.commit_item(SETTINGS);
+    put(&fx.at(&format!("foo/{SETTINGS}")), ours);
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[SETTINGS, &format!("deny {DENY}"), "commit that"]);
-    put(&fx.at(&path), "{}\n");
-    fx.commit_item(SETTINGS);
+    ran.says("kept", &[SETTINGS, "git restore"]);
+}
+
+#[test]
+fn what_leads_to_the_sidecar_and_stays_is_told() {
+    let fx = Fresh::new();
+    let config = fx.codex(&fx.at("foo-local")) + "# mine\n";
+    put(&fx.at("foo/.codex/config.toml"), &config);
+    put(&fx.at("foo/.codex/.DS_Store"), "");
+    symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap();
+    fx.link("foo-local", &[]);
     let ran = fx.unlink("foo", &[]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert!(!fx.has_record());
+    let told = "do not add it to Git";
+    ran.says("left", &[".codex/: ", told]);
+    ran.says("left", &["GEMINI.md: ", told]);
+    assert_eq!(fx.read("foo/.codex/config.toml"), config);
+
+    // Also beside files of the project's.
+    fx.git(&["-C", "foo", "add", "-f", ".codex/.DS_Store"]);
+    assert_eq!(fx.link("foo-local", &[]).code, Some(1));
+    fx.unlink("foo", &[])
+        .says("left", &[".codex/config.toml: ", told]);
 }
 
 #[test]
