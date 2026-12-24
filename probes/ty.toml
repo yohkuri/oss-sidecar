@@ -1,4 +1,5 @@
-# With this file, probes/ is a project of its own: ty finds the modules here
-# before any installed one, and reads no settings of a directory above.
+# Makes this directory, where scripts/check runs ty, a project of its own: ty
+# finds the modules here before those of a virtual environment, and reads no
+# settings of a directory above.
 [environment]
 python-version = "3.14"

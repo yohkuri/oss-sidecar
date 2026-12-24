@@ -6,11 +6,12 @@
 # They only report: CONTRIBUTING.md has the commands that fix what can be fixed.
 # With --staged, they check what the index holds rather than the working tree,
 # so that a pre-commit hook checks what the commit gets. The versions pinned
-# below are the exception: they are those of the copy of this script being run.
+# below are the exception: they are those of the copy of this script being run,
+# and ruff's has to be the one that probes/ruff.toml in the index requires.
 set -e
 CDPATH= cd -- "$(dirname -- "$0")/.."
-# ty would look there for modules, and fail when it is gone
-unset VIRTUAL_ENV
+# ty would look for modules in both, before probes/ in the second
+unset VIRTUAL_ENV PYTHONPATH
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -35,9 +36,13 @@ case $# in
 esac
 cargo fmt --check
 cargo clippy --quiet --locked --all-targets -- -D warnings
-uvx ruff@0.17.6 format --check --config probes/ruff.toml probes
-uvx ruff@0.17.6 check --config probes/ruff.toml probes
-uvx ty@1.2.0 check --project probes
+# from probes/, whose ruff.toml and ty.toml then hold for the whole run
+(
+    cd probes
+    uvx ruff@0.17.6 format --check
+    uvx ruff@0.17.6 check
+    uvx ty@1.2.0 check
+)
 # npx installs this exact version, which pins the markdownlint it runs. The
 # names go in as they are, so a name that markdownlint-cli2 would read as a
 # glob, or the shell npx goes through would expand, is refused rather than

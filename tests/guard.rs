@@ -809,6 +809,10 @@ fn what_is_published_or_at_the_destination_is_skipped() {
     fx.git(&["update-ref", "refs/remotes/fork/private/main", &bad]);
     assert_eq!(found(FORK, &[new]), 1);
 
+    // Nor those of one that only pushes to the public repository.
+    fx.git(&["config", "remote.fork/private.pushurl", ORIGIN[1]]);
+    assert_eq!(found(FORK, &[new]), 1);
+
     // What the public repository holds, wherever the push goes.
     fx.git(&["update-ref", "refs/remotes/origin/feature/x", &bad]);
     assert_eq!(found(FORK, &[new]), 0);

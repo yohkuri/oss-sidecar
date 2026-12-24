@@ -178,11 +178,12 @@ impl Remote {
         added.map(str::to_owned).collect()
     }
 
-    /// Asserts that nothing was published, for `why`, and that the sidecar
-    /// is linked.
+    /// Asserts that nothing was published, for `why`, that no credential of
+    /// a URL is shown, and that the sidecar is linked.
     fn not_published(&self, ran: &Ran, why: &[&str]) {
         assert_eq!(ran.code, Some(1), "{ran:?}");
         ran.says("not-published", why);
+        assert!(!format!("{ran:?}").contains("secret"), "{ran:?}");
         assert_eq!(self.pushed(), "");
         assert_eq!(self.added(), Vec::<String>::new());
         self.is_linked();
@@ -650,7 +651,6 @@ fn a_failed_push_leaves_no_origin() {
     let by_hand = format!("remote add origin {URL}, then oss-sidecar doctor");
     fx.not_published(&ran, &[&failed, why, "is unknown", &by_hand]);
     ran.says("created", &[NAME, "private"]);
-    assert!(!format!("{ran:?}").contains("secret"), "{ran:?}");
     assert!(!ran.err.contains("is pushed"), "{ran:?}");
 
     // To go on over SSH, which `gh` is set to use.

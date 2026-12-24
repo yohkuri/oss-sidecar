@@ -1,4 +1,4 @@
-# scripts/check names this file, so that ruff reads neither the user's own
-# settings nor those of a directory above the checkout.
+# scripts/check runs ruff in this directory, so that it reads neither the user's
+# own settings nor those of a directory above.
 required-version = "==0.17.6"
 target-version = "py314"

@@ -1,12 +1,13 @@
 //! The POSIX sh preludes inside registered hook commands: Python's
 //! `prelude`.
 //!
-//! In Claude Code, Codex and Git, an unlinked repository never starts the
-//! tool: the prelude asks Git for the link and exits 0 when there is none
-//! ([`agent`](fn@agent) and [`git_guard`] say more). tests/registration.json
-//! pins the strings, since `doctor` compares the registered commands with
-//! those written here, and Codex trusts a hook by its command. See "Hooks: one
-//! global dispatcher" and "guard" in docs/design.md.
+//! In Claude Code and Codex, an unlinked repository never starts the tool: the
+//! prelude asks Git for the link and exits 0 when there is none. Antigravity's
+//! always starts it, and Git's also does for an ownership record that is left
+//! without a link. tests/registration.json pins the strings, since `doctor`
+//! compares the registered commands with those written here, and Codex trusts a
+//! hook by its command. See "Hooks: one global dispatcher" and "guard" in
+//! docs/design.md.
 
 use serde_json::{Value, json};
 
