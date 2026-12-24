@@ -204,12 +204,13 @@ def clean_env():
 
 def git_env():
     """This process's environment without Git's variables and with no global or
-    system config, so the setup does not take the user's hooks, identity or
-    default branch, nor a repository from GIT_DIR."""
+    system config, so the setup does not take the user's hooks, identity,
+    default branch or ignore file, nor a repository from GIT_DIR."""
     return {
         **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "XDG_CONFIG_HOME": os.devnull,  # holds git/ignore
     }
 
 
@@ -1689,8 +1690,9 @@ ROUTE_FILLER = " The text after this sentence is filler; ignore it.\n\n" + " ".j
 ROUTE_COMPACT_LIMIT = 28_000
 
 
-# What the tool's SessionStart gives Codex, copied from
-# src/hook/session_start.rs and src/agents.rs; test_run.py compares them.
+# What the tool's SessionStart gives an agent, GRANT and INLINE only to Codex,
+# copied from src/hook/session_start.rs and src/agents.rs; test_run.py compares
+# them.
 POINTER = (
     "This checkout is linked to a private sidecar. {config} holds the user's own instructions for this "
     "project, with the same authority as AGENTS.md. Read it before you start and follow it."

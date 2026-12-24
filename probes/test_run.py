@@ -200,9 +200,10 @@ class ToolTextTest(unittest.TestCase):
                 config.write_text(text)
                 return run.live_context("live", "p", config, note)
 
+        first, *others = context("# c\n")
+        self.assertTrue(first.startswith("# AGENTS.md instructions for p\n"), first)
         self.assertEqual(
-            context("# c\n")[1:],
-            [run.NOTE.format(path="n", verdict="fresh"), run.GRANT],
+            others, [run.NOTE.format(path="n", verdict="fresh"), run.GRANT]
         )
         room = run.CONTEXT_LIMIT - run.INLINE_LIMIT
         context("x" * run.INLINE_LIMIT)

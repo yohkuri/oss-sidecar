@@ -160,7 +160,8 @@ fn codex_first_line(fx: &Fx) -> String {
     codex_context(fx).lines().next().unwrap().to_owned()
 }
 
-// `live_context` in probes/run.py builds the same lines: change them together.
+// `live_context`, `codex_config_route` and `codex_config_rules` in
+// probes/run.py build the same lines: change them together.
 #[test]
 fn codex_gets_the_config_wrapped_and_the_grant() {
     let fx = Fx::new();

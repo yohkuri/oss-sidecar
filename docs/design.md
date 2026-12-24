@@ -2444,10 +2444,12 @@ python3 probes/compare.py check --baseline <file> <dir>...
   with memories on (codex-cli 0.173.0 and 0.174.0). The Codex scenarios that
   answer from a plan now answer and log in `hooks.jsonl` only the calls from
   their own checkout, and keep the others in `other-hooks.jsonl`.
-- `codex-config-route-*` and `codex-config-rules-*` inject text copied from the
-  tool's. In earlier runs, its line on the write grant named the Python
-  version's command, `sidecar codex`; `compare.py check` does not tell those
-  runs from later ones.
+- `codex-config-route-*` and `codex-config-rules-*` inject a copy of the tool's
+  text, kept in `probes/run.py`; `codex-config-app-*` and
+  `codex-config-hook-path` run the installed tool's hooks. In all of them, runs
+  from before the Rust version name the Python version's command,
+  `sidecar codex`, in the line on the write grant, and `compare.py check` does
+  not tell them from later ones.
 - The probes' own Git commands, which set up the throwaway repositories and
   worktrees, run without the `GIT_` variables and with no global or system
   config, so the user's hooks, identity and default branch do not reach the
