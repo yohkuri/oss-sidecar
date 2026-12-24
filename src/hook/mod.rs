@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -41,8 +41,6 @@ pub const PREFIX: &str = "oss-sidecar: ";
 pub const LOG_NAME: &str = "hook-errors.log";
 /// What a failure at the deadline says.
 const OUT_OF_TIME: &str = "it ran out of time";
-/// The largest payload read; a larger one is no agent's.
-const MAX_PAYLOAD: u64 = 16 << 20;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -173,7 +171,6 @@ pub fn main(started: Instant, args: &[OsString]) -> ! {
     let Some((agent, event)) = call else {
         Watch::new(started).finish(b"{}\n");
     };
-    close_inherited_on_exec();
     let watch = Arc::new(Watch::new(started + budget(event)));
     if watch.start().is_err() {
         // No deadline can be kept.
@@ -228,13 +225,7 @@ fn dispatch(call: &mut Call, git: &Git, env: &[(OsString, OsString)]) -> Result<
 /// The payload on stdin: a JSON object, or nothing at all.
 fn read_payload() -> Result<Map<String, Value>> {
     let mut data = Vec::new();
-    io::stdin()
-        .lock()
-        .take(MAX_PAYLOAD + 1)
-        .read_to_end(&mut data)?;
-    if data.len() as u64 > MAX_PAYLOAD {
-        return Err("the payload is too large".into());
-    }
+    io::stdin().lock().read_to_end(&mut data)?;
     if data.trim_ascii().is_empty() {
         return Ok(Map::new());
     }
@@ -269,44 +260,21 @@ fn log(git: &Git, store: &str, agent: Agent, event: &str, failure: &str) -> Resu
 
 /// The time now in UTC, as `2026-12-18T05:04:03+00:00`.
 fn utc_now() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    // Howard Hinnant's civil_from_days, for days since 1970-01-01.
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    let (hour, minute, second) = (rest / 3_600, rest % 3_600 / 60, rest % 60);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00")
-}
-
-/// Keeps the descriptors this process inherited, beyond the standard
-/// three, from the programs it runs, as Python's `close_fds` does.
-fn close_inherited_on_exec() {
-    let Ok(entries) = std::fs::read_dir("/dev/fd") else {
-        return;
+    // SAFETY: both only write what they are given, and a zeroed `tm` is one.
+    let now = unsafe {
+        let mut now = std::mem::zeroed::<libc::tm>();
+        libc::gmtime_r(&libc::time(std::ptr::null_mut()), &mut now);
+        now
     };
-    let fds: Vec<i32> = entries
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|fd| *fd > 2)
-        .collect();
-    for fd in fds {
-        // SAFETY: plain system calls; a descriptor already closed, such as
-        // the directory's own, fails harmlessly.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFD);
-            if flags >= 0 {
-                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-            }
-        }
-    }
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
+        now.tm_year + 1900,
+        now.tm_mon + 1,
+        now.tm_mday,
+        now.tm_hour,
+        now.tm_min,
+        now.tm_sec
+    )
 }
 
 #[cfg(test)]

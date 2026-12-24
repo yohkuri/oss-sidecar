@@ -1,14 +1,13 @@
 //! The state of each public document's translation, against every set.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 
-use super::record::{self, RECORD, Record, set_path};
+use super::record::{self, Record, set_path};
 use super::{UNTRANSLATED, translation_name};
 use crate::base::digest::sha256;
-use crate::base::posix_path::{basename, join, normpath};
-use crate::base::text::nfc;
+use crate::base::posix_path::{join, normpath};
 use crate::fsx::{self, Found};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
@@ -53,11 +52,9 @@ pub enum State {
 /// Which translation applies to a document, or what it lacks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
-    /// The one in `set`. None can be written to the own set even so for the
-    /// reason `unplaceable` gives, if any.
+    /// The one in `set`.
     Matching {
         set: String,
-        unplaceable: Option<String>,
     },
     /// Only the one in `set`, which changed after its record.
     Modified {
@@ -68,8 +65,6 @@ pub enum Status {
         other: String,
     },
     Missing,
-    /// None can be written to a set, for this reason.
-    Unplaceable(String),
     /// `.untranslated` lists the document.
     Excluded,
 }
@@ -82,7 +77,6 @@ impl Status {
             Status::Modified { .. } => "modified",
             Status::Stale { .. } => "stale",
             Status::Missing => "missing",
-            Status::Unplaceable(_) => "unplaceable",
             Status::Excluded => "excluded",
         }
     }
@@ -106,9 +100,6 @@ pub struct Catalog {
     pub sets: Vec<(String, Result<Record, String>)>,
     /// The translations that cannot be read.
     pub unreadable: Vec<String>,
-    /// The own set's record names another branch, which is why it cannot be
-    /// used.
-    pub foreign: bool,
 }
 
 impl Catalog {
@@ -122,21 +113,10 @@ impl Catalog {
         }
     }
 
-    /// Whether every record and translation looked at was read, so that it is
-    /// known which translation applies.
-    pub fn sets_read(&self) -> bool {
-        self.unread().is_none() && !self.foreign
-    }
-
     /// Why a record or a translation looked at could not be read, the first
-    /// one; an own record that names another branch was read.
+    /// one: which translation applies is then not known.
     pub fn unread(&self) -> Option<&str> {
-        let skip = usize::from(self.foreign);
-        let records = self
-            .sets
-            .iter()
-            .skip(skip)
-            .filter_map(|(_, r)| r.as_ref().err());
+        let records = self.sets.iter().filter_map(|(_, r)| r.as_ref().err());
         records.chain(&self.unreadable).map(String::as_str).next()
     }
 }
@@ -161,48 +141,9 @@ pub fn listed(git: &Git, top: &str) -> Result<Vec<String>, Error> {
     Ok(listed)
 }
 
-/// Each of `paths`, from the root of the worktree at `top`, as the name
-/// [`listed`] gives the same file, where only case or Unicode normalization
-/// tell them apart and no other name there is that file; else as given.
-pub fn as_listed(top: &str, paths: &[&str], listed: &[String]) -> Vec<String> {
-    let exact: HashSet<&str> = listed.iter().map(String::as_str).collect();
-    let mut folded: Option<HashMap<String, Vec<&str>>> = None;
-    let file = |name: &str| fsx::stat(&join(top, name));
-    paths
-        .iter()
-        .map(|&path| {
-            if exact.contains(path) {
-                return path.to_owned();
-            }
-            let folded = folded.get_or_insert_with(|| {
-                let mut folded: HashMap<String, Vec<&str>> = HashMap::new();
-                for name in listed {
-                    folded.entry(folded_name(name)).or_default().push(name);
-                }
-                folded
-            });
-            let Some(names) = folded.get(&folded_name(path)) else {
-                return path.to_owned();
-            };
-            let Some(given) = file(path) else {
-                return path.to_owned();
-            };
-            let mut same = names
-                .iter()
-                .filter(|name| file(name).is_some_and(|found| found.same_file(&given)));
-            match (same.next(), same.next()) {
-                (Some(name), None) => (*name).to_owned(),
-                _ => path.to_owned(),
-            }
-        })
-        .collect()
-}
-
 /// The catalog of the worktree at `top`, with the sidecar `store`, from the
 /// files Git lists there: of every document, or only of those `wanted`
-/// names. Only theirs are read; of the others, those whose translation can
-/// take the place of one of theirs, or of a directory above it, still count
-/// for where a translation can be placed.
+/// names.
 pub fn catalog(
     git: &Git,
     top: &str,
@@ -213,62 +154,21 @@ pub fn catalog(
 ) -> Result<Catalog, Error> {
     let full_ref = handoff::current_branch(git, top)?;
     let own = full_ref.as_deref().map(handoff::note_name);
-    let suffix = &settings.suffix;
     let excluded = untranslated(store)?;
-    let ignore_case = git.ignore_case(store)?;
-    let key = |path: &str| name_key(path, ignore_case);
     let wanted: Option<HashSet<&str>> = wanted.map(|w| w.iter().map(String::as_str).collect());
-    // Where the translations of the wanted documents go, and the directories
-    // above them.
-    let places: Option<HashSet<String>> = wanted.as_ref().map(|wanted| {
-        let mut places = HashSet::new();
-        for source in wanted.iter().filter(|source| !excluded.contains(**source)) {
-            let target = translation_name(source, suffix);
-            places.extend(
-                target
-                    .match_indices('/')
-                    .map(|(end, _)| key(&target[..end])),
-            );
-            places.insert(key(&target));
-        }
-        places
-    });
     let mut documents = Vec::new();
-    let mut found = Vec::new();
     for name in listed {
-        if wanted.as_ref().is_none_or(|w| w.contains(name.as_str())) {
-            let Some(digest) = digest(top, name) else {
-                continue;
-            };
-            documents.push((name.clone(), digest));
-            if excluded.contains(name) {
-                continue;
-            }
-        } else if excluded.contains(name)
-            || places
-                .as_ref()
-                .is_some_and(|places| !places.contains(&key(&translation_name(name, suffix))))
-            || !document(top, name)
+        if wanted.as_ref().is_none_or(|w| w.contains(name.as_str()))
+            && let Some(digest) = digest(top, name)
         {
-            continue;
+            documents.push((name.clone(), digest));
         }
-        found.push(name.as_str());
     }
-    let mut unplaceable = placement_problems(&found, suffix, ignore_case, fsx::name_max(store));
     let names = record::sets(store, own.as_deref()).map_err(Error::Unreadable)?;
-    let mut foreign = false;
-    let sets: Vec<_> = names
+    let sets = names
         .into_iter()
         .map(|name| {
-            let mut record = record::load(store, &name);
-            if let (Some(full_ref), Ok(found)) = (&full_ref, &record)
-                && own.as_ref() == Some(&name)
-                && let Some(why) = record::foreign(store, &name, found, full_ref)
-            {
-                // Not for this branch to add to.
-                foreign = true;
-                record = Err(why);
-            }
+            let record = record::load(store, &name);
             (name, record)
         })
         .collect();
@@ -278,7 +178,6 @@ pub fn catalog(
         docs: Vec::new(),
         sets,
         unreadable: Vec::new(),
-        foreign,
     };
     for (source, digest) in documents {
         let state = match digest {
@@ -287,8 +186,7 @@ pub fn catalog(
                 let (status, edited) = if excluded.contains(&source) {
                     (Status::Excluded, None)
                 } else {
-                    let why = unplaceable.remove(&source);
-                    catalog.status(store, settings, &source, &digest, why)
+                    catalog.status(store, settings, &source, &digest)
                 };
                 State::Read {
                     digest,
@@ -313,7 +211,6 @@ impl Catalog {
         settings: &Translations,
         source: &str,
         digest: &str,
-        mut unplaceable: Option<String>,
     ) -> (Status, Option<String>) {
         let own = self.own.as_deref();
         let (mut matching, mut modified, mut stale, mut edited) = (None, None, None, None);
@@ -328,12 +225,6 @@ impl Catalog {
                 Ok(None) => continue,
                 Err(why) => {
                     self.unreadable.push(why);
-                    if own == Some(set.as_str()) {
-                        let path = set_path(store, set, &path);
-                        unplaceable.get_or_insert_with(|| {
-                            format!("{path} cannot be read; look at it before writing there")
-                        });
-                    }
                     continue;
                 }
             };
@@ -353,11 +244,10 @@ impl Catalog {
                 matching.get_or_insert_with(|| set.clone());
             }
         }
-        let status = match (matching, unplaceable, modified, stale) {
-            (Some(set), unplaceable, _, _) => Status::Matching { set, unplaceable },
-            (_, Some(why), _, _) => Status::Unplaceable(why),
-            (_, _, Some(set), _) => Status::Modified { set },
-            (_, _, _, Some(other)) => Status::Stale { other },
+        let status = match (matching, modified, stale) {
+            (Some(set), _, _) => Status::Matching { set },
+            (_, Some(set), _) => Status::Modified { set },
+            (_, _, Some(other)) => Status::Stale { other },
             _ => Status::Missing,
         };
         if matches!(&status, Status::Modified { set } if own == Some(set)) {
@@ -381,15 +271,8 @@ pub fn digest(top: &str, name: &str) -> Option<Digest> {
     }
 }
 
-/// Whether the file Git lists at `name` in the worktree at `top` may be a
-/// document: one that cannot be looked at counts, as one that cannot be
-/// read does.
-pub(super) fn document(top: &str, name: &str) -> bool {
-    !matches!(fsx::is_regular(top, name), Ok(false))
-}
-
 /// The paths `.untranslated` lists, from the checkout's root.
-pub(super) fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
+fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
     let path = join(store, UNTRANSLATED);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -402,121 +285,4 @@ pub(super) fn untranslated(store: &str) -> Result<HashSet<String>, Error> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(normpath)
         .collect())
-}
-
-/// A name as one that ignores case and Unicode normalization compares it.
-fn folded_name(name: &str) -> String {
-    nfc(name).to_lowercase()
-}
-
-/// A path as the sidecar's file system compares names: folding case where
-/// Git found it ignores case, and Unicode normalization on macOS too.
-pub fn name_key(path: &str, ignore_case: bool) -> String {
-    if ignore_case {
-        folded_name(path)
-    } else if cfg!(target_os = "macos") {
-        nfc(path)
-    } else {
-        path.to_owned()
-    }
-}
-
-/// Why a document's translation cannot be placed in a set: it would meet
-/// another translation as the sidecar's file system compares names, it needs
-/// a directory where one or the record is, or its name is longer than
-/// `name_max` bytes.
-pub fn placement_problems(
-    docs: &[&str],
-    suffix: &str,
-    ignore_case: bool,
-    name_max: usize,
-) -> HashMap<String, String> {
-    let key = |path: &str| name_key(path, ignore_case);
-    let targets: Vec<(&str, String)> = docs
-        .iter()
-        .map(|doc| (*doc, translation_name(doc, suffix)))
-        .collect();
-    let mut problems = HashMap::new();
-    // The document whose translation each file is.
-    let mut files: HashMap<String, &str> = HashMap::new();
-    for (doc, target) in &targets {
-        let other = *files.entry(key(target)).or_insert(doc);
-        if other != *doc {
-            problems.insert(
-                (*doc).to_owned(),
-                format!("its translation {target} would meet that of {other}"),
-            );
-            problems
-                .entry(other.to_owned())
-                .or_insert_with(|| format!("its translation would meet that of {doc}"));
-        }
-    }
-    let record = key(RECORD);
-    for (doc, target) in &targets {
-        let mut add = |why: String| {
-            problems.entry((*doc).to_owned()).or_insert(why);
-        };
-        for (end, _) in target.match_indices('/') {
-            let directory = &target[..end];
-            let name = key(directory);
-            let held = if name == record {
-                "the record".to_owned()
-            } else if let Some(other) = files.get(&name) {
-                format!("the translation of {other}")
-            } else {
-                continue;
-            };
-            add(format!(
-                "its translation needs a directory {directory}/ where {held} is"
-            ));
-        }
-        let name = basename(target);
-        if name.len() > name_max {
-            add(format!(
-                "its translation's name, {name}, is longer than {name_max} bytes"
-            ));
-        }
-    }
-    problems
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::base::testdir::TestDir;
-
-    #[test]
-    fn a_path_is_spelled_as_listed_only_when_that_name_alone_is_its_file() {
-        let dir = TestDir::new();
-        fs::create_dir(dir.at("docs")).unwrap();
-        fs::write(dir.at("docs/Guide.md"), "x").unwrap();
-        fs::write(dir.at("Other.md"), "y").unwrap();
-        // Whether this file system takes a name in another case for the file.
-        let folds = fs::metadata(dir.at("docs/guide.md")).is_ok();
-        let listed = ["docs/Guide.md", "Other.md", "missing.md"].map(str::to_owned);
-        let paths = ["docs/Guide.md", "docs/guide.md", "other.md", "gone.md"];
-        let spelled = as_listed(dir.path(), &paths, &listed);
-        let folded = |listed: &str, given: &str| if folds { listed } else { given }.to_owned();
-        let expected = [
-            "docs/Guide.md".to_owned(),
-            folded("docs/Guide.md", "docs/guide.md"),
-            folded("Other.md", "other.md"),
-            "gone.md".to_owned(),
-        ];
-        assert_eq!(spelled, expected);
-        if !folds {
-            // Two listed names for one file: neither is taken.
-            fs::hard_link(dir.at("Other.md"), dir.at("OTHER.md")).unwrap();
-            fs::hard_link(dir.at("Other.md"), dir.at("other.md")).unwrap();
-            let listed = ["Other.md", "OTHER.md"].map(str::to_owned);
-            assert_eq!(as_listed(dir.path(), &["other.md"], &listed), ["other.md"]);
-        }
-    }
-
-    #[test]
-    fn macos_takes_two_normalizations_for_one_name() {
-        let docs = ["caf\u{e9}.md", "cafe\u{301}.md"];
-        let met = if cfg!(target_os = "macos") { 2 } else { 0 };
-        assert_eq!(placement_problems(&docs, "-ja", false, 255).len(), met);
-    }
 }

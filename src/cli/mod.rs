@@ -211,18 +211,9 @@ fn command() -> Command {
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")
         .version(crate::VERSION)
-        .disable_version_flag(true)
         .disable_help_subcommand(true)
-        .infer_long_args(true)
         .args_override_self(true)
         .subcommand_required(true)
-        // Only the long form, as Python's argparse takes no -V.
-        .arg(
-            Arg::new("version")
-                .long("version")
-                .action(ArgAction::Version)
-                .help("Print version"),
-        )
         .subcommand(new)
         .subcommand(adopt)
         .subcommand(link)
@@ -297,15 +288,9 @@ fn run(args: Vec<OsString>) -> u8 {
         Some(("unlink", unlink)) => finish("unlink", unlink::run(unlink.get_flag("dry-run"))),
         Some(("setup", setup)) => {
             let target = setup.get_one::<String>("target").expect("required");
-            let target = Agent::ALL
-                .into_iter()
-                .find(|agent| agent.name() == target)
-                .map_or(Target::Git, Target::Agent);
+            let target = Agent::named(target.as_ref()).map_or(Target::Git, Target::Agent);
             let exe = setup.get_one::<String>("exe").map(String::as_str);
-            finish(
-                "setup",
-                setup::run(target, exe.filter(|exe| !exe.is_empty())),
-            )
+            finish("setup", setup::run(target, exe))
         }
         Some(("guard", hook)) => {
             let args = hook.get_many::<OsString>("args").unwrap_or_default();

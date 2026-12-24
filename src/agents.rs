@@ -148,7 +148,8 @@ impl Agent {
                 }
             }
             Agent::Antigravity => {
-                if payload.get("error").is_some_and(truthy) {
+                let failed = |error: &Value| !error.is_null() && error != "";
+                if payload.get("error").is_some_and(failed) {
                     return Vec::new();
                 }
                 let call = payload.get("toolCall").and_then(Value::as_object);
@@ -217,8 +218,7 @@ impl Agent {
         if self != Agent::Antigravity {
             return None;
         }
-        let num = payload.get("executionNum")?.as_i64()?;
-        (num >= 0).then_some(num > 0)
+        Some(payload.get("executionNum")?.as_u64()? > 0)
     }
 
     /// Whether context returned after a tool call reaches the model within
@@ -358,19 +358,6 @@ fn patch_failed(response: &str) -> bool {
     code.is_some_and(|code| !code.is_empty() && code != "0")
 }
 
-/// Whether `value` counts as true, as Python takes it: anything but null,
-/// false, zero and what is empty.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
-
 /// The time a call for `event` may take.
 pub fn budget(event: &str) -> Duration {
     match event {
@@ -381,12 +368,7 @@ pub fn budget(event: &str) -> Duration {
 
 /// The agent's own timeout for `event`, in whole seconds.
 pub fn timeout(event: &str) -> u64 {
-    timeout_after(budget(event))
-}
-
-fn timeout_after(budget: Duration) -> u64 {
-    let rounded_up = budget.as_secs() + u64::from(budget.subsec_nanos() > 0);
-    rounded_up + TIMEOUT_MARGIN
+    budget(event).as_secs() + TIMEOUT_MARGIN
 }
 
 #[cfg(test)]
@@ -396,13 +378,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timeouts_sit_above_the_budget_rounded_up() {
+    fn timeouts_sit_above_the_budget() {
         assert_eq!(timeout("SessionStart"), 7);
         assert_eq!(timeout("Stop"), 7);
         assert_eq!(timeout("UserPromptSubmit"), 4);
         assert_eq!(timeout("PreInvocation"), 4);
-        assert_eq!(timeout_after(Duration::from_millis(4200)), 7);
-        assert_eq!(timeout_after(Duration::from_nanos(4_000_000_001)), 7);
     }
 
     #[test]
@@ -435,9 +415,7 @@ mod tests {
             Agent::Antigravity.turn_start("PreInvocation", payload.as_object().unwrap())
         };
         assert!(at(json!(0)));
-        for other in [json!(1), json!(false), json!(0.0), json!("0"), Value::Null] {
-            assert!(!at(other.clone()), "{other}");
-        }
+        assert!(!at(json!(1)));
         let empty = Map::new();
         assert!(Agent::Claude.turn_start("UserPromptSubmit", &empty));
         assert!(!Agent::Claude.turn_start("PreInvocation", &empty));
@@ -470,9 +448,7 @@ mod tests {
         let agy = Agent::Antigravity;
         assert_eq!(ask(agy, normal(json!(0))), (Some(false), Some(false)));
         assert_eq!(ask(agy, normal(json!(2))), (Some(true), Some(true)));
-        for odd in [json!(-1), json!(1.0), json!(true), json!("1"), Value::Null] {
-            assert_eq!(ask(agy, normal(odd.clone())), (None, None), "{odd}");
-        }
+        assert_eq!(ask(agy, normal(Value::Null)), (None, None));
         let ended = json!({"terminationReason": "ERROR", "executionNum": 1});
         assert_eq!(ask(agy, ended), (None, Some(true)));
         assert_eq!(ask(agy, json!({"executionNum": 0})), (None, Some(false)));

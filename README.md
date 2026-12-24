@@ -353,7 +353,7 @@ rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
 
 | Command | Effect |
 | --- | --- |
-| `oss-sidecar tr status [<src>...]` | Lists each document as matching, missing, stale, modified, excluded or unplaceable, and what `promote` would copy |
+| `oss-sidecar tr status [<src>...]` | Lists each document as matching, missing, stale, modified or excluded, and what `promote` would copy |
 | `oss-sidecar tr record <src> --source-sha <sha>` | Records a translation as made for the source with that SHA-256; the agent runs it |
 | `oss-sidecar tr promote [<src>...] [--dry-run]` | Copies matching translations from other sets into this branch's set |
 | `oss-sidecar tr prune [--dry-run]` | Deletes translations of deleted branches' sets that another set keeps identical |

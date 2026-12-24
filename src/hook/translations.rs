@@ -10,22 +10,21 @@
 //! command leaves them; a full scan belongs to `tr status` and `doctor`.
 //! The session's state keeps the documents it wrote, with the digest each
 //! write left, the documents told of in the current turn, and the changed
-//! Markdown files as the turn began, in the shapes the Python version
-//! reads and writes. See "translations" under Modules, and "Event mapping",
-//! in docs/design.md.
+//! Markdown files as the turn began. See "translations" under Modules, and
+//! "Event mapping", in docs/design.md.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::session::State;
+use super::session::{self, State};
 use super::{PREFIX, Result};
 use crate::NAME;
 use crate::agents::Agent;
-use crate::base::digest::{is_sha256, sha256};
-use crate::base::posix_path::{below, isabs, join, realpath};
+use crate::base::digest::sha256;
+use crate::base::posix_path::{below, join, realpath};
 use crate::fsx;
-use crate::git::{Git, is_object_id};
+use crate::git::Git;
 use crate::manifest::Translations;
 use crate::modules::handoff;
 use crate::modules::translations::{
@@ -34,15 +33,14 @@ use crate::modules::translations::{
 
 /// Real path -> {"sha": the SHA-256 the session's last write left,
 /// "worktree": the real root it was written in, "stop": [`BLOCKED`] or
-/// [`TOLD`] once Stop has, "reason": why the model was last told it could
-/// not record the translation}.
+/// [`TOLD`] once Stop has}.
 const WRITTEN: &str = "written";
-/// {"turn": the turn last seen, "docs": the real paths reminded of in it,
-/// "unnamed": those reminded of by calls that named no turn since}.
+/// {"turn": the turn last seen, "docs": the real paths reminded of in it}.
 const REMINDED: &str = "reminded";
 /// The turns counted, for an agent that gives no turn id.
 const TURN: &str = "turn";
-/// Worktree root -> why Stop could not check its translations, as last told.
+/// Worktree root -> why Stop could not check its translations, as
+/// [`session::fresh_notices`] keeps it.
 const UNCHECKED: &str = "unchecked";
 /// Stop asked the model to go on for the document.
 const BLOCKED: &str = "blocked";
@@ -73,9 +71,8 @@ pub type Doc = (String, String);
 pub type SetFile = (String, String);
 
 /// Of the real paths `paths` that a tool call wrote, each given once, the
-/// Markdown files in
-/// the worktree at the real `root`, and the files in the translation sets
-/// of the sidecar `store`, each with its set's name.
+/// Markdown files in the worktree at the real `root`, and the files in the
+/// translation sets of the sidecar `store`, each with its set's name.
 pub fn written_paths(
     paths: &[String],
     root: &str,
@@ -89,10 +86,7 @@ pub fn written_paths(
             if let Some((set, _)) = rel.split_once('/') {
                 set_files.push((real.clone(), set.to_owned()));
             }
-        } else if real
-            .as_bytes()
-            .last_chunk::<3>()
-            .is_some_and(|end| end.eq_ignore_ascii_case(b".md"))
+        } else if real.ends_with(".md")
             && let Some(rel) = below(real, root)
         {
             docs.push((rel.to_owned(), real.clone()));
@@ -119,35 +113,10 @@ fn advance_turn(state: &mut State) {
     state.insert(TURN.into(), turn_count(state).saturating_add(1).into());
 }
 
-/// Whether `value` can name a turn: null, a string or an integer.
-fn turn_value(value: &Value) -> bool {
-    value.is_null() || value.is_string() || value.is_i64() || value.is_u64()
-}
-
-/// The entries of [`WRITTEN`] in the shape this tool writes; the others
-/// are dropped at the next save.
+/// The entries of [`WRITTEN`].
 fn written(state: &State) -> Map<String, Value> {
-    let Some(Value::Object(held)) = state.get(WRITTEN) else {
-        return Map::new();
-    };
-    let valid = |path: &str, entry: &Value| {
-        let Value::Object(entry) = entry else {
-            return false;
-        };
-        isabs(path)
-            && entry
-                .get("sha")
-                .and_then(Value::as_str)
-                .is_some_and(is_sha256)
-            && entry.get("worktree").is_some_and(Value::is_string)
-            && entry
-                .get("stop")
-                .is_none_or(|stop| stop.is_null() || stop == BLOCKED || stop == TOLD)
-            && entry.get("reason").is_none_or(Value::is_string)
-    };
-    let held = held.iter().filter(|(path, entry)| valid(path, entry));
-    held.map(|(path, entry)| (path.clone(), entry.clone()))
-        .collect()
+    let held = state.get(WRITTEN).and_then(Value::as_object);
+    held.cloned().unwrap_or_default()
 }
 
 fn keep(state: &mut State, written: Map<String, Value>) {
@@ -158,76 +127,21 @@ fn keep(state: &mut State, written: Map<String, Value>) {
     }
 }
 
-/// Records a write of `real` that left `digest`, keeping the reason the
-/// model was last told it could not record the translation.
-fn note_write<'w>(
-    written: &'w mut Map<String, Value>,
-    real: &str,
-    digest: &str,
-    root: &str,
-) -> &'w mut Map<String, Value> {
-    let reason = written
-        .get(real)
-        .and_then(|entry| entry.get("reason"))
-        .cloned();
-    let mut entry = Map::new();
-    entry.insert("sha".into(), digest.into());
-    entry.insert("worktree".into(), root.into());
-    if let Some(reason) = reason {
-        entry.insert("reason".into(), reason);
-    }
-    written.insert(real.to_owned(), entry.into());
-    written[real].as_object_mut().expect("just inserted")
+/// Records a write of `real` that left `digest`.
+fn note_write(written: &mut Map<String, Value>, real: &str, digest: &str, root: &str) {
+    let entry = json!({"sha": digest, "worktree": root});
+    written.insert(real.to_owned(), entry);
 }
 
-/// The record of the documents reminded of in the turn `now`, as
-/// [`REMINDED`] holds it. A call naming no turn counts for the turn last
-/// seen; when a new turn is named next, its reminders count for that turn
-/// instead, since no change of turn was seen between them. So a session
-/// without turn ids is reminded once per document.
-fn reminded<'s>(state: &'s mut State, now: &Value) -> &'s mut Map<String, Value> {
-    let mut held = match state.remove(REMINDED) {
-        Some(Value::Object(held))
-            if held.get("turn").is_none_or(turn_value)
-                && held.get("docs").is_some_and(Value::is_array) =>
-        {
-            held
-        }
-        _ => Map::from_iter([("turn".into(), now.clone()), ("docs".into(), json!([]))]),
-    };
-    if held
-        .get("unnamed")
-        .is_some_and(|unnamed| !unnamed.is_array())
-    {
-        held.insert("unnamed".into(), json!([]));
+/// The real paths of the documents reminded of in the turn `now`, as
+/// [`REMINDED`] holds them; none yet in another turn. A session without turn
+/// ids has one turn.
+fn reminded<'s>(state: &'s mut State, now: &Value) -> &'s mut Vec<Value> {
+    let held = state.entry(REMINDED).or_insert(Value::Null);
+    if held["turn"] != *now || !held["docs"].is_array() {
+        *held = json!({"turn": now, "docs": []});
     }
-    let seen = held.get("turn").unwrap_or(&Value::Null);
-    if !now.is_null() && seen.is_null() {
-        held.insert("turn".into(), now.clone());
-    } else if !now.is_null() && seen != now {
-        let unnamed = held.remove("unnamed").unwrap_or_else(|| json!([]));
-        held = Map::from_iter([("turn".into(), now.clone()), ("docs".into(), unnamed)]);
-    }
-    if now.is_null() {
-        held.entry("unnamed").or_insert_with(|| json!([]));
-    } else {
-        held.remove("unnamed");
-    }
-    state.insert(REMINDED.into(), held.into());
-    state[REMINDED].as_object_mut().expect("just inserted")
-}
-
-fn was_reminded(held: &Map<String, Value>, real: &str) -> bool {
-    let docs = held.get("docs").and_then(Value::as_array);
-    docs.is_some_and(|docs| docs.iter().any(|doc| doc == real))
-}
-
-fn remind(held: &mut Map<String, Value>, real: &str) {
-    for key in ["docs", "unnamed"] {
-        if let Some(Value::Array(docs)) = held.get_mut(key) {
-            docs.push(real.into());
-        }
-    }
+    held["docs"].as_array_mut().expect("just checked")
 }
 
 /// What a notice says when the translations of the documents the session
@@ -237,31 +151,6 @@ fn unchecked(why: &str) -> String {
         "{PREFIX}the translations of the documents this session wrote could not be checked \
          ({why}); run `{NAME} tr status`."
     )
-}
-
-/// The notice that the translations of the worktree at the real `root`
-/// could not be checked, `message`, once until it changes; None forgets
-/// the last one told.
-fn tell_unchecked(state: &mut State, root: &str, message: Option<String>) -> Vec<String> {
-    let mut told = match state.remove(UNCHECKED) {
-        Some(Value::Object(told)) => told,
-        _ => Map::new(),
-    };
-    let fresh = match message {
-        Some(message) if told.get(root).and_then(Value::as_str) != Some(&message) => {
-            told.insert(root.to_owned(), message.clone().into());
-            vec![message]
-        }
-        Some(_) => Vec::new(),
-        None => {
-            told.remove(root);
-            Vec::new()
-        }
-    };
-    if !told.is_empty() {
-        state.insert(UNCHECKED.into(), told.into());
-    }
-    fresh
 }
 
 /// The changed and untracked Markdown files of a worktree, unmerged ones
@@ -333,36 +222,6 @@ fn digest_of(top: &str, path: &str) -> Option<String> {
     tr::digest(top, path)?.ok()
 }
 
-/// The turn's base, when [`TURN_BASE`] holds one in the shape this tool
-/// writes; else it is dropped.
-fn turn_base(state: &mut State) -> Option<&Map<String, Value>> {
-    let valid = |held: &Map<String, Value>| {
-        let turn = held.get("turn").unwrap_or(&Value::Null);
-        let head = held.get("head").unwrap_or(&Value::Null);
-        // An object id only: it goes to Git.
-        let head = head.is_null() || head.as_str().is_some_and(is_object_id);
-        let digest = |value: &Value| value.is_null() || value.as_str().is_some_and(is_sha256);
-        !turn.is_null()
-            && turn_value(turn)
-            && held.get("worktree").is_some_and(Value::is_string)
-            && head
-            && held
-                .get("docs")
-                .and_then(Value::as_object)
-                .is_some_and(|docs| docs.values().all(digest))
-            && held.get("stopped").is_some_and(Value::is_boolean)
-    };
-    if !state
-        .get(TURN_BASE)
-        .and_then(Value::as_object)
-        .is_some_and(valid)
-    {
-        state.remove(TURN_BASE);
-        return None;
-    }
-    state.get(TURN_BASE).and_then(Value::as_object)
-}
-
 fn set_base(state: &mut State, now: &Value, root: &str, stopped: bool, found: Scan) {
     let base = json!({
         "turn": now,
@@ -392,15 +251,20 @@ pub fn note_turn_start(
         advance_turn(state);
     }
     let now = &turn(state, agent, payload);
-    if turn_base(state).is_some_and(|held| held.get("turn") == Some(now)) {
+    if now.is_null() {
+        state.remove(TURN_BASE);
+        return;
+    }
+    if state
+        .get(TURN_BASE)
+        .is_some_and(|held| held["turn"] == *now)
+    {
         return;
     }
     match found {
-        Some(found) if !now.is_null() && turn_value(now) => {
-            set_base(state, now, root, false, found)
-        }
+        Some(found) => set_base(state, now, root, false, found),
         // Stop must not compare with an older turn.
-        _ => {
+        None => {
             state.remove(TURN_BASE);
         }
     }
@@ -456,24 +320,20 @@ fn shell_writes(
     now: &Value,
     same_turn: Option<bool>,
 ) {
-    let Some(held) = turn_base(state) else {
+    let Some(held) = state.get(TURN_BASE) else {
         return;
     };
-    if held.get("worktree").and_then(Value::as_str) != Some(root) || held.get("turn") != Some(now) {
+    if held["worktree"] != root || held["turn"] != *now {
         return;
     }
-    if held.get("stopped") == Some(&Value::Bool(true)) && same_turn != Some(true) {
+    if held["stopped"] == true && same_turn != Some(true) {
         // A turn's first Stop with a base an earlier Stop used: the base is
         // from an earlier turn, whose successor's start was not noted.
         state.remove(TURN_BASE);
         return;
     }
-    let head = held.get("head").and_then(Value::as_str).map(str::to_owned);
-    let before = held
-        .get("docs")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let head = held["head"].as_str().map(str::to_owned);
+    let before = held["docs"].as_object().cloned().unwrap_or_default();
     let Some(found) = scan(git, top, time_for(git, STOP_LIMIT, STOP_RESERVE)) else {
         state.remove(TURN_BASE);
         return;
@@ -511,18 +371,17 @@ fn looked<T>(found: std::result::Result<T, Error>) -> Result<Looked<T>> {
     }
 }
 
-/// The catalog of the documents `docs` of the worktree at `top`, which
-/// Git lists as `names`.
+/// The catalog of the documents `docs` of the worktree at `top`.
 fn catalog_of(
     git: &Git,
     top: &str,
     store: &str,
     settings: &Translations,
-    names: &[String],
     docs: &[Doc],
 ) -> Result<Looked<Catalog>> {
     let wanted: Vec<String> = docs.iter().map(|(rel, _)| rel.clone()).collect();
-    looked(tr::catalog(git, top, store, settings, names, Some(&wanted)))
+    let listed = tr::listed(git, top);
+    looked(listed.and_then(|names| tr::catalog(git, top, store, settings, &names, Some(&wanted))))
 }
 
 /// The documents of a catalog, and what writing a translation to the own
@@ -540,25 +399,6 @@ struct Checked<'c> {
 fn state_of<'c>(catalog: &'c Catalog, source: &str) -> Option<&'c Read> {
     let doc = catalog.docs.iter().find(|doc| doc.source == source);
     doc.map(|doc| &doc.state)
-}
-
-/// The documents `docs`, each as Git lists it in `names` where only case
-/// or Unicode normalization tell the names apart, once each.
-fn spelled_as_listed(top: &str, root: &str, docs: Vec<Doc>, names: &[String]) -> Vec<Doc> {
-    let rels: Vec<&str> = docs.iter().map(|(rel, _)| rel.as_str()).collect();
-    let spelled = tr::as_listed(top, &rels, names);
-    let mut listed: Vec<Doc> = Vec::new();
-    for ((rel, real), spelled) in docs.into_iter().zip(spelled) {
-        let real = if spelled == rel {
-            real
-        } else {
-            join(root, &spelled)
-        };
-        if !listed.iter().any(|(known, _)| *known == spelled) {
-            listed.push((spelled, real));
-        }
-    }
-    listed
 }
 
 impl<'c> Checked<'c> {
@@ -582,23 +422,13 @@ impl<'c> Checked<'c> {
         tr::set_path(self.store, own, &translation_name(source, self.suffix))
     }
 
-    /// Why no `tr record` can be given for the document `source`, whose
-    /// status is `status`, if so.
-    fn no_command(&mut self, source: &str, status: &Status) -> Result<Option<String>> {
-        if let Status::Unplaceable(why) = status {
-            return Ok(Some(format!("its translation cannot be placed: {why}")));
-        }
+    /// Why no `tr record` can be given for a document, if so.
+    fn no_command(&mut self) -> Result<Option<String>> {
         if self.catalog.own.is_some() && self.unusable.is_none() {
             self.unusable = Some(tr::unusable(self.git, self.store)?);
         }
         let unusable = self.unusable.as_ref().and_then(Option::as_deref);
-        Ok(tr::record_problem(
-            self.catalog,
-            self.store,
-            self.suffix,
-            source,
-            unusable,
-        ))
+        Ok(tr::record_problem(self.catalog, unusable))
     }
 }
 
@@ -618,7 +448,7 @@ pub fn after_write(
     store: &str,
     settings: &Translations,
     root: &str,
-    mut docs: Vec<Doc>,
+    docs: Vec<Doc>,
     set_files: &[SetFile],
     now: &Value,
 ) -> Result<Told> {
@@ -626,44 +456,9 @@ pub fn after_write(
     let mut written = written(state);
     let mut found = None;
     if !docs.is_empty() {
-        let names = looked(tr::listed(git, top))?;
-        // The turn is seen whatever follows.
-        reminded(state, now);
-        let checked = match names {
-            Err(why) => Err(why),
-            Ok(names) => {
-                docs = spelled_as_listed(top, root, docs, &names);
-                if docs.iter().any(|(rel, _)| names.contains(rel)) {
-                    catalog_of(git, top, store, settings, &names, &docs)?.map(Some)
-                } else {
-                    // No public document: nothing for Stop.
-                    for (_, real) in docs.drain(..) {
-                        written.shift_remove(&real);
-                    }
-                    Ok(None)
-                }
-            }
-        };
-        match checked {
-            Ok(catalog) => found = catalog,
-            Err(why) => {
-                // Kept for Stop, which checks again; whether they are public
-                // documents is for it to tell.
-                for (rel, real) in &docs {
-                    match digest_of(top, rel) {
-                        Some(digest) => {
-                            let entry = json!({"sha": digest, "worktree": root});
-                            written.insert(real.clone(), entry);
-                        }
-                        // No digest of this write: an older one must not
-                        // stand for it.
-                        None => {
-                            written.shift_remove(real);
-                        }
-                    }
-                }
-                notices.push(unchecked(&why));
-            }
+        match catalog_of(git, top, store, settings, &docs)? {
+            Ok(catalog) => found = Some(catalog),
+            Err(why) => notices.push(unchecked(&why)),
         }
     }
     if !set_files.is_empty() {
@@ -675,9 +470,6 @@ pub fn after_write(
                 (full_ref, own)
             }
         };
-        let ignore_case = git.ignore_case(store)?;
-        let key = |name: &str| tr::name_key(name, ignore_case);
-        let own_key = own.as_deref().map(key);
         let destination = full_ref
             .as_deref()
             .zip(own.as_deref())
@@ -689,7 +481,7 @@ pub fn after_write(
                 )
             });
         for (path, name) in set_files {
-            if Some(key(name)) == own_key {
+            if own.as_ref() == Some(name) {
                 continue;
             }
             let message = match &destination {
@@ -720,40 +512,25 @@ pub fn after_write(
             continue;
         };
         // Kept also when a translation matches now: Stop checks again.
-        let entry = note_write(&mut written, real, digest, root);
-        let had_reason = entry.contains_key("reason");
-        if status.is_settled() {
+        note_write(&mut written, real, digest, root);
+        if status.is_settled() || held.iter().any(|doc| doc == real) {
             continue;
         }
-        let told = was_reminded(held, real);
-        if told && (catalog.own.is_none() || !had_reason) {
-            // Only a saved obstruction can clear without a new notice.
-            continue;
-        }
-        let (why, explanation) = if catalog.own.is_none() {
+        let why = if catalog.own.is_none() {
             let why = "HEAD is detached here: translations are recorded per branch, so none is \
                        written for it here";
-            (None, Some(why.to_owned()))
+            Some(why.to_owned())
         } else {
-            let why = checked.no_command(rel, status)?;
-            (why.clone(), why)
+            checked.no_command()?
         };
-        if told && explanation.is_some() {
-            // Keep the reason the model heard so Stop can report a new one.
-            continue;
-        }
-        match why {
-            None => entry.remove("reason"),
-            Some(why) => entry.insert("reason".into(), why.into()),
-        };
-        let Some(explanation) = explanation else {
+        let Some(why) = why else {
             // Stop asks for the translation once the turn is done.
             continue;
         };
-        remind(held, real);
+        held.push(real.as_str().into());
         let shown = join(top, rel);
         context.push(format!(
-            "{PREFIX}you changed the public document {shown}, but {explanation}."
+            "{PREFIX}you changed the public document {shown}, but {why}."
         ));
     }
     keep(state, written);
@@ -811,17 +588,13 @@ pub fn at_stop(
         .collect();
     let mut stopped = Stopped::default();
     if here.is_empty() {
-        tell_unchecked(state, root, None);
+        session::fresh_notices(state, UNCHECKED, root, &[]);
         return Ok(stopped);
     }
-    let catalog = match looked(tr::listed(git, top))? {
-        Ok(names) => catalog_of(git, top, store, settings, &names, &here)?,
-        Err(why) => Err(why),
-    };
-    let catalog = match catalog {
+    let catalog = match catalog_of(git, top, store, settings, &here)? {
         Ok(catalog) => catalog,
         Err(why) => {
-            stopped.held = tell_unchecked(state, root, Some(unchecked(&why)));
+            stopped.held = session::fresh_notices(state, UNCHECKED, root, &[unchecked(&why)]);
             return Ok(stopped);
         }
     };
@@ -845,11 +618,7 @@ pub fn at_stop(
         let entry = &written[real.as_str()];
         let sha = entry["sha"].clone();
         let stop = entry.get("stop").and_then(Value::as_str).map(str::to_owned);
-        let reason = entry
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let (digest, status) = match found {
+        let digest = match found {
             Read::Read {
                 status: Status::Matching { .. } | Status::Excluded,
                 ..
@@ -865,7 +634,7 @@ pub fn at_stop(
                 written.shift_remove(real);
                 continue;
             }
-            Read::Read { digest, status, .. } => (digest, status),
+            Read::Read { digest, .. } => digest,
         };
         if sha != digest.as_str() {
             stopped.held.push(changed(&shown));
@@ -878,13 +647,11 @@ pub fn at_stop(
             waiting = unread;
             continue;
         }
-        if let Some(why) = checked.no_command(rel, status)? {
-            if Some(&why) != reason.as_ref() {
-                stopped.held.push(format!(
-                    "{PREFIX}{shown}, which this session wrote, has no matching translation, but \
-                     {why}."
-                ));
-            }
+        if let Some(why) = checked.no_command()? {
+            stopped.held.push(format!(
+                "{PREFIX}{shown}, which this session wrote, has no matching translation, but \
+                 {why}."
+            ));
             written.shift_remove(real);
             continue;
         }
@@ -942,8 +709,9 @@ pub fn at_stop(
         }
     }
     keep(state, written);
-    let waiting = waiting.map(unchecked);
-    stopped.held.extend(tell_unchecked(state, root, waiting));
+    let waiting: Vec<String> = waiting.map(unchecked).into_iter().collect();
+    let fresh = session::fresh_notices(state, UNCHECKED, root, &waiting);
+    stopped.held.extend(fresh);
     if !blocking.is_empty() {
         stopped.reason = Some(format!(
             "{PREFIX}before you finish, update the translations of these public documents this \
@@ -958,13 +726,6 @@ pub fn at_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn map(value: Value) -> Map<String, Value> {
-        match value {
-            Value::Object(map) => map,
-            _ => panic!("{value}"),
-        }
-    }
 
     #[test]
     fn a_turn_changes_what_differs_from_its_start_or_from_head() {
@@ -1018,131 +779,15 @@ mod tests {
     }
 
     #[test]
-    fn a_base_in_another_shape_is_dropped() {
-        let base = |field: &str, value: Value| {
-            let mut base = map(json!({
-                "turn": "p1", "worktree": "/w", "head": null, "docs": {}, "stopped": false,
-            }));
-            base.insert(field.into(), value);
-            map(json!({TURN_BASE: base, "other": 1}))
-        };
-        let good = [
-            ("turn", json!(3)),
-            ("head", json!("a".repeat(40))),
-            ("docs", json!({"a.md": null, "b.md": "0".repeat(64)})),
-        ];
-        for (field, value) in good {
-            let mut state = base(field, value.clone());
-            assert!(turn_base(&mut state).is_some(), "{field}: {value}");
-        }
-        let bad = [
-            ("turn", Value::Null),
-            ("turn", json!(true)),
-            ("turn", json!(1.5)),
-            ("worktree", json!(1)),
-            ("head", json!("--output=x")),
-            ("docs", json!({"a.md": "x"})),
-            ("docs", json!([])),
-            ("stopped", json!(0)),
-        ];
-        for (field, value) in bad {
-            let mut state = base(field, value.clone());
-            assert!(turn_base(&mut state).is_none(), "{field}: {value}");
-            assert_eq!(state, map(json!({"other": 1})), "{field}: {value}");
-        }
-    }
-
-    #[test]
-    fn hand_edited_entries_are_dropped() {
-        let sha = "0".repeat(64);
-        let state = map(json!({WRITTEN: {
-            "/w/good.md": {"sha": sha, "worktree": "/w", "stop": "told", "x": 1},
-            "/w/null.md": {"sha": sha, "worktree": "/w", "stop": null},
-            "/w/a.md": {"sha": "x", "worktree": "/w"},
-            "/w/b.md": {"sha": sha, "worktree": "/w", "stop": "odd"},
-            "/w/c.md": {"sha": sha, "worktree": "/w", "reason": ["no"]},
-            "/w/d.md": {"sha": sha},
-            "/w/e.md": [],
-            "": {"sha": sha, "worktree": "/w"},
-            "w/f.md": {"sha": sha, "worktree": "/w"},
-        }}));
-        let kept: Vec<_> = written(&state).keys().cloned().collect();
-        assert_eq!(kept, ["/w/good.md", "/w/null.md"]);
-    }
-
-    #[test]
-    fn reminders_count_for_the_turn_named_next() {
+    fn reminders_count_for_their_turn() {
         let mut state = State::new();
-        let docs = |state: &mut State, now: Value| {
-            let held = reminded(state, &now);
-            serde_json::to_value(&*held).unwrap()
-        };
-        assert_eq!(
-            docs(&mut state, json!("p1")),
-            json!({"turn": "p1", "docs": []})
-        );
-        remind(reminded(&mut state, &json!("p1")), "/w/a.md");
-        // A call naming no turn counts for p1, and its reminders also for the next.
-        remind(reminded(&mut state, &Value::Null), "/w/b.md");
-        let held = json!({"turn": "p1", "docs": ["/w/a.md", "/w/b.md"], "unnamed": ["/w/b.md"]});
-        assert_eq!(state[REMINDED], held);
-        assert_eq!(
-            docs(&mut state, json!("p2")),
-            json!({"turn": "p2", "docs": ["/w/b.md"]})
-        );
-        assert_eq!(
-            docs(&mut state, json!("p2")),
-            json!({"turn": "p2", "docs": ["/w/b.md"]})
-        );
-        // Older or odd shapes.
-        let shapes = [
-            (
-                json!({"turn": "p1", "docs": ["/w/a.md"]}),
-                json!("p1"),
-                json!(["/w/a.md"]),
-            ),
-            (
-                json!({"docs": ["/w/a.md"]}),
-                json!("p1"),
-                json!(["/w/a.md"]),
-            ),
-            (
-                json!({"turn": "p1", "docs": ["/w/a.md"], "unnamed": {}}),
-                json!("p2"),
-                json!([]),
-            ),
-            (
-                json!({"turn": true, "docs": ["/w/a.md"]}),
-                json!(1),
-                json!([]),
-            ),
-            (json!({"turn": "p1", "docs": {}}), json!("p1"), json!([])),
-            (json!([]), Value::Null, json!([])),
-        ];
-        for (held, now, expected) in shapes {
-            let mut state = map(json!({REMINDED: held.clone()}));
-            assert_eq!(docs(&mut state, now)["docs"], expected, "{held}");
-        }
-    }
-
-    #[test]
-    fn what_could_not_be_checked_is_told_once_until_it_changes() {
-        let mut state = map(json!({UNCHECKED: {"/w": "earlier", "/elsewhere": "other"}}));
-        assert_eq!(
-            tell_unchecked(&mut state, "/w", Some("earlier".into())),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            tell_unchecked(&mut state, "/w", Some("new".into())),
-            ["new"]
-        );
-        assert!(tell_unchecked(&mut state, "/w", None).is_empty());
-        assert_eq!(state, map(json!({UNCHECKED: {"/elsewhere": "other"}})));
-        tell_unchecked(&mut state, "/elsewhere", None);
-        assert!(state.is_empty());
-        let mut odd = map(json!({UNCHECKED: []}));
-        assert_eq!(tell_unchecked(&mut odd, "/w", Some("m".into())), ["m"]);
-        assert_eq!(odd, map(json!({UNCHECKED: {"/w": "m"}})));
+        reminded(&mut state, &json!("p1")).push("/w/a.md".into());
+        assert_eq!(*reminded(&mut state, &json!("p1")), ["/w/a.md"]);
+        assert!(reminded(&mut state, &json!("p2")).is_empty());
+        // Without turn ids, once per session.
+        let mut state = State::new();
+        reminded(&mut state, &Value::Null).push("/w/a.md".into());
+        assert_eq!(*reminded(&mut state, &Value::Null), ["/w/a.md"]);
     }
 
     #[test]
@@ -1153,7 +798,7 @@ mod tests {
         std::fs::create_dir_all(join(&store, "translations/main")).unwrap();
         let paths = [
             "w/README.md",
-            "w/docs/Guide.MD",
+            "w/docs/guide.md",
             "w/notes.txt",
             "store/translations/main/README-ja.md",
             "store/translations/.record.json",
@@ -1162,7 +807,7 @@ mod tests {
         let paths: Vec<String> = paths.iter().map(|path| join(&root, path)).collect();
         let (docs, sets) = written_paths(&paths, &join(&root, "w"), &store).unwrap();
         let docs: Vec<_> = docs.iter().map(|(rel, _)| rel.as_str()).collect();
-        assert_eq!(docs, ["README.md", "docs/Guide.MD"]);
+        assert_eq!(docs, ["README.md", "docs/guide.md"]);
         assert_eq!(sets, [(paths[3].clone(), "main".to_owned())]);
     }
 }

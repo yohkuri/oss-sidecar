@@ -323,26 +323,10 @@ fn this_branch_note_through_a_symlinked_directory() {
     fs::create_dir(fx.at("foo-local/notes")).unwrap();
     symlink("notes", fx.at("foo-local/handoff")).unwrap();
     start_with_note(&fx);
-    let real = fx.at("foo-local/notes/main.md");
-    put(
-        &real,
-        format!(
-            "branch: refs/heads/main\nhead: {}\n\n## Next\n\n- more\n",
-            fx.head()
-        ),
-    );
-    let out = call(&fx, "claude", "PostToolUse", write_payload(&real));
-    assert_eq!(out.json, json!({}));
-    fx.commit_sidecar("more");
-    assert_eq!(claude(&fx, "Stop").json, json!({}));
-    // Deleted through Codex's patch, it is still this branch's.
-    fs::remove_file(&real).unwrap();
-    let patch = format!(
-        "*** Begin Patch\n*** Delete File: {}\n*** End Patch",
-        fx.note()
-    );
-    let fields = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
-    assert_eq!(call(&fx, "codex", "PostToolUse", fields).json, json!({}));
+    for note in [fx.note(), fx.at("foo-local/notes/main.md")] {
+        let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
+        assert_eq!(out.json, json!({}), "{note}");
+    }
 }
 
 #[test]
@@ -730,15 +714,6 @@ fn stop_restores_too() {
         told.contains(&format!("oss-sidecar: restored {}.", config(&fx))),
         "{told:?}"
     );
-}
-
-#[test]
-fn a_change_is_restored_from_a_subdirectory() {
-    let fx = Fx::new();
-    fs::create_dir(fx.at("foo/sub")).unwrap();
-    put(&config(&fx), "changed = 1\n");
-    call_in(&fx, "claude", "PostToolUse", &fx.at("foo/sub"), bash());
-    assert_eq!(fx.read("foo/.codex/config.toml"), want(&fx));
 }
 
 #[test]

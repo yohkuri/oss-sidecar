@@ -59,11 +59,6 @@ impl Tx {
         self.at("foo/docs/guide.md")
     }
 
-    /// Where the set needs a directory for the guide's translation.
-    fn obstruction(&self) -> String {
-        self.at("foo-local/translations/main/docs")
-    }
-
     /// `agent`'s `event` in the checkout, with `fields` in its payload.
     fn call(&self, agent: &str, event: &str, fields: Value) -> Out {
         let cwd = self.at("foo");
@@ -321,40 +316,6 @@ fn a_write_on_a_detached_head_is_told_once_per_turn() {
 }
 
 #[test]
-fn calls_without_a_turn_id_count_for_the_turn_last_seen_or_named_next() {
-    let tx = Tx::new();
-    tx.detach();
-    let readme = tx.readme();
-    assert!(!tx.edit("# foo\n\nMore.\n").context().is_empty());
-    tx.change("# foo\n\nOther.\n");
-    assert_eq!(tx.write(&readme, "").json, json!({}));
-    assert_eq!(tx.edit("# foo\n\nThird.\n").json, json!({}));
-    // Told without a turn id: told again in no turn named next.
-    let tx = Tx::new();
-    tx.detach();
-    tx.edit_as("claude", &tx.readme(), "# foo\n\nMore.\n", "p0");
-    tx.change("# foo\n\nOther.\n");
-    tx.write(&tx.readme(), "");
-    let guide = tx.at("foo/guide.md");
-    put(&guide, "# Guide\n");
-    assert!(!tx.write(&guide, "").context().is_empty());
-    assert_eq!(
-        tx.edit_as("claude", &guide, "# Guide\n\nMore.\n", "p1")
-            .json,
-        json!({})
-    );
-    // A new turn is seen through a write of a document that needs nothing.
-    let tx = Tx::new();
-    put(&tx.at("foo-local/.untranslated"), "kept.md\n");
-    tx.commit_sidecar("untranslated");
-    tx.detach();
-    tx.edit("# foo\n\nMore.\n");
-    tx.edit_as("claude", &tx.at("foo/kept.md"), "# Kept\n", "p2");
-    tx.change("# foo\n\nOther.\n");
-    assert!(!tx.write(&tx.readme(), "").context().is_empty());
-}
-
-#[test]
 fn antigravity_hears_of_a_write_at_the_next_invocation_once_per_turn() {
     let tx = Tx::new();
     tx.detach();
@@ -435,33 +396,18 @@ fn a_deleted_document_is_dropped() {
 }
 
 #[test]
-fn a_spelling_that_differs_in_case_counts_once() {
+fn a_write_under_another_spelling_is_found_at_stop() {
     let tx = Tx::new();
     let lower = tx.at("foo/readme.md");
     if fs::metadata(&lower).is_err() {
         // This file system tells case apart.
         return;
     }
-    let readme = tx.readme();
-    assert_eq!(
-        tx.edit_as("claude", &lower, "# foo\n\nMore.\n", "p1").json,
-        json!({})
-    );
-    assert!(reason(&tx.stop(false)).contains(&format!("- {readme}:")));
-    let upper = tx.at("foo/README.MD");
-    tx.edit_as("claude", &upper, "# foo\n\nOther.\n", "p2");
-    let out = tx.stop_as("claude", false, json!({"prompt_id": "p2"}));
-    assert!(reason(&out).contains(&format!("- {readme}:")));
-    // Also when the check fails.
-    tx.edit("# foo\n\nThird.\n");
-    tx.unreadable();
-    tx.edit_as("claude", &lower, "# foo\n\nFourth.\n", "p3");
-    tx.readable();
-    let written = tx.state("claude")["written"].clone();
-    let keys: Vec<_> = written.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, [tx.real(&readme)]);
-    let out = tx.stop_as("claude", false, json!({"prompt_id": "p3"}));
-    assert_eq!(reason(&out).matches(&format!("- {readme}:")).count(), 1);
+    tx.begin("claude", "p1");
+    let out = tx.edit_as("claude", &lower, "# foo\n\nMore.\n", "p1");
+    assert_eq!(out.json, json!({}));
+    let reason = reason(&tx.stop(false));
+    assert_eq!(reason.matches(&format!("- {}:", tx.readme())).count(), 1);
 }
 
 // --- What keeps a translation from being recorded ----------------------------
@@ -491,127 +437,19 @@ fn an_unreadable_record_never_blocks() {
 }
 
 #[test]
-fn a_record_that_names_another_branch_never_blocks() {
+fn what_keeps_a_translation_from_being_recorded_is_told_to_the_user_too() {
     let tx = Tx::new();
-    let record = json!({"version": 1, "ref": "refs/heads/other", "translations": {}});
-    put(
-        &tx.at("foo-local/translations/main/.record.json"),
-        record.to_string(),
-    );
-    let context = tx.edit("# foo\n\nMore.\n").context();
-    assert_eq!(context.len(), 1, "{context:?}");
-    assert!(context[0].contains("names refs/heads/other, not refs/heads/main"));
-    assert!(!context[0].contains("tr record"), "{context:?}");
-    assert_eq!(tx.stop(false).json, json!({}));
-}
-
-#[test]
-fn an_obstruction_in_the_set_is_told_once() {
-    let tx = Tx::new();
-    let guide = tx.guide();
-    put(&tx.obstruction(), "x\n");
-    let context = tx.edit_as("claude", &guide, "# Guide\n", "p1").context();
-    assert_eq!(context.len(), 1, "{context:?}");
-    assert!(context[0].contains("is no directory"), "{context:?}");
-    assert_eq!(
-        tx.edit_as("claude", &guide, "# Guide\n\nMore.\n", "p1")
-            .json,
-        json!({})
-    );
-    assert_eq!(tx.stop(false).json, json!({}));
-    // One that comes after the write is told at Stop, once.
-    let tx = Tx::new();
-    let guide = tx.guide();
-    assert_eq!(
-        tx.edit_as("claude", &guide, "# Guide\n", "p1").json,
-        json!({})
-    );
-    put(&tx.obstruction(), "x\n");
+    put(&tx.at("foo-local/.gitignore"), ".state/\n");
+    tx.commit_sidecar("translations/ is not ignored");
+    let why = "translations/ is not an ignored, untracked directory in the sidecar";
+    // The model hears it at once, and the user at Stop, which does not block.
+    let out = tx.edit("# foo\n\nMore.\n");
+    assert!(out.context()[0].contains(why), "{:?}", out.json);
+    assert!(out.json.get("systemMessage").is_none(), "{:?}", out.json);
     let out = tx.stop(false);
     assert_eq!(decision(&out), None);
-    assert!(out.notices().contains("is no directory"), "{:?}", out.json);
+    assert!(out.notices().contains(why), "{:?}", out.json);
     assert_eq!(tx.stop(false).json, json!({}));
-    // Or at the next write, once, and again at Stop once it went and came
-    // back.
-    let tx = Tx::new();
-    let guide = tx.guide();
-    tx.edit_as("claude", &guide, "# Guide\n", "p1");
-    put(&tx.obstruction(), "x\n");
-    let context = tx
-        .edit_as("claude", &guide, "# Guide\n\nMore.\n", "p1")
-        .context();
-    assert!(context[0].contains("is no directory"), "{context:?}");
-    assert_eq!(
-        tx.edit_as("claude", &guide, "# Guide\n\nThird.\n", "p1")
-            .json,
-        json!({})
-    );
-    fs::remove_file(tx.obstruction()).unwrap();
-    assert_eq!(
-        tx.edit_as("claude", &guide, "# Guide\n\nFourth.\n", "p1")
-            .json,
-        json!({})
-    );
-    put(&tx.obstruction(), "x\n");
-    assert!(tx.stop(false).notices().contains("is no directory"));
-}
-
-#[test]
-fn a_reason_cleared_in_a_later_turn_is_told_again() {
-    // By a plain write.
-    let tx = Tx::new();
-    let guide = tx.guide();
-    put(&tx.obstruction(), "x\n");
-    let context = tx.edit_as("claude", &guide, "# Guide\n", "p1").context();
-    assert!(context[0].contains("is no directory"), "{context:?}");
-    fs::remove_file(tx.obstruction()).unwrap();
-    assert_eq!(
-        tx.edit_as("claude", &guide, "# Guide\n\nMore.\n", "p2")
-            .json,
-        json!({})
-    );
-    put(&tx.obstruction(), "x\n");
-    assert!(tx.stop(false).notices().contains("is no directory"));
-    // By a notice of a detached HEAD.
-    let tx = Tx::new();
-    let guide = tx.guide();
-    put(&tx.obstruction(), "x\n");
-    tx.edit_as("claude", &guide, "# Guide\n", "p1");
-    tx.detach();
-    let context = tx
-        .edit_as("claude", &guide, "# Guide\n\nMore.\n", "p2")
-        .context();
-    assert!(context[0].contains("HEAD is detached here"), "{context:?}");
-    tx.git(&["-C", "foo", "checkout", "-q", "main"]);
-    assert!(tx.stop(false).notices().contains("is no directory"));
-}
-
-#[test]
-fn a_placement_collision_is_told() {
-    let tx = Tx::new();
-    put(&tx.at("foo/x.md"), "# Collision\n");
-    put(&tx.at("foo/other.md"), "# Unrelated\n");
-    let guide = tx.at("foo/x-ja.md/guide.md");
-    let context = tx.edit_as("claude", &guide, "# Guide\n", "p1").context();
-    let why = "needs a directory x-ja.md/ where the translation of x.md is";
-    assert!(context[0].contains(why), "{context:?}");
-}
-
-#[test]
-fn a_set_directory_that_cannot_be_inspected() {
-    let tx = Tx::new();
-    if tx.as_root() {
-        return;
-    }
-    fs::create_dir_all(tx.obstruction()).unwrap();
-    tx.chmod("foo-local/translations/main/docs", 0);
-    let context = tx
-        .edit_as("claude", &tx.guide(), "# Guide\n", "p1")
-        .context();
-    let out = tx.stop(false);
-    tx.chmod("foo-local/translations/main/docs", 0o755);
-    assert!(context[0].contains("could not be inspected"), "{context:?}");
-    assert_eq!(decision(&out), None);
 }
 
 // --- What cannot be checked --------------------------------------------------
@@ -620,21 +458,13 @@ fn a_set_directory_that_cannot_be_inspected() {
 fn a_check_that_fails_at_a_write_leaves_it_for_stop() {
     let tx = Tx::new();
     let new = tx.at("foo/docs/new.md");
+    tx.begin("claude", "p1");
     put(&new, "# New\n");
     tx.unreadable();
     let context = tx.write(&new, "p1").context();
     tx.readable();
     assert!(context[0].contains("could not be checked ("), "{context:?}");
     assert!(reason(&tx.stop(false)).contains(&new));
-    // Its turn is seen all the same.
-    let tx = Tx::new();
-    tx.detach();
-    tx.edit("# foo\n\nMore.\n");
-    tx.unreadable();
-    tx.edit_as("claude", &tx.guide(), "# Guide\n", "p2");
-    tx.readable();
-    tx.change("# foo\n\nOther.\n");
-    assert!(!tx.write(&tx.readme(), "").context().is_empty());
     // Antigravity hears of it at the next call.
     let tx = Tx::new();
     tx.unreadable();
@@ -644,16 +474,6 @@ fn a_check_that_fails_at_a_write_leaves_it_for_stop() {
         json!({})
     );
     assert!(antigravity_context(&tx.invocation(1)).contains("could not be checked ("));
-}
-
-#[test]
-fn a_check_that_fails_without_a_digest_drops_the_older_one() {
-    let tx = Tx::new();
-    tx.edit("# foo\n\nMore.\n");
-    fs::remove_file(tx.readme()).unwrap();
-    tx.unreadable();
-    tx.write(&tx.readme(), "p1");
-    assert!(tx.state("claude").get("written").is_none());
 }
 
 #[test]
@@ -971,38 +791,7 @@ fn antigravity_continues_only_a_turn_that_stopped_normally() {
 }
 
 #[test]
-fn hand_edited_state_is_dropped_rather_than_read() {
-    let tx = Tx::new();
-    tx.edit("# foo\n\nMore.\n");
-    let root = tx.real(&tx.at("foo"));
-    let sha = "0".repeat(64);
-    let bad = json!({
-        format!("{root}/a.md"): {"sha": "x", "worktree": root},
-        format!("{root}/b.md"): {"sha": sha, "worktree": root, "stop": "odd"},
-        "": {"sha": sha, "worktree": root},
-    });
-    tx.edit_state(|state| {
-        let written = state["written"].as_object_mut().unwrap();
-        written.extend(bad.as_object().unwrap().clone());
-    });
-    assert_eq!(decision(&tx.stop(false)), Some("block"));
-    let written = tx.state("claude")["written"].clone();
-    for key in bad.as_object().unwrap().keys() {
-        assert!(written.get(key).is_none(), "{key}");
-    }
-    // What another version wrote stays, as it wrote it.
-    tx.edit_state(|state| {
-        state["unchecked"] = json!({root.clone(): "earlier", "/elsewhere": "other"});
-        state["x"] = json!(1);
-    });
-    tx.stop(true);
-    let state = tx.state("claude");
-    assert_eq!(state["unchecked"], json!({"/elsewhere": "other"}));
-    assert_eq!(state["x"], 1);
-}
-
-#[test]
-fn a_block_the_python_version_gave_is_not_repeated() {
+fn a_block_an_earlier_version_gave_is_not_repeated() {
     // The state as the Python version leaves it after it blocked.
     let tx = Tx::new();
     tx.edit("# foo\n\nMore.\n");
@@ -1018,24 +807,6 @@ fn a_block_the_python_version_gave_is_not_repeated() {
         out.json
     );
     assert_eq!(tx.stop(false).json, json!({}));
-    // And the shapes the Rust version writes are those Python reads.
-    let tx = Tx::new();
-    let real = tx.real(&tx.readme());
-    let root = tx.real(&tx.at("foo"));
-    tx.begin("claude", "p1");
-    tx.edit("# foo\n\nMore.\n");
-    tx.stop(false);
-    let state = tx.state("claude");
-    assert_eq!(
-        state["written"][&real],
-        json!({"sha": tx.digest(), "worktree": root, "stop": "blocked"})
-    );
-    let base = &state["turn_base"];
-    assert_eq!(base["turn"], "p1");
-    assert_eq!(base["worktree"], root.as_str());
-    assert_eq!(base["stopped"], true);
-    assert_eq!(base["head"], tx.head().as_str());
-    assert_eq!(base["docs"], json!({"README.md": tx.digest()}));
 }
 
 // --- What a shell command changed --------------------------------------------
@@ -1281,18 +1052,6 @@ fn pathspec_settings_are_ignored() {
         stop.to_string().as_bytes(),
     );
     assert_eq!(decision(&out), Some("block"));
-}
-
-#[test]
-fn a_reason_told_after_a_write_is_not_repeated() {
-    let tx = Tx::new();
-    put(&tx.obstruction(), "x\n");
-    tx.begin("claude", "p1");
-    let guide = tx.guide();
-    let context = tx.edit_as("claude", &guide, "# Guide\n", "p1").context();
-    assert!(context[0].contains("is no directory"), "{context:?}");
-    put(&guide, "# Guide\n\nMore.\n");
-    assert_eq!(tx.stop(false).json, json!({}));
 }
 
 #[test]

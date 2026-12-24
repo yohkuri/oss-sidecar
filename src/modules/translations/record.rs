@@ -3,14 +3,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 
 use super::translation_name;
-use crate::base::digest::{is_sha256, sha256};
+use crate::base::digest::sha256;
 use crate::base::json::{self, Value};
 use crate::base::posix_path::join;
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
-use crate::manifest::valid_suffix;
 
 /// The sidecar's directory of sets.
 pub(super) const DIR: &str = "translations";
@@ -28,21 +26,15 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// None when the value is not one the tool wrote: it holds these four
-    /// and nothing else.
+    /// None when a field is missing.
     fn read(value: &Value) -> Option<Entry> {
-        let fields = value.as_object().filter(|fields| fields.len() == 4)?;
-        let text = |key: &str| Some(fields.get(key)?.as_str()?.to_owned());
-        let entry = Entry {
+        let text = |key: &str| Some(value.get(key)?.as_str()?.to_owned());
+        Some(Entry {
             source_sha256: text("source_sha256")?,
             translation_sha256: text("translation_sha256")?,
             lang: text("lang")?,
             suffix: text("suffix")?,
-        };
-        (is_sha256(&entry.source_sha256)
-            && is_sha256(&entry.translation_sha256)
-            && valid_suffix(&entry.suffix))
-        .then_some(entry)
+        })
     }
 }
 
@@ -59,20 +51,13 @@ pub struct Record {
 impl Record {
     /// None when the value is not a record the tool wrote.
     fn read(value: &Value) -> Option<Record> {
-        if value.get("version")?.as_u64()? != VERSION {
-            return None;
-        }
-        let full_ref = value.get("ref")?.as_str()?;
-        if !full_ref.starts_with("refs/heads/") {
+        if *value.get("version")? != VERSION {
             return None;
         }
         let entries = value.get("translations")?.as_object()?.iter();
-        let entries = entries.map(|(source, entry)| {
-            let entry = Entry::read(entry)?;
-            is_source(source).then(|| (source.clone(), entry))
-        });
+        let entries = entries.map(|(source, entry)| Some((source.clone(), Entry::read(entry)?)));
         Some(Record {
-            full_ref: Some(full_ref.to_owned()),
+            full_ref: Some(value.get("ref")?.as_str()?.to_owned()),
             entries: entries.collect::<Option<_>>()?,
         })
     }
@@ -103,8 +88,7 @@ pub fn set_path(store: &str, set: &str, path: &str) -> String {
 }
 
 /// The names of the sidecar's sets: first `own`, there or not, and then the
-/// others in byte order. A name that leads to the own set under another
-/// spelling is not another set.
+/// others in byte order.
 pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
     let directory = join(store, DIR);
     let failed = |e: io::Error| format!("{directory}: {e}");
@@ -114,10 +98,6 @@ pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
         Some(FileType::Directory) => {}
         Some(_) => return Err(format!("{directory} is not a directory")),
     }
-    let place = |meta: &fs::Metadata| (meta.dev(), meta.ino());
-    let own_place = own
-        .and_then(|own| fs::symlink_metadata(join(&directory, own)).ok())
-        .map(|meta| place(&meta));
     for entry in fs::read_dir(&directory).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let meta = match entry.metadata() {
@@ -126,11 +106,7 @@ pub fn sets(store: &str, own: Option<&str>) -> Result<Vec<String>, String> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(failed(e)),
         };
-        // By name too: the own one may be new since it was looked for.
-        if !meta.is_dir()
-            || Some(place(&meta)) == own_place
-            || own.is_some_and(|own| entry.file_name() == own)
-        {
+        if !meta.is_dir() || own.is_some_and(|own| entry.file_name() == own) {
             continue;
         }
         let name = entry.file_name().into_string().map_err(|name| {
@@ -205,14 +181,6 @@ pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String
         .map_err(|e| format!("{shown}: {e}"))
 }
 
-/// What is at `path` in the set, reached through no symlink; None when
-/// nothing is, or it cannot be looked at.
-pub(super) fn stat(store: &str, set: &str, path: &str) -> Option<fsx::Stat> {
-    parent(store, set, path, None)
-        .and_then(|(dir, name)| dir.stat_nofollow(name))
-        .ok()
-}
-
 /// The directory of the file at `path` in the set, reached through no
 /// symlink, with the file's name there. With `create`, the directories it
 /// needs are made with that mode.
@@ -236,94 +204,4 @@ fn parts<'a>(set: &'a str, path: &'a str) -> Option<Vec<Component<'a>>> {
         .chain(path.split('/'))
         .map(Component::new)
         .collect()
-}
-
-/// What is in the way of the file at `path` in the set `set`: a file where
-/// a directory goes, something other than a regular file at `path`, or what
-/// cannot be looked at. None while nothing is there yet, which whoever
-/// writes the translation makes.
-pub fn in_the_way(store: &str, set: &str, path: &str) -> Option<String> {
-    let mut shown = join(store, DIR);
-    match look(store, set, path, &mut shown) {
-        Ok(found) => found,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => Some(format!("{shown} could not be inspected: {e}")),
-    }
-}
-
-/// [`in_the_way`], with `shown` following the path looked at.
-fn look(store: &str, set: &str, path: &str, shown: &mut String) -> io::Result<Option<String>> {
-    let parts = parts(set, path);
-    let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    let mut dir = Dir::open_under(store, &[Component::of(DIR)], None)?;
-    for part in parents {
-        *shown = join(shown, part.as_str());
-        if dir.stat_nofollow(*part)?.kind() != FileType::Directory {
-            return Ok(Some(format!("{shown} is no directory")));
-        }
-        dir = dir.child(*part, None)?;
-    }
-    *shown = join(shown, name.as_str());
-    if dir.stat_nofollow(*name)?.kind() != FileType::RegularFile {
-        return Ok(Some(format!("{shown} is no regular file")));
-    }
-    Ok(None)
-}
-
-/// Why the branch `full_ref` may not add to the set's record: it names
-/// another branch.
-pub fn foreign(store: &str, set: &str, record: &Record, full_ref: &str) -> Option<String> {
-    let named = record
-        .full_ref
-        .as_deref()
-        .filter(|named| *named != full_ref)?;
-    let path = set_path(store, set, RECORD);
-    Some(format!("{path} names {named}, not {full_ref}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(source: &str, suffix: &str, source_sha: &str, sha: &str) -> String {
-        format!(
-            r#""{source}":{{"source_sha256":"{source_sha}","translation_sha256":"{sha}","lang":"ja","suffix":"{suffix}"}}"#
-        )
-    }
-
-    fn record(version: &str, full_ref: &str, entries: &str) -> String {
-        format!(r#"{{"version":{version},"ref":"{full_ref}","translations":{{{entries}}},"x":1}}"#)
-    }
-
-    #[test]
-    fn only_records_the_tool_wrote_are_read() {
-        let sha = "0".repeat(64);
-        let good = entry("a.md", "-ja", &sha, &sha);
-        let main = "refs/heads/main";
-        let read = |text: &str| Record::read(&json::loads_bytes(text.as_bytes()).unwrap());
-        assert!(read(&record("1", main, &good)).is_some());
-        let mut bad = vec![
-            "[]".to_owned(),
-            record("2", main, &good),
-            record("true", main, &good),
-            record("1.0", main, &good),
-            record("1", "refs/tags/v1", &good),
-            record("1", main, &good.replace("\"lang\":\"ja\",", "")),
-            record("1", main, &good.replace("\"lang\"", "\"x\":1,\"lang\"")),
-            record("1", main, &good.replace("\"ja\"", "1")),
-            record("1", main, &entry("a.md", "-ja", &sha[1..], &sha)),
-            record("1", main, &entry("a.md", "-ja", &sha, &"A".repeat(64))),
-        ];
-        for source in ["../x.md", "/abs.md", "a//b.md", "./a.md", "a.txt", "a/", ""] {
-            bad.push(record("1", main, &entry(source, "-ja", &sha, &sha)));
-        }
-        for suffix in ["/../x", ""] {
-            bad.push(record("1", main, &entry("a.md", suffix, &sha, &sha)));
-        }
-        for text in bad {
-            assert_eq!(read(&text), None, "{text}");
-        }
-    }
 }

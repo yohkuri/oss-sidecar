@@ -43,12 +43,6 @@ fn note_verdicts() {
 #[test]
 fn an_unreadable_note_path_is_no_failure() {
     let fx = Fx::new();
-    // `handoff` is a file, so no note can be there: missing.
-    put(&fx.at("foo-local/handoff"), "");
-    let out = fx.start("claude");
-    assert_eq!(out.context()[1], fx.note_line("missing"));
-    assert!(!out.notices().contains("hook failed"), "{}", out.notices());
-    fs::remove_file(fx.at("foo-local/handoff")).unwrap();
     // A directory in the note's place cannot be read: unknown.
     fs::create_dir_all(fx.note()).unwrap();
     let out = fx.start("claude");

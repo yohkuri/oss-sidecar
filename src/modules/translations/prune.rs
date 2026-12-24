@@ -6,10 +6,9 @@
 //! made meanwhile may be lost: a translation can be made again from its
 //! source.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io;
 
-use super::catalog::name_key;
 use super::record::{self, DIR, Entry, RECORD, Record, set_dir, set_path};
 use super::translation_name;
 use super::write::{Error, refuse_unusable, writing};
@@ -30,9 +29,7 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
     };
     let live = handoff::branch_note_names(git, top)?;
     let names = record::sets(store, None)?;
-    let all = names.iter().map(String::as_str);
-    let pruned = handoff::unmatched(all, &live, |name| set_dir(store, name));
-    if pruned.is_empty() {
+    if names.iter().all(|name| live.contains(name)) {
         let why = "every set belongs to a branch of this clone";
         report.add("ok", format!("{store}/{DIR}/: {why}"));
         return Ok(());
@@ -42,7 +39,7 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
     let mut records = Vec::new();
     let mut to_prune = Vec::new();
     for name in &names {
-        let is_pruned = pruned.contains(&name.as_str());
+        let is_pruned = !live.contains(name);
         match record::load(store, name) {
             Ok(record) if is_pruned => to_prune.push((name.as_str(), record)),
             Ok(record) => records.push((name.as_str(), record)),
@@ -57,11 +54,9 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
     }
     let first = records.len();
     records.extend(to_prune);
-    let ignore_case = git.ignore_case(store)?;
     for (i, (name, record)) in records.iter().enumerate().skip(first) {
         let pruning = Pruning {
             store,
-            ignore_case,
             kept: &records[..i],
         };
         pruning.set(name, record, report)?;
@@ -72,7 +67,6 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
 /// What `tr prune` knows while it prunes a set.
 struct Pruning<'r> {
     store: &'r str,
-    ignore_case: bool,
     /// The sets whose copies count, with their records: the live ones,
     /// then those pruned before.
     kept: &'r [(&'r str, Record)],
@@ -82,12 +76,7 @@ impl Pruning<'_> {
     /// Prunes the set `name`, whose record is `record`.
     fn set(&self, name: &str, record: &Record, report: &mut Report) -> Result<(), Error> {
         let store = self.store;
-        let key = |path: &str| name_key(path, self.ignore_case);
         let target = |(source, entry): (&String, &Entry)| translation_name(source, &entry.suffix);
-        let mut named: HashMap<String, usize> = HashMap::new();
-        for target in record.entries.iter().map(target) {
-            *named.entry(key(&target)).or_default() += 1;
-        }
         // The sources whose translation goes, also in a dry run.
         let mut removed = HashSet::new();
         for (source, entry) in &record.entries {
@@ -108,11 +97,6 @@ impl Pruning<'_> {
             };
             if there != entry.translation_sha256 {
                 report.problem("kept", format!("{shown}: changed after its record"));
-                continue;
-            }
-            if named[&key(&target)] > 1 {
-                let why = "another entry of the set's record names the same file";
-                report.problem("kept", format!("{shown}: {why}"));
                 continue;
             }
             let Some(keeper) = self.keeper(source, entry, &target) else {
@@ -136,7 +120,7 @@ impl Pruning<'_> {
             .entries
             .iter()
             .filter(|(source, _)| report.dry_run || !removed.contains(source))
-            .map(|entry| key(&target(entry)))
+            .map(target)
             .collect();
         let mut found = Found::default();
         let part = set_part(name)?;
@@ -148,7 +132,7 @@ impl Pruning<'_> {
             left = true;
         }
         for path in found.files.iter().filter(|path| *path != RECORD) {
-            if !recorded.contains(&key(path)) {
+            if !recorded.contains(path) {
                 let why = "not in the set's record";
                 report.problem("kept", format!("{}: {why}", set_path(store, name, path)));
                 left = true;

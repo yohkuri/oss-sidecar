@@ -642,11 +642,11 @@ where the two are the same.
   replaced by measured values; the normal path has to be much faster.
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
-  1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, rounded up,
-  for hangs the dispatcher cannot catch, such as the tool failing to start. The
-  prelude starts the tool with `exec`, so that timeout reaches the tool and not
-  only the shell. Codex hashes the timeout into the hook's identity, so changing
-  it later means reviewing the hook again (source).
+  1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, for hangs the
+  dispatcher cannot catch, such as the tool failing to start. The prelude starts
+  the tool with `exec`, so that timeout reaches the tool and not only the shell.
+  Codex hashes the timeout into the hook's identity, so changing it later means
+  reviewing the hook again (source).
 - **Failure means no decision.** On an error or at the deadline, the
   dispatcher exits 0 and prints `{}`, or the context prepared so far, such as
   SessionStart's or the notices held for the call (below). When a link exists
@@ -1533,12 +1533,10 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   fetch refspec that stores a remote's branches elsewhere is not followed back,
   so their notes and sets count as unmatched, and one that leaves some out does
   not keep their names from counting. It lists the notes outside them, each with
-  the branch its header names, but not one that such a name opens under another
-  spelling, as on a file system that ignores case. The tool never parses a file
-  name back into a branch. Such a note may belong to another clone or to a
-  renamed or deleted branch, so removal is manual. Each needs attention, and the
-  check runs only from a linked checkout, since the sidecar keeps no list of its
-  clones.
+  the branch its header names. The tool never parses a file name back into a
+  branch. Such a note may belong to another clone or to a renamed or deleted
+  branch, so removal is manual. Each needs attention, and the check runs only
+  from a linked checkout, since the sidecar keeps no list of its clones.
 
 ### translations
 
@@ -1552,17 +1550,16 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   in a list, is not seen. `.untranslated` sits at the sidecar's root and lists
   one path per line, relative to the checkout root; blank lines and lines
   starting with `#` are ignored. Translations mirror the source paths, with the
-  suffix from the manifest. A document whose translation path would meet another
-  translation or `.record.json`, need a directory where a file is, or exceed
-  `NAME_MAX`, cannot be placed: `tr status` says why, and Stop does not block on
-  it.
+  suffix from the manifest. The tool does not look for documents whose
+  translations would meet on disk, as those of two names that differ only in
+  case would on a case-insensitive file system: the one written later replaces
+  the other.
 - **Sets**: each branch writes its translations into one set,
   `translations/<name>/`, with `<name>` derived as for [handoff](#handoff); the
-  set's record also holds the full ref, and a write to a set whose record names
-  another ref stops. A worktree writes only into its own branch's set, also
-  before the first commit; a detached worktree writes none, so there the
-  post-write notice says that translations are recorded per branch, and Stop
-  does not block. During a rebase or a bisect, the branch named under
+  set's record also holds the full ref. A worktree writes only into its own
+  branch's set, also before the first commit; a detached worktree writes none,
+  so there the post-write notice says that translations are recorded per branch,
+  and Stop does not block. During a rebase or a bisect, the branch named under
   [Which note applies](#handoff) is used. Worktrees on different branches thus
   never write the same file.
 - **Persistent record**: for each translation, the set's record, `.record.json`
@@ -1583,14 +1580,10 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   a merge, so that each set holds what its branch reads. It copies rather than
   moves, since the other branch may still use it. It replaces a translation in
   the current branch's set only when that one still matches its own record; one
-  edited after its record, or never recorded, stays, and is reported. It never
-  overwrites a file: it moves the one it replaces aside into a new numbered
-  directory under `.state/moved/translations/<set>/`, puts it back when it
-  changed meanwhile, and deletes it once the saved record no longer names it,
-  unless it changed after its move. Just before it saves the record, it checks
-  that the worktree is still on the branch it started on. When it stops before
-  then, it says where each former translation is kept. `tr status` lists the
-  candidates.
+  edited after its record, or never recorded, stays, and is reported. It does
+  not check again just before it replaces one, so an edit made meanwhile may be
+  lost, as under Pruning. When it stops before it saves the record, running it
+  again records what it copied. `tr status` lists the candidates.
 - **Pruning**: translations are ignored in the sidecar and so not in Git, and a
   deleted branch's set can hold the only copy of a translation not yet promoted.
   A set is therefore never deleted with its branch. `tr prune` cleans up sets
@@ -1612,24 +1605,25 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   the model, once per document per turn, what Stop cannot ask for: that HEAD is
   detached, so no translation is recorded here, or why no `tr record` command
   can be given for the document; the notices for a check that failed and for a
-  write into another branch's set stay too. Turns are told apart as in the Turn
-  id row of [Event mapping](#event-mapping); where they cannot be, the hook
-  tells it once per session. Claude Code and Codex get these through
-  PostToolUse's `additionalContext`, and Antigravity at the next PreInvocation,
-  since its PostToolUse output reaches nothing. Stop then continues the turn
-  once for a document still without a matching translation, naming the
-  translation to write and the `tr record` command with the source digest (see
-  Blocking scope). The hook used to ask for the translation right after the
-  write, and that request outweighed a user's request to change no other file in
-  the codex-cli 0.174.0 TUI, where the model wrote the translation in that turn
-  in 8 of 10 runs, and in `codex exec`, 2 of 3, while `claude -p` (Claude Code
-  2.1.339) and Antigravity's print mode (agy 1.5.25) did so in none of 3 each
-  (measured by hand). The request is dropped for every agent alike, since three
-  runs that held say little and the behavior may depend on the model. Without
-  it, measured by hand with the shipped hook command run through a wrapper that
-  removed only that request, in checkouts made with a template whose `config.md`
-  has the translation rule, with prompts that named the file tool and said not
-  to use a shell command, and three runs per case, each appending one line to a
+  write into another branch's set stay too. Stop tells you, too, why no command
+  can be given. Turns are told apart as in the Turn id row of
+  [Event mapping](#event-mapping); where they cannot be, the hook tells it once
+  per session. Claude Code and Codex get these through PostToolUse's
+  `additionalContext`, and Antigravity at the next PreInvocation, since its
+  PostToolUse output reaches nothing. Stop then continues the turn once for a
+  document still without a matching translation, naming the translation to write
+  and the `tr record` command with the source digest (see Blocking scope). The
+  hook used to ask for the translation right after the write, and that request
+  outweighed a user's request to change no other file in the codex-cli 0.174.0
+  TUI, where the model wrote the translation in that turn in 8 of 10 runs, and
+  in `codex exec`, 2 of 3, while `claude -p` (Claude Code 2.1.339) and
+  Antigravity's print mode (agy 1.5.25) did so in none of 3 each (measured by
+  hand). The request is dropped for every agent alike, since three runs that
+  held say little and the behavior may depend on the model. Without it, measured
+  by hand with the shipped hook command run through a wrapper that removed only
+  that request, in checkouts made with a template whose `config.md` has the
+  translation rule, with prompts that named the file tool and said not to use a
+  shell command, and three runs per case, each appending one line to a
   `README.md` whose translation was recorded: in `codex exec` and the TUI
   (codex-cli 0.174.0), `claude -p` and the TUI (Claude Code 2.1.339, without the
   user's settings and `CLAUDE.md`), and Antigravity's print mode (agy 1.5.25,
@@ -1680,13 +1674,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   uncommitted sources, and finds the worktree from the document's directory, so
   the command Stop gives, with the document's full path, works wherever the
   agent's shell is. It refuses when the source has changed since, rejects
-  heading and fenced-block mismatches it can identify, and refuses translation
-  paths that collide on disk, as on a case-insensitive file system. `tr record`,
-  `promote` and `prune` take an `flock` in the sidecar's `.state/` and replace a
-  set's record by one rename, so two sessions or clones recording at once lose
-  no entry. They write only while `translations/` and `.state/` are ignored,
-  untracked directories in the sidecar, and `doctor` reports a `translations/`
-  that is not.
+  heading and fenced-block mismatches it can identify. A source or translation
+  that changes while it runs differs from the digests it records, which
+  `tr status` then tells. `tr record`, `promote` and `prune` take an `flock` in
+  the sidecar's `.state/` and replace a set's record by one rename, so two
+  sessions or clones recording at once lose no entry. They write only while
+  `translations/` and `.state/` are ignored, untracked directories in the
+  sidecar, and `doctor` reports a `translations/` that is not.
 - **Blocking scope**: Stop blocks only on public documents this session wrote,
   whose content is still what the session's last write left, which the hook
   knows from the digest it keeps for each write, and that have no matching
@@ -1715,38 +1709,40 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   turn's Stop finds no change this way. A change Stop finds is lost when that
   Stop's `git status` or its look at HEAD fails or runs out of time, or when the
   Stop passes its deadline before saving, since the next turn takes a new base.
-  Where the agent gives turn ids, a turn start with the id of the turn already
-  noted keeps its base, in case a message sent while a turn runs starts one. A
-  document blocks at most once per write: after Stop has blocked on it, it
-  blocks again only once the session writes it again, so a translation deferred
-  on purpose costs one continuation, not one per later turn. After Stop has
-  continued the turn for it, the notice that it still has no matching
-  translation is shown to you but not held for the next turn, since the model
-  already has the translation's path and command from the continuation; in
-  Antigravity, which has no channel to you, it reaches no one, and you see only
-  the model's reply to the continuation. Held and worded as a request, that
-  notice outweighed a request in the next turn to change no file in 1 of 5 runs
-  in the codex-cli 0.174.0 TUI, and in none of 3 in `codex exec` or of 6 in
-  `claude -p` and the Claude Code 2.1.339 TUI (measured by hand). A document
-  Stop could not continue the turn for gets a notice worded as a fact, held for
-  the next turn, where it reaches the model; in Antigravity that is the only
-  place it goes, which is not measured there. Whether that notice leads the
-  model to write against a request is not measured. Other documents without a
-  matching translation, changed after the session's write in a way Stop does not
-  count as a write, such as by another worktree, or by a checkout, a merge, a
-  pull or a shell command in a turn without a base, get a notice, as does a
-  session whose candidate files cannot be pinned down.
+  The hook keeps no digest for a write whose check failed, as when
+  `.untranslated` cannot be read, or that names the file in another case than
+  Git does; such a write counts only as a change Stop finds. Where the agent
+  gives turn ids, a turn start with the id of the turn already noted keeps its
+  base, in case a message sent while a turn runs starts one. A document blocks
+  at most once per write: after Stop has blocked on it, it blocks again only
+  once the session writes it again, so a translation deferred on purpose costs
+  one continuation, not one per later turn. After Stop has continued the turn
+  for it, the notice that it still has no matching translation is shown to you
+  but not held for the next turn, since the model already has the translation's
+  path and command from the continuation; in Antigravity, which has no channel
+  to you, it reaches no one, and you see only the model's reply to the
+  continuation. Held and worded as a request, that notice outweighed a request
+  in the next turn to change no file in 1 of 5 runs in the codex-cli 0.174.0
+  TUI, and in none of 3 in `codex exec` or of 6 in `claude -p` and the Claude
+  Code 2.1.339 TUI (measured by hand). A document Stop could not continue the
+  turn for gets a notice worded as a fact, held for the next turn, where it
+  reaches the model; in Antigravity that is the only place it goes, which is not
+  measured there. Whether that notice leads the model to write against a request
+  is not measured. Other documents without a matching translation, changed after
+  the session's write in a way Stop does not count as a write, such as by
+  another worktree, or by a checkout, a merge, a pull or a shell command in a
+  turn without a base, get a notice, as does a session whose candidate files
+  cannot be pinned down.
 - **`tr status`** lists each public document as matching, with the set the
   translation comes from; missing; stale, when translations exist only for other
-  source versions; modified, when a translation changed after its record;
-  excluded by `.untranslated`; or unplaceable, with the reason. What it cannot
-  read it reports as unreadable; a document whose name is not UTF-8 leaves all
-  the others unlisted. It lists the candidates for `tr promote` only when it
-  read every record and translation it looked at. The `tr` commands run in a
-  linked checkout, since the worktree's branch picks the set and its files are
-  the sources; `tr record` takes the worktree that holds the document it names
-  (see Recording). `doctor` reports how many documents of the worktree it runs
-  in are missing, stale, modified or unplaceable.
+  source versions; modified, when a translation changed after its record; or
+  excluded by `.untranslated`. What it cannot read it reports as unreadable; a
+  document whose name is not UTF-8 leaves all the others unlisted. It lists the
+  candidates for `tr promote` only when it read every record and translation it
+  looked at. The `tr` commands run in a linked checkout, since the worktree's
+  branch picks the set and its files are the sources; `tr record` takes the
+  worktree that holds the document it names (see Recording). `doctor` reports
+  how many documents of the worktree it runs in are missing, stale or modified.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 

@@ -25,8 +25,7 @@ use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::digest::sha256;
-use crate::base::posix_path::{isabs, join, realpath};
-use crate::fsx;
+use crate::base::posix_path::{basename, isabs, join, realpath};
 use crate::git::{Call as GitCall, Git, status_paths};
 use crate::manifest::{self, Handoff, Translations};
 use crate::modules::handoff::{self, Verdict};
@@ -275,9 +274,8 @@ impl Event<'_> {
         for path in notes {
             messages.push(match &told {
                 Told::Branch { full_ref, note } => {
-                    // Also when spelled differently, as through a symlinked
-                    // directory.
-                    if path == note || fsx::same_path(path, note).unwrap_or(false) {
+                    // By name: the directory may be a symlink, and `path` is real.
+                    if basename(path) == basename(note) {
                         wrote_current = true;
                         continue;
                     }
@@ -460,29 +458,16 @@ fn hold(state: &mut State, key: &str, messages: &[String]) {
     if messages.is_empty() {
         return;
     }
-    let keep = HELD_MAX.saturating_sub(messages.len());
-    let mut held = match state.remove(key) {
-        Some(Value::Array(held)) if keep > 0 => held,
-        _ => Vec::new(),
-    };
-    held.drain(..held.len().saturating_sub(keep));
-    let messages = &messages[messages.len().saturating_sub(HELD_MAX)..];
-    held.extend(messages.iter().map(|m| Value::from(m.as_str())));
-    state.insert(key.into(), Value::Array(held));
+    let mut held = take(state, key);
+    held.extend_from_slice(messages);
+    held.drain(..held.len().saturating_sub(HELD_MAX));
+    state.insert(key.into(), held.into());
 }
 
 /// Takes the notices held under `key`.
 fn take(state: &mut State, key: &str) -> Vec<String> {
-    match state.remove(key) {
-        Some(Value::Array(held)) => held
-            .into_iter()
-            .filter_map(|m| match m {
-                Value::String(m) => Some(m),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    let held = state.remove(key).map(serde_json::from_value);
+    held.and_then(|held| held.ok()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -501,9 +486,7 @@ mod tests {
         hold(&mut state, NEXT_TURN, &["new".to_owned()]);
         assert_eq!(state[NEXT_TURN][0], "m6");
         assert_eq!(state[NEXT_TURN][HELD_MAX - 1], "new");
-        state.insert(NEXT_TURN.into(), json!(["a", 1]));
-        hold(&mut state, NEXT_TURN, &["b".to_owned()]);
-        assert_eq!(take(&mut state, NEXT_TURN), ["a", "b"]);
+        assert_eq!(take(&mut state, NEXT_TURN).len(), HELD_MAX);
         assert!(state.is_empty());
     }
 }

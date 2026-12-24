@@ -53,27 +53,16 @@ fn is_zero(id: &str) -> bool {
     id.bytes().all(|b| b == b'0')
 }
 
-/// The updates that Git wrote to the hook's standard input. A local ref
-/// with a line break in it, as in `HEAD^{/a<LF>b}`, spans lines, and what is
-/// needed is on its last.
+/// The updates that Git wrote to the hook's standard input.
 pub fn updates(input: &[u8]) -> Result<Vec<Update<'_>>> {
-    let mut updates = Vec::new();
-    let mut unread = None;
-    for line in input.split(|&b| b == b'\n') {
-        if let Some(update) = Update::parse(line) {
-            updates.push(update);
-            unread = None;
-        } else if !line.is_empty() {
-            unread = Some(line);
-        }
-    }
-    match unread {
-        None => Ok(updates),
-        Some(line) => Err(Stop::new(format!(
-            "cannot read what Git pushes from '{}'",
-            String::from_utf8_lossy(line)
-        ))),
-    }
+    let lines = input.split(|&b| b == b'\n').filter(|line| !line.is_empty());
+    let read = |line| {
+        Update::parse(line).ok_or_else(|| {
+            let line = String::from_utf8_lossy(line);
+            Stop::new(format!("cannot read what Git pushes from '{line}'"))
+        })
+    };
+    lines.map(read).collect()
 }
 
 /// What the push adds to its destination: the names of the refs, the
@@ -292,9 +281,8 @@ mod tests {
 
     #[test]
     fn updates_are_read_from_the_right() {
-        let input = format!(
-            "HEAD^{{/a\n\nb c}} {A} refs/heads/x {ZERO}\n(delete) {ZERO} refs/heads/y {B}\n"
-        );
+        let input =
+            format!("HEAD^{{/b c}} {A} refs/heads/x {ZERO}\n(delete) {ZERO} refs/heads/y {B}\n");
         let updates = updates(input.as_bytes()).unwrap();
         let told = updates.iter().map(|u| (u.local, u.remote_ref, u.remote));
         let want = [

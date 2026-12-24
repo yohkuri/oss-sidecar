@@ -2,22 +2,19 @@
 //! lint of their form. From Python's `modules/handoff`; see "handoff" under
 //! Modules in docs/design.md.
 //!
-//! Unlike Python, a note's lines end at CR, LF or CRLF throughout, its
-//! header is line 1 `branch:` and line 2 `head:`, and a header line is
-//! limited in bytes. A header line that is not UTF-8 holds no field.
+//! A note's header is line 1 `branch:` and line 2 `head:`. A header line
+//! that is not UTF-8 holds no field.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs;
+use std::io;
 use std::str;
 
 use serde_json::{Map, Value, json};
 
 use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, dirname, join, realpath};
-use crate::fsx::{self, FileType};
+use crate::fsx;
 use crate::git::{self, Git, is_object_id};
 use crate::manifest::HandoffSettings;
 use crate::markdown::{self, Fence, heading_title};
@@ -28,11 +25,6 @@ use crate::rt::Expired;
 pub const DIR: &str = "handoff";
 /// What `head:` says before the branch's first commit.
 pub const UNBORN: &str = "unborn";
-/// The longest header line read, in bytes.
-pub const HEADER_LINE_MAX: usize = 16 * 1024;
-
-/// The most read of a file Git leaves for a rebase or bisect.
-const GIT_STATE_MAX: u64 = 16 * 1024;
 
 /// The longest name a plain branch keeps as it is.
 const MAX_PLAIN: usize = 100;
@@ -110,14 +102,10 @@ pub fn note_name(full_ref: &str) -> String {
     name
 }
 
-/// Where the note of this name is in the sidecar `store`.
-fn named_path(store: &str, name: &str) -> String {
-    join(&join(store, DIR), &format!("{name}.md"))
-}
-
 /// Where the ref's note is in the sidecar `store`.
 pub fn note_path(store: &str, full_ref: &str) -> String {
-    named_path(store, &note_name(full_ref))
+    let name = note_name(full_ref);
+    join(&join(store, DIR), &format!("{name}.md"))
 }
 
 /// The names that the branches of the clone of the worktree at `top` derive
@@ -128,60 +116,6 @@ pub fn branch_note_names(git: &Git, top: &str) -> Result<HashSet<String>, git::E
     Ok(refs.iter().map(|full_ref| note_name(full_ref)).collect())
 }
 
-/// Those of `names`, each of what is at its `path` in the sidecar, that are
-/// not in `live`, the names that the clone's branches derive. One that a live
-/// name opens under another spelling, as on a file system that ignores case,
-/// is live.
-pub fn unmatched<'n>(
-    names: impl Iterator<Item = &'n str>,
-    live: &HashSet<String>,
-    path: impl Fn(&str) -> String,
-) -> Vec<&'n str> {
-    let place = |name: &str| {
-        let meta = fs::symlink_metadata(path(name)).ok()?;
-        Some((meta.dev(), meta.ino()))
-    };
-    let mut found: Vec<&str> = names.filter(|name| !live.contains(*name)).collect();
-    if !found.is_empty() {
-        let live: Vec<_> = live.iter().filter_map(|name| place(name)).collect();
-        found.retain(|name| place(name).is_none_or(|at| !live.contains(&at)));
-    }
-    found
-}
-
-/// Whether the error says nothing is at the path.
-fn is_missing(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
-}
-
-/// At most `limit` bytes of the regular file at `path`, or None when
-/// nothing is there. Anything else is an error; a FIFO does not block.
-fn read_regular(path: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if is_missing(&e) => {
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
-    };
-    if fsx::fstat(&file)?.kind() != FileType::RegularFile {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    let mut data = Vec::new();
-    file.take(limit).read_to_end(&mut data)?;
-    Ok(Some(data))
-}
-
 /// The value of a header line for `key`: after the colon, without
 /// surrounding spaces and tabs.
 fn field(line: &[u8], key: &str) -> Option<String> {
@@ -190,21 +124,15 @@ fn field(line: &[u8], key: &str) -> Option<String> {
     Some(value.trim_matches([' ', '\t']).to_owned())
 }
 
-/// The header of the note at `path`, or None when there is none. Errors
-/// when it cannot be read or is no regular file. A line over
-/// [`HEADER_LINE_MAX`] ends the header.
+/// The header of the note at `path`, or None when there is none.
 pub fn read_header(path: &str) -> io::Result<Option<Header>> {
-    // Two lines, and their ends: a line cut short here is over the limit.
-    let Some(data) = read_regular(path, 2 * (HEADER_LINE_MAX as u64 + 2))? else {
+    let Some(data) = fsx::read_file(path)? else {
         return Ok(None);
     };
     let mut header = Header::default();
     for (line, (key, value)) in
         markdown::lines(&data).zip([("branch", &mut header.branch), ("head", &mut header.head)])
     {
-        if line.len() > HEADER_LINE_MAX {
-            break;
-        }
         *value = field(line, key);
     }
     Ok(Some(header))
@@ -245,22 +173,18 @@ pub fn current_branch(git: &Git, worktree: &str) -> Result<Option<String>, git::
         }
     }
     // BISECT_START holds the short branch name, or a full commit id when
-    // bisect began detached; a branch named like a commit id counts as
-    // detached.
+    // bisect began detached.
     let Some(name) = first_line(&join(&git_dir, "BISECT_START")) else {
         return Ok(None);
     };
-    if name.is_empty() || is_object_id(&name) {
-        return Ok(None);
-    }
     let full_ref = format!("refs/heads/{name}");
     let args = ["show-ref", "--verify", "-q", &full_ref];
     Ok(git.ask(&args, worktree)?.map(|_| full_ref))
 }
 
-/// The first line of a regular file Git wrote, if it can be read as text.
+/// The first line of a file Git wrote, if it can be read as text.
 fn first_line(path: &str) -> Option<String> {
-    let data = read_regular(path, GIT_STATE_MAX).ok()??;
+    let data = fsx::read_file(path).ok()??;
     let line = markdown::lines(&data).next().unwrap_or_default();
     str::from_utf8(line).ok().map(str::to_owned)
 }
@@ -269,11 +193,8 @@ fn first_line(path: &str) -> Option<String> {
 /// when HEAD names an object that is no readable commit, or Git fails.
 pub fn head_commit(git: &Git, worktree: &str) -> Result<Option<String>, git::Error> {
     let args = ["rev-parse", "-q", "--verify", "HEAD^{commit}"];
-    if let Some(output) = git.ask(&args, worktree)? {
-        let head = git::decode(&output.stdout)?.trim();
-        if !head.is_empty() {
-            return Ok(Some(head.to_owned()));
-        }
+    if let Some(head) = git.ask_text(&args, worktree)? {
+        return Ok(Some(head));
     }
     if git.has_head(worktree)? {
         return Err(git::Error::Failed(format!(
@@ -322,28 +243,14 @@ pub fn verdict(
 /// Those of the real paths `paths`, each given once, that are Markdown
 /// notes directly in the handoff directory of the sidecar `store`.
 pub fn written_notes(paths: &[String], store: &str) -> io::Result<Vec<String>> {
-    let mut notes: Vec<String> = Vec::new();
-    let mut directory = None;
-    for real in paths {
-        if !real.ends_with(".md") {
-            continue;
-        }
-        let directory = match &directory {
-            Some(directory) => directory,
-            None => directory.insert(realpath(&join(store, DIR))?),
-        };
-        let parent = dirname(real);
-        if parent == directory || fsx::same_path(parent, directory)? {
-            notes.push(real.clone());
-        }
-    }
-    Ok(notes)
+    let directory = realpath(&join(store, DIR))?;
+    let is_note = |path: &&String| path.ends_with(".md") && dirname(path) == directory;
+    Ok(paths.iter().filter(is_note).cloned().collect())
 }
 
-/// The SHA-256 of the note's bytes, or None when it is missing or no
-/// regular file.
+/// The SHA-256 of the note's bytes, or None when it cannot be read.
 pub fn digest(path: &str) -> Option<String> {
-    let data = read_regular(path, u64::MAX).ok()??;
+    let data = fsx::read_file(path).ok()??;
     Some(sha256(&data))
 }
 
@@ -493,37 +400,19 @@ pub fn check(
 
 // --- `handoff lint` ----------------------------------------------------------
 
-/// Every `*.md` file in the sidecar's [`DIR`], sorted. One whose name is
-/// not UTF-8, or that cannot be told to be a file, is an error.
+/// Every `*.md` file in the sidecar's [`DIR`], sorted.
 pub fn notes(store: &str) -> io::Result<Vec<String>> {
     let directory = join(store, DIR);
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
-        Err(e) if is_missing(&e) => {
-            return Ok(Vec::new());
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
     let mut paths = Vec::new();
     for entry in entries {
-        let name = entry?.file_name();
-        if !name.as_bytes().ends_with(b".md") {
-            continue;
-        }
-        let Some(name) = name.to_str() else {
-            let shown = name.to_string_lossy();
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{shown}: the name is not UTF-8"),
-            ));
-        };
-        let path = join(&directory, name);
-        match fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => paths.push(path),
-            Ok(_) => {}
-            // Gone since it was listed.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+        let path = join(&directory, &entry?.file_name().to_string_lossy());
+        if path.ends_with(".md") && fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            paths.push(path);
         }
     }
     paths.sort();
@@ -585,11 +474,9 @@ fn outline<'a>(lines: impl Iterator<Item = &'a str>, first: usize) -> Outline {
 
 /// The lint of one note: the header's form, the file's name against
 /// `branch:`, the sections against the manifest's, and, given a limit,
-/// each section's length. A branch Git could not check leaves the lint
-/// incomplete. It serves the command line, which has no deadline: a passed
-/// one would read as such a failure.
-pub fn lint(git: &Git, path: &str, settings: &HandoffSettings, report: &mut Report) {
-    let data = match read_regular(path, u64::MAX) {
+/// each section's length.
+pub fn lint(path: &str, settings: &HandoffSettings, report: &mut Report) {
+    let data = match fsx::read_file(path) {
         Ok(Some(data)) => data,
         Ok(None) => return report.unchecked("unreadable", format!("{path}: no such file")),
         Err(e) => return report.unchecked("unreadable", format!("{path}: {e}")),
@@ -602,7 +489,7 @@ pub fn lint(git: &Git, path: &str, settings: &HandoffSettings, report: &mut Repo
     let mut lines =
         markdown::lines(text.as_bytes()).map(|line| str::from_utf8(line).expect("a UTF-8 line"));
     let before = report.lines.len();
-    lint_header(git, path, &mut lines, report);
+    lint_header(path, &mut lines, report);
     lint_sections(path, &outline(lines, 3), settings, report);
     if report.lines.len() == before {
         report.add("ok", path);
@@ -610,12 +497,7 @@ pub fn lint(git: &Git, path: &str, settings: &HandoffSettings, report: &mut Repo
 }
 
 /// The header's form, and the file's name against `branch:`.
-fn lint_header<'a>(
-    git: &Git,
-    path: &str,
-    lines: &mut impl Iterator<Item = &'a str>,
-    report: &mut Report,
-) {
+fn lint_header<'a>(path: &str, lines: &mut impl Iterator<Item = &'a str>, report: &mut Report) {
     // `key: value`, with one space after the colon.
     let mut field = |n: usize, key: &str| {
         let value = lines
@@ -630,24 +512,13 @@ fn lint_header<'a>(
     let branch = field(1, "branch");
     let head = field(2, "head");
     if let Some(branch) = branch {
-        match valid_branch(git, path, branch) {
-            Ok(true) => {
-                let expected = note_name(branch) + ".md";
-                if basename(path) != expected {
-                    report.problem(
-                        "name",
-                        format!("{path}: the note of {branch} is {expected}"),
-                    );
-                }
-            }
-            Ok(false) => report.problem(
-                "header",
-                format!("{path}: line 1: '{branch}' is not a full branch ref, refs/heads/..."),
-            ),
-            Err(e) => report.unchecked(
-                "unchecked",
-                format!("{path}: line 1: git could not check the branch: {e}"),
-            ),
+        let expected = note_name(branch) + ".md";
+        if !branch.starts_with("refs/heads/") {
+            let why = format!("'{branch}' is not a full branch ref, refs/heads/...");
+            report.problem("header", format!("{path}: line 1: {why}"));
+        } else if basename(path) != expected {
+            let why = format!("the note of {branch} is {expected}");
+            report.problem("name", format!("{path}: {why}"));
         }
     }
     if let Some(head) = head.filter(|h| *h != UNBORN && !is_object_id(h)) {
@@ -708,20 +579,8 @@ fn lint_sections(path: &str, found: &Outline, settings: &HandoffSettings, report
     }
 }
 
-/// Whether `branch` is a full branch ref Git accepts. Git checks it from
-/// the note's directory, which need be in no repository.
-fn valid_branch(git: &Git, path: &str, branch: &str) -> Result<bool, git::Error> {
-    // No program takes a NUL, and no ref holds one.
-    if !branch.starts_with("refs/heads/") || branch.contains('\0') {
-        return Ok(false);
-    }
-    Ok(git
-        .ask(&["check-ref-format", branch], dirname(path))?
-        .is_some())
-}
-
 /// The lint of every note of the sidecar `store`.
-pub fn lint_all(git: &Git, store: &str, settings: &HandoffSettings, report: &mut Report) {
+pub fn lint_all(store: &str, settings: &HandoffSettings, report: &mut Report) {
     let paths = match notes(store) {
         Ok(paths) => paths,
         Err(e) => return report.unchecked("unreadable", format!("{}/: {e}", join(store, DIR))),
@@ -730,7 +589,7 @@ pub fn lint_all(git: &Git, store: &str, settings: &HandoffSettings, report: &mut
         report.add("none", format!("{}/: no notes", join(store, DIR)));
     }
     for path in paths {
-        lint(git, &path, settings, report);
+        lint(&path, settings, report);
     }
 }
 
@@ -741,12 +600,12 @@ pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report
         Ok(paths) => paths,
         Err(e) => return report.unchecked("unreadable", format!("{}/: {e}", join(store, DIR))),
     };
-    let names = paths
-        .iter()
-        .filter_map(|path| basename(path).strip_suffix(".md"));
-    let path = |name: &str| named_path(store, name);
-    for path in unmatched(names, live, path).into_iter().map(path) {
-        let named = match read_header(&path) {
+    let is_live = |path: &String| {
+        let name = basename(path).strip_suffix(".md");
+        name.is_some_and(|name| live.contains(name))
+    };
+    for path in paths.iter().filter(|path| !is_live(path)) {
+        let named = match read_header(path) {
             Ok(Some(Header {
                 branch: Some(branch),
                 ..
@@ -767,7 +626,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::base::testdir::{TestDir, fifo};
+    use crate::base::testdir::TestDir;
     use crate::git::fixture::Fixture;
     use crate::rt::Deadline;
 
@@ -846,7 +705,7 @@ mod tests {
 
         fn lint(&self, path: &str, settings: &HandoffSettings) -> Report {
             let mut report = Report::new();
-            lint(&self.fx.git(), path, settings, &mut report);
+            lint(path, settings, &mut report);
             // Every finding but ok needs the user.
             let found = report.lines.iter().any(|(state, _)| *state != "ok");
             assert_eq!(report.attention, found, "{:?}", report.lines);
@@ -856,12 +715,7 @@ mod tests {
         /// Every note of the store, linted against [`SECTIONS`].
         fn all(&self) -> Report {
             let mut report = Report::new();
-            lint_all(
-                &self.fx.git(),
-                self.store(),
-                &settings(SECTIONS, None),
-                &mut report,
-            );
+            lint_all(self.store(), &settings(SECTIONS, None), &mut report);
             report
         }
     }
@@ -946,14 +800,9 @@ mod tests {
     }
 
     #[test]
-    fn header_lines_end_at_cr_lf_or_crlf() {
+    fn header_lines_end_at_lf_or_crlf() {
         assert_eq!(
             header("branch: refs/heads/a\r\nhead: unborn\r\n"),
-            fields("refs/heads/a", "unborn")
-        );
-        // Python ended them at LF only, so this note was stale.
-        assert_eq!(
-            header("branch: refs/heads/a\rhead: unborn\r"),
             fields("refs/heads/a", "unborn")
         );
     }
@@ -970,61 +819,12 @@ mod tests {
         );
     }
 
-    // Python's CheckTest.test_a_header_line_too_long.
-    #[test]
-    fn a_header_line_holds_16_kib() {
-        // `branch: ` is 8 bytes.
-        let fits = format!(
-            "branch: {}\r\nhead: {}\r\n",
-            "a".repeat(16376),
-            "b".repeat(16378)
-        );
-        let got = header(fits).unwrap();
-        assert_eq!(got.branch.map(|b| b.len()), Some(16376));
-        assert_eq!(got.head.map(|h| h.len()), Some(16378));
-        let over = format!("branch: {}\nhead: unborn\n", "a".repeat(16377));
-        assert_eq!(header(over), Some(Header::default()));
-    }
-
-    #[test]
-    fn a_header_line_too_long_ends_the_header() {
-        let long = format!(
-            "branch: refs/heads/{}\nhead: {HEAD}\n",
-            "a".repeat(HEADER_LINE_MAX)
-        );
-        assert_eq!(header(long), Some(Header::default()));
-        let fits = "a".repeat(HEADER_LINE_MAX - "branch: refs/heads/".len());
-        let got = header(format!("branch: refs/heads/{fits}\nhead: {HEAD}\n")).unwrap();
-        assert_eq!(got.head.as_deref(), Some(HEAD));
-        // Unlike Python, the limit counts bytes: 9,000 `é` are 18,000.
-        let wide = "\u{e9}".repeat(9000);
-        assert_eq!(
-            header(format!("branch: {wide}\nhead: unborn\n")),
-            Some(Header::default())
-        );
-        let got = header(format!(
-            "branch: a\nhead: {}",
-            "b".repeat(HEADER_LINE_MAX + 10)
-        ))
-        .unwrap();
-        assert_eq!(got.branch.as_deref(), Some("a"));
-        assert_eq!(got.head, None);
-    }
-
     #[test]
     fn a_missing_note_has_no_header_and_what_is_no_regular_file_is_an_error() {
         let dir = TestDir::new();
         let missing = join(dir.path(), "none.md");
         assert!(read_header(&missing).unwrap().is_none());
-        assert!(read_header(&join(&missing, "below.md")).unwrap().is_none());
-        let file = join(dir.path(), "file");
-        fs::write(&file, "").unwrap();
-        assert!(read_header(&join(&file, "below.md")).unwrap().is_none());
         assert!(read_header(dir.path()).is_err());
-        let pipe = join(dir.path(), "pipe.md");
-        fifo(&pipe);
-        // Opened without blocking, then refused.
-        assert!(read_header(&pipe).is_err());
         let link = join(dir.path(), "link.md");
         fs::write(join(dir.path(), "target"), "branch: refs/heads/a\n").unwrap();
         symlink("target", &link).unwrap();
@@ -1105,16 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bisect_from_a_commit_is_detached_even_with_a_branch_of_that_name() {
-        let fx = Fixture::repo_with_commit();
-        let head = fx.head();
-        fx.setup(&["branch", &head]);
-        fx.setup(&["checkout", "-q", "--detach"]);
-        write_file(&join(fx.path(), ".git/BISECT_START"), format!("{head}\n"));
-        assert_eq!(branch(&fx), None);
-    }
-
-    #[test]
     fn refs_keep_unusual_characters() {
         let fx = Fixture::repo_with_commit();
         fx.setup(&["checkout", "-q", "-b", "topic\u{a0}"]);
@@ -1172,18 +962,6 @@ mod tests {
         let mut fx = Fixture::repo_with_commit();
         fx.deadline = Deadline::passed();
         assert!(head_snapshot(&fx.git(), fx.path()).is_err());
-    }
-
-    #[test]
-    fn a_git_state_file_that_is_no_regular_file_names_no_branch() {
-        let fx = Fixture::repo_with_commit();
-        fx.setup(&["checkout", "-q", "--detach"]);
-        let git_dir = join(fx.path(), ".git");
-        fs::create_dir_all(join(&git_dir, "rebase-merge")).unwrap();
-        // Read without blocking.
-        fifo(&join(&git_dir, "rebase-merge/head-name"));
-        fifo(&join(&git_dir, "BISECT_START"));
-        assert_eq!(branch(&fx), None);
     }
 
     #[test]
@@ -1309,7 +1087,7 @@ mod tests {
             found(&case.main(plain_note("refs/heads/main", "abc")), "header"),
             ["line 2: 'abc' is neither a full commit id nor unborn"]
         );
-        for branch in ["refs/heads/a..b", "refs/tags/v1", "main/x"] {
+        for branch in ["refs/tags/v1", "main/x"] {
             let report = case.main(plain_note(branch, HEAD));
             assert_eq!(found(&report, "header").len(), 1, "{branch}");
         }
@@ -1414,26 +1192,6 @@ mod tests {
     }
 
     #[test]
-    fn a_nul_in_the_branch() {
-        let report = Lint::new().main(plain_note("refs/heads/main\0", HEAD));
-        assert_eq!(
-            found(&report, "header"),
-            ["line 1: 'refs/heads/main\0' is not a full branch ref, refs/heads/..."]
-        );
-    }
-
-    #[test]
-    fn closing_hashes_alone_make_an_empty_heading() {
-        let text = note("refs/heads/main", HEAD, "## ###\n");
-        let report =
-            Lint::new().run_with("refs/heads/main", text, settings(["###", "b", "c"], None));
-        assert_eq!(
-            found(&report, "section"),
-            ["line 4: section '' is not one of '###', 'b', 'c'"]
-        );
-    }
-
-    #[test]
     fn an_unclosed_fence() {
         let report = Lint::new().main(note(
             "refs/heads/main",
@@ -1448,91 +1206,10 @@ mod tests {
     }
 
     #[test]
-    fn only_spaces_and_tabs_are_blank() {
-        let over = format!("## Next\n{}\u{a0}\n", "- x\n".repeat(3));
-        let report = Lint::new().run(
-            "refs/heads/main",
-            note("refs/heads/main", HEAD, &over),
-            Some(3),
-        );
-        assert_eq!(found(&report, "too-long").len(), 1);
-    }
-
-    #[test]
     fn not_utf8() {
         let report = Lint::new().main(b"branch: refs/heads/main\nhead: unborn\n\xff\n");
         assert_eq!(states(&report), ["invalid"]);
         assert!(report.attention && !report.incomplete);
-    }
-
-    #[test]
-    fn a_lone_cr_ends_a_line_in_the_lint_too() {
-        // Python read `Next\r## Other` as one title.
-        let report = Lint::new().body("## Next\r## Other\r");
-        assert_eq!(
-            found(&report, "section"),
-            ["line 5: section 'Other' is not one of 'Next', 'Dropped', 'Done'"]
-        );
-        let text = plain_note("refs/heads/main", HEAD).replace('\n', "\r");
-        assert_eq!(states(&Lint::new().main(text)), ["ok"]);
-    }
-
-    #[test]
-    fn a_branch_git_cannot_check_leaves_the_lint_incomplete() {
-        // Git that does not start, and Git that fails, such as on a broken
-        // config.
-        for body in [None, Some("#!/bin/sh\nexit 128\n")] {
-            let case = Lint {
-                fx: Fixture::with_program("git", body),
-            };
-            let report = case.main(plain_note("refs/heads/main", HEAD));
-            assert_eq!(states(&report), ["unchecked"], "{body:?}");
-            assert!(report.incomplete);
-        }
-    }
-
-    #[test]
-    fn a_note_that_is_no_regular_file_is_not_read() {
-        let case = Lint::new();
-        let path = note_path(case.store(), "refs/heads/main");
-        fs::create_dir_all(dirname(&path)).unwrap();
-        fifo(&path);
-        // Read without blocking, then refused.
-        let report = case.run_path(&path);
-        assert_eq!(states(&report), ["unreadable"]);
-        let report = case.run_path(&format!("{path}.gone"));
-        assert_eq!(states(&report), ["unreadable"]);
-    }
-
-    #[test]
-    fn a_note_that_cannot_be_listed_leaves_the_lint_incomplete() {
-        let case = Lint::new();
-        let store = case.store();
-        write_note(
-            store,
-            "refs/heads/main",
-            plain_note("refs/heads/main", HEAD),
-        );
-        // A symlink to itself: Python's is_file raises too.
-        symlink("loop.md", join(&join(store, DIR), "loop.md")).unwrap();
-        assert!(notes(store).is_err());
-        let report = case.all();
-        assert_eq!(states(&report), ["unreadable"]);
-        assert!(report.incomplete);
-    }
-
-    // macOS refuses such a name.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_note_whose_name_is_not_utf8_is_an_error() {
-        use std::ffi::OsStr;
-        let case = Lint::new();
-        let dir = join(case.store(), DIR);
-        fs::create_dir_all(&dir).unwrap();
-        let name = OsStr::from_bytes(b"main\xff.md");
-        fs::write(std::path::Path::new(&dir).join(name), "").unwrap();
-        let error = notes(case.store()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
@@ -1543,6 +1220,10 @@ mod tests {
         let report = case.all();
         // A directory named like a note is not one.
         assert_eq!(states(&report), ["none"]);
+        assert_eq!(
+            states(&case.run_path(&format!("{path}.gone"))),
+            ["unreadable"]
+        );
         let report = case.run_path(&path);
         assert_eq!(states(&report), ["unreadable"]);
         assert!(report.incomplete);
@@ -1579,9 +1260,6 @@ mod tests {
     fn a_handoff_directory_that_cannot_be_read_leaves_the_lint_incomplete() {
         let case = Lint::new();
         fs::write(join(case.store(), DIR), "").unwrap();
-        assert_eq!(notes(case.store()).unwrap(), Vec::<String>::new());
-        fs::remove_file(join(case.store(), DIR)).unwrap();
-        symlink(DIR, join(case.store(), DIR)).unwrap();
         let report = case.all();
         assert_eq!(states(&report), ["unreadable"]);
         assert!(report.incomplete);

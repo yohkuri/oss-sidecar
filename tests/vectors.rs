@@ -74,18 +74,6 @@ fn translation_cases_match_python() {
                 let name = translations::translation_name(str_arg(row, 0), str_arg(row, 1));
                 Value::from(name)
             }
-            "placement" => {
-                let docs = row["args"][0].as_array().expect("documents").iter();
-                let docs: Vec<&str> = docs.map(|doc| doc.as_str().expect("a path")).collect();
-                let ignore_case = row["args"][2].as_bool().expect("a flag");
-                let limit = row["args"][3].as_u64().expect("a length") as usize;
-                let problems =
-                    translations::placement_problems(&docs, str_arg(row, 1), ignore_case, limit);
-                problems
-                    .into_iter()
-                    .map(|(doc, why)| (doc, Value::from(why)))
-                    .collect()
-            }
             other => panic!("unknown operation {other}"),
         }))
     });

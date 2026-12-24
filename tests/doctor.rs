@@ -1531,11 +1531,6 @@ fn notes_that_no_branch_has_are_told() {
     fx.commit_sidecar("a");
     finds(&fx, 0, &[]);
 
-    // As where main.md opens Main.md, on a file system that ignores case.
-    let [live, spelled] =
-        ["main", "spelled"].map(|name| fx.at(&format!("foo-local/handoff/{name}.md")));
-    fs::hard_link(live, &spelled).unwrap();
-    finds(&fx, 0, &[]);
     let bare = note("bare", "no header\n");
     let gone = note("gone", "branch: refs/heads/gone\nhead: x\n");
     let told = |path: &str, header: &str| {

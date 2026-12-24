@@ -305,7 +305,7 @@ fn check_handoff(table: &Value) -> Result<HandoffSettings, &'static str> {
 
 /// A translation suffix: not empty, with no path separator or control
 /// character.
-pub fn valid_suffix(value: &str) -> bool {
+fn valid_suffix(value: &str) -> bool {
     !value.is_empty()
         && !value
             .chars()
