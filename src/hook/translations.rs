@@ -561,7 +561,7 @@ pub fn at_stop(
             return Ok(stopped);
         }
     };
-    // Asked of Git once, when needed. The own record was read by then.
+    // Asked of Git once, when needed.
     let mut unusable = None;
     let unread = catalog.unread();
     let mut waiting = None;
@@ -611,6 +611,8 @@ pub fn at_stop(
             waiting = unread;
             continue;
         }
+        // Every record was read, the own one too, so only the sidecar can be
+        // in the way.
         let unusable = match &unusable {
             Some(why) => why,
             None => unusable.insert(tr::unusable(git, store)?),

@@ -1520,7 +1520,7 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     writing one note, the later write wins; Claude Code's Edit and Write tools
     do not refuse to overwrite a file changed since it was read (docs). The hook
     does not see a write through a shell command, or one that spells the note's
-    path in another case, so such a write counts as another's
+    directory in another case, so such a write counts as another's
 
 - **Writes to another branch's note.** After a file-tool write to a note other
   than the current branch's, the hook gives a notice right away, as for a write
@@ -1711,8 +1711,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   Stop passes its deadline before saving, since the next turn takes a new base.
   The hook keeps no digest for a write whose check failed, as when
   `.untranslated` cannot be read, or that names the file in another case than
-  Git does, and the digest of an earlier write stays; such a write counts only
-  as a change Stop finds. Where the agent gives turn ids, a turn start with the
+  Git does; such a write counts only as a change Stop finds. The digest of an
+  earlier write may stay. Where the agent gives turn ids, a turn start with the
   id of the turn already noted keeps its base, in case a message sent while a
   turn runs starts one. A document blocks at most once per write: after Stop has
   blocked on it, it blocks again only once the session writes it again, so a

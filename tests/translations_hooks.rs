@@ -437,6 +437,19 @@ fn an_unreadable_record_never_blocks() {
 }
 
 #[test]
+fn a_write_tells_why_the_own_sets_record_cannot_be_used() {
+    let tx = Tx::new();
+    let record = tx.at("foo-local/translations/main/.record.json");
+    put(&record, "not json\n");
+    let context = tx.edit("# foo\n\nMore.\n").context();
+    let told = format!(
+        "you changed the public document {}, but {record}",
+        tx.readme()
+    );
+    assert!(context[0].contains(&told), "{context:?}");
+}
+
+#[test]
 fn what_keeps_a_translation_from_being_recorded_is_told_to_the_user_too() {
     let tx = Tx::new();
     put(&tx.at("foo-local/.gitignore"), ".state/\n");

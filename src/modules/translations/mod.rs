@@ -59,7 +59,8 @@ pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
 }
 
 /// Why `tr record` would refuse any translation in the worktree's own set:
-/// the sidecar takes none, or the set's record cannot be used.
+/// the sidecar takes none, or the set's record cannot be used. That HEAD is
+/// on a branch is for the caller to check.
 pub fn record_problem(
     git: &Git,
     store: &str,
