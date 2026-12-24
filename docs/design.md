@@ -812,29 +812,27 @@ Codex decides for each `.codex/` it finds, from the saved decisions in the
 project root, then for the main checkout's root, trying the canonical spelling
 of each path before the one given (codex-cli 0.173.0 and 0.174.0, measured, in a
 main checkout and in a linked worktree: `codex-trust-order`, which calls no
-model and also records the tool's answer for each case). The canonical spelling
-resolves symlinks and, on macOS, letter case (measured). Keys match exactly on
-macOS and Linux, so a key with a trailing slash matches nothing (measured on
-macOS); on Windows, Codex also tries the key in lowercase (source). The project
-root is the nearest directory with a `.git` file, such as a linked worktree's,
-or a `.git` directory holding `HEAD`; Codex passes over a `.git` directory
-without one (measured). Where a `.git` directory holds `HEAD` but Git does not
-accept it as a repository, as in a broken nested repository, Codex loaded
-neither the `.codex/` in that directory nor the one in the enclosing
-repository's root, though the enclosing one was trusted (measured); from the
-source, Codex takes that directory as the project root, while Git takes the
-enclosing one. `doctor` and `oss-sidecar codex` go by Git there. So `doctor`
-lists that directory's `.codex/` by the trust of the enclosing repository, and
-`oss-sidecar codex` counts from Git's top level: with the default markers,
-started below such a directory, it checks every `.codex/` Codex would load there
-and more (source). A linked worktree has a main checkout's root only while its
-Git metadata leads there and back. The tool tries the same keys in the same
-order and matches them exactly, as on macOS and Linux, without the lowercase try
-on Windows (source); `codex-trust-order` records the level the tool decides
-beside the layers Codex loads, not the key either takes it from. It reads only
-the user's `config.toml`, not `/etc/codex/config.toml`, a profile or managed
-settings, and when `project_root_markers` is set there, `doctor` says it cannot
-tell and the hooks do not warn.
+model). The canonical spelling resolves symlinks and, on macOS, letter case
+(measured). Keys match exactly on macOS and Linux, so a key with a trailing
+slash matches nothing (measured on macOS); on Windows, Codex also tries the key
+in lowercase (source). The project root is the nearest directory with a `.git`
+file, such as a linked worktree's, or a `.git` directory holding `HEAD`; Codex
+passes over a `.git` directory without one (measured). Where a `.git` directory
+holds `HEAD` but Git does not accept it as a repository, as in a broken nested
+repository, Codex loaded neither the `.codex/` in that directory nor the one in
+the enclosing repository's root, though the enclosing one was trusted
+(measured); from the source, Codex takes that directory as the project root,
+while Git takes the enclosing one. `doctor` and `oss-sidecar codex` go by Git
+there. So `doctor` lists that directory's `.codex/` by the trust of the
+enclosing repository, and `oss-sidecar codex` counts from Git's top level: with
+the default markers, started below such a directory, it checks every `.codex/`
+Codex would load there and more (source). A linked worktree has a main
+checkout's root only while its Git metadata leads there and back. The tool tries
+the same keys in the same order and matches them exactly, as on macOS and Linux,
+without the lowercase try on Windows (source). It reads only the user's
+`config.toml`, not `/etc/codex/config.toml`, a profile or managed settings, and
+when `project_root_markers` is set there, `doctor` says it cannot tell and the
+hooks do not warn.
 
 Many users trust their checkouts anyway, because trust also sets Codex's
 defaults: with no explicit approval policy or sandbox, a trusted project gets

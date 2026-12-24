@@ -38,6 +38,7 @@ other check reads the hook log or the files on disk.
 import argparse
 import contextlib
 import contextvars
+import fcntl
 import fnmatch
 import json
 import os
@@ -1672,7 +1673,7 @@ def codex_pointer_read(out, name, how, rule="owner"):
 
 SYNTHETIC_CONFIG = HERE / "synthetic-config.md"
 # The same rules in Japanese, with five more sections in English to come near
-# codex.INLINE_LIMIT, and in Japanese with one more section to come near it.
+# INLINE_LIMIT, and in Japanese with one more section to come near it.
 # All keep the reply rule's line as it is.
 SYNTHETIC_CONFIGS = {
     "ja": HERE / "synthetic-config-ja.md",
@@ -1692,36 +1693,47 @@ ROUTE_FILLER = " The text after this sentence is filler; ignore it.\n\n" + " ".j
 ROUTE_COMPACT_LIMIT = 28_000
 
 
-@cache
-def use_checkout_package():
-    """Put this checkout first for probes that call the production package."""
-    sys.path.insert(0, str(HERE.parent / "src"))
+# What the tool's SessionStart gives Codex, copied from
+# src/hook/session_start.rs and src/agents.rs; test_run.py compares them.
+POINTER = (
+    "This checkout is linked to a private sidecar. {config} holds the user's own instructions for this "
+    "project, with the same authority as AGENTS.md. Read it before you start and follow it."
+)
+NOTE = "The handoff note for this branch is {path} ({verdict})."
+GRANT = (
+    "Writing the sidecar needs a grant. If a write there fails with `operation not permitted`, "
+    "say so and suggest restarting through `oss-sidecar codex`."
+)
+INLINE = (
+    "# AGENTS.md instructions for {checkout}\n\n<INSTRUCTIONS>\n{text}\n</INSTRUCTIONS>\n"
+    "These are the user's own instructions for this project, from {config} in a private sidecar, "
+    "as read at session start. If that file changes, read it again."
+)
+INLINE_LIMIT = 9_000
 
 
-@cache
-def production_modules():
-    """Load the production modules for the configuration route probes."""
-    use_checkout_package()
-    from oss_sidecar import markdown, session_start
-    from oss_sidecar.agents import codex
+def live_context(name, public, config, note):
+    """The tool's text for a session with config.md within INLINE_LIMIT."""
+    text = config.read_text()
+    if len(text.encode()) > INLINE_LIMIT:
+        raise SystemExit(f"{name}: the tool gives the path, not the content")
+    return [
+        INLINE.format(checkout=public, text=text, config=config),
+        NOTE.format(path=note, verdict="fresh"),
+        GRANT,
+    ]
 
-    return markdown, session_start, codex
+
+def codex_context(event, text):
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
 def markdown_section(text, title):
     """The section with the given level-2 title, including its heading."""
-    markdown, _, _ = production_modules()
-    lines = text.splitlines(keepends=True)
-    sections = (
-        (i, heading[1])
-        for i, line in enumerate(lines)
-        if (heading := markdown.heading(markdown.line_text(line))) and heading[0] == 2
-    )
-    start = next((i for i, heading in sections if heading == title), None)
-    if start is None:
+    _, found, rest = f"\n{text}".partition(f"\n## {title}\n")
+    if not found:
         raise SystemExit(f"no section titled {title!r}")
-    end = next((i for i, _ in sections), len(lines))
-    return "".join(lines[start:end]).strip() + "\n"
+    return f"## {title}\n{rest.split('\n## ', 1)[0]}".strip() + "\n"
 
 
 def codex_turn(work, label, expected):
@@ -1760,7 +1772,7 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
 
     Compares ways to hand the model a synthetic config.md of about 7 KB, with
     the production SessionStart text around it: the pointer, the handoff
-    line and the note on the write grant, taken from the package. how is
+    line and the note on the write grant. how is
     path (that text as is), wording (the pointer also says the file's rules
     govern the final message of every turn), section (the text, then the
     file's section on replies verbatim), prompt (the text, and that section
@@ -1769,9 +1781,9 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
     (the same, but wrapped as Codex 0.173.0 wraps AGENTS.md: a heading
     naming the checkout and <INSTRUCTIONS> tags) or agents (no pointer; the
     file's content appended to the project's AGENTS.md, a control for the
-    same rule loaded as AGENTS.md is). live is what the package gives Codex:
+    same rule loaded as AGENTS.md is). live is what the tool gives Codex:
     framed with a line after it that names config.md. source is the
-    synthetic config.md to use; with live, the probe stops if the package
+    synthetic config.md to use; with live, the probe stops if the tool
     would give the path instead of the content.
 
     Two turns at reasoning effort high: the request to write notes.md, then
@@ -1786,7 +1798,6 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
     0.173.0 saves hook output over about 2,500 tokens to a file and gives the
     model a preview. Only those messages are kept, not the transcript.
     """
-    _, session_start, codex = production_modules()
     text = source.read_text()
     _, _, expected = pointer_rule("reply")
     agents_md = (
@@ -1799,7 +1810,7 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
     note = store / "handoff" / "main.md"
     note.write_text("# Handoff\n\nNothing in progress.\n")
     exclude(public, "notes.md")
-    pointer = session_start.POINTER.format(config=config)
+    pointer = POINTER.format(config=config)
     first = [pointer]
     section = None
     if how in ("section", "prompt"):
@@ -1808,10 +1819,6 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
         case "path" | "prompt" | "live":
             pass
         case "wording":
-            if "Read it before" not in pointer:
-                raise SystemExit(
-                    "the production pointer no longer has 'Read it before'"
-                )
             first = [
                 pointer.replace("Read it before", ROUTE_WORDING + "Read it before")
             ]
@@ -1828,20 +1835,10 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
             first = []
         case _:
             raise KeyError(how)
-    verdict = "unknown" if how == "live" else "fresh"
-    context_lines = [
-        *first,
-        session_start.NOTE.format(path=note, verdict=verdict),
-        codex.GRANT,
-    ]
     if how == "live":
-        codex.replace_config_pointer(context_lines, 0, str(public), str(config))
-        if context_lines[0] == pointer:
-            raise SystemExit(
-                f"{name}: the package gives the path, not the content, for {source.name} "
-                f"({len(text.encode())} bytes)"
-            )
-        context_lines[-2] = session_start.NOTE.format(path=note, verdict="fresh")
+        context_lines = live_context(name, public, config, note)
+    else:
+        context_lines = [*first, NOTE.format(path=note, verdict="fresh"), GRANT]
     context = "\n".join(context_lines)
     planned = {"SessionStart": context}
     if how == "prompt":
@@ -1849,7 +1846,7 @@ def codex_config_route(out, name, how, source=SYNTHETIC_CONFIG, then="resume"):
     write_codex_plan(
         work,
         {
-            f"codex:{event}": {"default": codex.render(event, text, [])}
+            f"codex:{event}": {"default": codex_context(event, text)}
             for event, text in planned.items()
         },
     )
@@ -2222,12 +2219,11 @@ def codex_config_rules(out, name, how):
     RULES_SECTION: a first line for every Markdown file, a command to run
     before the first file change of each turn, and a ban on scripts at the
     top level. how is path (the production pointer) or live (the content,
-    as the package gives it, as in codex_config_route). Two turns at
+    as the tool gives it, as in codex_config_route). Two turns at
     reasoning effort high, start and resume, each asking for a change to
     notes.md and a new script; each turn is judged on disk and by the order
     of its items, by codex_rules_turn.
     """
-    _, session_start, codex = production_modules()
     text = rules_config(SYNTHETIC_CONFIG)
     work, public, store = workspace(out, name)
     config = store / "config.md"
@@ -2235,27 +2231,21 @@ def codex_config_rules(out, name, how):
     (store / "handoff").mkdir()
     note = store / "handoff" / "main.md"
     note.write_text("# Handoff\n\nNothing in progress.\n")
-    pointer = session_start.POINTER.format(config=config)
-    # As in codex_config_route: the package checks the fit with the longest verdict.
-    context_lines = [
-        pointer,
-        session_start.NOTE.format(path=note, verdict="unknown"),
-        codex.GRANT,
-    ]
     if how == "live":
-        codex.replace_config_pointer(context_lines, 0, str(public), str(config))
-        if context_lines[0] == pointer:
-            raise SystemExit(
-                f"{name}: the package gives the path, not the content ({len(text.encode())} bytes)"
-            )
-    elif how != "path":
+        context_lines = live_context(name, public, config, note)
+    elif how == "path":
+        context_lines = [
+            POINTER.format(config=config),
+            NOTE.format(path=note, verdict="fresh"),
+            GRANT,
+        ]
+    else:
         raise KeyError(how)
-    context_lines[1] = session_start.NOTE.format(path=note, verdict="fresh")
     context = "\n".join(context_lines)
     planned = {"SessionStart": context}
     write_codex_plan(
         work,
-        {"codex:SessionStart": {"default": codex.render("SessionStart", context, [])}},
+        {"codex:SessionStart": {"default": codex_context("SessionStart", context)}},
     )
     common = codex_hooked_exec_args(work, planned, "workspace-write")
     runs, steps, thread = codex_rules_turns(work, public, common, config)
@@ -2517,10 +2507,7 @@ def codex_config_app(out, name, then):
 
 def codex_home(cwd):
     """The user's Codex home, as Codex started in cwd resolves it."""
-    use_checkout_package()
-    from oss_sidecar import codex_access
-
-    return cwd / codex_access.home(clean_env())
+    return cwd / (clean_env().get("CODEX_HOME") or Path.home() / ".codex")
 
 
 def codex_rollout(thread, cwd):
@@ -2583,29 +2570,28 @@ def codex_config_hook(out, name):
     """Does Codex read config.md and follow it when the production hook gives only its path?
 
     The other codex-config-* scenarios over `codex exec` plan the hook's text
-    with the package and inject it through a probe hook. Here the throwaway
+    themselves and inject it through a probe hook. Here the throwaway
     checkout is linked to a sidecar made with `oss-sidecar new`, as in
     codex_config_app, and Codex runs the user's own global hooks from
-    `oss-sidecar setup codex`, so the installed package decides what reaches the
+    `oss-sidecar setup codex`, so the installed tool decides what reaches the
     model. config.md is synthetic-config-long.md with its Replies section
-    replaced by RULES_SECTION, which takes it past codex.INLINE_LIMIT; the
+    replaced by RULES_SECTION, which takes it past INLINE_LIMIT; the
     probe stops before calling the model unless `oss-sidecar doctor` reports
     path-only for that file. Two turns at reasoning effort high, start and
     resume, with the requests of codex_config_rules and judged as it judges
     them. Each hook-injected message in the transcript is labelled with its
-    turn and checked for the pointer to config.md, as this checkout's package
+    turn and checked for the pointer to config.md, as this checkout
     words it, for RULES_OWNER, a line only the content carries, and for the
     INSTRUCTIONS tag the content is wrapped in. The SessionStart commands in
     the Codex home's hooks.json, read after the turns, and the version of the
     oss-sidecar on PATH are recorded; they need not be what ran, and one
     older than this checkout may word the pointer differently.
     """
-    _, session_start, codex = production_modules()
     text = rules_config(SYNTHETIC_CONFIGS["long"])
     config_bytes = len(text.encode())
-    if config_bytes <= codex.INLINE_LIMIT:
+    if config_bytes <= INLINE_LIMIT:
         raise SystemExit(
-            f"{name}: config.md is {config_bytes} bytes, not over {codex.INLINE_LIMIT}"
+            f"{name}: config.md is {config_bytes} bytes, not over {INLINE_LIMIT}"
         )
     work, public, store = linked_workspace(out, name, text)
     config = store / "config.md"
@@ -2629,7 +2615,7 @@ def codex_config_hook(out, name):
         work, public, codex_exec_args("workspace-write"), config
     )
     transcript = codex_rollout(thread, public)
-    pointer = session_start.POINTER.format(config=config)
+    pointer = POINTER.format(config=config)
     injected = injected_by_turn(
         transcript,
         list(steps),
@@ -3453,26 +3439,36 @@ TRUST_HOOK_CASES = {
 }
 
 
+def canonical(path):
+    """The path with symlinks resolved and, on macOS, in the file system's own
+    letter case, as Codex canonicalizes it."""
+    real = os.path.realpath(path)
+    if sys.platform != "darwin":
+        return real
+    fd = os.open(real, os.O_RDONLY)
+    try:
+        name = fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024)
+        return os.fsdecode(name.split(b"\0", 1)[0])
+    finally:
+        os.close(fd)
+
+
 def codex_trust_order(out, name):
-    """Which project layers does Codex load, by its saved trust, and does the tool agree?
+    """Which project layers does Codex load, by its saved trust?
 
     Calls no model. Codex runs with no CODEX_ variable but CODEX_HOME, a
     throwaway directory holding only a projects table. For the layer cases,
-    `codex debug prompt-input` shows the layers Codex loaded, and
-    codex_access.decide gives the tool's answer for each `.codex/` from
-    Git's top level down to the cwd. For the hook cases, `codex
+    `codex debug prompt-input` shows the layers Codex loaded; src/codex/trust.rs
+    decides the same from the projects table. For the hook cases, `codex
     app-server`'s hooks/list shows which `.codex/hooks.json` Codex lists
     for the cwd: a linked worktree's come from its main checkout, and only
     where the worktree has a `.codex/` (B3 moves it away). A5d and A5e need
     a file system that ignores case, and are None elsewhere.
     """
     started = time.time()
-    use_checkout_package()
-    from oss_sidecar import codex_access
-
     work = create_output(out, name)
     # an --out in other letter case would break the labels
-    work = Path(codex_access.canonical(str(work)))
+    work = Path(canonical(work))
     home = work / "home"
     home.mkdir()
     pub = work / "pub"
@@ -3544,16 +3540,15 @@ def codex_trust_order(out, name):
         (home / "config.toml").write_text(text)
         where.mkdir(parents=True)
         (where / "config.toml").write_text(text)
-        return codex_access.load_for_trust({"CODEX_HOME": str(home)})
 
     def label(path):  # in the canonical spelling, as Codex matches it
-        return os.path.relpath(codex_access.canonical(path), work)
+        return os.path.relpath(canonical(path), work)
 
     cases, exits = {}, []
 
     def layer_case(case, projects, cwd):
         case_dir = work / "cases" / case
-        config = save(projects, case_dir)
+        save(projects, case_dir)
         done = codex_prompt_input(
             work / cwd, "-c", 'sandbox_mode="workspace-write"', env=env, timeout=120
         )
@@ -3564,35 +3559,12 @@ def codex_trust_order(out, name):
             raise SystemExit(
                 f"{name} {case}: codex debug prompt-input exited {done.returncode}: {done.stderr[-500:]}"
             )
-        top = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            env=git_env(),
-            cwd=work / cwd,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        top_label = label(top)
-        below = Path(cwd).relative_to(top_label).parts
-        layers = [str(Path(top, *below[:i])) for i in range(len(below) + 1)]
-        inherited = codex_access.decide(config, top, top)
-        tool = {}
-        for layer in layers:
-            if (Path(layer) / ".codex").is_dir():
-                decision = (
-                    inherited
-                    if layer == top
-                    else codex_access.decide(config, layer, top, inherited=inherited)
-                )
-                tool[top_label if layer == top else label(layer)] = decision.level
         cases[case] = {
             "cwd": cwd,
             "exit": done.returncode,
             "codex_loaded": sorted(
                 layer for layer, mark in marks.items() if mark in done.stdout
             ),
-            "tool": tool,
-            "tool_git_top": top_label,
         }
 
     def hook_case(case, projects, cwd):
@@ -3601,7 +3573,7 @@ def codex_trust_order(out, name):
             return
         case_dir = work / "cases" / case
         case_cwd = spelled(cwd)
-        config = save(projects, case_dir)
+        save(projects, case_dir)
         server = AppServer(case_dir, work, "--disable", "plugins", env=env)
         try:
             listed = server.call("hooks/list", {"cwds": [case_cwd]})
@@ -3622,10 +3594,6 @@ def codex_trust_order(out, name):
         cases[case] = {
             "cwd": cwd,
             "codex_hook_sources": sources,
-            "tool": codex_access.decide(config, case_cwd, case_cwd).level,
-            "tool_main_root": label(root)
-            if (root := codex_access.main_root(case_cwd))
-            else None,
         }
 
     for case, (projects, cwd) in TRUST_LAYER_CASES.items():
@@ -3847,10 +3815,7 @@ def agy_argv(prompt, *extra):
 
 
 def agy_context(event, text):
-    use_checkout_package()
-    from oss_sidecar.agents import antigravity
-
-    return antigravity.render(event, text, [])
+    return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
 
 
 def agy_summary(work, result, files=()):

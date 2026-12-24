@@ -63,7 +63,6 @@ backs, and a version is never marked verified from it.
 """
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -73,19 +72,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import NamedTuple
 
-HERE = Path(__file__).resolve().parent
-
-
-def load_probes():
-    # Loaded by path: tests/ has a run.py of its own on sys.path.
-    spec = importlib.util.spec_from_file_location("probe_run", HERE / "run.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-probes = load_probes()
+import run as probes
 
 # Scenarios that change state outside their throwaway repositories and need
 # the user's consent each time (docs/design.md, Running the probes).
@@ -1076,15 +1063,12 @@ def x_post_write_notice(r, f, s):
 
 @summary_extractor
 def x_codex_trust_order(r, f, s):
-    """What Codex loaded and what the tool decided, case by case. A case the
-    file system could not set up (null) gives no value; a null the case
-    measured, such as no saved decision or no main checkout, is "none"."""
+    """What Codex loaded, case by case. A case the file system could not set
+    up (null) gives no value."""
     for case, judged in (s.get("cases") or {}).items():
-        if not isinstance(judged, dict):
-            continue
-        for key in ("codex_loaded", "codex_hook_sources", "tool", "tool_main_root"):
-            if (value := judged.get(key, UNKNOWN)) is not UNKNOWN:
-                f.key[f"{case}.{key}"] = "none" if value is None else value
+        for key in ("codex_loaded", "codex_hook_sources"):
+            if key in (judged or {}):
+                f.key[f"{case}.{key}"] = judged[key]
 
 
 EXTRACTORS = [

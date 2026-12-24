@@ -3,14 +3,16 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import (
-    RepoTestCase,
+import run
+from fixtures import (
+    IsolatedTestCase,
     claude_permission_denied,
     claude_result,
     claude_tool_result,
@@ -23,10 +25,6 @@ from helpers import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("probe_run", ROOT / "probes" / "run.py")
-assert spec is not None and spec.loader is not None
-run = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(run)
 
 TARGETS = {"notes.md", "tools/greet.py"}
 
@@ -176,12 +174,27 @@ class RulesTurnTest(unittest.TestCase):
         self.assertIsNone(judged["check"])
 
 
+class ToolTextTest(unittest.TestCase):
+    def test_the_copies_match_the_source(self):
+        def source(name):
+            text = (ROOT / "src" / name).read_text()
+            # as Rust reads a string: a backslash at a line's end joins the lines
+            return re.sub(r"\\\n\s*", "", text).replace(r"\n", "\n")
+
+        start = source("hook/session_start.rs")
+        inline = run.INLINE.replace("</INSTRUCTIONS>", "{INLINE_CLOSE}")
+        for text in (run.POINTER, run.NOTE, inline):
+            self.assertIn(f'"{text}"', start)
+        self.assertIn(f"INLINE_LIMIT: usize = {run.INLINE_LIMIT:_};", start)
+        self.assertIn('INLINE_CLOSE: &str = "</INSTRUCTIONS>";', start)
+        self.assertIn(f'CODEX_GRANT: &str = "{run.GRANT}";', source("agents.rs"))
+
+
 class ConfigHookTest(unittest.TestCase):
     def test_its_config_is_past_the_inline_limit_with_the_rules(self):
         text = run.rules_config(run.SYNTHETIC_CONFIGS["long"])
-        _, _, codex = run.production_modules()
         self.assertIn(run.RULES_SECTION, text)
-        self.assertGreater(len(text.encode()), codex.INLINE_LIMIT)
+        self.assertGreater(len(text.encode()), run.INLINE_LIMIT)
 
     def test_rules_config_needs_a_replies_section(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -693,7 +706,7 @@ for line in sys.stdin:
 """
 
 
-class CodexMemoriesTest(RepoTestCase):
+class CodexMemoriesTest(IsolatedTestCase):
     """Every Codex the probes start runs without the user's memories."""
 
     def test_only_codex_gets_the_overrides(self):
@@ -992,7 +1005,7 @@ class ConditionsTableTest(unittest.TestCase):
         self.assertIsNone(run.RUNNING.get())
 
 
-class CodexTrustOrderTest(RepoTestCase):
+class CodexTrustOrderTest(IsolatedTestCase):
     """A failure of Codex stops the scenario rather than reading as "loaded none"."""
 
     def trust_order(self, prompt_input):
@@ -1051,7 +1064,7 @@ class CodexTrustOrderTest(RepoTestCase):
         )
 
 
-class ConditionsTest(RepoTestCase):
+class ConditionsTest(IsolatedTestCase):
     """conditions.json: what a scenario asked for and what its sessions ran with."""
 
     def rollout(self, thread, *turns):

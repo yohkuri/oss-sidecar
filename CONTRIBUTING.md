@@ -42,7 +42,13 @@ you mean those hooks to run your version.
 cargo test --locked
 ```
 
-The Python tests cover the Python version and the probes:
+The probes have tests of their own, which start no agent:
+
+```sh
+python3 -m unittest discover -b -s probes
+```
+
+The tests of the Python version:
 
 ```sh
 python3 tests/run.py               # the whole Python suite, in parallel
@@ -103,7 +109,7 @@ Every pull request runs these jobs. A push to `main` does not run them again:
 the pull request held the same tree. To run them on `main` by hand, use
 `gh workflow run test.yml`.
 
-- `check`: `scripts/check` on Ubuntu.
+- `check`: `scripts/check` and the tests of the probes, on Ubuntu.
 - `rust`: on Ubuntu, `cargo deny check`, a release build and
   `scripts/check_packages.py`.
 - `rust-test (ubuntu-latest, …)` and `rust-test (macos-latest, …)`:

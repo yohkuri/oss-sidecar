@@ -1,5 +1,4 @@
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -8,7 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import (
+import compare
+from fixtures import (
     claude_permission_denied,
     claude_result,
     claude_tool_result,
@@ -18,12 +18,6 @@ from helpers import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location(
-    "probe_compare", ROOT / "probes" / "compare.py"
-)
-assert spec is not None and spec.loader is not None
-compare = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(compare)
 
 NAME = "codex-pointer-read-inject"
 CODEX = "codex-cli 0.173.0"
@@ -109,22 +103,15 @@ class RecordTestCase(unittest.TestCase):
             {"before": versions, "after": {**versions, agent: after or version}},
         )
 
-    def trust_order(self, loaded, main_root="pub"):
+    def trust_order(self, loaded):
         path = self.path("codex-trust-order")
         write_json(
             path / "summary.json",
             {
                 "run": {"exit": [0]},
                 "cases": {
-                    "A1": {
-                        "codex_loaded": loaded,
-                        "tool": {"pub": "untrusted", "pub/sub": "trusted"},
-                    },
-                    "B2-wt": {
-                        "codex_hook_sources": [],
-                        "tool": None,
-                        "tool_main_root": main_root,
-                    },
+                    "A1": {"codex_loaded": loaded},
+                    "B2-wt": {"codex_hook_sources": []},
                     "A5d": None,
                 },
             },
@@ -827,16 +814,7 @@ class HookTest(RecordTestCase):
         self.assertIn(
             'changed  A1.codex_loaded: now ["pub"], baseline ["pub/sub"] 1/1', lines
         )
-        self.assertNotIn("A5d.tool", baseline.fields.key)
-
-    def test_a_null_the_trust_order_case_measured_is_a_value(self):
-        baseline = self.trust_order([])
-        self.assertEqual(baseline.fields.key["B2-wt.tool"], "none")
-        status, lines = self.compare(self.trust_order([], main_root=None), baseline)
-        self.assertEqual(status, "changed")
-        self.assertIn(
-            'changed  B2-wt.tool_main_root: now "none", baseline "pub" 1/1', lines
-        )
+        self.assertNotIn("A5d.codex_loaded", baseline.fields.key)
 
     def test_second_turn_exit(self):
         def record(code):

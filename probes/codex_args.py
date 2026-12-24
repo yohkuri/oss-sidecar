@@ -11,7 +11,6 @@ It also checks which words after `-i` Codex takes for more images, which the hel
 Exits 1 when there is any. The tables also hold hidden options and aliases
 from the source, which no help shows, so nothing is listed the other way. Run it when Codex is updated, then update
 src/codex/codex-args.json, its version included, from the help and the source.
-The Python `sidecar codex` keeps the older tables in src/oss_sidecar/codex_launch.py.
 """
 
 import json
