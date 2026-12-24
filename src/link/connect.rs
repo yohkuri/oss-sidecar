@@ -43,7 +43,7 @@ const TRACKED: &str = "the project tracks it, so nothing is written there";
 
 /// What to do about something of the tool's at a path that the project has a
 /// file of its own at.
-pub(super) const IN_PLACE: &str = "the project tracks it, but what the tool wrote is in the \
+pub(crate) const IN_PLACE: &str = "the project tracks it, but what the tool wrote is in the \
                                    worktree in its place; git restore puts the project's back";
 
 /// Why Git shows an item that would be the tool's, because of what is at
@@ -257,8 +257,8 @@ pub(crate) fn reachable(
 /// The items that `link` adds no pattern for, each with the paths of what is
 /// there, shown by Git and not the tool's: a pattern would hide that too, and
 /// Git overwrites a file that it ignores without asking, as on a pull. What
-/// leads to the sidecar is hidden all the same. `block` has the patterns that
-/// are there already.
+/// leads to the sidecar is hidden all the same, but not with other files of
+/// the user's. `block` has the patterns that are there already.
 pub(crate) fn unhidden(
     worktrees: &[Worktree],
     records: &Records,
@@ -285,7 +285,9 @@ pub(crate) fn unhidden(
                 // The user's own file, too, is one for this machine alone.
                 _ => false,
             };
-            if foreign && !names_sidecar(&tree.top, path, store) {
+            let hidden = names_sidecar(&tree.top, path, store)
+                && (path != codex::PATH || codex::is_config_alone(&tree.top));
+            if foreign && !hidden {
                 found.entry(path).or_default().push(join(&tree.top, path));
             }
         }
@@ -352,16 +354,59 @@ pub(crate) fn gives_away(
     for file in &files {
         let why = "the index or HEAD holds the sidecar's path; take the file out of the index \
                    with git rm --cached if it is still there, or only the path out of a file \
-                   of the project's own, commit that, and push no commit that holds the path";
+                   of the project's own, and amend or rebase the commits that hold it. Push none \
+                   of them, and unlink only after that: the guard then stops checking the clone";
         report.problem("tracked", format!("{}: {why}", join(top, file)));
     }
     !files.is_empty()
 }
 
-/// Whether the project tracks the `config.toml` in the `.codex/` of the
-/// worktree at `top`, and not only other files there.
-pub(crate) fn tracks_config(git: &Git, top: &str) -> Result<bool> {
-    Ok(standing(git, top, standing::CODEX_CONFIG)? == Standing::Tracked)
+/// What of the tool's is in a `.codex/` where the project tracks something.
+/// Git puts the project's files into the very directory that the tool made,
+/// so only its `config.toml` tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AmongTheirs {
+    Nothing,
+    /// Its `config.toml`, which the project does not track: it goes.
+    Config,
+    /// Something that stays, and that the user has to see to, as this says.
+    Left(&'static str),
+}
+
+/// What of the tool's is in the `.codex/` of the worktree at `top`, `found`
+/// there, where the project tracks something. `stores` are the sidecars that
+/// a `config.toml` of the tool's may name.
+pub(crate) fn among_theirs(
+    git: &Git,
+    top: &str,
+    found: &codex::State,
+    stores: &[&str],
+) -> Result<AmongTheirs> {
+    let config = match found {
+        codex::State::Absent | codex::State::Foreign => return Ok(AmongTheirs::Nothing),
+        codex::State::Used => codex::Config::Current,
+        codex::State::Ours(ours) => ours.config()?,
+    };
+    let written = matches!(config, codex::Config::Current | codex::Config::Stale);
+    let tracked = standing(git, top, standing::CODEX_CONFIG)? == Standing::Tracked;
+    Ok(match (tracked, found) {
+        (true, _) if written => AmongTheirs::Left(IN_PLACE),
+        (false, codex::State::Ours(_)) if written => AmongTheirs::Config,
+        (false, codex::State::Ours(ours)) if ours.config_holds(stores)? => AmongTheirs::Left(
+            "someone changed config.toml there since the tool wrote it, and it still holds the \
+             sidecar's path; move it out, or take the path out of it",
+        ),
+        _ => AmongTheirs::Nothing,
+    })
+}
+
+/// Removes the tool's `config.toml` in the worktree at `top`, and that alone.
+pub(super) fn remove_config(ours: &codex::Ours, top: &str, report: &mut Report) -> io::Result<()> {
+    if !report.dry_run {
+        ours.remove_config()?;
+    }
+    report.did(Action::Removed, join(top, codex::CONFIG_PATH));
+    Ok(())
 }
 
 /// Removes the tool's `.codex/` in the worktree at `top`, or its
@@ -372,10 +417,7 @@ pub(super) fn remove_codex(ours: &codex::Ours, top: &str, report: &mut Report) -
     match ours.config()? {
         codex::Config::Missing => {}
         codex::Config::Current | codex::Config::Stale => {
-            if !report.dry_run {
-                ours.remove_config()?;
-            }
-            report.did(Action::Removed, config);
+            remove_config(ours, top, report)?;
         }
         codex::Config::Changed => {
             let why = "changed since the tool wrote it; left alone";
@@ -544,10 +586,11 @@ impl Connection<'_> {
         Ok(self.may_write(tree, paths[0], standing))
     }
 
-    /// Whether Git holds what the tool made at the recorded item's `path`, as
-    /// [`gives_away`] has it. Without a record, there is none to keep.
-    fn leaked(&mut self, tree: &Worktree, item: &str, path: &str) -> bool {
-        if self.records.worktree(&tree.git_dir).item(item).is_none() {
+    /// Whether Git holds what the tool made at `path`, as [`gives_away`] has
+    /// it, where the record lists the item or, as `there` says, the worktree
+    /// has it. Elsewhere it is the project's own, which `doctor` looks into.
+    fn leaked(&mut self, tree: &Worktree, item: &str, path: &str, there: bool) -> bool {
+        if !there && self.records.worktree(&tree.git_dir).item(item).is_none() {
             return false;
         }
         let stores: Vec<&str> = self.records.common().stores().collect();
@@ -555,11 +598,16 @@ impl Connection<'_> {
     }
 
     /// Reports an item that the project tracks. The record lets go of it,
-    /// unless what the tool made is still in the worktree, as `left` says.
-    fn tracked(&mut self, tree: &Worktree, item: &str, path: &str, left: bool) -> Result<()> {
-        if left {
-            self.report
-                .problem("skipped", format!("{path}: {IN_PLACE}"));
+    /// unless something of the tool's is `left` in the worktree.
+    fn tracked(
+        &mut self,
+        tree: &Worktree,
+        item: &str,
+        path: &str,
+        left: Option<&str>,
+    ) -> Result<()> {
+        if let Some(why) = left {
+            self.report.problem("skipped", format!("{path}: {why}"));
             return Ok(());
         }
         self.records
@@ -610,16 +658,23 @@ impl Connection<'_> {
         paths: Paths,
         remove: impl FnOnce(&mut Report) -> io::Result<bool>,
     ) -> Result<()> {
+        let path = paths[0];
         if standing(self.git, &tree.top, paths)? == Standing::Shown {
             match remove(self.report) {
-                Err(e) => return self.not_written(&join(&tree.top, paths[0]), e.into()),
+                Err(e) => return self.not_written(&join(&tree.top, path), e.into()),
                 Ok(true) => self
                     .records
                     .change_worktree(&tree.git_dir, |record| record.drop_item(item))?,
-                Ok(false) => {}
+                Ok(false) => {
+                    let why = "Git does not ignore what is left there, so git add takes it; move \
+                               it out, or take the sidecar's path out of it first";
+                    let path = join(&tree.top, path);
+                    self.report.problem("not-ignored", format!("{path}: {why}"));
+                    return Ok(());
+                }
             }
         }
-        self.may_write(tree, paths[0], Standing::Shown);
+        self.may_write(tree, path, Standing::Shown);
         Ok(())
     }
 
@@ -631,9 +686,13 @@ impl Connection<'_> {
             Ok(found) => found,
         };
         match tree.standings.gemini {
-            Standing::Tracked if self.leaked(tree, gemini::PATH, gemini::PATH) => return Ok(()),
             Standing::Tracked => {
-                return self.tracked(tree, gemini::PATH, &path, found.leads_to_sidecar());
+                let there = found.leads_to_sidecar();
+                if self.leaked(tree, gemini::PATH, gemini::PATH, there) {
+                    return Ok(());
+                }
+                let left = there.then_some(IN_PLACE);
+                return self.tracked(tree, gemini::PATH, &path, left);
             }
             Standing::Shown if found == gemini::State::Foreign => {}
             Standing::Shown if self.unhidden.contains_key(gemini::PATH) => {
@@ -690,29 +749,12 @@ impl Connection<'_> {
         let path = join(&tree.top, codex::PATH);
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
         let found = codex::inspect(&tree.top, item, self.store);
-        let found = found.and_then(|found| Ok((codex::holds_config(&found)?, found)));
-        let (left, found) = match found {
+        let found = match found {
             Err(e) => return self.not_written(&path, e.into()),
             Ok(found) => found,
         };
         match tree.standings.codex {
-            Standing::Tracked if self.leaked(tree, codex::NAME, codex::PATH) => return Ok(()),
-            Standing::Tracked => {
-                let mut left = left;
-                if let codex::State::Ours(ours) = &found
-                    && left
-                    && !tracks_config(self.git, &tree.top)?
-                {
-                    // The project has other files there.
-                    if let Err(e) = ours.remove_config() {
-                        return self.not_written(&path, e.into());
-                    }
-                    let config = join(&tree.top, codex::CONFIG_PATH);
-                    self.report.did(Action::Removed, config);
-                    left = false;
-                }
-                return self.tracked(tree, codex::NAME, &path, left);
-            }
+            Standing::Tracked => return self.tracked_codex(tree, &path, &found),
             Standing::Shown if matches!(found, codex::State::Foreign) => {}
             Standing::Shown if self.unhidden.contains_key(codex::PATH) => {
                 return self.withdraw(tree, codex::NAME, standing::CODEX, |report| match &found {
@@ -753,6 +795,32 @@ impl Connection<'_> {
             Err(e) => self.not_written(&path, e),
             Ok(()) => Ok(()),
         }
+    }
+
+    /// Does with the `.codex/` at `path`, `found` there, what the project
+    /// tracking something in it takes.
+    fn tracked_codex(&mut self, tree: &Worktree, path: &str, found: &codex::State) -> Result<()> {
+        let stores = self.records.common().stores().collect::<Vec<_>>();
+        let theirs = among_theirs(self.git, &tree.top, found, &stores)?;
+        if self.leaked(
+            tree,
+            codex::NAME,
+            codex::PATH,
+            theirs != AmongTheirs::Nothing,
+        ) {
+            return Ok(());
+        }
+        let left = match (theirs, found) {
+            (AmongTheirs::Left(why), _) => Some(why),
+            (AmongTheirs::Config, codex::State::Ours(ours)) => {
+                if let Err(e) = remove_config(ours, &tree.top, self.report) {
+                    return self.not_written(path, e.into());
+                }
+                None
+            }
+            _ => None,
+        };
+        self.tracked(tree, codex::NAME, path, left)
     }
 
     fn new_codex(&mut self, tree: &Worktree, path: &str) -> Result<()> {

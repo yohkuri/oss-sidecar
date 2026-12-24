@@ -8,7 +8,7 @@ use std::os::unix::fs::symlink;
 
 use serde_json::json;
 use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere};
-use support::linked::put;
+use support::linked::{IDENTITY, put};
 
 const BEGIN: &str = "# >>> oss-sidecar: connection files >>>";
 
@@ -403,13 +403,34 @@ fn where_git_holds_the_sidecars_path_the_record_and_the_guard_stay() {
         assert_eq!(fx.guard(), Some(1), "{path}");
         fx.git(&["-C", "foo", "reset", "-q", "leak"]);
 
+        // As it says, out of the commit itself.
         fx.git(&["-C", "foo", "rm", "-q", "--cached", path]);
-        fx.commit("take it out");
+        let amend = ["commit", "-q", "--amend", "--allow-empty", "-m", "none"];
+        fx.git(&[&IDENTITY[..], &["-C", "foo"], &amend].concat());
         fs::remove_file(fx.at(&format!("foo/{path}"))).unwrap();
         let ran = fx.unlink("foo", &[]);
         assert_eq!(ran.code, Some(0), "{path}: {ran:?}");
         assert!(!fx.has_record(), "{path}");
     }
+}
+
+#[test]
+fn settings_of_the_projects_say_what_to_take_out_of_them() {
+    let fx = Fresh::linked();
+    let path = format!("foo/{SETTINGS}");
+    put(
+        &fx.at(&path),
+        json!({"permissions": {"deny": [DENY]}}).to_string(),
+    );
+    fx.commit_item(SETTINGS);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("kept", &[SETTINGS, &format!("deny {DENY}"), "commit that"]);
+    put(&fx.at(&path), "{}\n");
+    fx.commit_item(SETTINGS);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(!fx.has_record());
 }
 
 #[test]

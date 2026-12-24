@@ -314,15 +314,17 @@ These are the user's own instructions for this project, from <config.md path> in
   `link` can reach, `link` therefore adds no pattern for that path. It makes the
   item only where the worktree's or your own rules ignore it, and where Git
   shows one that it made before, as after such a rule went, it takes that away,
-  since `git add` would take it; `link` and `doctor` say why. Once the other one
-  is gone, or committed, `link` makes the item. Two things are hidden all the
-  same: one made by hand that leads to the sidecar, as Git must not get that
-  either, and `.claude/settings.local.json` with your own entries in it, since
-  it is for this machine alone. A pattern stays once it is there. So what you
-  put in place of the tool's item later is hidden, as `link` and `doctor` say,
-  and so is yours in one worktree when the rules of another stopped ignoring the
-  tool's item first. Between a rule going and the next `link`, only the
-  [guard](#guard) keeps the tool's item out of a commit.
+  since `git add` would take it (a `.codex/` also where only its `config.toml`
+  is ignored); `link` and `doctor` say why. Once the other one is gone, or
+  committed, `link` makes the item. Two things are hidden all the same: one made
+  by hand that leads to the sidecar, as Git must not get that either, but no
+  `.codex/` with other files in it, which may be drafts of yours; and
+  `.claude/settings.local.json` with your own entries in it, since it is for
+  this machine alone. A pattern stays once it is there. So what you put in place
+  of the tool's item later is hidden, as `link` and `doctor` say, and so is
+  yours in one worktree when the rules of another stopped ignoring the tool's
+  item first. Between a rule going and the next `link`, only the [guard](#guard)
+  keeps the tool's item out of a commit.
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
   seen to lint such files. That is how `link` hides the connection files, so
   `doctor` says nothing of it; such a tool needs a rule of its own. `npm pack`
@@ -370,12 +372,13 @@ These are the user's own instructions for this project, from <config.md path> in
   and removing or pruning a linked worktree deletes its record with it.
 - **What is the tool's.** An item is the tool's only if the record lists it and
   it still matches its fingerprint. A `.codex/` that the record lists is the
-  tool's in another directory, too, while it holds only the `config.toml` that
-  the tool wrote: a checkout that was copied, moved to another volume or brought
-  back from a backup has new inodes, and `link` then records the new one. An
-  item identical to what the tool would write but not recorded, such as a
-  hand-built one or one whose record was lost, is used but not owned: `unlink`
-  leaves it and reports it.
+  tool's in another directory, too, while it holds the `config.toml` that the
+  tool wrote: a checkout that was copied, moved to another volume or brought
+  back from a backup has new inodes, and `link` then records the new one and
+  moves other files there aside, as it does in its own. An item identical to
+  what the tool would write but not recorded, such as a hand-built one or one
+  whose record was lost, is used but not owned: `unlink` leaves it and reports
+  it.
 - **Writing.** The tool creates an item without overwriting, so creation fails
   if the path appears meanwhile, and never writes through a symlinked parent
   directory. It records an item as pending before creating it and as done after,
@@ -409,17 +412,20 @@ These are the user's own instructions for this project, from <config.md path> in
   still the directory the tool made says nothing then, since Git writes into it.
   Where the project tracks other files in `.codex/` but no `config.toml`, `link`
   and `unlink` remove the tool's from beside them; to write the sidecar there,
-  start Codex with `oss-sidecar codex`. `link` and `unlink` then drop it from
-  the record. So they do with an item that a file, a symlink or a directory of
-  someone else's took the place of. When no worktree has a `.codex/` of the
-  tool's any more, `link` also takes out the deny for it, if the tool added it,
-  but not while a worktree is out of reach. Until one of them runs, `doctor`
-  reports the record. While a tracked path in the index or at HEAD holds the
-  path of the sidecar or of an earlier one, as after a `git add -f`, the item
-  stays in the record, whatever is in the worktree, and both report it: the
-  guard goes on checking the clone, and stops a push of that commit. So does an
-  item that the tool wrote and that is in the worktree in place of the project's
-  own.
+  start Codex with `oss-sidecar codex`. Then they drop the item from the record.
+  A changed `config.toml` that still holds the sidecar's path stays there,
+  hidden and in the record, and they report it. They also drop an item whose
+  place a file, a symlink or a directory of someone else's took. When no
+  worktree has a `.codex/` of the tool's any more, `link` also takes out the
+  deny for it, if the tool added it, but not while a worktree is out of reach.
+  Until one of them runs, `doctor` reports the record. While a tracked path in
+  the index or at HEAD holds the path of the sidecar or of an earlier one, as
+  after a `git add -f`, the item stays in the record, whatever is in the
+  worktree, and both report it: the guard goes on checking the clone, and stops
+  a push of that commit. So does an item that the tool wrote and that is in the
+  worktree in place of the project's own. A later commit that takes the path out
+  leaves it in the history, which `unlink` does not look into, so the commit
+  that holds it has to be amended or rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its

@@ -12,6 +12,7 @@ use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind, read_regular};
+use crate::git::holds;
 use crate::ownership::{
     Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
 };
@@ -29,7 +30,7 @@ pub const CONFIG_PATH: &str = ".codex/config.toml";
 #[derive(Debug)]
 pub enum State {
     Absent,
-    /// The directory that the tool made, or one in its place with only the
+    /// The directory that the tool made, or one in its place with the
     /// `config.toml` that it wrote.
     Ours(Ours),
     /// Exactly what the tool would make, but made by someone else.
@@ -78,9 +79,10 @@ impl Ours {
         })
     }
 
-    /// Whether `config.toml` is as the tool writes it or wrote it.
-    pub fn holds_config(&self) -> io::Result<bool> {
-        Ok(matches!(self.config()?, Config::Current | Config::Stale))
+    /// Whether `config.toml` holds one of `texts`.
+    pub fn config_holds(&self, texts: &[&str]) -> io::Result<bool> {
+        let found = self.dir.read(CONFIG)?;
+        Ok(matches!(found, Found::File(data) if texts.iter().any(|text| holds(&data, text))))
     }
 
     /// Moves `name` out of the directory, and returns its new path.
@@ -189,9 +191,11 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
     let want = config(store);
     let names = dir.names()?;
     let recorded = item.and_then(|item| text(item, "sha256"));
-    let config = match names.as_slice() {
-        [name] if name == CONFIG.as_str() => dir.read(CONFIG)?,
-        _ => Found::Missing,
+    let alone = names == [CONFIG.as_str()];
+    // Of a directory that no record lists, only one with nothing else counts.
+    let config = match alone || item.is_some() {
+        true => dir.read(CONFIG)?,
+        false => Found::Missing,
     };
     let current = matches!(&config, Found::File(data) if data == want.as_bytes());
     let written = matches!(&config, Found::File(data) if recorded == Some(&sha256(data)));
@@ -212,19 +216,18 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
             recorded,
         }));
     }
-    Ok(if current { State::Used } else { State::Foreign })
+    Ok(if current && alone {
+        State::Used
+    } else {
+        State::Foreign
+    })
 }
 
-/// Whether what [`inspect`] found holds a `config.toml` as the tool writes it
-/// or wrote it. Once the project tracks something there, only this tells
-/// whether anything of the tool's is left: Git puts the project's files into
-/// the very directory that the tool made.
-pub fn holds_config(state: &State) -> io::Result<bool> {
-    Ok(match state {
-        State::Absent | State::Foreign => false,
-        State::Used => true,
-        State::Ours(ours) => ours.holds_config()?,
-    })
+/// Whether the `.codex/` in the worktree at `top` holds `config.toml` and
+/// nothing else.
+pub fn is_config_alone(top: &str) -> bool {
+    let names = Dir::open(&join(top, NAME)).and_then(|dir| dir.names());
+    names.is_ok_and(|names| names == [CONFIG.as_str()])
 }
 
 /// Whether the tool's `.codex/` in the worktree at `top`, which `item`
@@ -351,7 +354,7 @@ mod tests {
             ours(&dir, &item);
         }
         fs::write(dir.at(".codex/extra"), "").unwrap();
-        assert!(matches!(look(&dir, Some(&item)), State::Foreign));
+        assert_eq!(ours(&dir, &item).extra().unwrap(), ["extra"]);
     }
 
     #[test]

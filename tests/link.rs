@@ -487,6 +487,8 @@ fn what_the_tool_wrote_stays_recorded_where_the_project_tracks_it() {
     ran.says("skipped", &["GEMINI.md", "git restore"]);
     ran.says("skipped", &[".codex/", "git restore"]);
     assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
+    let (_, out, _) = fx.run("foo", &["doctor"]);
+    assert_eq!(out.matches("git restore").count(), 2, "{out}");
 }
 
 #[test]
@@ -504,15 +506,63 @@ fn beside_files_of_the_projects_the_tools_config_goes() {
 }
 
 #[test]
+fn a_config_someone_changed_beside_the_projects_files_stays_known() {
+    let fx = Fresh::linked();
+    let config = fx.read("foo/.codex/config.toml") + "model = 'x'\n";
+    put(&fx.at("foo/.codex/config.toml"), config);
+    put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
+    let why = "still holds the sidecar's path";
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("skipped", &[".codex/", why]);
+    let (_, out, _) = fx.run("foo", &["doctor"]);
+    assert!(out.contains(why), "{out}");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("kept", &[".codex/", why]);
+    // Hidden from Git still, and the guard still looks for the path.
+    assert_eq!(
+        fx.git(&["-C", "foo", "ls-files", "-o", "--exclude-standard"]),
+        ""
+    );
+    assert_eq!(fx.recorded(), [".codex"]);
+
+    // With the path taken out of it, it is the user's.
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.read("foo/.codex/config.toml"), "model = 'x'\n");
+}
+
+#[test]
+fn a_leak_that_no_record_lists_is_told_as_doctor_tells_it() {
+    let fx = Fresh::new();
+    let config = format!("{}/config.md", fx.at("foo-local"));
+    symlink(config, fx.at("foo/GEMINI.md")).unwrap();
+    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    fx.commit("leak");
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &["GEMINI.md", "git rm --cached"]);
+    let said = |line: &(String, String)| line.1.contains("git restore");
+    assert!(!ran.lines.iter().any(said), "{ran:?}");
+}
+
+#[test]
 fn a_copy_of_the_tools_codex_is_still_the_tools() {
     let fx = Fresh::linked();
     // As in a copy of the checkout, or one brought back from a backup.
     fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
     let config = fx.read("codex/config.toml");
     put(&fx.at("foo/.codex/config.toml"), config);
+    // As Finder leaves it.
+    put(&fx.at("foo/.codex/.DS_Store"), "");
     let before = fx.record();
     let ran = fx.link("foo", &[]);
-    assert_eq!((ran.code, ran.states()), (Some(0), vec!["ok"; 3]));
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("moved", &[".DS_Store"]);
+    fx.connected("foo", "foo-local");
     assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
     // The record is of the new one, so that a hook has nothing to look into.
     assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
@@ -593,6 +643,12 @@ fn what_others_put_in_the_tools_codex_stays_where_git_shows_it() {
         assert_eq!(ran.code, Some(1), "{ran:?}");
         assert_eq!(support::names(&fx.at("wt/.codex")), left);
         assert_eq!(fx.read(&format!("wt/.codex/{file}")), "theirs\n");
+        ran.says("not-ignored", &[&fx.at("wt/.codex/"), "git add takes it"]);
+        let nothing = format!("{}: Git does not ignore it", fx.at("wt/.codex/"));
+        assert!(
+            !ran.lines.iter().any(|line| line.1.starts_with(&nothing)),
+            "{ran:?}"
+        );
         assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
     }
 }
@@ -608,6 +664,20 @@ fn what_leads_to_the_sidecar_is_hidden_whoever_made_it() {
     ran.says("foreign", &["GEMINI.md", "do not add it to Git"]);
     ran.says("foreign", &[".codex/", "do not add it to Git"]);
     assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
+
+    // But not with it a draft of the user's, which a pull would overwrite.
+    let fx = Fresh::new();
+    put(
+        &fx.at("foo/.codex/config.toml"),
+        fx.codex(&fx.at("foo-local")) + "# mine\n",
+    );
+    put(&fx.at("foo/.codex/skills/a"), "draft\n");
+    let ran = fx.link("foo-local", &[]);
+    ran.says("foreign", &[".codex/", "do not add it to Git"]);
+    assert_eq!(
+        fx.git(&["-C", "foo", "status", "--porcelain"]),
+        "?? .codex/"
+    );
 }
 
 #[test]

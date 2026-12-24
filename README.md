@@ -239,8 +239,10 @@ tracked:
   not hide it, and so has that item only in a worktree whose own rules ignore
   it, until yours is committed or gone and you run `oss-sidecar link` again.
   Without the item, Antigravity gets the path of `config.md` at session start
-  instead, and Codex needs `oss-sidecar codex` to write the sidecar. Of one of
-  yours that the tool's pattern already hides, `link` and `doctor` say so;
+  instead. While yours is a `.codex/`, Codex cannot write the sidecar:
+  `oss-sidecar codex` refuses to start beside it, and in any worktree if it is
+  in the main checkout. It starts once yours is committed or moved out. Of one
+  of yours that the tool's pattern already hides, `link` and `doctor` say so;
   `git add -f` takes it in.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
@@ -470,9 +472,10 @@ tool's. Changing a template does not change sidecars made from it.
   refuses a sidecar whose remote is not private. With `--template <name>` it
   takes the template's modules; it copies no other file. It commits nothing and
   lists what to commit. Once the global hooks reach your agents, remove by hand
-  the old `CLAUDE.local.md` or `AGENTS.override.md`, a `GEMINI.md` or
-  `.codex/config.toml` of your own that leads to the sidecar, which `link` then
-  makes, and any sidecar paths in Codex's user-level `writable_roots`.
+  the old `CLAUDE.local.md` or `AGENTS.override.md`, a `GEMINI.md` or `.codex/`
+  of your own that leads to the sidecar, once you moved out what else you keep
+  in it, for `link` to make its own, and any sidecar paths in Codex's user-level
+  `writable_roots`.
 - **Removing a worktree** needs no `unlink`: `git worktree remove` deletes the
   connection with it. After moving one without `git worktree move`, run
   `git worktree repair` in it before `oss-sidecar link`; `git worktree prune`

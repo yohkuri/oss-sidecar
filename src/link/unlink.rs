@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use super::connect::{
-    Gone, IN_PLACE, gives_away, remove_codex, report_settings, settings_failed, settings_gone,
+    AmongTheirs, Gone, IN_PLACE, among_theirs, gives_away, remove_codex, remove_config,
+    report_settings, settings_failed, settings_gone,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
@@ -15,7 +16,7 @@ use crate::connection::settings::{self, Changed, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{codex, exclude, gemini};
 use crate::fsx::{path_kind, same_path};
-use crate::git::{Git, NoWorktree};
+use crate::git::{self, Git, NoWorktree};
 use crate::ownership::{self, Entry, Records, text};
 use crate::report::{Action, Report};
 
@@ -286,12 +287,25 @@ impl Unlinking<'_> {
     }
 
     /// Whether the tool may remove its item at `path`, untracked as Git says
-    /// right now; otherwise it says why not. One that Git no longer ignores
-    /// goes too: it is the likeliest to be committed.
-    fn may_remove(&mut self, path: &str, top: &str, paths: Paths) -> bool {
-        let why = match standing(self.git, top, paths) {
+    /// right now; otherwise it says why not, or with `tracked`, why it is in
+    /// the way of what the project tracks. One that Git no longer ignores goes
+    /// too: it is the likeliest to be committed.
+    fn may_remove(&mut self, path: &str, top: &str, paths: Paths, tracked: &str) -> bool {
+        let found = standing(self.git, top, paths);
+        self.may_remove_as(path, found, tracked)
+    }
+
+    /// [`Unlinking::may_remove`], where Git was just asked how the item
+    /// stands.
+    fn may_remove_as(
+        &mut self,
+        path: &str,
+        found: std::result::Result<Standing, git::Error>,
+        tracked: &str,
+    ) -> bool {
+        let why = match found {
             Ok(Standing::Ignored | Standing::Shown) => return true,
-            Ok(Standing::Tracked) => IN_PLACE,
+            Ok(Standing::Tracked) => tracked,
             Ok(Standing::Blocked) => "something else is in the way now",
             Err(e) => {
                 self.report.unchecked("error", format!("{path}: {e}"));
@@ -321,7 +335,7 @@ impl Unlinking<'_> {
         let Some(current) = found.ours(store) else {
             return true;
         };
-        if !self.may_remove(&path, top, standing::GEMINI) {
+        if !self.may_remove(&path, top, standing::GEMINI, IN_PLACE) {
             return false;
         }
         // What is there after Git was asked may be another's.
@@ -341,49 +355,42 @@ impl Unlinking<'_> {
     /// [`Unlinking::gemini`] does.
     fn codex(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, codex::PATH);
-        let ours = match codex::inspect(top, Some(item), store) {
+        let found = match codex::inspect(top, Some(item), store) {
             Err(e) => return self.failed(&path, &e),
-            Ok(codex::State::Ours(ours)) => ours,
-            Ok(_) => return true,
+            Ok(found) => found,
         };
-        let theirs = match standing(self.git, top, standing::CODEX) {
-            Err(e) => {
-                self.report.unchecked("error", format!("{path}: {e}"));
-                return false;
-            }
-            Ok(standing) => standing == Standing::Tracked,
+        let codex::State::Ours(ours) = &found else {
+            return true;
         };
-        let gone = if theirs {
-            // Git put the project's files into the directory the tool made,
-            // whose own may still be beside them.
-            self.config_among_theirs(top, &ours)
-        } else if self.may_remove(&path, top, standing::CODEX) {
-            let gone = remove_codex(&ours, top, self.report);
-            if matches!(gone, Ok(true)) {
-                self.gone.insert(path.clone());
+        let gone = match standing(self.git, top, standing::CODEX) {
+            Ok(Standing::Tracked) => {
+                let stores: Vec<&str> = self.records.common().stores().collect();
+                match among_theirs(self.git, top, &found, &stores) {
+                    Err(e) => {
+                        self.report.unchecked("error", format!("{path}: {e}"));
+                        return false;
+                    }
+                    Ok(AmongTheirs::Nothing) => return true,
+                    Ok(AmongTheirs::Left(why)) => {
+                        let why = format!("{path}: {why}; then unlink again");
+                        self.report.problem("kept", why);
+                        return false;
+                    }
+                    Ok(AmongTheirs::Config) => remove_config(ours, top, self.report).map(|()| true),
+                }
             }
-            gone
-        } else {
-            return false;
+            found => {
+                if !self.may_remove_as(&path, found, IN_PLACE) {
+                    return false;
+                }
+                remove_codex(ours, top, self.report).inspect(|gone| {
+                    if *gone {
+                        self.gone.insert(path.clone());
+                    }
+                })
+            }
         };
         gone.unwrap_or_else(|e| self.failed(&path, &e))
-    }
-
-    /// Removes the tool's `config.toml` from a `.codex/` of the project's, and
-    /// returns whether nothing of the tool's is left there.
-    fn config_among_theirs(&mut self, top: &str, ours: &codex::Ours) -> io::Result<bool> {
-        if !ours.holds_config()? {
-            return Ok(true);
-        }
-        let config = join(top, codex::CONFIG_PATH);
-        if !self.may_remove(&config, top, standing::CODEX_CONFIG) {
-            return Ok(false);
-        }
-        if !self.report.dry_run {
-            ours.remove_config()?;
-        }
-        self.report.did(Action::Removed, config);
-        Ok(true)
     }
 
     /// Takes the tool's entries out of each settings file it edited. The
@@ -493,11 +500,24 @@ impl Unlinking<'_> {
         }
         let settings = Settings::open(top)?;
         let change = owned.release(deny);
-        let changed = settings.preview(&change)?;
+        let mut changed = settings.preview(&change)?;
+        if changed.is_empty() && changed.deleted {
+            // An empty one that the project tracks is the project's.
+            let found = standing(self.git, top, standing::SETTINGS);
+            changed.deleted = !matches!(found, Ok(Standing::Tracked));
+        }
         if changed.is_empty() && !changed.deleted {
             return Ok(Some((settings, changed)));
         }
-        if !self.may_remove(settings.path(), top, standing::SETTINGS) {
+        let entries = changed.removed.iter();
+        let entries = entries
+            .flat_map(|(list, entries)| entries.iter().map(move |entry| format!("{list} {entry}")));
+        let tracked = format!(
+            "the project tracks it, with entries of the tool's still in it ({}); take those out \
+             of it and commit that",
+            entries.collect::<Vec<_>>().join(", ")
+        );
+        if !self.may_remove(settings.path(), top, standing::SETTINGS, &tracked) {
             return Ok(None);
         }
         let changed = if self.report.dry_run {

@@ -13,8 +13,8 @@ use crate::connection::{codex, exclude, gemini};
 use crate::fsx::path_kind;
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
-    Worktree, foreign, gives_away, legacy, reachable, report_used, settings_failed, shown_for,
-    tracks_config, unhidden,
+    AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, legacy, reachable,
+    report_used, settings_failed, shown_for, unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -104,6 +104,11 @@ pub fn check(
     Ok(worktrees.into_iter().map(|tree| tree.top).collect())
 }
 
+/// The sidecars that what the tool made may name.
+fn stores<'a>(records: &'a Records, store: &'a str) -> Vec<&'a str> {
+    records.common().stores().chain([store]).collect()
+}
+
 struct Items<'a> {
     git: &'a Git<'a>,
     store: &'a str,
@@ -119,8 +124,7 @@ impl Items<'_> {
     /// Whether the tracked item at `path` gives the sidecar away, as
     /// [`gives_away`] has it.
     fn gives_away(&mut self, tree: &Worktree, path: &str) -> bool {
-        let stores = self.records.common().stores().chain([self.store]);
-        let stores: Vec<&str> = stores.collect();
+        let stores = stores(self.records, self.store);
         gives_away(self.git, &tree.top, path, &stores, self.report)
     }
 
@@ -165,20 +169,24 @@ impl Items<'_> {
 
     /// Tells of the item at `path` that the project tracks, and returns
     /// whether the record, which lists it if `recorded`, keeps it: `left`
-    /// says that `link` leaves something of the tool's in the worktree.
-    fn tracked(&mut self, tree: &Worktree, path: &str, recorded: bool, left: bool) -> bool {
+    /// says why, where `link` leaves something of the tool's in the worktree.
+    fn tracked(&mut self, tree: &Worktree, path: &str, recorded: bool, left: Option<&str>) -> bool {
         if self.gives_away(tree, path) {
             return recorded;
         }
         let shown = join(&tree.top, path);
+        if let Some(why) = left {
+            self.report.problem("tracked", format!("{shown}: {why}"));
+            return recorded;
+        }
         let why = "the project tracks it, so link writes nothing there";
         self.report.add("note", format!("{shown}: {why}"));
-        if recorded && !left {
+        if recorded {
             let why = "the record lists it as the tool's still";
             let why = format!("{shown}: {why}; {NAME} link takes it off");
             self.report.problem("stale", why);
         }
-        recorded && left
+        false
     }
 
     /// Whether `link` can have Git ignore the item, and the rule that keeps
@@ -234,8 +242,13 @@ impl Items<'_> {
         let item = self.records.worktree(&tree.git_dir).item(gemini::PATH);
         let found = gemini::inspect(&tree.top, item, self.store);
         if tree.standings.gemini == Standing::Tracked {
-            let left = !matches!(&found, Ok(found) if !found.leads_to_sidecar());
-            self.tracked(tree, gemini::PATH, item.is_some(), left);
+            match found {
+                Err(e) => self.unread(&path, e),
+                Ok(found) => {
+                    let left = found.leads_to_sidecar().then_some(IN_PLACE);
+                    self.tracked(tree, gemini::PATH, item.is_some(), left);
+                }
+            }
             return Ok(());
         }
         let ours = matches!(found, Ok(gemini::State::Ours | gemini::State::Stale { .. }));
@@ -260,9 +273,15 @@ impl Items<'_> {
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
         let found = codex::inspect(&tree.top, item, self.store);
         if tree.standings.codex == Standing::Tracked {
-            let left = match found.and_then(|found| codex::holds_config(&found)) {
-                Ok(held) => held && tracks_config(self.git, &tree.top)?,
-                Err(_) => true, // `link` stops at it
+            let Ok(found) = found else {
+                // `link` stops at it, and the record stays.
+                self.tracked(tree, codex::PATH, false, None);
+                return Ok(item.is_some());
+            };
+            let stores = stores(self.records, self.store);
+            let left = match among_theirs(self.git, &tree.top, &found, &stores)? {
+                AmongTheirs::Left(why) => Some(why),
+                AmongTheirs::Config | AmongTheirs::Nothing => None,
             };
             return Ok(self.tracked(tree, codex::PATH, item.is_some(), left));
         }
