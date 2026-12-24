@@ -292,7 +292,7 @@ fn setup_without_an_executable_says_how_to_name_one() {
         } else {
             assert_eq!(
                 err,
-                "oss-sidecar setup: oss-sidecar is not on PATH; pass --exe with its path\n"
+                "oss-sidecar setup: 'oss-sidecar' is not on PATH; pass --exe with its path\n"
             );
         }
         assert!(out.stdout.is_empty());
@@ -900,7 +900,7 @@ fn tr_status_uses_another_sets_translation() {
     put(&own, "# 別\n");
     fx.says(0, &[&matching]);
     // Also when the record has the same text for another file.
-    fx.write_record("topic", "topic", &entry("other.md", "# o\n", "# 別\n"));
+    fx.write_record("topic", &entry("other.md", "# o\n", "# 別\n"));
     fx.says(0, &[&matching]);
     put(&own, GUIDE_JA);
     fx.says(0, &[&matching, &promotable]);

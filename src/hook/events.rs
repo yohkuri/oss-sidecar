@@ -175,7 +175,7 @@ pub(super) fn run(
     let mut given = None;
     let saved = session::update(git.deadline(), store, &name, |state| {
         let (context, mut notices, block) = if post_tool {
-            let (context, notices) = at.after_write(state, &notes, docs, &set_files)?;
+            let (context, notices) = at.after_write(state, &notes, &docs, &set_files)?;
             (context, notices, None)
         } else if stop {
             let (notices, block) = at.stop(state, tracked.as_deref())?;
@@ -237,7 +237,7 @@ impl Event<'_> {
         &self,
         state: &mut State,
         notes: &[String],
-        docs: Vec<Doc>,
+        docs: &[Doc],
         set_files: &[SetFile],
     ) -> Result<(Vec<String>, Vec<String>)> {
         let mut notices = if notes.is_empty() {

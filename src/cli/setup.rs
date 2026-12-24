@@ -45,7 +45,7 @@ fn executable(exe: Option<&str>, home: Option<&OsStr>, path: Option<&OsStr>) -> 
         posix_path::expanduser(name, home)?
     } else {
         which(name, path)
-            .ok_or_else(|| format!("{name} is not on PATH; pass --exe with its path"))?
+            .ok_or_else(|| format!("'{name}' is not on PATH; pass --exe with its path"))?
     };
     let exe = posix_path::abspath(&found)?;
     // The registered command exits 0 when the executable is missing, so a
@@ -112,7 +112,11 @@ mod tests {
         );
         assert_eq!(
             found(Some("plain")),
-            Err("plain is not on PATH; pass --exe with its path".into())
+            Err("'plain' is not on PATH; pass --exe with its path".into())
+        );
+        assert_eq!(
+            found(Some("")),
+            Err("'' is not on PATH; pass --exe with its path".into())
         );
         assert_eq!(
             found(Some("~/bin/plain")),
@@ -125,7 +129,7 @@ mod tests {
         let nowhere = executable(None, home, Some(OsStr::new(""))).unwrap_err();
         assert_eq!(
             nowhere.to_string(),
-            "oss-sidecar is not on PATH; pass --exe with its path"
+            "'oss-sidecar' is not on PATH; pass --exe with its path"
         );
     }
 

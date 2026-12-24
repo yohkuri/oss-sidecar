@@ -201,7 +201,7 @@ pub fn catalog(
 }
 
 impl Catalog {
-    /// How the translation of a document that can have one stands, and the
+    /// How the translation of a document that is not excluded stands, and the
     /// own set's one when it changed after its record and the status does not
     /// say so. Every set is looked at, also once one matches: what cannot be
     /// read is told.

@@ -384,52 +384,10 @@ fn catalog_of(
     looked(listed.and_then(|names| tr::catalog(git, top, store, settings, &names, Some(&wanted))))
 }
 
-/// The documents of a catalog, and what writing a translation to the own
-/// set takes.
-struct Checked<'c> {
-    git: &'c Git<'c>,
-    catalog: &'c Catalog,
-    store: &'c str,
-    suffix: &'c str,
-    /// Why the sidecar takes no translation, asked of Git once when needed.
-    unusable: Option<Option<String>>,
-}
-
 /// How the catalog found the document `source`.
 fn state_of<'c>(catalog: &'c Catalog, source: &str) -> Option<&'c Read> {
     let doc = catalog.docs.iter().find(|doc| doc.source == source);
     doc.map(|doc| &doc.state)
-}
-
-impl<'c> Checked<'c> {
-    fn new(
-        git: &'c Git<'c>,
-        catalog: &'c Catalog,
-        store: &'c str,
-        settings: &'c Translations,
-    ) -> Self {
-        Checked {
-            git,
-            catalog,
-            store,
-            suffix: &settings.suffix,
-            unusable: None,
-        }
-    }
-
-    /// Where the own set `own` takes the translation of `source`.
-    fn target(&self, own: &str, source: &str) -> String {
-        tr::set_path(self.store, own, &translation_name(source, self.suffix))
-    }
-
-    /// Why no `tr record` can be given for a document, if so.
-    fn no_command(&mut self) -> Result<Option<String>> {
-        if self.catalog.own.is_some() && self.unusable.is_none() {
-            self.unusable = Some(tr::unusable(self.git, self.store)?);
-        }
-        let unusable = self.unusable.as_ref().and_then(Option::as_deref);
-        Ok(tr::record_problem(self.catalog, unusable))
-    }
 }
 
 /// What a write tells: the context for the model and the notices for the
@@ -448,7 +406,7 @@ pub fn after_write(
     store: &str,
     settings: &Translations,
     root: &str,
-    docs: Vec<Doc>,
+    docs: &[Doc],
     set_files: &[SetFile],
     now: &Value,
 ) -> Result<Told> {
@@ -456,7 +414,7 @@ pub fn after_write(
     let mut written = written(state);
     let mut found = None;
     if !docs.is_empty() {
-        match catalog_of(git, top, store, settings, &docs)? {
+        match catalog_of(git, top, store, settings, docs)? {
             Ok(catalog) => found = Some(catalog),
             Err(why) => notices.push(unchecked(&why)),
         }
@@ -503,9 +461,10 @@ pub fn after_write(
         keep(state, written);
         return Ok((context, notices));
     };
-    let mut checked = Checked::new(git, catalog, store, settings);
+    // Asked of Git once, when needed.
+    let mut problem = None;
     let held = reminded(state, now);
-    for (rel, real) in &docs {
+    for (rel, real) in docs {
         let Some(Read::Read { digest, status, .. }) = state_of(catalog, rel) else {
             // Deleted, no public document, or unread.
             written.shift_remove(real);
@@ -521,7 +480,11 @@ pub fn after_write(
                        written for it here";
             Some(why.to_owned())
         } else {
-            checked.no_command()?
+            match &problem {
+                Some(why) => why,
+                None => problem.insert(tr::record_problem(git, store, catalog)?),
+            }
+            .clone()
         };
         let Some(why) = why else {
             // Stop asks for the translation once the turn is done.
@@ -598,7 +561,8 @@ pub fn at_stop(
             return Ok(stopped);
         }
     };
-    let mut checked = Checked::new(git, &catalog, store, settings);
+    // Asked of Git once, when needed. The own record was read by then.
+    let mut unusable = None;
     let unread = catalog.unread();
     let mut waiting = None;
     let mut candidates = Vec::new();
@@ -647,7 +611,11 @@ pub fn at_stop(
             waiting = unread;
             continue;
         }
-        if let Some(why) = checked.no_command()? {
+        let unusable = match &unusable {
+            Some(why) => why,
+            None => unusable.insert(tr::unusable(git, store)?),
+        };
+        if let Some(why) = unusable {
             stopped.held.push(format!(
                 "{PREFIX}{shown}, which this session wrote, has no matching translation, but \
                  {why}."
@@ -658,7 +626,7 @@ pub fn at_stop(
         if stop.as_deref() == Some(TOLD) && continued != Some(false) {
             continue;
         }
-        let target = checked.target(own, rel);
+        let target = tr::set_path(store, own, &translation_name(rel, &settings.suffix));
         let command = format!("`{}`", tr::record_command(digest, &shown));
         if stop.as_deref() != Some(BLOCKED) && continued == Some(false) {
             let line = format!("- {shown}: write {target}, then run {command}");

@@ -1519,8 +1519,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     after one of its own writes: re-read it before rewriting. Of two sessions
     writing one note, the later write wins; Claude Code's Edit and Write tools
     do not refuse to overwrite a file changed since it was read (docs). The hook
-    does not see a write through a shell command, so such a write counts as
-    another's
+    does not see a write through a shell command, or one that spells the note's
+    path in another case, so such a write counts as another's
 
 - **Writes to another branch's note.** After a file-tool write to a note other
   than the current branch's, the hook gives a notice right away, as for a write
@@ -1673,7 +1673,7 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   the SHA-256 of the source bytes it translated as `--source-sha`. It works on
   uncommitted sources, and finds the worktree from the document's directory, so
   the command Stop gives, with the document's full path, works wherever the
-  agent's shell is. It refuses when the source has changed since, rejects
+  agent's shell is. It refuses when the source has changed since, and rejects
   heading and fenced-block mismatches it can identify. A source or translation
   that changes while it runs differs from the digests it records, which
   `tr status` then tells. `tr record`, `promote` and `prune` take an `flock` in
@@ -1711,28 +1711,28 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   Stop passes its deadline before saving, since the next turn takes a new base.
   The hook keeps no digest for a write whose check failed, as when
   `.untranslated` cannot be read, or that names the file in another case than
-  Git does; such a write counts only as a change Stop finds. Where the agent
-  gives turn ids, a turn start with the id of the turn already noted keeps its
-  base, in case a message sent while a turn runs starts one. A document blocks
-  at most once per write: after Stop has blocked on it, it blocks again only
-  once the session writes it again, so a translation deferred on purpose costs
-  one continuation, not one per later turn. After Stop has continued the turn
-  for it, the notice that it still has no matching translation is shown to you
-  but not held for the next turn, since the model already has the translation's
-  path and command from the continuation; in Antigravity, which has no channel
-  to you, it reaches no one, and you see only the model's reply to the
-  continuation. Held and worded as a request, that notice outweighed a request
-  in the next turn to change no file in 1 of 5 runs in the codex-cli 0.174.0
-  TUI, and in none of 3 in `codex exec` or of 6 in `claude -p` and the Claude
-  Code 2.1.339 TUI (measured by hand). A document Stop could not continue the
-  turn for gets a notice worded as a fact, held for the next turn, where it
-  reaches the model; in Antigravity that is the only place it goes, which is not
-  measured there. Whether that notice leads the model to write against a request
-  is not measured. Other documents without a matching translation, changed after
-  the session's write in a way Stop does not count as a write, such as by
-  another worktree, or by a checkout, a merge, a pull or a shell command in a
-  turn without a base, get a notice, as does a session whose candidate files
-  cannot be pinned down.
+  Git does, and the digest of an earlier write stays; such a write counts only
+  as a change Stop finds. Where the agent gives turn ids, a turn start with the
+  id of the turn already noted keeps its base, in case a message sent while a
+  turn runs starts one. A document blocks at most once per write: after Stop has
+  blocked on it, it blocks again only once the session writes it again, so a
+  translation deferred on purpose costs one continuation, not one per later
+  turn. After Stop has continued the turn for it, the notice that it still has
+  no matching translation is shown to you but not held for the next turn, since
+  the model already has the translation's path and command from the
+  continuation; in Antigravity, which has no channel to you, it reaches no one,
+  and you see only the model's reply to the continuation. Held and worded as a
+  request, that notice outweighed a request in the next turn to change no file
+  in 1 of 5 runs in the codex-cli 0.174.0 TUI, and in none of 3 in `codex exec`
+  or of 6 in `claude -p` and the Claude Code 2.1.339 TUI (measured by hand). A
+  document Stop could not continue the turn for gets a notice worded as a fact,
+  held for the next turn, where it reaches the model; in Antigravity that is the
+  only place it goes, which is not measured there. Whether that notice leads the
+  model to write against a request is not measured. Other documents without a
+  matching translation, changed after the session's write in a way Stop does not
+  count as a write, such as by another worktree, or by a checkout, a merge, a
+  pull or a shell command in a turn without a base, get a notice, as does a
+  session whose candidate files cannot be pinned down.
 - **`tr status`** lists each public document as matching, with the set the
   translation comes from; missing; stale, when translations exist only for other
   source versions; modified, when a translation changed after its record; or

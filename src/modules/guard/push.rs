@@ -301,6 +301,8 @@ mod tests {
             "garbage\n".to_owned(),
             format!("{good}main {A} refs/heads/main"),
             format!("{A} refs/heads/main {B}\n"),
+            // A line break in the name of what is pushed.
+            format!("HEAD^{{/a\nb}} {A} refs/heads/x {B}\n"),
         ] {
             assert!(updates(input.as_bytes()).is_err(), "{input}");
         }

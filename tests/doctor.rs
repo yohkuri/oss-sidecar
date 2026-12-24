@@ -1561,7 +1561,7 @@ fn translations_to_make_and_sets_that_no_branch_has_are_told() {
     tx.manifest(TRANSLATIONS);
     fx.commit_sidecar("a");
     let foo = fx.at("foo");
-    let set = |name: &str, entries: &str| tx.write_record(name, name, entries);
+    let set = |name: &str, entries: &str| tx.write_record(name, entries);
     tx.write("a.md", "a\n");
     tx.write("b.md", "b\n");
     let needed =

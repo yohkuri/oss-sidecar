@@ -397,7 +397,7 @@ impl Translated {
             entry("docs/guide.md", DOC, DOC_JA),
             entry("only.md", ONLY, ONLY_JA),
         ];
-        self.write_record(set, set, &entries.join(","));
+        self.write_record(set, &entries.join(","));
     }
 
     /// Whether anything is at the path in the set.

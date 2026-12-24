@@ -190,18 +190,9 @@ pub(super) fn parent<'a>(
     path: &'a str,
     create: Option<Mode>,
 ) -> io::Result<(Dir, Component<'a>)> {
-    let mut parts = parts(set, path).ok_or(io::ErrorKind::InvalidFilename)?;
-    parts.insert(0, Component::of(DIR));
+    let parts = [DIR, set].into_iter().chain(path.split('/'));
+    let parts: Option<Vec<_>> = parts.map(Component::new).collect();
+    let mut parts = parts.ok_or(io::ErrorKind::InvalidFilename)?;
     let name = parts.pop().ok_or(io::ErrorKind::InvalidFilename)?;
     Ok((Dir::open_under(store, &parts, create)?, name))
-}
-
-/// The names from `translations/` down to `path` in the set `set`; None
-/// when one is not a plain name.
-fn parts<'a>(set: &'a str, path: &'a str) -> Option<Vec<Component<'a>>> {
-    [set]
-        .into_iter()
-        .chain(path.split('/'))
-        .map(Component::new)
-        .collect()
 }

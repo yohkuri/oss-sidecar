@@ -324,8 +324,13 @@ fn this_branch_note_through_a_symlinked_directory() {
     symlink("notes", fx.at("foo-local/handoff")).unwrap();
     start_with_note(&fx);
     for note in [fx.note(), fx.at("foo-local/notes/main.md")] {
+        let text = format!("{}\nFrom {note}.\n", fs::read_to_string(&note).unwrap());
+        put(&note, text);
         let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
         assert_eq!(out.json, json!({}), "{note}");
+        // Stop would tell of a change that the hook did not take for a write.
+        fx.commit_sidecar("more");
+        assert_eq!(claude(&fx, "Stop").json, json!({}), "{note}");
     }
 }
 

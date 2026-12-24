@@ -58,16 +58,15 @@ pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
     Ok(unusable.map(|(dir, _)| format!("{store}/{} {why}", dir[0])))
 }
 
-/// Why `tr record` would refuse a translation in the worktree's own set,
-/// whatever the translation says: no set takes it, the sidecar takes none
-/// (`unusable`), or the set's record cannot be used.
-pub fn record_problem(catalog: &Catalog, unusable: Option<&str>) -> Option<String> {
-    // In this order: no set, the sidecar, the record.
-    match (catalog.own_record(), unusable) {
-        (Err(None), _) => Some(DETACHED.to_owned()),
-        (_, Some(why)) | (Err(Some(why)), None) => Some(why.to_owned()),
-        (Ok(_), None) => None,
-    }
+/// Why `tr record` would refuse any translation in the worktree's own set:
+/// the sidecar takes none, or the set's record cannot be used.
+pub fn record_problem(
+    git: &Git,
+    store: &str,
+    catalog: &Catalog,
+) -> Result<Option<String>, git::Error> {
+    let record = catalog.own_record().err().flatten().map(str::to_owned);
+    Ok(unusable(git, store)?.or(record))
 }
 
 /// The command that records a translation of `path` made for the version
