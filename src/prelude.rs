@@ -80,6 +80,12 @@ pub fn word(exe: &str, home: &str) -> String {
     }
 }
 
+/// Both ways that `setup` writes `exe`: from $HOME, and in full where HOME
+/// was empty or unset, which runs whatever HOME is.
+pub fn words(exe: &str, home: &str) -> [String; 2] {
+    [word(exe, home), word(exe, "")]
+}
+
 /// The command to register for one agent event, with `exe` the executable
 /// as [`word`] writes it.
 ///

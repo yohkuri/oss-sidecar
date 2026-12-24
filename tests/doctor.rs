@@ -258,6 +258,22 @@ fn a_registration_that_differs_is_told() {
 }
 
 #[test]
+fn what_setup_prints_without_a_home_is_ok_too() {
+    let fx = home();
+    let print = |target: &str| {
+        let mut setup = fx.command(".", &["setup", target, "--exe", &tool(&fx)]);
+        let (code, out, err) = told(setup.env("HOME", ""));
+        assert_eq!(code, Some(0), "{err}");
+        assert!(out.contains(&format!("exec {} ", tool(&fx))), "{out}");
+        out
+    };
+    fx.configure(&print("git"));
+    put(&fx.at("home/.claude/settings.json"), print("claude"));
+    let events = EVENTS.map(|event| format!("claude {event}"));
+    assert_eq!(found(&fx, "ok")[..EVENTS.len()], events);
+}
+
+#[test]
 fn hooks_that_a_setting_turns_off_are_told() {
     let fx = home();
     let hooks = "home/.gemini/config/hooks.json";

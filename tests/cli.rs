@@ -297,6 +297,13 @@ fn setup_writes_a_path_under_home_from_home() {
         json.contains(r#"exec \"$HOME\"/bin/x hook codex Stop"#),
         "{json}"
     );
+    // In full where HOME says nothing, also below the account's home, where
+    // this executable is when the checkout is.
+    let exe = env!("CARGO_BIN_EXE_oss-sidecar");
+    let mut setup = fx.command(&["setup", "codex", "--exe", exe]);
+    let out = setup.env("HOME", "").output().unwrap();
+    let json = String::from_utf8(out.stdout).unwrap();
+    assert!(!json.is_empty() && !json.contains("$HOME"), "{json}");
 }
 
 #[test]

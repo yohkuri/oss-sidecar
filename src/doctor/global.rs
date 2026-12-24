@@ -277,14 +277,16 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
 /// absolute there: a hook runs wherever the agent does. Other handlers may
 /// be beside it, and an empty matcher is none.
 fn as_printed(agent: Agent, hit: &Hit, home: &str) -> bool {
-    let exe = prelude::word(&hit.exe, home);
-    let entry = agent.entry(hit.event, prelude::handler(agent, hit.event, &exe));
-    let handler = match hit.index {
-        Some(_) => &entry["hooks"][0],
-        None => &entry,
-    };
     let matcher = hit.matcher.as_ref().filter(|matcher| *matcher != "");
-    isabs(&hit.exe) && hit.handler == *handler && matcher == entry.get("matcher")
+    let printed = |exe: &String| {
+        let entry = agent.entry(hit.event, prelude::handler(agent, hit.event, exe));
+        let handler = match hit.index {
+            Some(_) => &entry["hooks"][0],
+            None => &entry,
+        };
+        hit.handler == *handler && matcher == entry.get("matcher")
+    };
+    isabs(&hit.exe) && prelude::words(&hit.exe, home).iter().any(printed)
 }
 
 /// Reports whether Codex runs each of `hits`, as Codex says itself.

@@ -76,13 +76,14 @@ fn check_hook(event: &str, hook: &Hook, home: &str, report: &mut Report) {
     let Hook {
         key, exe, command, ..
     } = hook;
+    let printed = |exe: &String| *command == prelude::git_guard(event, exe);
     if isabs(exe) && !executable_file(exe) {
         let why = format!(
             "git {event}: {exe}, which {key} runs, is not an executable file; a hook that {NAME} \
              setup git printed then stops Git in each clone that the guard checks"
         );
         report.problem("missing", why);
-    } else if isabs(exe) && *command == prelude::git_guard(event, &prelude::word(exe, home)) {
+    } else if isabs(exe) && prelude::words(exe, home).iter().any(printed) {
         report.add("ok", format!("git {event}"));
     } else {
         let why =
