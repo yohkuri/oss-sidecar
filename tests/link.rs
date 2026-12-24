@@ -485,7 +485,8 @@ fn what_the_tool_wrote_stays_recorded_where_the_project_tracks_it() {
     let ran = fx.link("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("skipped", &["GEMINI.md", "git restore"]);
-    ran.says("skipped", &[".codex/", "git restore"]);
+    // Not all of .codex/, where a restore would take the user's edits too.
+    ran.says("skipped", &[".codex/config.toml: ", "git restore"]);
     assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
     let (_, out, _) = fx.run("foo", &["doctor"]);
     assert_eq!(out.matches("git restore").count(), 2, "{out}");
@@ -547,6 +548,30 @@ fn a_leak_that_no_record_lists_is_told_as_doctor_tells_it() {
     ran.says("tracked", &["GEMINI.md", "git rm --cached"]);
     let said = |line: &(String, String)| line.1.contains("git restore");
     assert!(!ran.lines.iter().any(said), "{ran:?}");
+
+    // Also in a .codex/ that is the project's, and so not taken for the tool's.
+    let fx = Fresh::new();
+    let config = fx.codex(&fx.at("foo-local"));
+    put(&fx.at("foo/.codex/config.toml"), config);
+    put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+    fx.git(&["-C", "foo", "add", ".codex"]);
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[".codex/config.toml", "git rm --cached"]);
+}
+
+#[test]
+fn a_config_put_in_place_of_the_tools_meanwhile_stays() {
+    let fx = Fresh::linked();
+    put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
+    // Right before link removes its own, as by a switch of branches.
+    let config = fx.at("foo/.codex/config.toml");
+    let swap = format!("case \"$*\" in *' -- .codex/config.toml') echo mine > '{config}';; esac");
+    let ran = fx.link_with("foo", &[], &swap);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &["changed just now"]);
+    assert_eq!(fx.read("foo/.codex/config.toml"), "mine\n");
 }
 
 #[test]

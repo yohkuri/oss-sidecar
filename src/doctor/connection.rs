@@ -13,8 +13,8 @@ use crate::connection::{codex, exclude, gemini};
 use crate::fsx::path_kind;
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
-    AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, legacy, reachable,
-    report_used, settings_failed, shown_for, unhidden,
+    AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, left_config, legacy,
+    reachable, report_used, settings_failed, shown_for, unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -169,16 +169,22 @@ impl Items<'_> {
 
     /// Tells of the item at `path` that the project tracks, and returns
     /// whether the record, which lists it if `recorded`, keeps it: `left`
-    /// says why, where `link` leaves something of the tool's in the worktree.
-    fn tracked(&mut self, tree: &Worktree, path: &str, recorded: bool, left: Option<&str>) -> bool {
+    /// tells of something of the tool's that `link` leaves in the worktree.
+    fn tracked(
+        &mut self,
+        tree: &Worktree,
+        path: &str,
+        recorded: bool,
+        left: Option<String>,
+    ) -> bool {
         if self.gives_away(tree, path) {
             return recorded;
         }
-        let shown = join(&tree.top, path);
         if let Some(why) = left {
-            self.report.problem("tracked", format!("{shown}: {why}"));
+            self.report.problem("tracked", why);
             return recorded;
         }
+        let shown = join(&tree.top, path);
         let why = "the project tracks it, so link writes nothing there";
         self.report.add("note", format!("{shown}: {why}"));
         if recorded {
@@ -245,7 +251,8 @@ impl Items<'_> {
             match found {
                 Err(e) => self.unread(&path, e),
                 Ok(found) => {
-                    let left = found.leads_to_sidecar().then_some(IN_PLACE);
+                    let left = found.leads_to_sidecar();
+                    let left = left.then(|| format!("{path}: {IN_PLACE}"));
                     self.tracked(tree, gemini::PATH, item.is_some(), left);
                 }
             }
@@ -280,7 +287,7 @@ impl Items<'_> {
             };
             let stores = stores(self.records, self.store);
             let left = match among_theirs(self.git, &tree.top, &found, &stores)? {
-                AmongTheirs::Left(why) => Some(why),
+                AmongTheirs::Left(why) => Some(left_config(&tree.top, why)),
                 AmongTheirs::Config | AmongTheirs::Nothing => None,
             };
             return Ok(self.tracked(tree, codex::PATH, item.is_some(), left));

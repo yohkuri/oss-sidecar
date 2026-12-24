@@ -48,6 +48,11 @@ impl From<io::Error> for Error {
     }
 }
 
+/// Something else is where the tool's item was a moment ago.
+fn changed_just_now() -> io::Error {
+    io::Error::other("changed just now; left alone, so try again")
+}
+
 /// The error of making an item at a path that was free a moment ago.
 fn not_made(e: io::Error) -> io::Error {
     match e.kind() {

@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 
 use super::aside::Aside;
-use super::{Error, not_made};
+use super::{Error, changed_just_now, not_made};
 use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
@@ -91,9 +91,12 @@ impl Ours {
         aside.take(&self.dir, name)
     }
 
-    /// Removes `config.toml`.
+    /// Removes `config.toml`, if it is still as the tool wrote it.
     pub fn remove_config(&self) -> io::Result<()> {
-        self.dir.unlink(CONFIG)
+        match self.config()? {
+            Config::Current | Config::Stale => self.dir.unlink(CONFIG),
+            Config::Missing | Config::Changed => Err(changed_just_now()),
+        }
     }
 
     /// Writes `config.toml` where there is none, or one that the tool wrote

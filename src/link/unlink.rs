@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use super::connect::{
-    AmongTheirs, Gone, IN_PLACE, among_theirs, gives_away, remove_codex, remove_config,
-    report_settings, settings_failed, settings_gone,
+    AmongTheirs, Gone, IN_PLACE, among_theirs, gives_away, left_config, remove_codex,
+    remove_config, report_settings, settings_failed, settings_gone,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
@@ -372,8 +372,9 @@ impl Unlinking<'_> {
                     }
                     Ok(AmongTheirs::Nothing) => return true,
                     Ok(AmongTheirs::Left(why)) => {
-                        let why = format!("{path}: {why}; then unlink again");
-                        self.report.problem("kept", why);
+                        let why = left_config(top, why);
+                        self.report
+                            .problem("kept", format!("{why}; then unlink again"));
                         return false;
                     }
                     Ok(AmongTheirs::Config) => remove_config(ours, top, self.report).map(|()| true),

@@ -369,7 +369,8 @@ pub(crate) enum AmongTheirs {
     Nothing,
     /// Its `config.toml`, which the project does not track: it goes.
     Config,
-    /// Something that stays, and that the user has to see to, as this says.
+    /// Its `config.toml`, which stays, and which the user has to see to, as
+    /// this says.
     Left(&'static str),
 }
 
@@ -393,11 +394,17 @@ pub(crate) fn among_theirs(
         (true, _) if written => AmongTheirs::Left(IN_PLACE),
         (false, codex::State::Ours(_)) if written => AmongTheirs::Config,
         (false, codex::State::Ours(ours)) if ours.config_holds(stores)? => AmongTheirs::Left(
-            "someone changed config.toml there since the tool wrote it, and it still holds the \
-             sidecar's path; move it out, or take the path out of it",
+            "someone changed it since the tool wrote it, and it still holds the sidecar's path; \
+             move it out, or take the path out of it",
         ),
         _ => AmongTheirs::Nothing,
     })
+}
+
+/// Tells of the `config.toml` that [`among_theirs`] leaves, as `why` says. It
+/// names the file, since the files beside it are the user's or the project's.
+pub(crate) fn left_config(top: &str, why: &str) -> String {
+    format!("{}: {why}", join(top, codex::CONFIG_PATH))
 }
 
 /// Removes the tool's `config.toml` in the worktree at `top`, and that alone.
@@ -587,27 +594,25 @@ impl Connection<'_> {
     }
 
     /// Whether Git holds what the tool made at `path`, as [`gives_away`] has
-    /// it, where the record lists the item or, as `there` says, the worktree
-    /// has it. Elsewhere it is the project's own, which `doctor` looks into.
-    fn leaked(&mut self, tree: &Worktree, item: &str, path: &str, there: bool) -> bool {
-        if !there && self.records.worktree(&tree.git_dir).item(item).is_none() {
-            return false;
-        }
+    /// it, also where the record does not list it: a worktree of a branch that
+    /// has it got it from Git.
+    fn leaked(&mut self, tree: &Worktree, path: &str) -> bool {
         let stores: Vec<&str> = self.records.common().stores().collect();
         gives_away(self.git, &tree.top, path, &stores, self.report)
     }
 
     /// Reports an item that the project tracks. The record lets go of it,
-    /// unless something of the tool's is `left` in the worktree.
+    /// unless something of the tool's is in the worktree, of which `left`
+    /// tells.
     fn tracked(
         &mut self,
         tree: &Worktree,
         item: &str,
         path: &str,
-        left: Option<&str>,
+        left: Option<String>,
     ) -> Result<()> {
         if let Some(why) = left {
-            self.report.problem("skipped", format!("{path}: {why}"));
+            self.report.problem("skipped", why);
             return Ok(());
         }
         self.records
@@ -687,11 +692,11 @@ impl Connection<'_> {
         };
         match tree.standings.gemini {
             Standing::Tracked => {
-                let there = found.leads_to_sidecar();
-                if self.leaked(tree, gemini::PATH, gemini::PATH, there) {
+                if self.leaked(tree, gemini::PATH) {
                     return Ok(());
                 }
-                let left = there.then_some(IN_PLACE);
+                let left = found.leads_to_sidecar();
+                let left = left.then(|| format!("{path}: {IN_PLACE}"));
                 return self.tracked(tree, gemini::PATH, &path, left);
             }
             Standing::Shown if found == gemini::State::Foreign => {}
@@ -800,18 +805,12 @@ impl Connection<'_> {
     /// Does with the `.codex/` at `path`, `found` there, what the project
     /// tracking something in it takes.
     fn tracked_codex(&mut self, tree: &Worktree, path: &str, found: &codex::State) -> Result<()> {
-        let stores = self.records.common().stores().collect::<Vec<_>>();
-        let theirs = among_theirs(self.git, &tree.top, found, &stores)?;
-        if self.leaked(
-            tree,
-            codex::NAME,
-            codex::PATH,
-            theirs != AmongTheirs::Nothing,
-        ) {
+        if self.leaked(tree, codex::PATH) {
             return Ok(());
         }
-        let left = match (theirs, found) {
-            (AmongTheirs::Left(why), _) => Some(why),
+        let stores = self.records.common().stores().collect::<Vec<_>>();
+        let left = match (among_theirs(self.git, &tree.top, found, &stores)?, found) {
+            (AmongTheirs::Left(why), _) => Some(left_config(&tree.top, why)),
             (AmongTheirs::Config, codex::State::Ours(ours)) => {
                 if let Err(e) = remove_config(ours, &tree.top, self.report) {
                     return self.not_written(path, e.into());

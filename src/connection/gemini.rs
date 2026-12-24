@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 
-use super::{Error, not_made};
+use super::{Error, changed_just_now, not_made};
 use crate::base::posix_path::join;
 use crate::fsx::{FileType, path_kind};
 use crate::ownership::{Entry, Records, entry, is_pending, text};
@@ -160,9 +160,7 @@ pub fn remove(path: &str, current: &str) -> io::Result<()> {
         Ok(target) if target.to_str() == Some(current) => fs::remove_file(path),
         // No symlink at all.
         Err(e) if e.kind() != io::ErrorKind::InvalidInput => Err(e),
-        Ok(_) | Err(_) => Err(io::Error::other(
-            "changed just now; left alone, so try again",
-        )),
+        Ok(_) | Err(_) => Err(changed_just_now()),
     }
 }
 
