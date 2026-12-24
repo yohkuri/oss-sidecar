@@ -247,10 +247,11 @@ tracked:
   of yours that the tool's pattern already hides, `link` and `doctor` say so;
   `git add -f` takes it in.
 - **A clone that 0.2.0 or an earlier version linked** still hides all of
-  `.codex/`, a draft of yours included, which a pull may then overwrite. Run
-  `oss-sidecar unlink` and then `oss-sidecar link` there, once, with this
-  version, and use none of the earlier ones from then on: their `unlink` cannot
-  finish what this version linked.
+  `.codex/`, a draft of yours included, which a pull may then overwrite;
+  `doctor` says so. Run `oss-sidecar unlink` in it and then, in the sidecar,
+  `oss-sidecar link <checkout>`, once, with this version. Use none of the
+  earlier ones from then on: their `unlink` cannot finish what this version
+  linked.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.

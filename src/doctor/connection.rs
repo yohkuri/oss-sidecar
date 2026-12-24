@@ -7,6 +7,7 @@ use std::io;
 
 use crate::NAME;
 use crate::base::posix_path::{basename, isabs, join};
+use crate::base::shlex::quote;
 use crate::connection::settings::{self, DENY, Deny, Entries, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing};
 use crate::connection::{codex, exclude, gemini};
@@ -51,6 +52,17 @@ pub fn check(
         report.problem("unverified", why);
     }
     let block = exclude::read(&checkout.common_dir)?;
+    if block.contains(&format!("/{}", codex::PATH)) {
+        let file = exclude::path(&checkout.common_dir);
+        let why = format!(
+            "/{} in {file}: from an earlier version, it hides your own files there too, which Git \
+             may then overwrite, as on a pull; run {NAME} unlink and then, in the sidecar, {NAME} \
+             link {}, once",
+            codex::PATH,
+            quote(top)
+        );
+        report.problem("stale", why);
+    }
     let mut items = Items {
         git,
         store,

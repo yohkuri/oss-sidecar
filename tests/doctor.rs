@@ -1205,6 +1205,29 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
 }
 
 #[test]
+fn the_wide_pattern_of_an_earlier_version_is_told_until_it_is_gone() {
+    let fx = linked();
+    for file in [EXCLUDE, "foo/.git/oss-sidecar/owned.json"] {
+        let text = fs::read_to_string(fx.at(file)).unwrap();
+        put(
+            &fx.at(file),
+            text.replace("/.codex/config.toml", "/.codex/"),
+        );
+    }
+    let (exclude, foo) = (fx.at(EXCLUDE), fx.at("foo"));
+    let hides = format!("stale: /.codex/ in {exclude}: from an earlier version, it hides your own");
+    finds(&fx, 1, &[&hides]);
+    // `link` alone keeps it, and what the finding says takes it out.
+    link(&fx, "foo-local");
+    let (_, found) = wrong(&fx, "foo");
+    let how = format!("oss-sidecar unlink and then, in the sidecar, oss-sidecar link {foo}, once");
+    assert!(found[0].contains(&how), "{found:?}");
+    assert_eq!(fx.run("foo", &["unlink"]).0, Some(0));
+    assert_eq!(fx.run("foo-local", &["link", &foo]).0, Some(0));
+    finds(&fx, 0, &[]);
+}
+
+#[test]
 fn a_sidecar_that_link_has_not_verified_is_told() {
     let fx = linked();
     let foo = fx.at("foo");

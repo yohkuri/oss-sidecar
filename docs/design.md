@@ -338,13 +338,13 @@ These are the user's own instructions for this project, from <config.md path> in
   stops a copy of the file, such as a `.codex/config.toml.bak` of an editor's,
   which no pattern hides.
 - A clone that 0.2.0 or an earlier version linked keeps their `/.codex/` until
-  `unlink` takes it out; `link` then adds the narrower one. It is not replaced
-  in place, since that could hide a file that Git shows by then, or show one
-  that it hid. Where `unlink` says that the pattern stays, since a `config.toml`
-  of yours is there, it is for you to remove. In a clone linked with the
-  narrower pattern, the `unlink` of those versions leaves the `.codex/` and
-  exits 1 each time, with the file in sight of Git; the `unlink` of a later
-  version finishes it.
+  `unlink` takes it out; `link` then adds the narrower one. Until then, `doctor`
+  reports it and names both commands. It is not replaced in place, since that
+  could hide a file that Git shows by then, or show one that it hid. Where
+  `unlink` says that the pattern stays, since a `config.toml` of yours is there,
+  it is for you to remove. In a clone linked with the narrower pattern, the
+  `unlink` of those versions leaves the `.codex/` and exits 1 each time, with
+  the file in sight of Git; the `unlink` of a later version finishes it.
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
   seen to lint such files. That is how `link` hides the connection files, so
   `doctor` says nothing of it; such a tool needs a rule of its own. `npm pack`
