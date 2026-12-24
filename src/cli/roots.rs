@@ -8,7 +8,7 @@ use super::{Printed, Result, with_git};
 use crate::base::{posix_path, text};
 use crate::git::{Git, SSH_TIMEOUT};
 use crate::prelude::STORE_KEY;
-use crate::public::check_checkout;
+use crate::public::mismatch;
 use crate::{link, locate, manifest};
 
 /// What a directory is in.
@@ -50,11 +50,10 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
         };
         let public = manifest::load(&store)?.public;
         let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-        let check = check_checkout(git, &public, &top, resolve_ssh)?;
-        if !check.ok {
-            return Err(format!("{top}: {}", check.reason).into());
-        }
-        return Ok(top);
+        return match mismatch(git, &public, &top, resolve_ssh)? {
+            Some(why) => Err(format!("{top}: {why}").into()),
+            None => Ok(top),
+        };
     }
     match place(git, checkout)? {
         Place::Sidecar(top) => Err(format!("{top} is a sidecar, not a checkout").into()),

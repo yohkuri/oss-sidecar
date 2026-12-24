@@ -125,10 +125,11 @@ forbid = ["handoff/"]
   chose, each as its `## ` heading reads: no surrounding space or tab, and no
   closing `#`s. It may also set `max_section_lines`, a positive integer, the
   most lines `handoff lint` allows in a section; without it, sections have no
-  limit, and the built-in template sets none. `[translations]` takes a BCP 47
-  `lang` and a non-empty `suffix`, inserted before `.md`, with no path separator
-  or control character. The guard runs in every linked clone; `[guard] forbid`
-  only adds words, each a non-empty, one-line, case-sensitive literal.
+  limit, and the built-in template sets none. `[translations]` takes `lang`, the
+  language of the translations as a non-empty, one-line string, and a non-empty
+  `suffix`, inserted before `.md`, with no path separator or control character.
+  The guard runs in every linked clone; `[guard] forbid` only adds words, each a
+  non-empty, one-line, case-sensitive literal.
 - **Not in the manifest.** The link, command permissions (see
   [Permissions](#permissions)), which agents to connect, the default branch, and
   the template it came from.
@@ -346,23 +347,25 @@ These are the user's own instructions for this project, from <config.md path> in
   so an item left by a call cut off at its deadline is still recognized as the
   tool's; an identical item made by hand in that moment would be taken too. The
   fingerprint of a `.codex/` is recorded once the directory is there, before its
-  `config.toml` is written, so a file written in part is made again. An entry in
-  a shared file that could not be written leaves the record as it was before. It
-  replaces, moves or removes only an owned item, after checking the fingerprint
-  again. To replace one, it removes the old item and creates the new one without
-  overwriting, so what someone puts there in between stays.
+  `config.toml` is written, so a file written in part is made again. When the
+  sidecar moves before the record says that the file is done, `link` moves the
+  file aside as one that was changed. An entry in a shared file that could not
+  be written leaves the record as it was before. It replaces, moves or removes
+  only an owned item, after checking the fingerprint again. To replace one, it
+  removes the old item and creates the new one without overwriting, so what
+  someone puts there in between stays.
 - **Changes after the tool wrote an item.** In a `.codex/` the record shows the
   tool created, a hook restores only `config.toml`, moving a changed one, or
-  whatever else is there, into the sidecar's `.state/` under a name for the
-  clone and the worktree, and reports any other file there; `oss-sidecar link`
-  moves those. Each goes by one rename into a new directory of its own. When
-  `.state/` is on another file system, the file stays and the tool says so: a
-  copy removed afterwards would lose what was written to the original meanwhile.
-  The tool moves content only into a `.state/` that is ignored and untracked in
-  the sidecar. A replaced `.codex/` directory is reported instead. A missing
-  instruction symlink is reported, and `oss-sidecar link` makes it again; one
-  that leads elsewhere than the record says is foreign. A missing entry in
-  `settings.local.json` is reported; hooks never write that file.
+  whatever else is there, into the sidecar's `.state/moved/`, and reports any
+  other file there; `oss-sidecar link` moves those. Each goes by one rename into
+  a new directory of its own. When `.state/` is on another file system, the file
+  stays and the tool says so: a copy removed afterwards would lose what was
+  written to the original meanwhile. The tool moves content only into a
+  `.state/` that is ignored and untracked in the sidecar. A replaced `.codex/`
+  directory is reported instead. A missing instruction symlink is reported, and
+  `oss-sidecar link` makes it again; one that leads elsewhere than the record
+  says is foreign. A missing entry in `settings.local.json` is reported; hooks
+  never write that file.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -466,8 +469,9 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      lose the grant; the directory is removed only once it is empty, and until
      then keeps its entry and its deny.
   3. The tool's entries leave each `settings.local.json` it edited, once per
-     file. A file the tool created is deleted if nothing else is left in it. The
-     deny for `.codex/` stays while that `.codex/` remains.
+     file. A file the tool created is deleted if nothing else is left in it, and
+     `.claude` with it if that is then empty. The deny for `.codex/` stays while
+     that `.codex/` remains.
   4. The `info/exclude` block goes last, except the patterns that still hide
      something left behind, the tool's item or a file it does not own. A tracked
      file counts as nothing left behind, since no pattern hides it. Lines
@@ -1950,15 +1954,14 @@ oss-sidecar --version                                      print the version
   `.sidecar/manifest.toml`, without `version` and `public`, which `new` writes
   before the template's text, and `config.md`, both regular files. `new` copies
   regular files and directories only, and leaves out empty directories, which a
-  clone would not have. A byte order mark at the start of the manifest is
-  dropped. It refuses a template with a symlink or another kind of file, a
-  `.git` anywhere, or `.state`, `translations` or a directory `.gitignore` at
-  its root, each in any case; one whose manifest, with `version` and `public`
-  added, has an invalid module or an unknown key; and one whose `config.md`
-  exceeds the 24,000 bytes Antigravity reads of a rule file (see [Connection per
-  agent](#connection-per-agent)). A template that turns translations on should
-  say in its `config.md` that a translation is updated in the same turn as its
-  source and recorded with `tr record`.
+  clone would not have. It refuses a template with a symlink or another kind of
+  file, a `.git` anywhere, or `.state` or `translations` at its root, each in
+  any case; one whose manifest, with `version` and `public` added, has an
+  invalid module or an unknown key; and one whose `config.md` exceeds the 24,000
+  bytes Antigravity reads of a rule file (see
+  [Connection per agent](#connection-per-agent)). A template that turns
+  translations on should say in its `config.md` that a translation is updated in
+  the same turn as its source and recorded with `tr record`.
 
 - **`new`** checks everything that would make it or `link` refuse before it
   writes anything: the checkout, `public`, the template, an existing link of the
@@ -1974,14 +1977,14 @@ oss-sidecar --version                                      print the version
   template directory adds hooks or excludes, copies the template, writes the
   manifest, appends
   [the same root `.gitignore` rules as `adopt`](#adopting-a-hand-built-sidecar)
-  where the root file does not already ignore those paths, and commits
-  everything as `chore: initialize sidecar`, with your Git hooks and signing as
-  configured. The root rules are shared with other clones, while `info/exclude`
-  and `core.excludesFile` are local. It then checks that `HEAD` holds every file
-  it wrote as a regular file, that the manifest, `config.md` and `.gitignore`
-  there and on disk are what it wrote, and that Git ignores `.state/` and
-  `translations/`. When any of this fails, it removes the directory it made, and
-  nothing else. With `--remote`, publication comes next, before the link.
+  where the root file does not hold them yet, and commits everything as
+  `chore: initialize sidecar`, also what the template's or your own ignore rules
+  cover, with your Git hooks and signing as configured. The root rules are
+  shared with other clones, while `info/exclude` and `core.excludesFile` are
+  local. It then checks that Git ignores `.state/` and `translations/` and
+  tracks nothing there, but not what your hooks made of the commit. When any of
+  this fails, it removes the directory it made, and nothing else. With
+  `--remote`, publication comes next, before the link.
 
   It then links as `link` does, under the clone's lock. If linking fails, the
   sidecar stays, and `oss-sidecar link <checkout>` run from it resumes. `new`,
@@ -2005,19 +2008,18 @@ oss-sidecar --version                                      print the version
 - **Finding the checkout.** Run from the sidecar without an argument, `link`
   looks in two places: the directory beside the sidecar named after the last
   component of `public` (`foo` for `github.com/example/foo`), and, when `ghq` is
-  installed, the repositories in `ghq list -p`, under every root
-  `ghq root --all` names, whose path below their root equals `public`. A
-  candidate counts only at the root of its working tree, a clone found in both
-  places counts once, and each is checked against `public`. With exactly one, it
-  links that one. With none or several, it links nothing, prints the command to
-  run, for each checkout it found, and exits 2; it does not ask. It then also
-  says when `ghq` is missing or fails, so that finding none is not taken for a
-  full search. A candidate with no remote is never linked by this search, since
-  `public` cannot be checked against it. A checkout in neither place is not
-  found; pass its path. Run from a linked checkout, `link` repairs every
-  worktree of the clone it can reach. Run from a checkout that is not linked
-  yet, or whose sidecar is gone from where the link says, it prints the command
-  to run in the sidecar.
+  installed, those that `ghq list -p -e <public>` names under any of its roots,
+  in the same case. A candidate counts only at the root of its working tree, a
+  clone found in both places counts once, and each is checked against `public`.
+  With exactly one, it links that one. With none or several, it links nothing,
+  prints the command to run, for each checkout it found, and exits 2; it does
+  not ask. It then also says when `ghq` is missing or fails, so that finding
+  none is not taken for a full search. A candidate with no remote is never
+  linked by this search, since `public` cannot be checked against it. A checkout
+  in neither place is not found; pass its path. Run from a linked checkout,
+  `link` repairs every worktree of the clone it can reach. Run from a checkout
+  that is not linked yet, or whose sidecar is gone from where the link says, it
+  prints the command to run in the sidecar.
 
 - **`setup`** prints JSON to merge into the agent's user configuration: the
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry
@@ -2068,16 +2070,10 @@ oss-sidecar --version                                      print the version
   sidecar has no remote until the push is done, so a push that fails leaves
   none.
 
-  A creation that fails with a client error (HTTP 4xx) made nothing; any other
-  failure leaves its outcome unknown. The status comes from the first nonblank
-  line `gh` writes to its error output: it ends with `(HTTP 422)` after the
-  body's message, or is `gh: HTTP 422` alone when the body has neither a message
-  nor errors, or is not sent as JSON. When the body's errors are a string, or a
-  list and the body has no message, `gh` gives the errors without the status,
-  and a body sent as JSON that `gh` cannot read gives `gh`'s own error, so such
-  a refusal is reported as unknown (gh 2.106.1, source). Every `gh` call, and
-  the push with its credential helper, runs without `GH_DEBUG` and `DEBUG`,
-  either of which can make `gh` write its request log before that line (gh
+  When the creation fails, the report says that its outcome is unknown, whatever
+  the error, and gives the reason as below. Every `gh` call, and the push with
+  its credential helper, runs without `GH_DEBUG` and `DEBUG`, either of which
+  can make `gh` write its request log before the line that the report gives (gh
   2.106.1, source and measured).
 
   The push runs apart from your Git configuration and from what can change where
@@ -2130,16 +2126,16 @@ oss-sidecar --version                                      print the version
 
   When a `gh` call exits with an error, the report gives the first nonblank line
   `gh` wrote to its error output, which for an HTTP error holds GitHub's
-  message, its status, or both, as above. It adds the last later line that
-  starts with `gh: `, such as the one `gh` writes naming a scope the token lacks
-  and the `gh auth refresh` command that requests it (gh 2.106.1, source). The
-  first line need not say why, so when GitHub refuses the creation with a client
-  error, the report puts before it the first message in the `errors` list of the
-  response body, such as `name already exists on this account`; `gh` prints that
-  body on its standard output. When the push fails, it gives the last three
-  nonblank lines Git wrote to its error output. All of these come with URL
-  credentials removed. A `gh` call may take 60 seconds, and the push 300 with
-  its credential helper. The visibility is as of the read just before the push.
+  message, its status, or both. It adds the last later line that starts with
+  `gh: `, such as the one `gh` writes naming a scope the token lacks and the
+  `gh auth refresh` command that requests it (gh 2.106.1, source). The first
+  line need not say why, so when the creation fails, the report puts before it
+  the first message in the `errors` list of the response body, such as
+  `name already exists on this account`; `gh` prints that body on its standard
+  output. When the push fails, it gives the last three nonblank lines Git wrote
+  to its error output. All of these come with URL credentials removed. A `gh`
+  call may take 60 seconds, and the push 300 with its credential helper. The
+  visibility is as of the read just before the push.
 
   Measured by hand against github.com with gh 2.106.1 and Git 2.54, over HTTPS:
   a run answered yes created a private repository under the name as given,
@@ -2264,20 +2260,20 @@ oss-sidecar --version                                      print the version
    something else, such as a symlink, is where it needs one of these
    directories, `.sidecar/` or `.gitignore`. Like `new`, it also refuses, before
    any writes, what would stop the link, and the visibility rules under
-   [CLI](#cli) apply then. It appends `/.state/`, `/translations/` and
-   `__pycache__/` to the sidecar's root `.gitignore` where it does not ignore
-   those paths yet, and checks that Git then does. It writes the manifest last,
-   so that after a failure `adopt` can run again, and commits nothing: a
-   hand-built sidecar may hold other uncommitted work, so it lists the files to
-   commit. Allow rules already in the checkout's `settings.local.json` stay
-   there, under Claude Code's own management. Existing connection symlinks and
-   settings entries are used but not recorded, so `unlink` leaves them; a
-   `GEMINI.md` symlink counts as used only when it names the sidecar's
-   `config.md` by the absolute path `link` writes, so replace a relative one by
-   hand. State files of a hand-built guard are not read. Existing notes need the
-   header and file name under [handoff](#handoff), and existing translations go
-   into the branch's set, `translations/<name>/`; with no persistent record yet,
-   they need `tr record` before `tr status` treats them as matching.
+   [CLI](#cli) apply then. It appends `/.state/` and `/translations/` to the
+   sidecar's root `.gitignore` where it does not hold them yet, and checks that
+   Git then ignores both. It writes the manifest last, so that after a failure
+   `adopt` can run again, and commits nothing: a hand-built sidecar may hold
+   other uncommitted work, so it lists the files to commit. Allow rules already
+   in the checkout's `settings.local.json` stay there, under Claude Code's own
+   management. Existing connection symlinks and settings entries are used but
+   not recorded, so `unlink` leaves them; a `GEMINI.md` symlink counts as used
+   only when it names the sidecar's `config.md` by the absolute path `link`
+   writes, so replace a relative one by hand. State files of a hand-built guard
+   are not read. Existing notes need the header and file name under
+   [handoff](#handoff), and existing translations go into the branch's set,
+   `translations/<name>/`; with no persistent record yet, they need `tr record`
+   before `tr status` treats them as matching.
 2. Hooks move from the checkout's `settings.local.json` to the global
    dispatcher.
 3. `link` creates `.codex/config.toml` and the Claude Code deny entry for

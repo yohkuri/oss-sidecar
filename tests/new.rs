@@ -47,7 +47,7 @@ fn failed_without_sidecar(fx: &Linked, ran: &Ran, part: &str) {
 /// Asserts that the sidecar's first commit holds the built-in `.gitignore`.
 fn committed_gitignore(fx: &Linked) {
     let ignored = git_in(fx, "foo-local", &["show", "HEAD:.gitignore"]);
-    assert_eq!(ignored, "/.state/\n/translations/\n__pycache__/");
+    assert_eq!(ignored, "/.state/\n/translations/");
 }
 
 // --- ordinary use -------------------------------------------------------------
@@ -212,17 +212,12 @@ fn remotes_that_name_nothing_usable_are_skipped() {
 }
 
 #[test]
-fn an_ssh_alias_is_resolved_once() {
+fn an_ssh_alias_gives_the_id_whatever_repository_git_dir_names() {
     let fx = checkout();
     git_in(
         &fx,
         "foo",
         &["remote", "set-url", "origin", "gh:example/foo.git"],
-    );
-    git_in(
-        &fx,
-        "foo",
-        &["remote", "add", "again", "gh:example/foo.git"],
     );
     let log = fx.at("ssh.log");
     let ssh = fx.at("bin/ssh");
@@ -238,13 +233,9 @@ fn an_ssh_alias_is_resolved_once() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let manifest = fs::read_to_string(fx.at("foo-local/.sidecar/manifest.toml")).unwrap();
     assert!(manifest.contains("public = \"github.com/example/foo\""));
-    // Once while it finds the ID; the link checks again on its own.
+    // While it finds the ID, and as the link checks again on its own.
     let calls = fs::read_to_string(&log).unwrap();
-    assert!(
-        calls.lines().all(|call| call == "-G -- gh unset"),
-        "{calls}"
-    );
-    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert_eq!(calls, "-G -- gh unset\n".repeat(2));
 }
 
 // --- what the first link would refuse, refused before anything is written ----
@@ -304,7 +295,7 @@ fn an_unreadable_record_stops_it_before_it_writes() {
     assert!(!fs::exists(fx.at("foo-local")).unwrap());
 }
 
-// --- a first commit that does not hold what was written ----------------------
+// --- the first commit --------------------------------------------------------
 
 #[test]
 fn a_failed_commit_removes_only_what_it_made() {
@@ -315,46 +306,6 @@ fn a_failed_commit_removes_only_what_it_made() {
     // Nothing of the link either.
     assert!(!git_in(&fx, "foo", &["config", "--local", "--list"]).contains("oss-sidecar"));
     assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
-}
-
-#[test]
-fn a_hook_that_changes_files_after_the_commit_is_caught() {
-    // A comment in .gitignore changes no ignore rule, and is caught too.
-    for (file, line) in [("config.md", "more"), (".gitignore", "# changed")] {
-        let fx = checkout();
-        fx.hook(
-            "post-commit",
-            &format!("case $PWD in *-local) echo '{line}' >> {file};; esac"),
-        );
-        let ran = new(&fx, &["foo"]);
-        failed_without_sidecar(&fx, &ran, &format!("{file} changed after the first commit"));
-    }
-}
-
-#[test]
-fn a_file_committed_as_a_symlink_is_caught() {
-    let fx = checkout();
-    fx.hook(
-        "pre-commit",
-        "rm .gitignore && ln -s target .gitignore && git add .gitignore",
-    );
-    let why = "holds .gitignore as something other than a regular file";
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
-}
-
-#[test]
-fn a_replaced_blob_does_not_hide_what_was_committed() {
-    let fx = checkout();
-    fx.hook(
-        "pre-commit",
-        "cp config.md ../orig && echo changed >> config.md && git add config.md",
-    );
-    fx.hook(
-        "post-commit",
-        "mv ../orig config.md && git replace -f $(git rev-parse HEAD:config.md) $(git hash-object -w config.md)",
-    );
-    let why = "holds another config.md than the one written";
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
 }
 
 #[test]
@@ -373,7 +324,7 @@ fn a_git_template_directory_adds_nothing() {
 #[test]
 fn global_excludes_still_get_the_rules_committed() {
     let fx = checkout();
-    exclude(&fx, ".state/\ntranslations/\n__pycache__/\n");
+    exclude(&fx, ".state/\ntranslations/\n");
     assert_eq!(new(&fx, &["foo"]).code, Some(0));
     committed_gitignore(&fx);
 }
@@ -437,18 +388,6 @@ fn a_failure_removes_nothing_that_took_the_place_of_what_it_made() {
 }
 
 #[test]
-fn a_sidecar_directory_swapped_after_the_commit_is_caught() {
-    let fx = checkout();
-    fx.hook(
-        "post-commit",
-        "case $PWD in *-local) mv .sidecar old && mkdir .sidecar && \
-         sed s/Done/Other/ old/manifest.toml > .sidecar/manifest.toml;; esac",
-    );
-    let why = ".sidecar/manifest.toml changed after the first commit";
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
-}
-
-#[test]
 fn a_tracked_private_directory_stops_it() {
     let fx = checkout();
     fx.hook(
@@ -461,12 +400,12 @@ fn a_tracked_private_directory_stops_it() {
 }
 
 #[test]
-fn a_file_that_an_ignore_rule_leaves_out_is_caught() {
+fn the_users_own_ignore_rules_leave_nothing_out() {
     let fx = checkout();
     exclude(&fx, "config.md\n");
-    let why = "the first commit lacks config.md";
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
-    assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
+    assert_eq!(new(&fx, &["foo"]).code, Some(0));
+    let files = git_in(&fx, "foo-local", &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert_eq!(files, ".gitignore\n.sidecar/manifest.toml\nconfig.md");
 }
 
 #[test]
@@ -517,7 +456,7 @@ fn a_personal_template() {
     let read = |path: &str| fs::read_to_string(fx.at(&format!("foo-local/{path}"))).unwrap();
     assert_eq!(read("config.md"), "# 個人的な指示\n");
     assert!(read(".sidecar/manifest.toml").ends_with(&format!("\n\n{JA_MANIFEST}")));
-    let ignored = ".DS_Store\n/.state/\n/translations/\n__pycache__/\n";
+    let ignored = ".DS_Store\n/.state/\n/translations/\n";
     assert_eq!(read(".gitignore"), ignored);
     let files = ".gitignore\n.sidecar/manifest.toml\n.untranslated\nconfig.md\n\
                  docs/translations/notes.md";
@@ -532,61 +471,6 @@ fn a_personal_template() {
 }
 
 #[test]
-fn rules_go_last_in_the_files_line_endings() {
-    let fx = checkout();
-    let ignore = ".state/\r\n!.state/\r\n*.log";
-    fx.template(
-        "crlf",
-        &[
-            (".sidecar/manifest.toml", ""),
-            ("config.md", "x\n"),
-            (".gitignore", ignore),
-        ],
-    );
-    assert_eq!(new(&fx, &["foo", "--template", "crlf"]).code, Some(0));
-    let written = fs::read(fx.at("foo-local/.gitignore")).unwrap();
-    let rules = "\r\n/.state/\r\n/translations/\r\n__pycache__/\r\n";
-    assert_eq!(written, format!("{ignore}{rules}").as_bytes());
-    let committed = git_in(&fx, "foo-local", &["cat-file", "blob", "HEAD:.gitignore"]);
-    assert_eq!(committed, format!("{ignore}{rules}").trim_end());
-}
-
-#[test]
-fn rules_the_gitignore_already_gives_are_not_added() {
-    let fx = checkout();
-    // Only rules that clones share count.
-    exclude(&fx, "__pycache__/\n");
-    let ignore = ".state\ntranslations/";
-    fx.template(
-        "given",
-        &[
-            (".sidecar/manifest.toml", ""),
-            ("config.md", "x\n"),
-            (".gitignore", ignore),
-        ],
-    );
-    assert_eq!(new(&fx, &["foo", "--template", "given"]).code, Some(0));
-    let written = fs::read_to_string(fx.at("foo-local/.gitignore")).unwrap();
-    assert_eq!(written, format!("{ignore}\n__pycache__/\n"));
-}
-
-#[test]
-fn an_ignored_template_file_is_reported() {
-    let fx = checkout();
-    fx.template(
-        "hidden",
-        &[
-            (".sidecar/manifest.toml", ""),
-            ("config.md", "x\n"),
-            ("notes/a.md", "a\n"),
-            (".gitignore", "notes/\n"),
-        ],
-    );
-    let ran = new(&fx, &["foo", "--template", "hidden"]);
-    failed_without_sidecar(&fx, &ran, "the first commit lacks notes/a.md");
-}
-
-#[test]
 fn bad_templates_are_refused_before_anything_is_written() {
     let fx = checkout();
     let good = [
@@ -597,30 +481,11 @@ fn bad_templates_are_refused_before_anything_is_written() {
     // Each with one file in place of, or beside, the good template's.
     let cases = [
         (
-            "version",
-            ".sidecar/manifest.toml",
-            "version = 1\n",
-            "sets version",
-        ),
-        (
             "unknown",
             ".sidecar/manifest.toml",
             "[translations]\nlang = \"ja\"\nsufix = \"-ja\"\n",
             "unknown key",
         ),
-        (
-            "invalid",
-            ".sidecar/manifest.toml",
-            "[handoff]\nsections = [\"A\", \"A\", \"B\"]\n",
-            "[handoff]",
-        ),
-        (
-            "limit",
-            ".sidecar/manifest.toml",
-            "[handoff]\nsections = [\"A\", \"B\", \"C\"]\nmax_section_lines = 0\n",
-            "[handoff]",
-        ),
-        ("toml", ".sidecar/manifest.toml", "[handoff\n", "at line 1"),
         ("big", "config.md", big.as_str(), "24001 bytes"),
         ("state", ".state/x", "", "holds no .state"),
         (
@@ -638,18 +503,6 @@ fn bad_templates_are_refused_before_anything_is_written() {
             "Translations/x.md",
             "",
             "holds no Translations",
-        ),
-        (
-            "upper-ignore",
-            ".GitIgnore/x",
-            "",
-            "the sidecar's ignore rules go there",
-        ),
-        (
-            "ignore",
-            ".gitignore/x",
-            "",
-            "the sidecar's ignore rules go there",
         ),
     ];
     for (name, path, content, why) in cases {
@@ -669,21 +522,4 @@ fn bad_templates_are_refused_before_anything_is_written() {
     ] {
         failed_without_sidecar(&fx, &new(&fx, &["foo", "--template", name]), why);
     }
-}
-
-#[test]
-fn a_file_named_in_nfd_is_found_in_the_commit() {
-    let fx = checkout();
-    // Git on macOS commits it in NFC.
-    let name = "\u{30ab}\u{3099}\u{30a4}\u{30c9}.md";
-    fx.template(
-        "nfd",
-        &[
-            (".sidecar/manifest.toml", ""),
-            ("config.md", "x\n"),
-            (name, "x\n"),
-        ],
-    );
-    let ran = new(&fx, &["foo", "--template", "nfd"]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
 }

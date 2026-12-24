@@ -4,7 +4,6 @@
 //! or a host that `gh` has stored credentials for, so that no token goes to
 //! another host. See Visibility under CLI in docs/design.md.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::git::{Git, SSH_PORT, SSH_TIMEOUT};
@@ -59,7 +58,6 @@ fn check_by(git: &Git, store: &str) -> Vec<Finding> {
     let Ok(names) = git.remotes(store) else {
         return vec![unlisted(format!("{store}: the remotes"))];
     };
-    let mut checker = Checker::new(git);
     let mut findings = Vec::new();
     for name in &names {
         let remote = format!("{store}: remote {name}");
@@ -70,7 +68,7 @@ fn check_by(git: &Git, store: &str) -> Vec<Finding> {
         for (index, url) in urls.iter().enumerate() {
             findings.push(match PushUrl::parse(url) {
                 Some(parsed) => {
-                    let (state, what) = checker.check(&parsed);
+                    let (state, what) = answer(git, &parsed);
                     let message = format!("{remote} pushes to {}: {what}", redact(url));
                     Finding { state, message }
                 }
@@ -86,60 +84,25 @@ fn check_by(git: &Git, store: &str) -> Vec<Finding> {
     findings
 }
 
-/// Asks ssh once about each destination, and GitHub about each repository.
-struct Checker<'g> {
-    git: &'g Git<'g>,
-    /// The host of a URL's repository, or why it is unknown.
-    destinations: HashMap<Destination, Result<String, &'static str>>,
-    answers: HashMap<String, Answer>,
-}
-
 /// The user, the host and the port that an SSH URL gives ssh.
 type Destination = (Option<String>, String, Option<u16>);
 
-impl<'g> Checker<'g> {
-    fn new(git: &'g Git<'g>) -> Checker<'g> {
-        Checker {
-            git,
-            destinations: HashMap::new(),
-            answers: HashMap::new(),
-        }
-    }
-
-    /// What is known of the repository that `url` names, and how to say so.
-    fn check(&mut self, url: &PushUrl) -> Answer {
-        let host = match &url.route {
-            Route::Https(host) => Ok(host.to_lowercase()),
-            Route::Ssh(destination) => self
-                .destinations
-                .entry(destination.clone())
-                .or_insert_with(|| ssh_host(self.git, destination))
-                .clone(),
-        };
-        let unknown = |why: &str| {
-            let message = format!("whether it is private is unknown; {why}");
-            (State::Unchecked, message)
-        };
-        let repository = match host {
-            Ok(host) => Repository {
-                host,
-                full_name: url.full_name.to_owned(),
-            },
-            Err(why) => return unknown(why),
-        };
-        let (state, what) = self
-            .answers
-            .entry(repository.to_string().to_lowercase())
-            .or_insert_with(|| look_up(self.git, &repository));
-        match state {
-            State::Private => (State::Private, format!("{repository} is {what}")),
-            State::NotPrivate => {
-                let message = format!("{repository} is {what}, not private");
-                (State::NotPrivate, message)
-            }
-            State::Unchecked => unknown(what),
-        }
-    }
+/// What is known of the repository that `url` names, and how to say so.
+fn answer(git: &Git, url: &PushUrl) -> Answer {
+    let host = match &url.route {
+        Route::Https(host) => Ok(host.to_lowercase()),
+        Route::Ssh(destination) => ssh_host(git, destination).map_err(str::to_owned),
+    };
+    let found = host.and_then(|host| {
+        let full_name = url.full_name.to_owned();
+        let repository = Repository { host, full_name };
+        let (state, what) = ask(git, &repository)?;
+        Ok((state, format!("{repository} is {what}")))
+    });
+    found.unwrap_or_else(|why| {
+        let message = format!("whether it is private is unknown; {why}");
+        (State::Unchecked, message)
+    })
 }
 
 /// The GitHub host that ssh reaches at `destination`, or why it is unknown.
@@ -161,12 +124,8 @@ fn ssh_host(git: &Git, destination: &Destination) -> Result<String, &'static str
     }
 }
 
-/// Asks GitHub for the visibility of `repository`.
-fn look_up(git: &Git, repository: &Repository) -> Answer {
-    ask(git, repository).unwrap_or_else(|why| (State::Unchecked, why))
-}
-
-/// [`look_up`], with why there is no answer as the error.
+/// Asks GitHub for the visibility of `repository`, with why there is no
+/// answer as the error.
 fn ask(git: &Git, repository: &Repository) -> Result<Answer, String> {
     let host = &repository.host;
     if host != github::HOST
@@ -190,7 +149,9 @@ fn ask(git: &Git, repository: &Repository) -> Result<Answer, String> {
     }
     match answer["visibility"].as_str() {
         Some(private @ "private") => Ok((State::Private, private.to_owned())),
-        Some(open @ ("public" | "internal")) => Ok((State::NotPrivate, open.to_owned())),
+        Some(open @ ("public" | "internal")) => {
+            Ok((State::NotPrivate, format!("{open}, not private")))
+        }
         _ => Err("GitHub gave no visibility that the check knows".to_owned()),
     }
 }
@@ -312,12 +273,6 @@ mod tests {
             log.unwrap_or_default().lines().map(str::to_owned).collect()
         }
 
-        /// The arguments of each call of `gh`.
-        fn asked(&self) -> Vec<String> {
-            let args = |line: &String| line.split('|').next().unwrap().to_owned();
-            self.calls("gh").iter().map(args).collect()
-        }
-
         fn check(&self) -> Vec<Finding> {
             check(&self.0.git(), self.0.path())
         }
@@ -418,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_is_asked_once_with_the_user_and_the_port() {
+    fn ssh_is_asked_with_the_user_and_the_port() {
         let mut sidecar = Sidecar::new(&[
             "ssh://git@work:2222/me/foo.git",
             "ssh://git@work:2222/me/bar.git",
@@ -427,9 +382,8 @@ mod tests {
         sidecar.gh("*repos/me/foo) repo me/foo private;;\n*repos/me/bar) repo me/bar public;;");
         let states = [State::Private, State::NotPrivate, State::Private];
         assert_eq!(sidecar.states(), states);
-        let calls = ["-G -l git -p 2222 -- work", "-G -- work"];
-        assert_eq!(sidecar.calls("ssh"), calls);
-        assert_eq!(sidecar.asked().len(), 2);
+        let of_the_url = "-G -l git -p 2222 -- work";
+        assert_eq!(sidecar.calls("ssh"), [of_the_url, of_the_url, "-G -- work"]);
     }
 
     // --- what GitHub answers --------------------------------------------------
@@ -482,22 +436,17 @@ mod tests {
     }
 
     #[test]
-    fn every_push_url_counts_and_each_repository_is_asked_once() {
+    fn every_push_url_counts() {
         let mut sidecar = Sidecar::new(&[URL]);
         for url in [
-            "https://github.com/me/foo-local",
             "https://github.com/ME/Foo-Local",
             "https://github.com/me/open",
         ] {
             let args = ["remote", "set-url", "--add", "--push", "r1", url];
             sidecar.0.setup(&args);
         }
-        sidecar.gh("*/me/foo-local) repo me/foo-local private;;\n*/me/open) repo me/open public;;");
-        let states = [State::Private, State::Private, State::NotPrivate];
-        assert_eq!(sidecar.states(), states);
-        let asked =
-            ["foo-local", "open"].map(|name| format!("api --hostname github.com repos/me/{name}"));
-        assert_eq!(sidecar.asked(), asked);
+        sidecar.gh("*/ME/Foo-Local) repo me/foo-local private;;\n*/me/open) repo me/open public;;");
+        assert_eq!(sidecar.states(), [State::Private, State::NotPrivate]);
     }
 
     #[test]
@@ -611,9 +560,8 @@ mod tests {
         assert!(findings.iter().all(|found| found.state == State::Unchecked));
         assert_eq!(findings.len(), 1, "{findings:?}");
         // Once the push URLs are known, too.
-        let mut checker = Checker::new(&git);
         for url in ["work:me/foo", URL] {
-            let (state, what) = checker.check(&PushUrl::parse(url).unwrap());
+            let (state, what) = answer(&git, &PushUrl::parse(url).unwrap());
             assert_eq!(state, State::Unchecked, "{url}");
             assert!(what.ends_with(LATE), "{url}: {what}");
         }

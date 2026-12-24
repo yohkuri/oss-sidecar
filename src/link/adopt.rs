@@ -3,7 +3,7 @@
 //! See "Adopting a hand-built sidecar" in docs/design.md.
 
 use super::Checkout;
-use super::new::{GITIGNORE, check_first, find_public, link_first, missing_rules, with_rules};
+use super::new::{GITIGNORE, add_rules, check_first, find_public, link_first};
 use super::template::{Template, bare_manifest};
 use crate::base::posix_path::{join, realpath, split};
 use crate::connection::gemini::CONFIG_MD;
@@ -53,15 +53,18 @@ pub fn adopt(
     check_visibility(git, &store, report)?;
 
     let dir = Dir::open(&store)?;
-    let rules = missing_rules(git, &store)?;
+    let path = join(&store, GITIGNORE);
+    let edited = dir.edit(Component::of(GITIGNORE), |old| {
+        let mut content = old.unwrap_or_default().to_vec();
+        let rules = add_rules(&mut content);
+        let edit = match rules.is_empty() {
+            true => Edit::Keep,
+            false => Edit::Write(content),
+        };
+        (edit, rules)
+    });
+    let rules = edited.map_err(|e| format!("{path}: {e}"))?;
     if !rules.is_empty() {
-        let path = join(&store, GITIGNORE);
-        dir.edit(Component::of(GITIGNORE), |old| {
-            let mut content = old.unwrap_or_default().to_vec();
-            content.extend(with_rules(&content, &rules));
-            (Edit::Write(content), ())
-        })
-        .map_err(|e| format!("{path}: {e}"))?;
         report.add("updated", format!("{path}: {}", rules.join(", ")));
     }
     if let Some(why) = translations::unusable(git, &store)? {

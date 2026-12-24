@@ -502,27 +502,24 @@ fn where_public_checks_the_checkout_given() {
 fn where_public_finds_the_checkout_under_a_ghq_root() {
     let fx = Linked::new();
     std::fs::remove_dir_all(fx.at("foo")).unwrap();
-    let root = fx.at("ghq");
     let found = |count: u32| {
         where_error(&format!(
             "found {count} checkouts of github.com/example/foo"
         ))
     };
     let public = || fx.run("foo-local", &["where", "public"]);
-    // Listed at another repository's place, so its remote is not asked.
     let origin = Some("https://github.com/example/foo.git");
-    let elsewhere = fx.clone("ghq/github.com/me/foo", origin);
     // At the right place, but only a directory in a clone of it.
     let around = fx.clone("ghq/github.com/example", origin);
     let inside = format!("{around}/foo");
     std::fs::create_dir(&inside).unwrap();
-    fx.ghq(&root, &[&inside]);
+    fx.ghq(&[&inside]);
     assert_eq!(public(), found(0));
     std::fs::remove_dir_all(around).unwrap();
     // At the right place, but another repository's.
     let path = "ghq/github.com/Example/foo";
     let clone = fx.clone(path, Some("https://github.com/example/bar.git"));
-    fx.ghq(&root, &[&elsewhere, &clone, &fx.at("ghq/gone")]);
+    fx.ghq(&[&clone, &fx.at("ghq/gone")]);
     assert_eq!(public(), found(0));
     let url = "git@github.com:example/foo.git";
     fx.git(&["-C", path, "remote", "set-url", "origin", url]);
@@ -531,9 +528,9 @@ fn where_public_finds_the_checkout_under_a_ghq_root() {
     // Beside the sidecar by another name, alone and then listed as well:
     // still one.
     std::os::unix::fs::symlink(&clone, fx.at("foo")).unwrap();
-    fx.ghq(&root, &[]);
+    fx.ghq(&[]);
     assert_eq!(public(), want);
-    fx.ghq(&root, &[&clone]);
+    fx.ghq(&[&clone]);
     assert_eq!(public(), want);
     // Another clone there makes two.
     std::fs::remove_file(fx.at("foo")).unwrap();
@@ -1153,5 +1150,8 @@ fn tr_status_needs_a_linked_checkout_that_keeps_translations() {
         "no [translations] table, so the sidecar keeps no translations",
     );
     fx.manifest("[translations]\nlang = 1\n");
-    refused("foo", "[translations] lang must be a BCP 47 language tag");
+    refused(
+        "foo",
+        "[translations] lang must be a non-empty, one-line string",
+    );
 }

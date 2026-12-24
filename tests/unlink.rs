@@ -133,11 +133,9 @@ fn a_dry_run_tells_what_unlink_does_and_changes_nothing() {
 
     let done = fx.unlink("foo", &[]);
     let would = messages(&planned, |state| state.starts_with("would-"));
-    let mut did = messages(&done, |state| {
+    let did = messages(&done, |state| {
         matches!(state, "unset" | "removed" | "dropped")
     });
-    // Whether `.claude` is left empty is not foretold.
-    did.retain(|message| !message.ends_with("/.claude/"));
     assert_eq!(would, did);
 }
 
@@ -431,7 +429,7 @@ fn a_claude_that_is_a_file_is_told_once() {
     put(&fx.at("foo/.claude"), "x");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("foreign", &[".claude", "not a directory"]);
+    ran.says("skipped", &[".claude", "not a directory"]);
     assert!(!ran.states().contains(&"error"), "{ran:?}");
 }
 
@@ -484,7 +482,8 @@ fn what_a_link_cut_off_left_pending_is_the_tools() {
     let mut record = fx.record();
     for item in record["items"].as_array_mut().unwrap() {
         if item["path"] == ".codex" {
-            *item = json!({"path": ".codex", "kind": "codex", "state": "pending"});
+            item["state"] = "pending".into();
+            item.as_object_mut().unwrap().remove("sha256");
         }
     }
     fx.set_record(&record);

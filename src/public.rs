@@ -62,15 +62,13 @@ impl fmt::Display for RepoId {
     }
 }
 
-/// Whether each part can be a host or path component.
-pub fn valid_components<S: AsRef<str>>(parts: &[S]) -> bool {
-    parts.iter().all(|p| valid_component(p.as_ref()))
-}
-
 /// Whether a part can be a host or path component: not empty, not `.` or
-/// `..`, and without whitespace or a control character below U+0020.
+/// `..`, and without whitespace or a control character.
 fn valid_component(p: &str) -> bool {
-    !p.is_empty() && p != "." && p != ".." && !p.chars().any(|c| c.is_whitespace() || c < '\u{20}')
+    !p.is_empty()
+        && p != "."
+        && p != ".."
+        && !p.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// `host/owner/name`, with more path components allowed for nested groups.
@@ -78,7 +76,10 @@ fn valid_component(p: &str) -> bool {
 /// has no port or user.
 pub fn parse_public(value: &str) -> Option<RepoId> {
     let parts: Vec<&str> = value.split('/').collect();
-    if parts.len() < 3 || !valid_components(&parts) || parts[0].contains([':', '@']) {
+    if parts.len() < 3
+        || !parts.iter().all(|part| valid_component(part))
+        || parts[0].contains([':', '@'])
+    {
         return None;
     }
     Some(RepoId {
@@ -121,7 +122,7 @@ fn path_components(path: &str) -> Option<Vec<String>> {
 pub fn parse_url(url: &str) -> Option<RepoId> {
     // A URL would end its path at `#` or `?`, while Git may pass them on
     // as part of it.
-    let refused = |c| matches!(c, '#' | '?') || c.is_whitespace() || char::is_control(c);
+    let refused = |c: char| matches!(c, '#' | '?') || c.is_whitespace() || c.is_control();
     if url.chars().any(refused) {
         return None;
     }
@@ -227,22 +228,22 @@ pub fn matches(
     Ok(real.is_some_and(|host| host.to_lowercase() == key.0))
 }
 
-/// The first of the remotes `names` whose fetch URL names `public`.
-pub fn matching_remote<'n>(
+/// Whether the fetch URL of any of the remotes `names` names `public`.
+pub fn any_remote_matches(
     git: &Git,
     public: &RepoId,
     checkout: &str,
-    names: &'n [String],
+    names: &[String],
     mut resolve_ssh: impl FnMut(&str) -> Resolved,
-) -> Result<Option<&'n str>, git::Error> {
+) -> Result<bool, git::Error> {
     for name in names {
         if let Some(url) = git.remote_fetch_url(checkout, name)?
             && matches(public, &url, &mut resolve_ssh)?
         {
-            return Ok(Some(name));
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// Whether the `public` an explicit `link` recorded names `public`.
@@ -250,41 +251,28 @@ pub fn matches_provisional(public: &RepoId, recorded: &str) -> bool {
     parse_public(recorded).is_some_and(|planned| planned.key() == public.key())
 }
 
-/// Whether a checkout belongs to a sidecar's `public`, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Check {
-    pub ok: bool,
-    pub reason: String,
-}
-
-/// Whether the checkout's remotes, or its provisional binding when it has
-/// no remote, match `public`. Git's failure to list the remotes or read
-/// the binding is an error, never a checkout without remotes or a binding.
-pub fn check_checkout(
+/// Why the checkout does not belong to `public`, by its remotes, or by its
+/// provisional binding when it has no remote; None when it does. Git's
+/// failure to list the remotes or read the binding is an error, never a
+/// checkout without remotes or a binding.
+pub fn mismatch(
     git: &Git,
     public: &RepoId,
     checkout: &str,
     resolve_ssh: impl FnMut(&str) -> Resolved,
-) -> Result<Check, git::Error> {
-    let check = |ok, reason| Ok(Check { ok, reason });
+) -> Result<Option<String>, git::Error> {
     let names = git.remotes(checkout)?;
     if names.is_empty() {
-        return match git.config_get(checkout, PROVISIONAL_KEY)? {
-            None => check(false, "the checkout has no remote".to_owned()),
-            Some(recorded) if matches_provisional(public, &recorded) => check(
-                true,
-                format!("no remote yet; provisional binding to {recorded}"),
-            ),
-            Some(recorded) => check(
-                false,
-                format!("the provisional binding {recorded} does not match {public}"),
-            ),
-        };
+        return Ok(match git.config_get(checkout, PROVISIONAL_KEY)? {
+            None => Some("the checkout has no remote".to_owned()),
+            Some(recorded) if matches_provisional(public, &recorded) => None,
+            Some(recorded) => Some(format!(
+                "the provisional binding {recorded} does not match {public}"
+            )),
+        });
     }
-    match matching_remote(git, public, checkout, &names, resolve_ssh)? {
-        Some(name) => check(true, format!("remote {name} matches {public}")),
-        None => check(false, format!("no remote matches {public}")),
-    }
+    let found = any_remote_matches(git, public, checkout, &names, resolve_ssh)?;
+    Ok((!found).then(|| format!("no remote matches {public}")))
 }
 
 #[cfg(test)]
@@ -390,6 +378,7 @@ mod tests {
             "helper::github.com:example/foo",
             "./github.com:example/foo",
             "https://github.com/example//foo",
+            "https://github.com/example/foo//",
             "https://github.com/example/../foo",
         ] {
             assert_eq!(parse_url(url), None, "{url:?}");
@@ -405,6 +394,14 @@ mod tests {
         assert!(parse_url("SSH://h.example/o/n").unwrap().ssh);
         let double = parse_url("https://h.example/o/n.git.git").unwrap();
         assert_eq!(double.path, ["o", "n.git"]);
+    }
+
+    #[test]
+    fn a_nested_group_matches_whole() {
+        let public = parse_public("gitlab.com/a/b/c").unwrap();
+        let matched = |url| matches(&public, url, no_alias).unwrap();
+        assert!(matched("git@gitlab.com:a/b/c.git"));
+        assert!(!matched("git@gitlab.com:a/b.git"));
     }
 
     #[test]
@@ -483,24 +480,21 @@ mod tests {
         ));
     }
 
-    /// What `check_checkout` says of the fixture's repository and `foo`.
-    fn checked(fx: &Fixture) -> (bool, String) {
-        let check = check_checkout(&fx.git(), &foo(), fx.path(), aliases).unwrap();
-        (check.ok, check.reason)
+    /// Why the fixture's repository is not a checkout of `foo`.
+    fn wrong(fx: &Fixture) -> Option<String> {
+        mismatch(&fx.git(), &foo(), fx.path(), aliases).unwrap()
     }
 
     #[test]
     fn a_checkout_without_a_remote_may_have_a_provisional_binding() {
         let fx = Fixture::repo();
-        let no_remote = (false, "the checkout has no remote".to_owned());
-        assert_eq!(checked(&fx), no_remote);
+        assert_eq!(wrong(&fx).as_deref(), Some("the checkout has no remote"));
         fx.setup(&["config", PROVISIONAL_KEY, "github.com/Example/Foo"]);
-        let reason = "no remote yet; provisional binding to github.com/Example/Foo";
-        assert_eq!(checked(&fx), (true, reason.to_owned()));
+        assert_eq!(wrong(&fx), None);
         fx.setup(&["config", PROVISIONAL_KEY, "github.com/example/bar"]);
-        let reason =
+        let why =
             "the provisional binding github.com/example/bar does not match github.com/example/foo";
-        assert_eq!(checked(&fx), (false, reason.to_owned()));
+        assert_eq!(wrong(&fx).as_deref(), Some(why));
     }
 
     #[test]
@@ -508,25 +502,23 @@ mod tests {
         let fx = Fixture::repo();
         fx.setup(&["config", PROVISIONAL_KEY, "github.com/example/foo"]);
         fx.setup(&["remote", "add", "origin", "https://github.com/me/foo"]);
-        let unmatched = (false, "no remote matches github.com/example/foo".to_owned());
-        assert_eq!(checked(&fx), unmatched);
+        let why = "no remote matches github.com/example/foo";
+        assert_eq!(wrong(&fx).as_deref(), Some(why));
         fx.setup(&["remote", "add", "upstream", "gh:example/foo"]);
-        fx.setup(&["remote", "add", "web", "https://github.com/example/foo"]);
-        let reason = "remote upstream matches github.com/example/foo";
-        assert_eq!(checked(&fx), (true, reason.to_owned()));
+        assert_eq!(wrong(&fx), None);
     }
 
     #[test]
     fn a_checkout_whose_remotes_git_cannot_list_is_an_error() {
         let fx = Fixture::new();
-        let check = check_checkout(&fx.git(), &foo(), fx.path(), aliases);
+        let check = mismatch(&fx.git(), &foo(), fx.path(), aliases);
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }
 
     #[test]
     fn a_checkout_whose_binding_git_cannot_read_is_an_error() {
         let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
-        let check = check_checkout(&fx.git(), &foo(), fx.path(), aliases);
+        let check = mismatch(&fx.git(), &foo(), fx.path(), aliases);
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }
 

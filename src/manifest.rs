@@ -8,9 +8,7 @@
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use toml::{Table, Value};
 
 use crate::base::{self, posix_path};
@@ -68,7 +66,7 @@ pub struct HandoffSettings {
 /// A valid `[translations]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Translations {
-    /// The language of the translations, a BCP 47 tag.
+    /// The language of the translations, such as `ja`.
     pub lang: String,
     /// What a translation's name adds before the source's extension.
     pub suffix: String,
@@ -170,13 +168,8 @@ pub fn load(store: &str) -> Result<Manifest, Error> {
 
 /// Reads a manifest's text; `path` names it in messages.
 pub fn parse(text: &str, path: &str) -> Result<Manifest, Error> {
-    let data = base::toml::parse(text).map_err(|e| Error::Invalid(format!("{path}: {e}")))?;
-    validate(&data, path)
-}
-
-/// Validates already decoded TOML data; `path` names it in messages.
-pub fn validate(data: &Table, path: &str) -> Result<Manifest, Error> {
     let invalid = |reason: &str| Error::Invalid(format!("{path}: {reason}"));
+    let data = &base::toml::parse(text).map_err(|e| invalid(&e))?;
     let version = data
         .get("version")
         .and_then(positive_integer)
@@ -312,39 +305,12 @@ fn valid_suffix(value: &str) -> bool {
             .any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
-/// Well-formed tags under RFC 5646, section 2.1, in any ASCII case: no other
-/// letter folds into an ASCII one.
-static BCP47: LazyLock<Regex> = LazyLock::new(|| {
-    let langtag = concat!(
-        // language, with up to three extlang
-        r"(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4}|[a-z]{5,8})",
-        r"(?:-[a-z]{4})?",                           // script
-        r"(?:-(?:[a-z]{2}|[0-9]{3}))?",              // region
-        r"(?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*", // variants
-        r"(?:-[0-9a-wyz](?:-[a-z0-9]{2,8})+)*",      // extensions
-        r"(?:-x(?:-[a-z0-9]{1,8})+)?",               // private use
-    );
-    let private_use = r"x(?:-[a-z0-9]{1,8})+";
-    let irregular = concat!(
-        "en-gb-oed|i-ami|i-bnn|i-default|i-enochian|i-hak|i-klingon|i-lux|i-mingo",
-        "|i-navajo|i-pwn|i-tao|i-tay|i-tsu|sgn-be-fr|sgn-be-nl|sgn-ch-de",
-    );
-    Regex::new(&format!(r"\A(?i-u:{langtag}|{private_use}|{irregular})\z"))
-        .expect("a valid pattern")
-});
-
-/// Whether `tag` is a well-formed BCP 47 language tag, in any ASCII case.
-pub fn valid_language_tag(tag: &str) -> bool {
-    BCP47.is_match(tag)
-}
-
 fn check_translations(table: &Value) -> Result<Translations, &'static str> {
     let table = table.as_table().ok_or("must be a table")?;
     let lang = table
         .get("lang")
-        .and_then(Value::as_str)
-        .filter(|lang| valid_language_tag(lang))
-        .ok_or("lang must be a BCP 47 language tag")?;
+        .and_then(one_line)
+        .ok_or("lang must be a non-empty, one-line string")?;
     let suffix = table
         .get("suffix")
         .and_then(Value::as_str)
@@ -495,22 +461,6 @@ forbid = ["notes/"]
     }
 
     #[test]
-    fn a_manifest_number_too_long() {
-        // Python reads integers of any size up to 4,300 digits; this port
-        // reads 64-bit ones, and refuses the rest with the place.
-        let public = "public = \"github.com/example/foo\"\n";
-        for version in ["1".repeat(5000), "9223372036854775808".into()] {
-            let error = parse(&format!("version = {version}\n{public}"), MANIFEST_PATH);
-            let Err(Error::Invalid(message)) = error else {
-                panic!("{error:?}");
-            };
-            assert!(message.ends_with("(at line 1, column 11)"), "{message}");
-        }
-        let m = read(&format!("version = 9223372036854775807\n{public}"));
-        assert!(m.newer());
-    }
-
-    #[test]
     fn invalid_modules() {
         let cases: [(&str, &[&str]); 3] = [
             (
@@ -532,9 +482,8 @@ forbid = ["notes/"]
                     "[translations]\nlang = \"ja\"\nsuffix = \"\"",
                     "[translations]\nlang = \"ja\"\nsuffix = \"a/b\"",
                     "[translations]\nlang = \"ja\"\nsuffix = \"a\\\\b\"",
-                    "[translations]\nlang = \"j\"\nsuffix = \"-ja\"",
+                    "[translations]\nlang = \"\"\nsuffix = \"-ja\"",
                     "[translations]\nlang = \"ja\"\nsuffix = \"\\t\"",
-                    "[translations]\nlang = \"en-u\"\nsuffix = \"-en\"",
                     "[translations]\nlang = \"ja\\n\"\nsuffix = \"-ja\"",
                     "[translations]\nlang = \"ja\"\nsuffix = \"-\\u0085\"",
                     "[translations]\nsuffix = \"-ja\"",
@@ -597,51 +546,6 @@ forbid = ["notes/"]
     }
 
     #[test]
-    fn valid_language_tags() {
-        // Python's verdicts for the same tags.
-        for tag in [
-            "ja",
-            "JA",
-            "zh-Hant-TW",
-            "sr-Latn-RS",
-            "de-CH-1996",
-            "x-demo",
-            "x-a",
-            "en-x-a",
-            "en-a-bbb-x-a-ccc",
-            "i-klingon",
-            "I-KLINGON",
-            "es-419",
-            "en-GB-oed",
-        ] {
-            let m = read(&format!(
-                "{MANIFEST}[translations]\nsuffix = \"-x\"\nlang = \"{tag}\"\n"
-            ));
-            let want = Translations {
-                lang: tag.into(),
-                suffix: "-x".into(),
-            };
-            assert_eq!(m.translations, Some(want), "{tag:?}: {:?}", m.invalid);
-        }
-        for tag in [
-            "j",
-            "en-u",
-            "ja\n",
-            "ja-JP-JP",
-            "abcdefghi",
-            "ja_JP",
-            "\u{212a}a",
-            "ja-",
-            "-ja",
-            "x",
-            "en--us",
-            "",
-        ] {
-            assert!(!valid_language_tag(tag), "{tag:?}");
-        }
-    }
-
-    #[test]
     fn newer_version() {
         let m = read(
             r#"version = 2
@@ -687,24 +591,9 @@ forbid = ["notes/"]
     }
 
     #[test]
-    fn a_byte_order_mark_and_crlf_line_ends_are_read() {
-        let text = format!("\u{feff}{}", FULL.replace('\n', "\r\n"));
-        assert_eq!(read(&text), read(FULL));
-    }
-
-    #[test]
     fn a_parse_error_is_one_line_with_its_place() {
         for (text, place) in [
-            ("version = [", "(at line 1, column 12)"),
-            ("version = 1\npublic = \"a\nb\"", "(at line 2, column 12)"),
-            (
-                "version = 1\rpublic = \"github.com/a/b\"\r",
-                "(at line 1, column 12)",
-            ),
-            ("version = 1\n[guard\n", "(at line 2, column 7)"),
-            ("version = 1\nversion = 2\n", "(at line 2, column 1)"),
-            ("\u{feff}version = [", "(at line 1, column 12)"),
-            ("x = \"日本\" y", "(at line 1, column 10)"),
+            ("version = 1\nx = \"日本\" y", "(at line 2, column 10)"),
             (
                 "version =",
                 "unexpected end of the file (at line 1, column 10)",

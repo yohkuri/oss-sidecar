@@ -512,58 +512,27 @@ fn what_is_unsettled_stops_it_before_the_question() {
 // --- the creation ---------------------------------------------------------------
 
 #[test]
-fn a_refused_creation() {
+fn a_creation_that_failed() {
     let hint = "gh: This API operation needs the \"repo\" scope. To request it, run: \
                 gh auth refresh -h github.com -s repo";
-    for (stderr, body, says) in [
+    for (body, why) in [
         // What gh 2.106.1 wrote for a name already taken on github.com.
         (
-            "gh: Repository creation failed. (HTTP 422)",
-            r#"{"message": "Repository creation failed.", "errors": [{"code": "custom",
-            "message": "name already exists on this account"}], "status": "422"}"#,
+            refuse(
+                "gh: Repository creation failed. (HTTP 422)",
+                r#"{"message": "Repository creation failed.", "errors": [{"code": "custom",
+                "message": "name already exists on this account"}], "status": "422"}"#,
+            ),
             "name already exists on this account; gh: Repository creation failed. (HTTP 422);",
         ),
         (
-            &format!("gh: Not Found (HTTP 404)\n{hint}"),
-            r#"{"message": "Not Found"}"#,
+            refuse(&format!("gh: Not Found (HTTP 404)\n{hint}"), ""),
             &format!("gh: Not Found (HTTP 404); {hint};"),
         ),
-        ("gh: HTTP 422", "<html>", "gh: HTTP 422;"),
         (
-            "gh: Failed, see https://u:secret@x.example/ (HTTP 422)",
-            "",
+            refuse("gh: Failed, see https://u:secret@x.example/ (HTTP 422)", ""),
             "gh: Failed, see https://x.example/ (HTTP 422);",
         ),
-    ] {
-        let mut fx = Remote::new();
-        fx.answer(CREATE, &refuse(stderr, body));
-        let ran = fx.run();
-        let refused = format!("GitHub refused to create {NAME}: {says}");
-        let by_hand = format!(
-            "run git -C {0} remote add origin <its URL>, then oss-sidecar doctor in {0} to \
-             see that it is private, then git -C {0} push -u origin main",
-            fx.at("foo-local")
-        );
-        fx.not_published(&ran, &[&refused, "create a private repository", &by_hand]);
-        assert!(!ran.err.contains("is created"), "{ran:?}");
-        assert!(!fx.asked().contains(&READ.to_owned()));
-    }
-}
-
-#[test]
-fn a_creation_that_may_have_happened() {
-    let errors = r#"{"errors": [{"message": "name already exists on this account"}]}"#;
-    for (body, why) in [
-        (
-            refuse(
-                "gh: upstream said (HTTP 422) earlier; Server Error (HTTP 502)",
-                errors,
-            ),
-            "Server Error (HTTP 502)",
-        ),
-        // A list of errors comes without the status when the body has no
-        // message (gh 2.106.1), and only the first line counts.
-        (refuse("gh: x\ngh: y (HTTP 422)", errors), "gh: x; gh: y"),
         ("kill -9 $$".to_owned(), "exit -9"),
         (say("no"), "does not name it"),
         (say(&REPO.replace("7,", "7.0,")), "does not name it"),
@@ -575,10 +544,17 @@ fn a_creation_that_may_have_happened() {
         let mut fx = Remote::new();
         fx.answer(CREATE, &body);
         let ran = fx.run();
-        let by_hand = format!("remote add origin {URL}, then oss-sidecar doctor");
         let unknown = format!("whether {NAME} was created is unknown: ");
-        fx.not_published(&ran, &[&unknown, why, "once it is there", &by_hand]);
-        assert!(!format!("{ran:?}").contains("already exists"), "{ran:?}");
+        let by_hand = format!(
+            "run git -C {0} remote add origin <its URL>, then oss-sidecar doctor in {0} to \
+             see that it is private, then git -C {0} push -u origin main",
+            fx.at("foo-local")
+        );
+        fx.not_published(
+            &ran,
+            &[&unknown, why, "create a private repository", &by_hand],
+        );
+        assert!(!ran.err.contains("is created"), "{ran:?}");
         assert!(!fx.asked().contains(&READ.to_owned()));
     }
 }
@@ -725,7 +701,7 @@ fn a_failed_link_exits_2_and_keeps_what_was_found() {
     fx.answer(CREATE, &format!("{link}; {}", refuse("gh: HTTP 403", "")));
     let ran = fx.run();
     assert_eq!(ran.code, Some(2), "{ran:?}");
-    ran.says("not-published", &["refused to create"]);
+    ran.says("not-published", &["gh: HTTP 403"]);
     assert!(ran.err.contains("run there resumes"), "{ran:?}");
 }
 

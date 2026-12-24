@@ -52,39 +52,27 @@ pub fn per_worktree(main: &str, home: &str) -> io::Result<bool> {
 
 /// Why the settings were not read or not written.
 #[derive(Debug)]
-pub struct Error {
-    pub kind: Kind,
-    message: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// `.claude` is a symlink, which the tool does not go through.
-    LinkedDirectory,
-    /// `.claude` is something else than a directory.
-    NotADirectory,
-    /// The file is a symlink or no regular file.
-    NotAFile,
-    /// The file does not hold what Claude Code writes there.
-    Invalid,
+pub enum Error {
+    /// What is there is not for the tool to change.
+    Refused(String),
     /// Reading or writing failed, or the file kept changing.
-    Failed,
+    Failed(String),
 }
 
 impl Error {
-    fn new(kind: Kind, path: &str, why: impl fmt::Display) -> Error {
-        let message = format!("{path}: {why}");
-        Error { kind, message }
+    fn refused(path: &str, why: impl fmt::Display) -> Error {
+        Error::Refused(format!("{path}: {why}"))
     }
 
-    fn failed(path: &str, e: io::Error) -> Error {
-        Error::new(Kind::Failed, path, e)
+    fn failed(path: &str, why: impl fmt::Display) -> Error {
+        Error::Failed(format!("{path}: {why}"))
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        let (Error::Refused(why) | Error::Failed(why)) = self;
+        f.write_str(why)
     }
 }
 
@@ -117,8 +105,6 @@ impl Change {
 pub struct Changed {
     /// Whether the file was there before.
     pub existed: bool,
-    /// Whether `.claude` was made for it.
-    pub made_directory: bool,
     pub added: Entries,
     pub removed: Entries,
     pub deleted: bool,
@@ -180,7 +166,7 @@ impl Owned {
         }
         Change {
             remove,
-            delete_if_empty: self.made("created_file") && self.left(deny).is_empty(),
+            delete_if_empty: self.made() && self.left(deny).is_empty(),
             ..Change::default()
         }
     }
@@ -199,13 +185,9 @@ impl Owned {
         Some(entry)
     }
 
-    /// Whether the tool made `.claude` for the file.
-    pub fn made_directory(&self) -> bool {
-        self.made("created_dir")
-    }
-
-    fn made(&self, key: &str) -> bool {
-        self.entry.get(key).and_then(Value::as_bool) == Some(true)
+    /// Whether the tool made the file.
+    fn made(&self) -> bool {
+        self.entry.get("created_file").and_then(Value::as_bool) == Some(true)
     }
 
     /// The tool's entries that [`Owned::release`] with `deny` leaves.
@@ -251,9 +233,7 @@ impl Owned {
             directories.retain(|directory| directory == store);
         }
         added.retain(|_, entries| !entries.is_empty());
-        let keep = !added.is_empty();
-        let entry = self.entry(path, changed, added);
-        (keep || entry.contains_key("created_dir")).then_some(entry)
+        (!added.is_empty()).then(|| self.entry(path, changed, added))
     }
 
     fn added_with(&self, changed: &Changed) -> Entries {
@@ -270,9 +250,6 @@ impl Owned {
     fn entry(&self, path: &str, changed: &Changed, added: Entries) -> Entry {
         let mut entry = self.entry.clone();
         entry.insert("file".to_owned(), path.into());
-        if changed.made_directory {
-            entry.insert("created_dir".to_owned(), true.into());
-        }
         if !changed.existed && !changed.added.is_empty() {
             entry.insert("created_file".to_owned(), true.into());
         }
@@ -306,26 +283,6 @@ impl Settings {
         &self.path
     }
 
-    /// Removes `.claude` where it is empty, as once the file that the tool
-    /// made there is gone, and returns whether it did.
-    pub fn remove_empty_directory(&self) -> io::Result<bool> {
-        let path = dirname(&self.path);
-        match fs::remove_dir(path) {
-            Ok(()) => Ok(true),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::DirectoryNotEmpty
-                        | io::ErrorKind::NotFound
-                        | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Ok(false)
-            }
-            Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
-        }
-    }
-
     /// Whether the file holds the rule against editing the tool's
     /// `.codex/`.
     pub fn has_codex_deny(&self) -> Result<bool, Error> {
@@ -337,26 +294,28 @@ impl Settings {
     /// What [`Settings::apply`] would do. The entries it would add are those
     /// that are missing.
     pub fn preview(&self, change: &Change) -> Result<Changed, Error> {
-        let directory = self.directory()?;
-        let made = directory.is_none() && change.adds();
-        self.edit(directory.as_ref(), change, false, made)
+        self.edit(self.directory()?.as_ref(), change, false)
     }
 
     /// Makes `change`, and `.claude` when there is something to add and no
     /// `.claude`.
     pub fn apply(&self, change: &Change) -> Result<Changed, Error> {
         let mut directory = self.directory()?;
-        let mut made = false;
         if directory.is_none() && change.adds() {
             let path = dirname(&self.path);
-            made = fsx::make_dir(path).map_err(|e| Error::failed(path, e))?;
+            fsx::make_dir(path).map_err(|e| Error::failed(path, e))?;
             directory = self.directory()?;
             if directory.is_none() {
                 let why = "gone as soon as it was made; nothing was written, so try again";
-                return Err(Error::new(Kind::Failed, path, why));
+                return Err(Error::failed(path, why));
             }
         }
-        self.edit(directory.as_ref(), change, true, made)
+        let changed = self.edit(directory.as_ref(), change, true)?;
+        if changed.deleted {
+            // Only when nothing else is in it.
+            let _ = fs::remove_dir(dirname(&self.path));
+        }
+        Ok(changed)
     }
 
     /// Opens `.claude`, None when there is none, and checks that the file in
@@ -369,7 +328,7 @@ impl Settings {
             Ok(stat) if stat.kind() == FileType::RegularFile => Ok(Some(directory)),
             Ok(_) => {
                 let why = "not a regular file; the tool does not go through it";
-                Err(Error::new(Kind::NotAFile, &self.path, why))
+                Err(Error::refused(&self.path, why))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(directory)),
             Err(e) => Err(Error::failed(&self.path, e)),
@@ -381,7 +340,6 @@ impl Settings {
         directory: Option<&Dir>,
         change: &Change,
         write: bool,
-        made_directory: bool,
     ) -> Result<Changed, Error> {
         let edit = |data: Option<&[u8]>| match merged(data, change) {
             Ok((edit, changed)) => (if write { edit } else { Edit::Keep }, Ok(changed)),
@@ -391,13 +349,8 @@ impl Settings {
             Some(directory) => directory.edit(NAME, edit),
             None => Ok(edit(None).1),
         };
-        match changed.map_err(|e| Error::failed(&self.path, e))? {
-            Ok(changed) => Ok(Changed {
-                made_directory,
-                ..changed
-            }),
-            Err(why) => Err(Error::new(Kind::Invalid, &self.path, why)),
-        }
+        let changed = changed.map_err(|e| Error::failed(&self.path, e))?;
+        changed.map_err(|why| Error::refused(&self.path, why))
     }
 }
 
@@ -411,10 +364,10 @@ fn open_directory(path: &str) -> Result<Option<Dir>, Error> {
     Err(match fsx::path_kind(path) {
         Ok(Some(FileType::Symlink)) => {
             let why = "a symlink; Claude Code holds its rules until you trust the folder, and the tool does not go through it";
-            Error::new(Kind::LinkedDirectory, path, why)
+            Error::refused(path, why)
         }
         Ok(Some(FileType::Directory) | None) | Err(_) => Error::failed(path, e),
-        Ok(Some(_)) => Error::new(Kind::NotADirectory, path, "not a directory; left alone"),
+        Ok(Some(_)) => Error::refused(path, "not a directory; left alone"),
     })
 }
 
@@ -437,7 +390,6 @@ fn merged(data: Option<&[u8]>, change: &Change) -> Result<(Edit, Changed), Strin
         deleted: change.delete_if_empty && data.is_some() && settings.is_empty(),
         added,
         removed,
-        ..Changed::default()
     };
     let edit = if changed.deleted {
         Edit::Delete
@@ -652,15 +604,10 @@ mod tests {
         apply(&dir, &remove(&[("allow", &["x"])])).unwrap();
         assert_eq!(content(&dir), "{}\n");
         assert!(apply(&dir, &undo).unwrap().deleted);
-        assert!(names(&dir.at(".claude")).is_empty());
+        // With the directory, once that is empty.
+        assert!(names(dir.path()).is_empty());
         // Nor is a missing file one that was deleted.
         assert_eq!(apply(&dir, &undo).unwrap(), Changed::default());
-        let settings = Settings::open(dir.path()).unwrap();
-        fs::write(dir.at(".claude/other"), "").unwrap();
-        assert!(!settings.remove_empty_directory().unwrap());
-        fs::remove_file(dir.at(".claude/other")).unwrap();
-        assert!(settings.remove_empty_directory().unwrap());
-        assert!(!settings.remove_empty_directory().unwrap());
     }
 
     #[test]
@@ -676,13 +623,11 @@ mod tests {
         let settings = Settings::open(dir.path()).unwrap();
         let preview = settings.preview(&change).unwrap();
         assert_eq!((preview.existed, &preview.added), (false, &change.add));
-        assert!(preview.made_directory);
         let nothing = settings.apply(&remove(&[(DENY, &["x"])])).unwrap();
         assert_eq!(nothing, Changed::default());
         assert!(names(dir.path()).is_empty());
         assert_eq!(settings.apply(&change).unwrap(), preview);
         assert!(content(&dir).contains("/s"));
-        assert!(!settings.preview(&change).unwrap().made_directory);
     }
 
     #[test]
@@ -700,7 +645,7 @@ mod tests {
         ] {
             let dir = worktree(settings);
             let error = apply(&dir, &change).unwrap_err();
-            assert_eq!(error.kind, Kind::Invalid, "{error}");
+            assert!(matches!(error, Error::Refused(_)), "{error}");
             let want = format!("{}: {why}", dir.at(PATH));
             assert!(error.to_string().starts_with(&want), "{error}");
             assert_eq!(content(&dir), settings);
@@ -718,12 +663,12 @@ mod tests {
     #[test]
     fn what_is_no_plain_directory_or_file_is_not_opened() {
         let elsewhere = worktree("{}");
-        let kind = |make: &dyn Fn(&TestDir)| {
+        let refused = |make: &dyn Fn(&TestDir)| {
             let dir = TestDir::new();
             make(&dir);
             let error = Settings::open(dir.path()).unwrap_err();
             assert!(error.to_string().starts_with(&dir.at(".claude")), "{error}");
-            error.kind
+            assert!(matches!(error, Error::Refused(_)), "{error}");
         };
         let claude = |dir: &TestDir| dir.at(".claude");
         let made = |dir: &TestDir| {
@@ -732,17 +677,14 @@ mod tests {
         };
         let target = elsewhere.at(".claude");
         let linked = |dir: &TestDir| symlink(&target, claude(dir)).unwrap();
-        assert_eq!(kind(&linked), Kind::LinkedDirectory);
+        refused(&linked);
         let file = |dir: &TestDir| fs::write(claude(dir), "").unwrap();
-        assert_eq!(kind(&file), Kind::NotADirectory);
+        refused(&file);
         let target = elsewhere.at(PATH);
         let linked = |dir: &TestDir| symlink(&target, made(dir)).unwrap();
-        assert_eq!(kind(&linked), Kind::NotAFile);
-        assert_eq!(kind(&|dir| fifo(&made(dir))), Kind::NotAFile);
-        assert_eq!(
-            kind(&|dir| fs::create_dir(made(dir)).unwrap()),
-            Kind::NotAFile
-        );
+        refused(&linked);
+        refused(&|dir| fifo(&made(dir)));
+        refused(&|dir| fs::create_dir(made(dir)).unwrap());
     }
 
     /// Applies a change after `.claude`, if any, was moved away and `put`
@@ -768,16 +710,16 @@ mod tests {
         for dir in [worktree("{}"), TestDir::new()] {
             let link = |path: &str| symlink(elsewhere.at(".claude"), path).unwrap();
             let error = apply_after_swap(&dir, link).unwrap_err();
-            assert_eq!(error.kind, Kind::LinkedDirectory);
+            assert!(matches!(error, Error::Refused(_)), "{error}");
             assert_eq!(content(&elsewhere), "{}");
         }
     }
 
     #[test]
-    fn a_claude_directory_put_there_meanwhile_is_used_and_not_the_tools() {
+    fn a_claude_directory_put_there_meanwhile_is_used() {
         for dir in [worktree("{}"), TestDir::new()] {
             let done = apply_after_swap(&dir, |path| fs::create_dir(path).unwrap()).unwrap();
-            assert!(!done.existed && !done.made_directory);
+            assert!(!done.existed);
             assert!(content(&dir).contains("deny"));
         }
     }

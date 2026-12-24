@@ -34,62 +34,6 @@
     "expected": "文.md",
     "operation": "one_line"
   },
-  "nfc_breaks": {
-    "args": [
-      "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm"
-    ],
-    "expected": "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm",
-    "operation": "nfc"
-  },
-  "nfc_carriage": {
-    "args": [
-      "\r\r\n\n\r"
-    ],
-    "expected": "\r\r\n\n\r",
-    "operation": "nfc"
-  },
-  "nfc_case": {
-    "args": [
-      "Straße Σﬁ CAFÉ 가"
-    ],
-    "expected": "Straße Σﬁ CAFÉ 가",
-    "operation": "nfc"
-  },
-  "nfc_controls": {
-    "args": [
-      "\u0000\u001b\\  "
-    ],
-    "expected": "\u0000\u001b\\  ",
-    "operation": "nfc"
-  },
-  "nfc_empty": {
-    "args": [
-      ""
-    ],
-    "expected": "",
-    "operation": "nfc"
-  },
-  "nfc_spaces": {
-    "args": [
-      "\u001c 　a b\t​"
-    ],
-    "expected": "\u001c 　a b\t​",
-    "operation": "nfc"
-  },
-  "nfc_trailing": {
-    "args": [
-      "a\n\nb\n"
-    ],
-    "expected": "a\n\nb\n",
-    "operation": "nfc"
-  },
-  "nfc_unicode_16": {
-    "args": [
-      "꟎ ᫙〯"
-    ],
-    "expected": "꟎ ᫙〯",
-    "operation": "nfc"
-  },
   "one_line_breaks": {
     "args": [
       "a\nb\r\nc\rd\u000be\ff\u001cg\u001dh\u001eij k l\u001fm"

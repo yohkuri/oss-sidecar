@@ -1,5 +1,5 @@
 //! The repair that hooks run in a linked worktree, called as the library,
-//! with the real Git. The hooks themselves come later.
+//! with the real Git, and without a hook.
 
 mod support;
 
@@ -532,7 +532,8 @@ fn an_unfinished_codex_is_completed_only_behind_the_deny() {
 fn a_written_but_unrecorded_config_is_recorded() {
     let fx = repaired();
     edit_item(&fx, ".codex", |item| {
-        *item = json!({"path": ".codex", "kind": "codex", "state": "pending"});
+        item["state"] = json!("pending");
+        item.as_object_mut().unwrap().remove("sha256");
     });
     let found = repair(&fx, "wt", When::SessionStart);
     assert_eq!(found, Found::default());

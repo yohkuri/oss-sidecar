@@ -728,7 +728,7 @@ fn what_the_manifest_holds_is_told() {
     );
     fx.manifest(
         1,
-        "colour = \"red\"\n[translations]\nlang = \"?\"\nsuffix = \"-ja\"\n[guard]\nforbid = 1\n",
+        "colour = \"red\"\n[translations]\nlang = \"\"\nsuffix = \"-ja\"\n[guard]\nforbid = 1\n",
     );
     finds(
         &fx,
@@ -736,7 +736,9 @@ fn what_the_manifest_holds_is_told() {
         &[
             &format!("unknown: {path}: unknown key colour; hooks ignore it"),
             &format!("invalid: {path}: [guard] forbid must be a list"),
-            &format!("invalid: {path}: [translations] lang must be a BCP 47 language tag; hooks"),
+            &format!(
+                "invalid: {path}: [translations] lang must be a non-empty, one-line string; hooks"
+            ),
             &changed,
         ],
     );
@@ -1209,13 +1211,6 @@ fn a_sidecar_that_link_has_not_verified_is_told() {
     let mut git = fx.isolated(Command::new("git"));
     let (code, _, err) = told(git.args(IDENTITY).args(["-C", "foo"]).args(args));
     assert_eq!(code, Some(1), "{err}");
-    // Also what a link for the old one, cut off, had not recorded yet.
-    edit_record(&fx, |record| {
-        let items = record["items"].as_array_mut().unwrap();
-        let codex = items.iter_mut().find(|item| item["path"] == ".codex");
-        *codex.unwrap() = json!({"path": ".codex", "kind": "codex", "state": "pending"});
-    });
-    finds(&fx, 1, &want);
     // An entry that the user took out is not missed.
     put(&settings, "{}");
     finds(

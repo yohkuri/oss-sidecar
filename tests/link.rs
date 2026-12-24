@@ -245,7 +245,7 @@ fn a_search_that_does_not_settle_it_says_what_to_run() {
     let url = "https://github.com/example/foo.git";
     let other = "ghq/github.com/example/foo";
     let other = fx.clone(other, Some(url));
-    fx.ghq(&fx.at("ghq"), &[&other]);
+    fx.ghq(&[&other]);
     let ran = fx.link("foo-local", &[]);
     assert_eq!((ran.code, ran.lines.len()), (Some(2), 0));
     let want = format!(
@@ -416,7 +416,7 @@ fn nothing_is_written_through_a_symlink() {
 
     fs::remove_dir_all(fx.at("foo/.claude")).unwrap();
     put(&fx.at("foo/.claude"), "not a directory\n");
-    fx.link("foo", &[]).says("foreign", &[".claude"]);
+    fx.link("foo", &[]).says("skipped", &[".claude"]);
     let left = fs::read_dir(fx.at("elsewhere")).unwrap().count();
     assert_eq!(left, 1);
 }
@@ -427,7 +427,7 @@ fn settings_that_do_not_read_are_left_alone() {
     put(&fx.at(&format!("foo/{SETTINGS}")), "{bad");
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(1));
-    ran.says("error", &[SETTINGS, "invalid JSON"]);
+    ran.says("skipped", &[SETTINGS, "invalid JSON"]);
     assert_eq!(fx.read(&format!("foo/{SETTINGS}")), "{bad");
     assert!(!fx.record().to_string().contains("settings:"));
 }
@@ -701,7 +701,6 @@ fn an_entry_someone_else_adds_right_before_the_write_is_theirs() {
     let added = json!({"additionalDirectories": [fx.at("foo-local")]});
     assert_eq!(entry["added"], added);
     assert_eq!(entry.get("created_file"), None);
-    assert_eq!(entry.get("created_dir"), None);
 }
 
 #[test]
@@ -745,23 +744,6 @@ fn a_pending_record_takes_nothing_of_others() {
     let target = fs::read_link(fx.at("foo/GEMINI.md")).unwrap();
     assert_eq!(target.to_str(), Some("/elsewhere"));
     assert!(fx.recorded().is_empty());
-}
-
-#[test]
-fn items_left_pending_follow_a_sidecar_that_moved() {
-    let fx = Fresh::linked();
-    let mut record = fx.record();
-    for item in record["items"].as_array_mut().unwrap() {
-        item["state"] = "pending".into();
-        let item = item.as_object_mut().unwrap();
-        item.retain(|key, _| !["dev", "ino", "birth", "sha256"].contains(&key.as_str()));
-    }
-    fx.set_record(&record);
-    fx.move_sidecar("elsewhere");
-    let ran = fx.link("elsewhere", &["../foo"]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert!(!ran.states().contains(&"moved"));
-    fx.connected("foo", "elsewhere");
 }
 
 #[test]

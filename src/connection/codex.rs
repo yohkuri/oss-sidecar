@@ -29,8 +29,6 @@ pub const CONFIG_PATH: &str = ".codex/config.toml";
 #[derive(Debug)]
 pub enum State {
     Absent,
-    /// A symlink or a file.
-    NotADirectory,
     /// The directory that the tool made.
     Ours(Ours),
     /// Exactly what the tool would make, but made by someone else.
@@ -57,8 +55,8 @@ pub enum Config {
 pub struct Ours {
     dir: Dir,
     want: String,
-    /// The digests of what the tool may have written before.
-    earlier: Vec<String>,
+    /// The digest of what the tool wrote before.
+    recorded: Option<String>,
 }
 
 impl Ours {
@@ -74,7 +72,7 @@ impl Ours {
         Ok(match self.dir.read(CONFIG)? {
             Found::Missing => Config::Missing,
             Found::File(data) if data == self.want.as_bytes() => Config::Current,
-            Found::File(data) if self.earlier.contains(&sha256(&data)) => Config::Stale,
+            Found::File(data) if self.recorded == Some(sha256(&data)) => Config::Stale,
             Found::File(_) | Found::Other => Config::Changed,
         })
     }
@@ -145,7 +143,7 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
     let made = Ours {
         dir: Dir::open(&path)?,
         want: config(store),
-        earlier: Vec::new(),
+        recorded: None,
     };
     let mut found = fingerprint(&fstat(&made.dir)?);
     found.extend(pending);
@@ -170,55 +168,39 @@ pub fn is_config(top: &str, store: &str) -> io::Result<bool> {
 }
 
 /// What is there in the worktree at `top`, for the sidecar at `store`.
-/// `item` is what the worktree's record says of [`NAME`]. `previous` is the
-/// sidecar that the clone was linked to before, if another: the tool may
-/// have written for that one, and have been cut off before it recorded so.
+/// `item` is what the worktree's record says of [`NAME`].
 ///
 /// A directory that cannot be read is an error, which says nothing about
 /// whose it is.
-pub fn inspect(
-    top: &str,
-    item: Option<&Entry>,
-    store: &str,
-    previous: Option<&str>,
-) -> io::Result<State> {
+pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State> {
     let path = join(top, NAME);
     match path_kind(&path)? {
         None => return Ok(State::Absent),
         Some(FileType::Directory) => {}
-        Some(_) => return Ok(State::NotADirectory),
+        Some(_) => return Ok(State::Foreign),
     }
     let dir = Dir::open(&path)?;
     let want = config(store);
-    let previous = previous.filter(|previous| *previous != store).map(config);
     let names = dir.names()?;
-    let alone = if names == [CONFIG.as_str()] {
-        dir.read(CONFIG)?
-    } else {
-        Found::Missing
-    };
-    let holds_only =
-        |content: &str| matches!(&alone, Found::File(data) if data == content.as_bytes());
     let ours = match item {
         None => false,
-        // Cut off before it recorded which directory it is: whatever that
-        // call may have left. Once it has, the directory says.
-        Some(item) if is_pending(item) && !has_fingerprint(item) => {
-            names.is_empty() || holds_only(&want) || previous.as_deref().is_some_and(holds_only)
-        }
+        // Cut off before it recorded which directory it is, and so before it
+        // wrote anything there. Once it has, the directory says.
+        Some(item) if is_pending(item) && !has_fingerprint(item) => names.is_empty(),
         Some(item) => fingerprint_matches(&fstat(&dir)?, item),
     };
-    if !ours {
-        return Ok(if holds_only(&want) {
-            State::Used
-        } else {
-            State::Foreign
-        });
+    if ours {
+        let recorded = item.and_then(|item| text(item, "sha256"));
+        let recorded = recorded.map(str::to_owned);
+        return Ok(State::Ours(Ours {
+            dir,
+            want,
+            recorded,
+        }));
     }
-    let recorded = item.and_then(|item| text(item, "sha256"));
-    let mut earlier: Vec<String> = recorded.map(str::to_owned).into_iter().collect();
-    earlier.extend(previous.map(|previous| sha256(previous.as_bytes())));
-    Ok(State::Ours(Ours { dir, want, earlier }))
+    let used = names == [CONFIG.as_str()]
+        && matches!(dir.read(CONFIG)?, Found::File(data) if data == want.as_bytes());
+    Ok(if used { State::Used } else { State::Foreign })
 }
 
 /// Whether the tool's `.codex/` in the worktree at `top`, which `item`
@@ -282,12 +264,12 @@ mod tests {
         Map::from_iter([("state".to_owned(), "pending".into())])
     }
 
-    fn look(dir: &TestDir, item: Option<&Entry>, previous: Option<&str>) -> State {
-        inspect(dir.path(), item, STORE, previous).unwrap()
+    fn look(dir: &TestDir, item: Option<&Entry>) -> State {
+        inspect(dir.path(), item, STORE).unwrap()
     }
 
-    fn ours(dir: &TestDir, item: &Entry, previous: Option<&str>) -> Ours {
-        match look(dir, Some(item), previous) {
+    fn ours(dir: &TestDir, item: &Entry) -> Ours {
+        match look(dir, Some(item)) {
             State::Ours(ours) => ours,
             other => panic!("{other:?}"),
         }
@@ -311,26 +293,23 @@ mod tests {
     fn what_is_no_directory_is_not_gone_through() {
         let dir = TestDir::new();
         let elsewhere = holding(None);
-        assert!(matches!(look(&dir, Some(&pending()), None), State::Absent));
+        assert!(matches!(look(&dir, Some(&pending())), State::Absent));
         symlink(elsewhere.at(NAME), dir.at(NAME)).unwrap();
-        assert!(matches!(
-            look(&dir, Some(&pending()), None),
-            State::NotADirectory
-        ));
+        assert!(matches!(look(&dir, Some(&pending())), State::Foreign));
         fs::remove_file(dir.at(NAME)).unwrap();
         fs::write(dir.at(NAME), "").unwrap();
-        assert!(matches!(look(&dir, None, None), State::NotADirectory));
+        assert!(matches!(look(&dir, None), State::Foreign));
     }
 
     #[test]
     fn without_a_record_it_is_not_the_tools() {
         let dir = holding(Some(&config(STORE)));
-        assert!(matches!(look(&dir, None, None), State::Used));
+        assert!(matches!(look(&dir, None), State::Used));
         fs::write(dir.at(".codex/extra"), "").unwrap();
-        assert!(matches!(look(&dir, None, None), State::Foreign));
+        assert!(matches!(look(&dir, None), State::Foreign));
         for content in [None, Some("model = 'x'\n"), Some(&config(OLD))] {
             let dir = holding(content);
-            assert!(matches!(look(&dir, None, Some(OLD)), State::Foreign));
+            assert!(matches!(look(&dir, None), State::Foreign));
         }
     }
 
@@ -340,9 +319,9 @@ mod tests {
         let item = done(&dir, &config(STORE));
         fs::rename(dir.at(NAME), dir.at("aside")).unwrap();
         fs::create_dir(dir.at(NAME)).unwrap();
-        assert!(matches!(look(&dir, Some(&item), None), State::Foreign));
+        assert!(matches!(look(&dir, Some(&item)), State::Foreign));
         fs::write(dir.at(".codex/config.toml"), config(STORE)).unwrap();
-        assert!(matches!(look(&dir, Some(&item), None), State::Used));
+        assert!(matches!(look(&dir, Some(&item)), State::Used));
     }
 
     #[test]
@@ -353,7 +332,7 @@ mod tests {
         let dir = holding(Some(&config(STORE)));
         let item = done(&dir, &config(STORE));
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o000)).unwrap();
-        let found = inspect(dir.path(), Some(&item), STORE, None);
+        let found = inspect(dir.path(), Some(&item), STORE);
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(found.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
@@ -364,16 +343,13 @@ mod tests {
         let dir = holding(Some(&now));
         let item = done(&dir, &now);
         let path = dir.at(".codex/config.toml");
-        let found = ours(&dir, &item, Some(OLD));
+        let found = ours(&dir, &item);
         assert_eq!(found.config().unwrap(), Config::Current);
         assert!(found.extra().unwrap().is_empty());
 
         fs::write(&path, config(OLD)).unwrap();
-        assert_eq!(found.config().unwrap(), Config::Stale);
-        // Written by the tool only if it was for the sidecar linked before.
-        let unlinked = ours(&dir, &item, None).config().unwrap();
-        assert_eq!(unlinked, Config::Changed);
-        let recorded = ours(&dir, &done(&dir, &config(OLD)), None);
+        assert_eq!(found.config().unwrap(), Config::Changed);
+        let recorded = ours(&dir, &done(&dir, &config(OLD)));
         assert_eq!(recorded.config().unwrap(), Config::Stale);
 
         fs::write(&path, now.clone() + "x").unwrap();
@@ -398,7 +374,7 @@ mod tests {
         assert_eq!(names(&dir.at(NAME)), [CONFIG.as_str()]);
         let item = records.common().item(NAME).unwrap();
         assert!(!is_pending(item));
-        let found = ours(&dir, item, None);
+        let found = ours(&dir, item);
         assert_eq!(found.config().unwrap(), Config::Current);
         assert_eq!(
             text(item, "sha256"),
@@ -421,7 +397,7 @@ mod tests {
         let dir = holding(Some(&config(OLD)));
         let path = dir.at(CONFIG_PATH);
         let item = done(&dir, &config(OLD));
-        let found = ours(&dir, &item, None);
+        let found = ours(&dir, &item);
         found.write().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), config(STORE));
         fs::write(&path, "mine").unwrap();
@@ -443,40 +419,24 @@ mod tests {
     #[test]
     fn a_pending_record_takes_only_what_the_cut_off_call_may_have_left() {
         let empty = holding(None);
-        let before = ours(&empty, &pending(), None);
+        let before = ours(&empty, &pending());
         assert_eq!(before.config().unwrap(), Config::Missing);
-        let written = holding(Some(&config(STORE)));
-        let before = ours(&written, &pending(), None);
-        assert_eq!(before.config().unwrap(), Config::Current);
-        let old = holding(Some(&config(OLD)));
-        let before = ours(&old, &pending(), Some(OLD));
-        assert_eq!(before.config().unwrap(), Config::Stale);
-        assert!(matches!(look(&old, Some(&pending()), None), State::Foreign));
-        for extra in [None, Some(&config(STORE)), Some(&config(OLD))] {
-            let dir = holding(extra.map(String::as_str));
-            fs::write(dir.at(".codex/mine"), "").unwrap();
-            let found = look(&dir, Some(&pending()), Some(OLD));
-            assert!(matches!(found, State::Foreign), "{extra:?}");
-        }
+        fs::write(empty.at(".codex/mine"), "").unwrap();
+        let found = look(&empty, Some(&pending()));
+        assert!(matches!(found, State::Foreign));
     }
 
     #[test]
     fn a_pending_record_of_the_directory_takes_a_file_written_in_part() {
         let part = holding(Some("[sandbox_wo"));
-        assert!(matches!(
-            look(&part, Some(&pending()), None),
-            State::Foreign
-        ));
+        assert!(matches!(look(&part, Some(&pending())), State::Foreign));
         let mut item = directory_fingerprint(&part);
         item.extend(pending());
-        let found = ours(&part, &item, None);
+        let found = ours(&part, &item);
         assert_eq!(found.config().unwrap(), Config::Changed);
         // Another directory in its place is not the tool's, empty or not.
-        assert!(matches!(
-            look(&holding(None), Some(&item), None),
-            State::Foreign
-        ));
+        assert!(matches!(look(&holding(None), Some(&item)), State::Foreign));
         let same = holding(Some(&config(STORE)));
-        assert!(matches!(look(&same, Some(&item), None), State::Used));
+        assert!(matches!(look(&same, Some(&item)), State::Used));
     }
 }

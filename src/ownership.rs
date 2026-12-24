@@ -301,9 +301,6 @@ fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
 /// it. The Python version keeps the list, but neither reads nor extends it.
 const EARLIER: &str = "earlier";
 
-const STORE_PROBLEM: &str = "store is not a path";
-const EARLIER_PROBLEM: &str = "earlier is not a list of paths";
-
 /// Whether `value`, where there is one, is a list whose every element is
 /// `valid`.
 fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
@@ -341,13 +338,13 @@ fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
         return Some("shared is not a list of entries with an id");
     }
     if !record.get("store").is_none_or(Value::is_string) {
-        return Some(STORE_PROBLEM);
+        return Some("store is not a path");
     }
     if !record.get("moved").is_none_or(strings) {
         return Some("moved is not a list of paths");
     }
     if !record.get(EARLIER).is_none_or(strings) {
-        return Some(EARLIER_PROBLEM);
+        return Some("earlier is not a list of paths");
     }
     None
 }
@@ -532,32 +529,14 @@ pub struct Stores {
 }
 
 /// The sidecars that the record in the common Git directory `common_dir`
-/// names; None without a record, or when it names no current one. Nothing
-/// else in the record is checked, so that the guard works beside entries
-/// that `link` and `unlink` refuse.
+/// names; None without a record, or when it names no current one.
 pub fn stores(common_dir: &str) -> Result<Option<Stores>, Error> {
-    let path = join(common_dir, RECORD_PATH);
-    let Some(mut record) = read(&path)? else {
-        return Ok(None);
-    };
-    let problem = |why| Err(Error::new(&path, why));
-    let earlier = match record.shift_remove(EARLIER) {
-        None => Vec::new(),
-        Some(Value::Array(list)) if list.iter().all(Value::is_string) => list,
-        Some(_) => return problem(EARLIER_PROBLEM),
-    };
-    let earlier = earlier.into_iter().filter_map(|path| match path {
-        Value::String(path) => Some(path),
-        _ => None,
-    });
-    match record.shift_remove("store") {
-        None => Ok(None),
-        Some(Value::String(current)) => Ok(Some(Stores {
-            current,
-            earlier: earlier.collect(),
-        })),
-        Some(_) => problem(STORE_PROBLEM),
-    }
+    let record = Record::load(common_dir)?;
+    let earlier = record.list(EARLIER).iter().filter_map(Value::as_str);
+    Ok(record.store().map(|current| Stores {
+        current: current.to_owned(),
+        earlier: earlier.map(str::to_owned).collect(),
+    }))
 }
 
 /// The Git directories of a clone that may hold a record: the common one,
@@ -885,9 +864,6 @@ mod tests {
         // Lists that hold nothing are as good as none.
         let dir = git_dir(r#"{"items": [], "shared": [], "moved": []}"#);
         assert!(Record::load(dir.path()).unwrap().is_empty());
-        // The guard reads the store of a record whose items are broken.
-        let dir = git_dir(r#"{"items": {}, "store": "/s"}"#);
-        assert_eq!(stores(dir.path()).unwrap().unwrap().current, "/s");
     }
 
     #[test]

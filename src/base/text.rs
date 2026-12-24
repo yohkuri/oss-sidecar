@@ -1,8 +1,6 @@
-//! Text as the tool shows it, and names as file systems compare them.
+//! Text as the tool shows it.
 
 use std::fmt::Write;
-
-use unicode_normalization::UnicodeNormalization;
 
 /// `report.one_line`: control characters and the Unicode line and paragraph
 /// separators written as `unicode_escape` writes them, so that a finding
@@ -21,11 +19,6 @@ pub fn one_line(text: &str) -> String {
         }
     }
     out
-}
-
-/// `unicodedata.normalize("NFC", text)`.
-pub fn nfc(text: &str) -> String {
-    text.nfc().collect()
 }
 
 #[cfg(test)]

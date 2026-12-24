@@ -224,12 +224,11 @@ impl Linked {
         self.at(path)
     }
 
-    /// A ghq that has `root` as its one root, beside one that holds
-    /// nothing, and lists `paths`.
-    pub fn ghq(&self, root: &str, paths: &[&str]) {
+    /// A ghq that lists `paths` for github.com/example/foo.
+    pub fn ghq(&self, paths: &[&str]) {
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in\n'root --all') printf '%s\\n' /nonexistent '{root}';;\n\
-             'list -p') printf '%s\\n' '{}';;\n*) exit 64;;\nesac\n",
+            "#!/bin/sh\n[ \"$*\" = 'list -p -e github.com/example/foo' ] || exit 64\n\
+             printf '%s\\n' '{}'\n",
             paths.join("' '")
         );
         executable(&self.at("bin/ghq"), &script, 0o755);

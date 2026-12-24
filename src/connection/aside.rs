@@ -6,14 +6,13 @@
 use std::io;
 
 use super::standing::{STATE, Standing, standing};
-use crate::base::digest::sha256;
-use crate::base::posix_path::{basename, join, realpath};
+use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, Mode};
 use crate::git::Git;
 
 const PRIVATE: Mode = Mode::from_raw_mode(0o700);
 
-/// The place in the sidecar for what is moved out of one worktree.
+/// The place in the sidecar for what is moved out of a worktree.
 #[derive(Debug)]
 pub struct Aside {
     dir: Dir,
@@ -21,10 +20,9 @@ pub struct Aside {
 }
 
 impl Aside {
-    /// The place in the sidecar at `store` for the worktree with the Git
-    /// directory `git_dir`, of the clone with `common_dir`. The sidecar has
-    /// to ignore it, and no symlink in it is followed.
-    pub fn open(git: &Git, store: &str, common_dir: &str, git_dir: &str) -> io::Result<Aside> {
+    /// The place in the sidecar at `store`, which has to ignore it. No
+    /// symlink in it is followed.
+    pub fn open(git: &Git, store: &str) -> io::Result<Aside> {
         let why = match standing(git, store, STATE).map_err(io::Error::other)? {
             Standing::Ignored => None,
             Standing::Shown => Some("does not ignore /.state/; add that to its .gitignore"),
@@ -34,15 +32,9 @@ impl Aside {
         if let Some(why) = why {
             return Err(io::Error::other(format!("the sidecar {store} {why}")));
         }
-        let clone = &sha256(realpath(common_dir)?.as_bytes())[..16];
-        let worktree = if git_dir == common_dir {
-            "main"
-        } else {
-            basename(git_dir)
-        };
         let mut dir = Dir::open(store)?;
         let mut path = store.to_owned();
-        for part in [".state", "moved", clone, worktree] {
+        for part in [".state", "moved"] {
             path = join(&path, part);
             let part = Component::new(part).ok_or(io::ErrorKind::InvalidFilename)?;
             dir = dir
@@ -98,8 +90,8 @@ mod tests {
         fx
     }
 
-    fn open(fx: &Fixture, git_dir: &str) -> io::Result<Aside> {
-        Aside::open(&fx.git(), fx.path(), "/c/.git", git_dir)
+    fn open(fx: &Fixture) -> io::Result<Aside> {
+        Aside::open(&fx.git(), fx.path())
     }
 
     #[test]
@@ -108,20 +100,19 @@ mod tests {
         let from = Dir::open(&fx.dir.at("from")).unwrap();
         let moved = ["one", "two"].map(|content| {
             fs::write(fx.dir.at("from/a"), content).unwrap();
-            let aside = open(&fx, "/c/.git").unwrap();
+            let aside = open(&fx).unwrap();
             aside.take(&from, Component::of("a")).unwrap()
         });
-        let place = sha256(b"/c/.git")[..16].to_owned();
-        let place = fx.dir.at(&format!(".state/moved/{place}/main"));
+        let place = fx.dir.at(".state/moved");
         assert_eq!(moved, [format!("{place}/1/a"), format!("{place}/2/a")]);
         assert_eq!(fs::read(&moved[0]).unwrap(), b"one");
         assert_eq!(fs::read(&moved[1]).unwrap(), b"two");
         // A directory goes with what it holds.
         fs::create_dir(fx.dir.at("from/rules")).unwrap();
         fs::write(fx.dir.at("from/rules/x"), "").unwrap();
-        let aside = open(&fx, "/c/.git/worktrees/wt").unwrap();
+        let aside = open(&fx).unwrap();
         let rules = aside.take(&from, Component::of("rules")).unwrap();
-        assert!(rules.ends_with("/wt/1/rules"), "{rules}");
+        assert!(rules.ends_with("/moved/3/rules"), "{rules}");
         assert_eq!(names(&rules), ["x"]);
         assert!(names(&fx.dir.at("from")).is_empty());
     }
@@ -130,7 +121,7 @@ mod tests {
     fn what_cannot_be_moved_stays_and_leaves_no_trace() {
         let fx = sidecar();
         let from = Dir::open(&fx.dir.at("from")).unwrap();
-        let aside = open(&fx, "/c/.git").unwrap();
+        let aside = open(&fx).unwrap();
         let gone = aside.take(&from, Component::of("gone")).unwrap_err();
         assert_eq!(gone.kind(), io::ErrorKind::NotFound);
         assert!(names(&aside.path).is_empty());
@@ -138,7 +129,7 @@ mod tests {
 
     #[test]
     fn only_a_directory_the_sidecar_ignores_takes_anything() {
-        let refused = |fx: &Fixture| open(fx, "/c/.git").unwrap_err().to_string();
+        let refused = |fx: &Fixture| open(fx).unwrap_err().to_string();
         let fx = sidecar();
         fs::write(fx.dir.at(".gitignore"), "").unwrap();
         assert!(refused(&fx).contains("does not ignore /.state/"));

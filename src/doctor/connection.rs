@@ -223,15 +223,14 @@ impl Items<'_> {
         }
         let path = join(&tree.top, codex::PATH);
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
-        let verified = self.records.common().store();
-        match codex::inspect(&tree.top, item, self.store, verified) {
+        match codex::inspect(&tree.top, item, self.store) {
             Err(e) => self.unread(&path, e),
             Ok(codex::State::Absent) => {
                 self.missing(&path);
                 return Ok(true);
             }
             Ok(codex::State::Used) => report_used(self.report, &path),
-            Ok(codex::State::NotADirectory | codex::State::Foreign) => {
+            Ok(codex::State::Foreign) => {
                 self.foreign(&path, &format!(", and {NAME} codex refuses to start"));
             }
             Ok(codex::State::Ours(ours)) => {
