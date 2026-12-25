@@ -510,7 +510,12 @@ mod tests {
     fn a_checkout_whose_remotes_git_cannot_list_is_an_error() {
         let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
         let check = mismatch(&fx.git(), &foo(), fx.path());
-        assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
+        // Not the binding, which this Git cannot read either.
+        let listing = |why: &str| why.contains("--get-regexp");
+        assert!(
+            matches!(&check, Err(git::Error::Failed(why)) if listing(why)),
+            "{check:?}"
+        );
     }
 
     #[test]

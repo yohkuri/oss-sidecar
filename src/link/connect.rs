@@ -53,8 +53,9 @@ pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to G
 /// Why the tool writes no settings that stand as [`Standing::Apart`].
 pub(crate) const APART: &str = "in a repository of its own, whose Git would show the sidecar's \
                                 path there; nothing is written, so add the sidecar with \
-                                /add-dir or --add-dir. What an earlier version wrote there goes \
-                                with unlink";
+                                /add-dir or --add-dir, and for the tool's .codex/ put \
+                                Edit(/.codex/**) in permissions.deny there by hand. What an \
+                                earlier version wrote there goes with unlink";
 
 /// Why Git shows an item that would be the tool's, because of what is at
 /// `theirs`.
@@ -361,8 +362,9 @@ pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
         // By its path too, since Git would take the symlink of a sidecar that
         // is gone all the same.
         let target = realpath(&at).unwrap_or_default();
-        let leads =
-            |store: &&str| holds(target.as_bytes(), store) || contains(store, &at).unwrap_or(false);
+        let leads = |store: &&str| {
+            Path::new(&target).starts_with(store) || contains(store, &at).unwrap_or(false)
+        };
         return stores.iter().any(leads);
     }
     let found = read_regular(top, file);

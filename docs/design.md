@@ -1022,21 +1022,22 @@ other keys, another root, `rules/`, a symlink, or any other file.
   the tool's file only while it is still beside it.
 - **Claude Code.** Where the tool owns `.codex/`, `link` adds `Edit(/.codex/**)`
   to `permissions.deny` in `.claude/settings.local.json`, and hooks report it
-  when it is missing. In local settings, a rule starting with `/` anchors at the
-  session's primary working directory (docs). A session started in a
-  subdirectory therefore leaves the root's `.codex/` outside the rule, but also
-  outside its working directory, where `acceptEdits` does not approve edits by
-  itself (docs). In a worktree whose branch tracks `.codex/`, the shared rule
-  also stops edits to the project's own files there. Without it, in
-  `acceptEdits`, the Write tool, `cp` and a redirect changed
+  when it is missing. Where `.claude` is a repository of its own, `link` and
+  `doctor` ask you to add it by hand instead. In local settings, a rule starting
+  with `/` anchors at the session's primary working directory (docs). A session
+  started in a subdirectory therefore leaves the root's `.codex/` outside the
+  rule, but also outside its working directory, where `acceptEdits` does not
+  approve edits by itself (docs). In a worktree whose branch tracks `.codex/`,
+  the shared rule also stops edits to the project's own files there. Without it,
+  in `acceptEdits`, the Write tool, `cp` and a redirect changed
   `.codex/config.toml` without a prompt, while `sed -i` needed approval; with
   it, all four were refused (measured: `claude-edit-codex-*`, from the file and
-  the denied calls in the session's output). It does not cover
-  programs that open files themselves (docs): with `Bash` allowed, `python3 -c`
-  writing `.codex/config.toml` went through, and the hook's PostToolUse for that
-  call restored the file (measured with Claude Code 2.1.335). Without such an
-  allow they still prompt in `default` and `acceptEdits`, and go to the
-  classifier in `auto` (docs).
+  the denied calls in the session's output). It does not cover programs that
+  open files themselves (docs): with `Bash` allowed, `python3 -c` writing
+  `.codex/config.toml` went through, and the hook's PostToolUse for that call
+  restored the file (measured with Claude Code 2.1.335). Without such an allow
+  they still prompt in `default` and `acceptEdits`, and go to the classifier in
+  `auto` (docs).
 - **Hooks.** At session start in every agent, and at Claude Code's PostToolUse
   and Stop, the hook compares `.codex/` with the expected content. When it
   differs in a `.codex/` the record shows the tool created, the hook restores

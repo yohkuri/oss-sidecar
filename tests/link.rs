@@ -653,7 +653,7 @@ fn a_claude_that_is_a_repository_of_its_own_gets_no_settings() {
     fx.git(&["-C", "foo/.claude", "init", "-q"]);
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("skipped", &[SETTINGS, "a repository of its own"]);
+    ran.says("skipped", &[SETTINGS, "a repository of its own", DENY]);
     assert!(fx.exists("foo/GEMINI.md") && !fx.exists(&format!("foo/{SETTINGS}")));
     let (code, out, _) = fx.run("foo", &["doctor"]);
     assert_eq!(code, Some(1), "{out}");
@@ -817,6 +817,28 @@ fn what_leads_to_the_sidecar_is_hidden_whoever_made_it() {
     ran.says("foreign", &[".codex/", "do not add it to Git", overwrites]);
     assert!(!format!("{ran:?}").contains("git add -f"), "{ran:?}");
     assert_eq!(fx.untracked("foo"), ".codex/skills/a");
+
+    // So can a pull a GEMINI.md that names the sidecar, unlike a symlink to it.
+    let fx = Fresh::new();
+    let names = format!("@{}/config.md\n", fx.at("foo-local"));
+    put(&fx.at("foo/GEMINI.md"), names);
+    let overwrites = "Git ignores it by the tool's pattern, and so may overwrite it";
+    fx.link("foo-local", &[]).says(
+        "foreign",
+        &["GEMINI.md", "do not add it to Git", overwrites],
+    );
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn a_symlink_to_a_place_named_like_the_sidecar_is_not_hidden() {
+    let fx = Fresh::new();
+    put(&fx.at("foo-local-notes/a.md"), "mine\n");
+    symlink("../foo-local-notes/a.md", fx.at("foo/GEMINI.md")).unwrap();
+    let ran = fx.link("foo-local", &[]);
+    ran.says("foreign", &["GEMINI.md"]);
+    assert!(!format!("{ran:?}").contains("do not add it"), "{ran:?}");
+    assert_eq!(fx.untracked("foo"), "GEMINI.md");
 }
 
 #[test]

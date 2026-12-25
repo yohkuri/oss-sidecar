@@ -523,10 +523,10 @@ tool's. Changing a template does not change sidecars made from it.
 - **Unlinking.** `oss-sidecar unlink` works from any worktree and acts on the
   whole clone. It removes only items that still match what the tool made, and
   lists the rest. A `GEMINI.md` or `.codex/config.toml` of yours that the tool's
-  pattern hid is in sight of Git afterwards, as an untracked file. Run it in the
-  checkout, not in the sidecar. It keeps the sidecar, the project's
-  `.gitignore`, the global hooks and Codex's trust in the checkout. Open
-  sessions keep the instructions already in their context.
+  pattern hid is in sight of Git afterwards, as an untracked file, unless it
+  leads to the sidecar. Run it in the checkout, not in the sidecar. It keeps the
+  sidecar, the project's `.gitignore`, the global hooks and Codex's trust in the
+  checkout. Open sessions keep the instructions already in their context.
 
 ## Things to know
 
