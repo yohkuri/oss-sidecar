@@ -187,6 +187,12 @@ impl Fresh {
         patterns.map(str::to_owned).collect()
     }
 
+    /// The new files in `worktree` that Git shows.
+    pub fn untracked(&self, worktree: &str) -> String {
+        let args = ["ls-files", "--others", "--exclude-standard"];
+        self.git(&[&["-C", worktree], &args[..]].concat())
+    }
+
     /// The content of the tool's `config.toml` for the sidecar at `store`.
     pub fn codex(&self, store: &str) -> String {
         format!("[sandbox_workspace_write]\nwritable_roots = [\"{store}\"]\n")

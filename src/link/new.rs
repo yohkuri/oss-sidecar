@@ -1,7 +1,7 @@
 //! `new`: makes a sidecar from a template beside the main checkout, with
-//! its first commit, and links it. It checks what would make
-//! it or the link refuse before it writes anything. See "new" and "Where
-//! `new` puts the sidecar" under CLI in docs/design.md.
+//! its first commit, and links it. It checks what would make it or the link
+//! refuse before it writes anything. See "new" and "Where `new` puts the
+//! sidecar" under CLI in docs/design.md.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -252,12 +252,13 @@ pub(super) fn check_first(
 ) -> Result<()> {
     let top = checkout.top;
     let linked = git.config_get(top, STORE_KEY)?;
-    let reached = checkout.reach(git)?;
-    let here = |(_, reach): &(bool, Reach)| match reach {
-        Reach::Here { path, git_dir } => Some((path.clone(), git_dir.clone())),
-        _ => None,
-    };
-    let (roots, git_dirs): (Vec<_>, Vec<_>) = reached.iter().filter_map(here).unzip();
+    let (mut roots, mut git_dirs) = (Vec::new(), Vec::new());
+    for (_, reach) in checkout.reach(git)? {
+        if let Reach::Here { path, git_dir } = reach {
+            roots.push(path);
+            git_dirs.push(git_dir);
+        }
+    }
     if let Some(why) = astray(top, roots.iter().map(String::as_str)) {
         return Err(why.into());
     }

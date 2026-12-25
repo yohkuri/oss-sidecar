@@ -320,7 +320,7 @@ pub(crate) fn unhidden(
 }
 
 /// Whether one of the patterns `block` hides the item with these paths.
-fn hidden(block: &[String], paths: Paths) -> bool {
+pub(crate) fn hidden(block: &[String], paths: Paths) -> bool {
     block.iter().any(|pattern| paths.hidden_by(pattern))
 }
 
@@ -371,22 +371,22 @@ pub(crate) fn foreign(
     then: &str,
 ) -> String {
     let leads = names_sidecar(&tree.top, paths.item, &[store]);
-    let mut git = if leads { LEADS } else { "" }.to_owned();
+    let mut more = if leads { LEADS } else { "" }.to_owned();
     let (it, losable) = match paths.item {
         codex::PATH => ("its config.toml", codex::has_config(&tree.top)),
         // Nothing is lost with a symlink to the sidecar.
         _ => ("it", !leads),
     };
     if standing == Standing::Ignored && hidden(block, paths) && losable {
-        git += &format!(
+        more += &format!(
             "; Git ignores {it} by the tool's pattern, and so may overwrite it, as on a pull"
         );
         if !leads {
-            git += ": to have the project track it, git add -f it";
+            more += ": to have the project track it, git add -f it";
         }
     }
     let path = join(&tree.top, paths.item);
-    format!("{path}: not the tool's; left alone{then}{git}. Once it is gone, link makes its own")
+    format!("{path}: not the tool's; left alone{then}{more}. Once it is gone, link makes its own")
 }
 
 /// Whether the index or HEAD of the worktree at `top` gives one of the
@@ -428,8 +428,9 @@ pub(crate) enum AmongTheirs<'f> {
     /// Its `config.toml`, which the project does not track: it goes.
     Config(&'f codex::Ours),
     /// A `config.toml` that stays, whoever made it, and that the user has to
-    /// see to, as this says.
-    Left(&'static str),
+    /// see to, as this says. It names the file, since the files beside it are
+    /// the user's or the project's.
+    Left(String),
 }
 
 /// What of the tool's is in the `.codex/` of the worktree at `top`, `found`
@@ -444,39 +445,29 @@ pub(crate) fn among_theirs<'f>(
     let written = match found {
         codex::State::Absent | codex::State::Foreign => false,
         codex::State::Used => true,
-        codex::State::Ours(ours) => {
-            matches!(
-                ours.config()?,
-                codex::Config::Current | codex::Config::Stale
-            )
-        }
+        codex::State::Ours(ours) => ours.config()?.is_written(),
     };
     let leads = names_sidecar(top, codex::PATH, stores);
     if !written && !leads {
         // Nor can Git be asked about it where `.codex` is a submodule.
         return Ok(AmongTheirs::Nothing);
     }
+    let left = |why| AmongTheirs::Left(format!("{}: {why}", join(top, codex::CONFIG_PATH)));
     if !git.tracked_among(top, &[codex::CONFIG_PATH])?.is_empty() {
         return Ok(match written {
-            true => AmongTheirs::Left(IN_PLACE),
+            true => left(IN_PLACE),
             false => AmongTheirs::Nothing,
         });
     }
     Ok(match found {
         codex::State::Ours(ours) if written => AmongTheirs::Config(ours),
-        _ if leads => AmongTheirs::Left(
+        _ if leads => left(
             "it leads to the sidecar, and is not the tool's, or was changed since, so do not add \
              it to Git, which may overwrite it while it ignores it, as on a pull; move it out, or \
              take the sidecar's path out of it",
         ),
         _ => AmongTheirs::Nothing,
     })
-}
-
-/// Tells of the `config.toml` that [`among_theirs`] leaves, as `why` says. It
-/// names the file, since the files beside it are the user's or the project's.
-pub(crate) fn left_config(top: &str, why: &str) -> String {
-    format!("{}: {why}", join(top, codex::CONFIG_PATH))
 }
 
 /// Removes the tool's `config.toml` in the worktree at `top`, and that alone.
@@ -570,19 +561,20 @@ impl Connection<'_> {
         let entries = entries
             .filter_map(|entry| Some((settings_gone(entry, self.common_dir)?, entry.clone())));
         let entries: Vec<(Gone, Entry)> = entries.collect();
+        let git_dir = self.common_dir;
+        let id = settings::id(git_dir);
+        let main = worktrees.iter().find(|tree| tree.git_dir == git_dir);
         for (gone, mut entry) in entries {
             let before = text(&entry, "id").unwrap_or_default().to_owned();
-            let git_dir = self.common_dir.to_owned();
-            let id = settings::id(&git_dir);
             let moved = gone == Gone::Moved && self.records.common().shared_entry(&id).is_none();
-            if let Some(tree) = worktrees.iter().find(|tree| tree.git_dir == git_dir) {
-                let file = join(&tree.top, settings::PATH);
-                entry.insert("file".to_owned(), file.into());
-            }
-            entry.insert("git_dir".to_owned(), git_dir.into());
             self.records.change_common(|record| {
                 record.drop_shared(&before);
                 if moved {
+                    if let Some(main) = main {
+                        let file = join(&main.top, settings::PATH);
+                        entry.insert("file".to_owned(), file.into());
+                    }
+                    entry.insert("git_dir".to_owned(), git_dir.into());
                     record.put_shared(&id, entry);
                 }
             })?;
@@ -679,22 +671,23 @@ impl Connection<'_> {
         gives_away(self.git, &tree.top, path, &stores, self.report)
     }
 
+    /// Has the record of the worktree no longer list the item with these
+    /// paths.
+    fn let_go(&mut self, tree: &Worktree, paths: Paths) -> Result<()> {
+        let drop = |record: &mut ownership::Record| record.drop_item(paths.name());
+        Ok(self.records.change_worktree(&tree.git_dir, drop)?)
+    }
+
     /// Reports an item that the project tracks. The record lets go of it,
     /// unless something of the tool's is in the worktree, of which `left`
     /// tells.
-    fn tracked(
-        &mut self,
-        tree: &Worktree,
-        item: &str,
-        path: &str,
-        left: Option<String>,
-    ) -> Result<()> {
+    fn tracked(&mut self, tree: &Worktree, paths: Paths, left: Option<String>) -> Result<()> {
         if let Some(why) = left {
             self.report.problem("skipped", why);
             return Ok(());
         }
-        self.records
-            .change_worktree(&tree.git_dir, |record| record.drop_item(item))?;
+        self.let_go(tree, paths)?;
+        let path = join(&tree.top, paths.item);
         self.report.add("note", format!("{path}: {TRACKED}"));
         Ok(())
     }
@@ -711,24 +704,20 @@ impl Connection<'_> {
         }
     }
 
+    /// Reports an item as the tool would make it, which someone else made and
+    /// the record does not list.
+    fn used(&mut self, tree: &Worktree, paths: Paths) -> Result<()> {
+        self.let_go(tree, paths)?;
+        report_used(self.report, &join(&tree.top, paths.item));
+        Ok(())
+    }
+
     /// Reports what is at the item's `paths`, stands as `standing`, and is not
     /// the tool's; the record of the worktree then does not list the item.
-    fn not_ours(
-        &mut self,
-        tree: &Worktree,
-        item: &str,
-        paths: Paths,
-        standing: Standing,
-        used: bool,
-    ) -> Result<()> {
-        self.records
-            .change_worktree(&tree.git_dir, |record| record.drop_item(item))?;
-        if used {
-            report_used(self.report, &join(&tree.top, paths.item));
-        } else {
-            let why = foreign(tree, paths, standing, self.store, &self.block, "");
-            self.report.problem("foreign", why);
-        }
+    fn foreign(&mut self, tree: &Worktree, paths: Paths, standing: Standing) -> Result<()> {
+        self.let_go(tree, paths)?;
+        let why = foreign(tree, paths, standing, self.store, &self.block, "");
+        self.report.problem("foreign", why);
         Ok(())
     }
 
@@ -738,21 +727,17 @@ impl Connection<'_> {
     fn withdraw(
         &mut self,
         tree: &Worktree,
-        item: &str,
         paths: Paths,
         remove: impl FnOnce(&mut Report) -> io::Result<bool>,
     ) -> Result<()> {
-        let path = paths.item;
         if standing(self.git, &tree.top, paths)? == Standing::Shown {
+            let path = join(&tree.top, paths.item);
             match remove(self.report) {
-                Err(e) => return self.not_written(&join(&tree.top, path), e.into()),
-                Ok(true) => self
-                    .records
-                    .change_worktree(&tree.git_dir, |record| record.drop_item(item))?,
+                Err(e) => return self.not_written(&path, e.into()),
+                Ok(true) => self.let_go(tree, paths)?,
                 Ok(false) => {
                     let why = "Git does not ignore what is left there, so git add takes it; move \
                                it out";
-                    let path = join(&tree.top, path);
                     self.report.problem("not-ignored", format!("{path}: {why}"));
                     return Ok(());
                 }
@@ -776,12 +761,12 @@ impl Connection<'_> {
                 }
                 let left = found.leads_to_sidecar();
                 let left = left.then(|| format!("{path}: {IN_PLACE}"));
-                return self.tracked(tree, gemini::PATH, &path, left);
+                return self.tracked(tree, standing::GEMINI, left);
             }
             Standing::Shown if found == gemini::State::Foreign => {}
             Standing::Shown => {
                 let current = found.ours(self.store);
-                return self.withdraw(tree, gemini::PATH, standing::GEMINI, |report| {
+                return self.withdraw(tree, standing::GEMINI, |report| {
                     if let Some(current) = current {
                         gemini::remove(&path, &current)?;
                         report.did(Action::Removed, path.as_str());
@@ -801,10 +786,9 @@ impl Connection<'_> {
                 self.report.add("ok", path);
                 return Ok(());
             }
-            gemini::State::Used | gemini::State::Foreign => {
-                let used = found == gemini::State::Used;
-                let standing = tree.standings.gemini;
-                return self.not_ours(tree, gemini::PATH, standing::GEMINI, standing, used);
+            gemini::State::Used => return self.used(tree, standing::GEMINI),
+            gemini::State::Foreign => {
+                return self.foreign(tree, standing::GEMINI, tree.standings.gemini);
             }
             gemini::State::Absent => None,
             gemini::State::Stale { current } => Some(current),
@@ -842,15 +826,14 @@ impl Connection<'_> {
             Standing::Tracked => return self.tracked_codex(tree, &path, &found),
             Standing::Shown if matches!(found, codex::State::Foreign) => {}
             Standing::Shown => {
-                return self.withdraw(tree, codex::NAME, standing::CODEX, |report| match &found {
+                return self.withdraw(tree, standing::CODEX, |report| match &found {
                     codex::State::Ours(ours) => remove_codex(ours, &tree.top, report),
                     _ => Ok(true),
                 });
             }
             standing if !self.may_write(tree, standing::CODEX, standing) => {
                 if standing == Standing::Blocked {
-                    let drop = |record: &mut ownership::Record| record.drop_item(codex::NAME);
-                    self.records.change_worktree(&tree.git_dir, drop)?;
+                    self.let_go(tree, standing::CODEX)?;
                 }
                 return Ok(());
             }
@@ -858,10 +841,9 @@ impl Connection<'_> {
         }
         let ours = match found {
             codex::State::Absent => return self.new_codex(tree, &path),
-            codex::State::Used | codex::State::Foreign => {
-                let used = matches!(found, codex::State::Used);
-                let standing = tree.standings.codex;
-                return self.not_ours(tree, codex::NAME, standing::CODEX, standing, used);
+            codex::State::Used => return self.used(tree, standing::CODEX),
+            codex::State::Foreign => {
+                return self.foreign(tree, standing::CODEX, tree.standings.codex);
             }
             codex::State::Ours(ours) => ours,
         };
@@ -892,7 +874,7 @@ impl Connection<'_> {
         let stores = self.records.common().stores().collect::<Vec<_>>();
         let left = match among_theirs(self.git, &tree.top, found, &stores)? {
             AmongTheirs::Nothing => None,
-            AmongTheirs::Left(why) => Some(left_config(&tree.top, why)),
+            AmongTheirs::Left(why) => Some(why),
             AmongTheirs::Config(ours) => {
                 if let Err(e) = remove_config(ours, &tree.top, self.report) {
                     return self.not_written(path, e.into());
@@ -900,7 +882,7 @@ impl Connection<'_> {
                 None
             }
         };
-        self.tracked(tree, codex::NAME, path, left)
+        self.tracked(tree, standing::CODEX, left)
     }
 
     fn new_codex(&mut self, tree: &Worktree, path: &str) -> Result<()> {

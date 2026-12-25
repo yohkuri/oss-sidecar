@@ -1094,13 +1094,7 @@ fn a_sidecars_path_that_git_holds_is_told() {
         ".claude/settings.local.json",
     ];
     let git = |args: &[&str]| fx.git(&[&["-C", "foo"], args].concat());
-    let held = |item| {
-        let path = fx.at("foo");
-        format!(
-            "tracked: {path}/{item}: the index or HEAD holds the sidecar's path; take the file out"
-        )
-    };
-    let [gemini, codex, settings] = items.map(held);
+    let [gemini, codex, settings] = items.map(|item| held(&fx, &format!("foo/{item}")));
     let all = [gemini.as_str(), &codex, &settings];
     git(&[&["add", "-f"], &items[..]].concat());
     finds(&fx, 1, &all);
@@ -1121,6 +1115,12 @@ fn a_sidecars_path_that_git_holds_is_told() {
     finds(&fx, 1, &[&settings]);
 }
 
+/// What is told of the file at `path`, which gives the sidecar away.
+fn held(fx: &Linked, path: &str) -> String {
+    let path = fx.at(path);
+    format!("tracked: {path}: the index or HEAD holds the sidecar's path; take the file out")
+}
+
 #[test]
 fn a_sidecars_path_is_found_wherever_an_item_is() {
     let fx = linked();
@@ -1133,13 +1133,7 @@ fn a_sidecars_path_is_found_wherever_an_item_is() {
     fs::rename(fx.at("wt/.codex"), fx.at("codex")).unwrap();
     symlink(fx.at("foo-local"), fx.at("wt/.codex")).unwrap();
     fx.git(&["-C", "wt", "add", "-f", ".claude", ".codex"]);
-    let held = |path| {
-        format!(
-            "tracked: {}: the index or HEAD holds the sidecar's path; take the file out",
-            fx.at(path)
-        )
-    };
-    finds(&fx, 1, &[&held("wt/.codex"), &held(settings)]);
+    finds(&fx, 1, &[&held(&fx, "wt/.codex"), &held(&fx, settings)]);
 }
 
 #[test]
@@ -1211,7 +1205,7 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
     };
     let settings = ".claude/settings.local.json";
     let config = ".codex/config.toml";
-    let excluded = fs::read_to_string(fx.at(EXCLUDE)).unwrap();
+    let excluded = fx.read(EXCLUDE);
 
     let ignore = "!/GEMINI.md\n!/.codex/config.toml\n!settings.local.json\n";
     put(&fx.at("foo/.gitignore"), ignore);
@@ -1253,13 +1247,7 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
 #[test]
 fn the_wide_pattern_of_an_earlier_version_is_told_until_it_is_gone() {
     let fx = linked();
-    for file in [EXCLUDE, "foo/.git/oss-sidecar/owned.json"] {
-        let text = fs::read_to_string(fx.at(file)).unwrap();
-        put(
-            &fx.at(file),
-            text.replace("/.codex/config.toml", "/.codex/"),
-        );
-    }
+    fx.hide_all_of_codex();
     let (exclude, foo) = (fx.at(EXCLUDE), fx.at("foo"));
     let hides = format!("stale: /.codex/ in {exclude}: from an earlier version, it hides your own");
     finds(&fx, 1, &[&hides]);

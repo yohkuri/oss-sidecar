@@ -50,6 +50,11 @@ impl Paths {
         }
     }
 
+    /// What the worktree's record lists the item as.
+    pub(crate) fn name(self) -> &'static str {
+        self.item.trim_end_matches('/')
+    }
+
     /// The pattern by which `link` has Git ignore what the tool writes.
     pub(crate) fn pattern(self) -> String {
         format!("/{}", self.written)

@@ -49,6 +49,13 @@ pub enum Config {
     Changed,
 }
 
+impl Config {
+    /// Whether the file is there as the tool wrote it, now or before.
+    pub fn is_written(self) -> bool {
+        matches!(self, Config::Current | Config::Stale)
+    }
+}
+
 /// The tool's `.codex/`, held open: what is asked of it stays about the
 /// directory that was found to be the tool's, whatever the path leads to by
 /// then. Each call looks again.
@@ -86,9 +93,9 @@ impl Ours {
 
     /// Removes `config.toml`, if it is still as the tool wrote it.
     pub fn remove_config(&self) -> io::Result<()> {
-        match self.config()? {
-            Config::Current | Config::Stale => self.dir.unlink(CONFIG),
-            Config::Missing | Config::Changed => Err(changed_just_now()),
+        match self.config()?.is_written() {
+            true => self.dir.unlink(CONFIG),
+            false => Err(changed_just_now()),
         }
     }
 
@@ -183,37 +190,28 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
         Some(FileType::Directory) => {}
         Some(_) => return Ok(State::Foreign),
     }
-    let dir = Dir::open(&path)?;
-    let want = config(store);
-    let names = dir.names()?;
-    let recorded = item.and_then(|item| text(item, "sha256"));
-    let alone = names == [CONFIG.as_str()];
-    // Of a directory that no record lists, only one with nothing else counts.
-    let config = match alone || item.is_some() {
-        true => dir.read(CONFIG)?,
-        false => Found::Missing,
+    let found = Ours {
+        dir: Dir::open(&path)?,
+        want: config(store),
+        recorded: item.and_then(|item| text(item, "sha256").map(str::to_owned)),
     };
-    let current = matches!(&config, Found::File(data) if data == want.as_bytes());
-    let written = matches!(&config, Found::File(data) if recorded == Some(&sha256(data)));
-    let ours = match item {
-        None => false,
+    let names = found.dir.names()?;
+    let Some(item) = item else {
+        // Of a directory that no record lists, only one with nothing else
+        // counts.
+        let used = names == [CONFIG.as_str()] && found.config()? == Config::Current;
+        return Ok(if used { State::Used } else { State::Foreign });
+    };
+    let ours = match found.config()?.is_written() {
         // Also in another directory, as where the checkout was copied.
-        Some(_) if current || written => true,
+        true => true,
         // Cut off before it recorded which directory it is, and so before it
         // wrote anything there. Once it has, the directory says.
-        Some(item) if is_pending(item) && !has_fingerprint(item) => names.is_empty(),
-        Some(item) => fingerprint_matches(&fstat(&dir)?, item),
+        false if is_pending(item) && !has_fingerprint(item) => names.is_empty(),
+        false => fingerprint_matches(&fstat(&found.dir)?, item),
     };
-    if ours {
-        let recorded = recorded.map(str::to_owned);
-        return Ok(State::Ours(Ours {
-            dir,
-            want,
-            recorded,
-        }));
-    }
-    Ok(if current && alone {
-        State::Used
+    Ok(if ours {
+        State::Ours(found)
     } else {
         State::Foreign
     })

@@ -271,8 +271,7 @@ fn a_config_that_leads_to_the_sidecar_stays_hidden_beside_the_projects_files() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("left", &["foo/.codex/config.toml", "do not add it to Git"]);
     ran.says("note", &["/.codex/config.toml stays in"]);
-    let args = ["ls-files", "--others", "--exclude-standard"];
-    assert_eq!(fx.git(&[&["-C", "foo"], &args[..]].concat()), "");
+    assert_eq!(fx.untracked("foo"), "");
     assert!(!fx.has_record());
 }
 
@@ -373,15 +372,14 @@ fn a_leak_beside_what_the_records_list_stops_it_too() {
     let fx = Fresh::new();
     fx.worktree("wt");
     assert_eq!(fx.link("foo-local", &[]).code, Some(0));
-    let settings = ".claude/settings.local.json";
-    let copy = fx.at(&format!("wt/{settings}"));
-    put(&copy, fx.read(&format!("foo/{settings}")));
-    fx.git(&["-C", "wt", "add", "-f", settings]);
+    let copy = fx.at(&format!("wt/{SETTINGS}"));
+    put(&copy, fx.read(&format!("foo/{SETTINGS}")));
+    fx.git(&["-C", "wt", "add", "-f", SETTINGS]);
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("tracked", &[&copy]);
     ran.says("kept", &["nothing was changed"]);
-    fx.git(&["-C", "wt", "rm", "-q", "--cached", settings]);
+    fx.git(&["-C", "wt", "rm", "-q", "--cached", SETTINGS]);
     assert_eq!(fx.unlink("foo", &[]).code, Some(0));
 }
 
@@ -693,8 +691,7 @@ fn what_git_no_longer_ignores_goes_too() {
     let fx = Fresh::linked();
     let shown = format!("/.gitignore\n!/GEMINI.md\n!/.codex/config.toml\n!/{SETTINGS}\n");
     put(&fx.at("foo/.gitignore"), shown);
-    let args = ["ls-files", "--others", "--exclude-standard"];
-    let untracked = fx.git(&[&["-C", "foo"], &args[..]].concat());
+    let untracked = fx.untracked("foo");
     assert_eq!(untracked.lines().count(), 3, "{untracked}");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");

@@ -3,7 +3,7 @@
 use super::{Problem, Repo, Result, Stop, WayOut};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
-use crate::git::Git;
+use crate::git::{Git, holds};
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
 use crate::ownership::{self, Stores};
@@ -44,8 +44,7 @@ impl Word {
     }
 
     fn is_in(&self, data: &[u8]) -> bool {
-        let word = self.text.as_bytes();
-        data.windows(word.len()).any(|window| window == word)
+        holds(data, &self.text)
     }
 }
 
