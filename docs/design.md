@@ -812,29 +812,27 @@ Codex decides for each `.codex/` it finds, from the saved decisions in the
 project root, then for the main checkout's root, trying the canonical spelling
 of each path before the one given (codex-cli 0.173.0 and 0.174.0, measured, in a
 main checkout and in a linked worktree: `codex-trust-order`, which calls no
-model and also records the tool's answer for each case). The canonical spelling
-resolves symlinks and, on macOS, letter case (measured). Keys match exactly on
-macOS and Linux, so a key with a trailing slash matches nothing (measured on
-macOS); on Windows, Codex also tries the key in lowercase (source). The project
-root is the nearest directory with a `.git` file, such as a linked worktree's,
-or a `.git` directory holding `HEAD`; Codex passes over a `.git` directory
-without one (measured). Where a `.git` directory holds `HEAD` but Git does not
-accept it as a repository, as in a broken nested repository, Codex loaded
-neither the `.codex/` in that directory nor the one in the enclosing
-repository's root, though the enclosing one was trusted (measured); from the
-source, Codex takes that directory as the project root, while Git takes the
-enclosing one. `doctor` and `oss-sidecar codex` go by Git there. So `doctor`
-lists that directory's `.codex/` by the trust of the enclosing repository, and
-`oss-sidecar codex` counts from Git's top level: with the default markers,
-started below such a directory, it checks every `.codex/` Codex would load there
-and more (source). A linked worktree has a main checkout's root only while its
-Git metadata leads there and back. The tool tries the same keys in the same
-order and matches them exactly, as on macOS and Linux, without the lowercase try
-on Windows (source); `codex-trust-order` records the level the tool decides
-beside the layers Codex loads, not the key either takes it from. It reads only
-the user's `config.toml`, not `/etc/codex/config.toml`, a profile or managed
-settings, and when `project_root_markers` is set there, `doctor` says it cannot
-tell and the hooks do not warn.
+model). The canonical spelling resolves symlinks and, on macOS, letter case
+(measured). Keys match exactly on macOS and Linux, so a key with a trailing
+slash matches nothing (measured on macOS); on Windows, Codex also tries the key
+in lowercase (source). The project root is the nearest directory with a `.git`
+file, such as a linked worktree's, or a `.git` directory holding `HEAD`; Codex
+passes over a `.git` directory without one (measured). Where a `.git` directory
+holds `HEAD` but Git does not accept it as a repository, as in a broken nested
+repository, Codex loaded neither the `.codex/` in that directory nor the one in
+the enclosing repository's root, though the enclosing one was trusted
+(measured); from the source, Codex takes that directory as the project root,
+while Git takes the enclosing one. `doctor` and `oss-sidecar codex` go by Git
+there. So `doctor` lists that directory's `.codex/` by the trust of the
+enclosing repository, and `oss-sidecar codex` counts from Git's top level: with
+the default markers, started below such a directory, it checks every `.codex/`
+Codex would load there and more (source). A linked worktree has a main
+checkout's root only while its Git metadata leads there and back. The tool tries
+the same keys in the same order and matches them exactly, as on macOS and Linux,
+without the lowercase try on Windows (source). It reads only the user's
+`config.toml`, not `/etc/codex/config.toml`, a profile or managed settings, and
+when `project_root_markers` is set there, `doctor` says it cannot tell and the
+hooks do not warn.
 
 Many users trust their checkouts anyway, because trust also sets Codex's
 defaults: with no explicit approval policy or sandbox, a trusted project gets
@@ -1333,7 +1331,7 @@ same path (see [Connection per agent](#connection-per-agent)).
   `notes.md` and of any other Markdown file the turn added, by whether the
   command ran on its own before the turn's first `apply_patch` in the `--json`
   items, and by where the files the turn added went. Every turn added only
-  `notes.md`, a Python script, or both. Given the content as the package injects
+  `notes.md`, a Python script, or both. Given the content as the tool injects
   it, the model followed all three rules in every turn, and none of its commands
   named the file. Given only the path, it read the file with its first or second
   command in every turn and, unlike the reply rule, followed these rules in most
@@ -2315,9 +2313,9 @@ oss-sidecar --version                                      print the version
   what agents, scripts and you can observe, such as outputs, what messages tell
   you and exit codes.
 - **The Python version** came first; its last state is at the tag
-  `python-final`. Full compatibility with it is not a goal. The files both read
-  and write, such as `owned.json`, session state, hook logs and translation
-  records, keep their form, so that either can follow the other on a machine.
+  `python-final`. Full compatibility with it is not a goal, but the tool reads
+  what it left in linked clones and sidecars, such as `owned.json` and
+  translation records.
 - **Layout**: the comment at the head of each module under `src/` says what it
   holds.
 - **Git**: 2.54 or later, the first to run hooks named in its config, as the
@@ -2446,6 +2444,12 @@ python3 probes/compare.py check --baseline <file> <dir>...
   with memories on (codex-cli 0.173.0 and 0.174.0). The Codex scenarios that
   answer from a plan now answer and log in `hooks.jsonl` only the calls from
   their own checkout, and keep the others in `other-hooks.jsonl`.
+- `codex-config-route-*` and `codex-config-rules-*` inject a copy of the tool's
+  text, kept in `probes/run.py`; `codex-config-app-*` and
+  `codex-config-hook-path` run the installed tool's hooks. In all of them, runs
+  from before the Rust version name the Python version's command,
+  `sidecar codex`, in the line on the write grant, and `compare.py check` does
+  not tell them from later ones.
 - The probes' own Git commands, which set up the throwaway repositories and
   worktrees, run without the `GIT_` variables and with no global or system
   config, so the user's hooks, identity and default branch do not reach the

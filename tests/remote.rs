@@ -178,11 +178,12 @@ impl Remote {
         added.map(str::to_owned).collect()
     }
 
-    /// Asserts that nothing was published, for `why`, and that the sidecar
-    /// is linked.
+    /// Asserts that nothing was published, for `why`, that no credential of
+    /// a URL is shown, and that the sidecar is linked.
     fn not_published(&self, ran: &Ran, why: &[&str]) {
         assert_eq!(ran.code, Some(1), "{ran:?}");
         ran.says("not-published", why);
+        assert!(!format!("{ran:?}").contains("secret"), "{ran:?}");
         assert_eq!(self.pushed(), "");
         assert_eq!(self.added(), Vec::<String>::new());
         self.is_linked();
@@ -576,6 +577,7 @@ fn a_config_that_a_hook_changed_stops_it_before_the_creation() {
     assert_eq!(ran.code, Some(1), "{ran:?}");
     let why = "holds url.https://h.example/.insteadof, as a Git hook";
     ran.says("not-published", &[why, &format!("{NAME} was not created")]);
+    assert!(!format!("{ran:?}").contains("secret"), "{ran:?}");
     assert_eq!(fx.asked(), [USER, PROTOCOL]);
     fx.is_linked();
 }

@@ -48,14 +48,6 @@
     "home": "/home/example",
     "operation": "prelude.agent"
   },
-  "chain": {
-    "args": [
-      "/home/example/.local/bin/sidecar"
-    ],
-    "expected": "in=$(mktemp) || exit\ncat >\"$in\" && \"$(dirname \"$0\")\"/pre-push.orig \"$@\" <\"$in\" || {\n    s=$?\n    rm -f \"$in\"\n    exit \"$s\"\n}\nexec <\"$in\"\nrm -f \"$in\"\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"",
-    "home": "/home/example",
-    "operation": "chained_pre_push"
-  },
   "claude": {
     "args": [
       "claude",
@@ -219,8 +211,7 @@
   },
   "config": {
     "args": [
-      "/home/example/.local/bin/sidecar",
-      false
+      "/home/example/.local/bin/sidecar"
     ],
     "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/.local/bin/sidecar guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
     "home": "/home/example",
@@ -228,8 +219,7 @@
   },
   "config@double_slash": {
     "args": [
-      "//opt/bin/sidecar",
-      false
+      "//opt/bin/sidecar"
     ],
     "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec //opt/bin/sidecar guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec //opt/bin/sidecar guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec //opt/bin/sidecar guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec //opt/bin/sidecar guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec //opt/bin/sidecar guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec //opt/bin/sidecar guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec //opt/bin/sidecar guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec //opt/bin/sidecar guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
     "home": "/home/example",
@@ -237,8 +227,7 @@
   },
   "config@home_prefix": {
     "args": [
-      "/home/examplex/sidecar",
-      false
+      "/home/examplex/sidecar"
     ],
     "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /home/examplex/sidecar guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /home/examplex/sidecar guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /home/examplex/sidecar guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /home/examplex/sidecar guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /home/examplex/sidecar guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /home/examplex/sidecar guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /home/examplex/sidecar guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /home/examplex/sidecar guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
     "home": "/home/example",
@@ -246,8 +235,7 @@
   },
   "config@newline": {
     "args": [
-      "/home/example/side\ncar",
-      false
+      "/home/example/side\ncar"
     ],
     "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'side\\ncar' guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'side\\ncar' guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'side\\ncar' guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'side\\ncar' guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'side\\ncar' guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'side\\ncar' guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'side\\ncar' guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'side\\ncar' guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
     "home": "/home/example",
@@ -255,8 +243,7 @@
   },
   "config@outside": {
     "args": [
-      "/opt/bin/sidecar",
-      false
+      "/opt/bin/sidecar"
     ],
     "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /opt/bin/sidecar guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /opt/bin/sidecar guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /opt/bin/sidecar guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /opt/bin/sidecar guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /opt/bin/sidecar guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /opt/bin/sidecar guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec /opt/bin/sidecar guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec /opt/bin/sidecar guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
     "home": "/home/example",
@@ -264,8 +251,7 @@
   },
   "config@space": {
     "args": [
-      "/home/example/my bin/it's",
-      false
+      "/home/example/my bin/it's"
     ],
     "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'my bin/it'\\\"'\\\"'s' guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
     "home": "/home/example",
@@ -273,23 +259,11 @@
   },
   "config@unicode": {
     "args": [
-      "/home/example/文字/sidecar",
-      false
+      "/home/example/文字/sidecar"
     ],
     "expected": "[hook \"oss-sidecar-pre-commit\"]\n\tevent = pre-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'文字/sidecar' guard pre-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'文字/sidecar' guard pre-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-merge-commit\"]\n\tevent = pre-merge-commit\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'文字/sidecar' guard pre-merge-commit \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'文字/sidecar' guard pre-merge-commit \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-commit-msg\"]\n\tevent = commit-msg\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'文字/sidecar' guard commit-msg \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'文字/sidecar' guard commit-msg \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n[hook \"oss-sidecar-pre-push\"]\n\tevent = pre-push\n\tcommand = \"oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \\\"$HOME\\\"/'文字/sidecar' guard pre-push \\\"$@\\\"; fi; for f in \\\"$d\\\"/oss-sidecar/owned.json \\\"$d\\\"/worktrees/*/oss-sidecar/owned.json; do [ -e \\\"$f\\\" ] && exec \\\"$HOME\\\"/'文字/sidecar' guard pre-push \\\"$@\\\"; done; exit 0; }; oss_sidecar_guard\"\n",
     "home": "/home/example",
     "operation": "setup_git"
-  },
-  "old_git": {
-    "args": [
-      "/home/example/.local/bin/sidecar"
-    ],
-    "expected": {
-      "stderr": "sidecar setup: this Git is older than 2.54 and runs no hooks from the config. Put each command above in the hook of that name in your global core.hooksPath, as the whole script after #!/bin/sh. Where pre-commit, pre-merge-commit or commit-msg is already there, rename it and run it first from the new script, keeping its failure: a line such as `\"$(dirname \"$0\")\"/commit-msg.orig \"$@\" || exit $?` before the command. Not so for pre-push: the hook already there would use up the refs on standard input and leave the guard none to check. Rename it to pre-push.orig and use the script below after #!/bin/sh instead, which gives both hooks the same standard input. A global core.hooksPath replaces each repository's .git/hooks, and a repository's own core.hooksPath replaces it.\n\nin=$(mktemp) || exit\ncat >\"$in\" && \"$(dirname \"$0\")\"/pre-push.orig \"$@\" <\"$in\" || {\n    s=$?\n    rm -f \"$in\"\n    exit \"$s\"\n}\nexec <\"$in\"\nrm -f \"$in\"\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n",
-      "stdout": "# pre-commit\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# pre-merge-commit\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# commit-msg\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# pre-push\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n"
-    },
-    "home": "/home/example",
-    "operation": "print_setup_git"
   },
   "pre-commit": {
     "args": [
@@ -317,14 +291,5 @@
     "expected": "oss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard",
     "home": "/home/example",
     "operation": "git_guard"
-  },
-  "scripts": {
-    "args": [
-      "/home/example/.local/bin/sidecar",
-      true
-    ],
-    "expected": "# pre-commit\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-commit \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# pre-merge-commit\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-merge-commit \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# commit-msg\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard commit-msg \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n\n# pre-push\noss_sidecar_guard() { d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; if git config --local --get oss-sidecar.store >/dev/null 2>&1; then exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; fi; for f in \"$d\"/oss-sidecar/owned.json \"$d\"/worktrees/*/oss-sidecar/owned.json; do [ -e \"$f\" ] && exec \"$HOME\"/.local/bin/sidecar guard pre-push \"$@\"; done; exit 0; }; oss_sidecar_guard \"$@\"\n",
-    "home": "/home/example",
-    "operation": "setup_git"
   }
 }

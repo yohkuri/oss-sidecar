@@ -85,7 +85,7 @@ mod tests {
     fn quote_leaves_safe_ascii_alone() {
         assert_eq!(quote(""), "''");
         assert_eq!(quote("docs/a-b_c.md"), "docs/a-b_c.md");
-        assert_eq!(quote("%+,-./:=@_"), "%+,-./:=@_");
+        assert_eq!(quote("%+,-./:=@_09AZaz"), "%+,-./:=@_09AZaz");
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("it's"), r#"'it'"'"'s'"#);
         assert_eq!(quote("~"), "'~'");

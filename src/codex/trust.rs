@@ -420,6 +420,9 @@ mod tests {
         assert_eq!(decision(&saved(&[]), &foo), None);
         // Trust in a directory does not cover what is below it.
         assert_eq!(decision(&saved(&[(parent, "trusted")]), &foo), None);
+        // Nor does Codex match a key that ends in a slash.
+        let slash = format!("{foo}/");
+        assert_eq!(decision(&saved(&[(&slash, "trusted")]), &foo), None);
         let config = saved(&[(&foo, "untrusted")]);
         assert_eq!(
             decision(&config, &foo),

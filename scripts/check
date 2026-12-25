@@ -1,20 +1,17 @@
 #!/bin/sh
-# The checks CI runs: format, lint, and types, with the tool versions pinned in
-# uv.lock, then the format and lint of the Rust code, with the toolchain that
-# rust-toolchain.toml pins, and then the Markdown, with markdownlint-cli2 run
-# through npx, so that this last check needs Node. Its version is pinned at the
-# end of this script. They only report: run
-# `uv run --only-group dev ruff format .` to fix formatting,
-# `uv run --only-group dev ruff check --fix .` for what lint can fix,
-# `cargo fmt` for the Rust formatting, and
-# `npx --yes markdownlint-cli2@0.24.2 --fix <file>` for what markdownlint can.
-# With --staged, they check what the index holds rather than the working
-# tree, so that a pre-commit hook checks what the commit gets: the code, and
-# the tool versions its pyproject.toml and uv.lock pin, installed into an
-# environment of their own. The markdownlint-cli2 version is the exception:
-# it is the one in the copy of this script being run.
+# The checks CI runs: format and lint of the Rust code, with the toolchain that
+# rust-toolchain.toml pins; format, lint and types of the probes' Python, with
+# ruff and ty run through uvx; and the Markdown, with markdownlint-cli2 run
+# through npx, which needs Node. The versions of those three are pinned below.
+# They only report: CONTRIBUTING.md has the commands that fix what can be fixed.
+# With --staged, they check what the index holds rather than the working tree,
+# so that a pre-commit hook checks what the commit gets. The versions pinned
+# below are the exception: they are those of the copy of this script being run,
+# and ruff's has to be the one that probes/ruff.toml in the index requires.
 set -e
 CDPATH= cd -- "$(dirname -- "$0")/.."
+# ty would look for modules in both, before probes/ in the second
+unset VIRTUAL_ENV PYTHONPATH
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -25,7 +22,6 @@ case $# in
 1) [ "$1" = --staged ] || { echo "usage: $0 [--staged]" >&2; exit 2; }
    git ls-files -z --cached -- '*.md' >"$tmp/md"
    git checkout-index --all --prefix="$tmp/tree/"
-   export UV_PROJECT_ENVIRONMENT="$tmp/venv"
    # a build directory of its own, kept between runs so that clippy reuses
    # the dependencies it built. Sharing the working tree's would let a run
    # on the index mark older working-tree sources as already checked.
@@ -35,17 +31,18 @@ case $# in
    *) target=$PWD/$CARGO_TARGET_DIR ;;
    esac
    export CARGO_TARGET_DIR="$target/check-staged"
-   cd "$tmp/tree"
-   # what uv says while it builds the environment, only when it fails
-   out=$(uv sync --locked --only-group dev 2>&1) ||
-       { printf '%s\n' "$out" >&2; exit 1; } ;;
+   cd "$tmp/tree" ;;
 *) echo "usage: $0 [--staged]" >&2; exit 2 ;;
 esac
-uv run --locked --only-group dev ruff format --check .
-uv run --locked --only-group dev ruff check .
-uv run --locked --only-group dev ty check
 cargo fmt --check
 cargo clippy --quiet --locked --all-targets -- -D warnings
+# from probes/, whose ruff.toml and ty.toml then hold for the whole run
+(
+    cd probes
+    uvx ruff@0.17.6 format --check
+    uvx ruff@0.17.6 check
+    uvx ty@1.2.0 check
+)
 # npx installs this exact version, which pins the markdownlint it runs. The
 # names go in as they are, so a name that markdownlint-cli2 would read as a
 # glob, or the shell npx goes through would expand, is refused rather than

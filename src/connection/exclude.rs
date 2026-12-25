@@ -3,7 +3,7 @@
 //! block, and every line in it that the tool is not asked to remove, stays
 //! byte for byte.
 //!
-//! The Python version reads and writes the same block.
+//! A clone that the Python version linked has the same block.
 
 use std::io;
 

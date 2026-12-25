@@ -16,6 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # no lock file to key the cache on, and little to download
+          enable-cache: false
       # for markdownlint-cli2, which scripts/check runs through npx
       - uses: actions/setup-node@v7
         with:
@@ -23,6 +26,8 @@ jobs:
       # the toolchain rust-toolchain.toml pins, with rustfmt and clippy
       - run: rustup toolchain install
       - run: scripts/check
+      # Python 3.14 or later, which the runner's image may not have
+      - run: uv run --no-project --python 3.14 python -m unittest discover -b -s probes
 
   rust:
     runs-on: ubuntu-latest
@@ -31,7 +36,6 @@ jobs:
       DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
       - run: rustup toolchain install
       - name: cargo deny check
         run: |
@@ -43,14 +47,13 @@ jobs:
           # --locked: check the committed Cargo.lock, not one it resolves anew
           "$RUNNER_TEMP/$name/cargo-deny" --locked check
       - run: cargo build --locked --release
-      - run: python3 scripts/check_packages.py
 
   rust-test:
     strategy:
       fail-fast: false
       matrix:
         # Two of the three targets that releases ship: Linux on arm64 is only
-        # built, in release.yml. git-versions tests glibc's.
+        # built, in release.yml. git-oldest tests glibc's.
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
@@ -61,72 +64,40 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - run: rustup target add ${{ matrix.target }}
+      # the image's Git, which the tests run
+      - run: git --version
       - run: cargo test --locked --target ${{ matrix.target }}
 
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: git --version
-      - run: python tests/run.py -v
-
-  # The Git versions the tool's behaviour turns on: the oldest the Python
-  # version supports (MIN_VERSION in src/oss_sidecar/git.py), which reaches the
-  # guard through hook scripts, and the first that runs config-based hooks, the
-  # oldest the Rust version supports (MIN_VERSION in src/git/repo.rs). The
-  # runners' own Git is whatever the image ships.
-  git-versions:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - git: 2.45.4
-            sha256: 93f82ed1cab772acf3167db3be2bd2e54876e0ab53c6a9af744940752b961d88
-          - git: 2.54.1
-            sha256: ca988eb9af7d8770339df7cdc38106fec8244664ff886840767cb9be3ef0e16c
-            # The Rust tests run here, and the Python tests that need
-            # config-based hooks fail instead of skipping.
-            require-config-hooks: "1"
+  # Git 2.54, the oldest the tool supports (MIN_VERSION in src/git/repo.rs) and
+  # the first that runs config-based hooks. The runners' own Git is whatever the
+  # image ships. This job is also the one that tests with glibc.
+  git-oldest:
     runs-on: ubuntu-latest
     env:
-      REQUIRE_CONFIG_HOOKS: ${{ matrix.require-config-hooks }}
+      GIT_VERSION: 2.54.1
+      GIT_SHA256: ca988eb9af7d8770339df7cdc38106fec8244664ff886840767cb9be3ef0e16c
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
       - id: cache
         uses: actions/cache@v6
         with:
           path: ~/git
           # Bump the generation when the build steps change.
-          key: git-build-2-${{ matrix.git }}-${{ matrix.sha256 }}-${{ runner.os }}-${{ runner.arch }}
-      - name: build Git ${{ matrix.git }}
+          key: git-build-3-${{ env.GIT_VERSION }}-${{ env.GIT_SHA256 }}-${{ runner.os }}-${{ runner.arch }}
+      - name: build Git
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             zlib1g-dev libcurl4-openssl-dev libexpat1-dev
           curl -sSfL -o "$RUNNER_TEMP/git.tar.xz" \
-            "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${{ matrix.git }}.tar.xz"
-          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/git.tar.xz" | sha256sum -c -
+            "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz"
+          echo "$GIT_SHA256  $RUNNER_TEMP/git.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/git.tar.xz" -C "$RUNNER_TEMP"
-          # C23, GCC 15's default, makes `unreachable` a macro, which Git
-          # 2.45 uses as a name.
-          make -C "$RUNNER_TEMP/git-${{ matrix.git }}" -j"$(nproc)" prefix="$HOME/git" \
-            CC="cc -std=gnu17" NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 install
+          make -C "$RUNNER_TEMP/git-$GIT_VERSION" -j"$(nproc)" prefix="$HOME/git" \
+            NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 install
       - run: echo "$HOME/git/bin" >> "$GITHUB_PATH"
       - name: the tests run the pinned Git
-        run: test "$(git --version)" = "git version ${{ matrix.git }}"
-      - run: python tests/run.py -v
-      - if: matrix.require-config-hooks
-        run: rustup toolchain install
-      - if: matrix.require-config-hooks
-        run: cargo test --locked
+        run: test "$(git --version)" = "git version $GIT_VERSION"
+      - run: rustup toolchain install
+      - run: cargo test --locked

@@ -249,6 +249,8 @@ mod tests {
             ("a", at("dir/sub")),
             ("abs/sub/..", at("dir")),
             ("up/file", at("dir/file")),
+            // The same symlink twice is no loop.
+            ("a/../../a/x", at("dir/sub/x")),
             ("self", at("self")),
             ("broken/..", at("missing")),
             ("dir/file/x/..", at("dir/file")),

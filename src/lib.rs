@@ -1,6 +1,7 @@
 //! oss-sidecar links a public checkout to a private sidecar repository; see
-//! docs/design.md. It was ported from the Python version in
-//! `src/oss_sidecar`, which comments name where the two correspond or differ.
+//! docs/design.md. It was ported from a Python version, whose last state is
+//! at the tag `python-final`; comments name it where the two correspond or
+//! differ.
 
 // Hooks fail open and the CLI exits 2 by catching panics, which an aborting
 // build cannot do.

@@ -155,7 +155,7 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
 
 /// Writes the set's record in place of the one there, by one rename. The
 /// entries go in the order of their sources, each with its fields in the
-/// order of their names, as the Python version writes them.
+/// order of their names, as the Python version wrote them.
 pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String> {
     let mut translations = json::Map::new();
     for (source, entry) in &record.entries {

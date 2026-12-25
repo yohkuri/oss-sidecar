@@ -127,6 +127,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_missing_entry_has_no_kind() {
+        let dir = TestDir::new();
+        std::fs::write(dir.at("file"), "").unwrap();
+        std::os::unix::fs::symlink("missing", dir.at("link")).unwrap();
+        let kind = |name: &str| path_kind(&dir.at(name));
+        assert_eq!(kind("file").unwrap(), Some(FileType::RegularFile));
+        assert_eq!(kind("link").unwrap(), Some(FileType::Symlink));
+        assert_eq!(kind("missing").unwrap(), None);
+        assert_eq!(kind("missing/x").unwrap(), None);
+        assert!(kind("file/x").is_err());
+    }
+
+    #[test]
     fn a_directory_that_is_there_already_is_no_error() {
         let dir = TestDir::new();
         make_dir(&dir.at("new")).unwrap();

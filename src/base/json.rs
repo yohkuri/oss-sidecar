@@ -1,7 +1,6 @@
-//! JSON, read and written with serde_json. The Python version reads what
-//! this one writes, and the other way round; the bytes may differ. `{:#}`
-//! writes a value indented by two spaces a level, keeping the order of the
-//! keys and text outside ASCII as it is.
+//! JSON, read and written with serde_json. `{:#}` writes a value indented by
+//! two spaces a level, keeping the order of the keys and text outside ASCII as
+//! it is.
 //!
 //! Reading needs two serde_json features. `preserve_order` keeps keys in the
 //! order of the input, as a Python dict does; a repeated key keeps its first

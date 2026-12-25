@@ -8,8 +8,6 @@ description = "Link a public open source checkout to a private sidecar repositor
 license = "MIT"
 # Distributed as prebuilt binaries, not through crates.io.
 publish = false
-# The Rust sources live beside the Python package in src/; keep it out.
-include = ["/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md", "/src/**/*.rs", "/src/codex/codex-args.json"]
 
 [lib]
 path = "src/lib.rs"

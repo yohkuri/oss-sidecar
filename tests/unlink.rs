@@ -375,6 +375,17 @@ fn git_is_asked_right_before_each_removal() {
 }
 
 #[test]
+fn a_codex_that_the_project_tracks_now_stays() {
+    let fx = Fresh::linked();
+    fx.git(&["-C", "foo", "add", "-f", ".codex/config.toml"]);
+    fx.commit("track");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("kept", &[".codex/", "the project tracks it now"]);
+    assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
+}
+
+#[test]
 fn a_file_put_in_place_of_the_symlink_meanwhile_stays() {
     let fx = Fresh::linked();
     let swap = format!("rm '{0}'; echo mine > '{0}'", fx.at("foo/GEMINI.md"));
