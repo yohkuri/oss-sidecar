@@ -119,11 +119,11 @@ fn check_directories(git: &Git, store: &str, translations: bool, report: &mut Re
     if !state {
         let then = "hooks log no failure there, those logged before are not shown here, and \
                     link moves nothing aside into it";
-        unusable(STATE[0], then);
+        unusable(STATE.item, then);
     }
     if translations && !kept {
         let then = format!("{NAME} tr records, promotes and prunes nothing until it is");
-        unusable(TRANSLATIONS[0], &then);
+        unusable(TRANSLATIONS.item, &then);
     }
     state
 }

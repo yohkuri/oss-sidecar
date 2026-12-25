@@ -18,7 +18,7 @@ use crate::visibility::{self, State};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// What holds a sidecar's per-machine files.
-const PRIVATE: [&str; 2] = [standing::STATE[0], standing::TRANSLATIONS[0]];
+const PRIVATE: [&str; 2] = [standing::STATE.item, standing::TRANSLATIONS.item];
 
 /// Adds a manifest to the sidecar at `store`, and links the clone of the
 /// worktree at `top` to it. `public` is the public ID and `template` the

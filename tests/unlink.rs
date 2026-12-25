@@ -8,21 +8,13 @@ use std::os::unix::fs::symlink;
 
 use serde_json::json;
 use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere};
-use support::linked::put;
+use support::linked::{IDENTITY, put};
 
 const BEGIN: &str = "# >>> oss-sidecar: connection files >>>";
 
 impl Fresh {
     fn has_record(&self) -> bool {
         self.exists("foo/.git/oss-sidecar/owned.json")
-    }
-
-    /// Asserts that nothing the tool makes is in `worktree`.
-    fn clean(&self, worktree: &str) {
-        for name in ["GEMINI.md", ".codex", ".claude"] {
-            let path = format!("{worktree}/{name}");
-            assert!(!self.exists(&path), "{path} is left");
-        }
     }
 
     /// Stages a file that names the sidecar's path `store`.
@@ -34,6 +26,12 @@ impl Fresh {
     /// The exit status of the guard on what is staged.
     fn guard(&self) -> Option<i32> {
         self.run("foo", &["guard", "pre-commit"]).0
+    }
+
+    /// Commits the connection file at `path`, which is ignored.
+    fn commit_item(&self, path: &str) {
+        self.git(&["-C", "foo", "add", "-f", path]);
+        self.commit("leak");
     }
 }
 
@@ -71,6 +69,7 @@ fn it_takes_away_what_link_made_in_every_worktree() {
     assert!(!fx.exists("foo/.git/worktrees/wt/oss-sidecar/owned.json"));
     let again = fx.unlink("foo", &[]);
     assert_eq!((again.code, again.states()), (Some(0), vec!["note"]));
+    again.says("note", &[&fx.at("foo"), "not linked"]);
 }
 
 #[test]
@@ -114,7 +113,8 @@ fn every_key_of_the_tool_goes() {
 fn a_dry_run_tells_what_unlink_does_and_changes_nothing() {
     let fx = Fresh::new();
     assert_eq!(fx.unlink("foo", &["--dry-run"]).code, Some(0));
-    // Not even the lock's file.
+    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+    // Not even the lock's file, which a dry run does not make either.
     assert!(!fx.exists("foo/.git/oss-sidecar"));
     fx.link("foo-local", &[]);
     let files = ["foo/.git/info/exclude", "foo/.git/oss-sidecar/owned.json"];
@@ -186,7 +186,10 @@ fn what_changed_stays_and_a_later_unlink_takes_the_rest() {
     assert_eq!(fx.settings(), json!({"permissions": {"deny": [DENY]}}));
     let mut excluded = fx.excluded();
     excluded.sort();
-    assert_eq!(excluded, ["/.claude/settings.local.json", "/.codex/"]);
+    assert_eq!(
+        excluded,
+        ["/.claude/settings.local.json", "/.codex/config.toml"]
+    );
     let record = fx.record();
     assert_eq!(record["store"], json!(fx.at("foo-local")));
     assert_eq!(fx.recorded(), [".codex"]);
@@ -252,6 +255,61 @@ fn a_pattern_that_hides_a_file_left_behind_is_handed_over() {
     assert!(!exclude.contains("oss-sidecar"));
     assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
     assert!(!fx.has_record());
+}
+
+#[test]
+fn a_config_that_leads_to_the_sidecar_stays_hidden_beside_the_projects_files() {
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+    fx.git(&["-C", "foo", "add", ".codex"]);
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    // Made by hand: unlink leaves it, and the guard no longer stops it.
+    let config = fx.codex(&fx.at("foo-local")) + "# mine\n";
+    put(&fx.at("foo/.codex/config.toml"), config);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &["foo/.codex/config.toml", "do not add it to Git"]);
+    ran.says("note", &["/.codex/config.toml stays in"]);
+    let args = ["ls-files", "--others", "--exclude-standard"];
+    assert_eq!(fx.git(&[&["-C", "foo"], &args[..]].concat()), "");
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn a_config_that_git_tracks_is_told_while_it_holds_the_sidecars_path() {
+    // Added by hand beside the project's files, or the project's own.
+    for own in [false, true] {
+        let fx = Fresh::new();
+        let config = "foo/.codex/config.toml";
+        put(&fx.at("foo/.codex/skills/a"), "theirs\n");
+        if own {
+            put(&fx.at(config), "model = 'x'\n");
+        }
+        fx.git(&["-C", "foo", "add", ".codex"]);
+        fx.commit("theirs");
+        assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+        put(&fx.at(config), fx.codex(&fx.at("foo-local")) + "# mine\n");
+        if !own {
+            fx.git(&["-C", "foo", "add", ".codex"]);
+        }
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        ran.says("left", &[&fx.at(config), "before you commit it"]);
+        assert!(!fx.read("foo/.git/info/exclude").contains(".codex"));
+    }
+}
+
+#[test]
+fn a_draft_in_a_codex_left_behind_needs_no_pattern() {
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    put(&fx.at("foo/.codex/skills/a"), "draft\n");
+    fx.link("foo-local", &[]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &[&fx.at("foo/.codex/"), "not the tool's"]);
+    assert!(!fx.read("foo/.git/info/exclude").contains(".codex"));
 }
 
 #[test]
@@ -343,6 +401,237 @@ fn each_worktrees_deny_stays_with_its_own_codex() {
     assert_eq!(fx.settings(), json!({"permissions": {"deny": [DENY]}}));
 }
 
+#[test]
+fn what_the_project_took_over_is_let_go() {
+    let fx = Fresh::linked();
+    fx.take_over("foo");
+    let status = fx.git(&["-C", "foo", "status", "--porcelain"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.read("foo/GEMINI.md"), "# theirs\n");
+    assert_eq!(fx.read("foo/.codex/config.toml"), "# theirs\n");
+    // Nor does the deny stay for it.
+    assert!(!fx.exists("foo/.claude"));
+    assert!(!fx.has_record());
+    assert!(!fx.read("foo/.git/info/exclude").contains("oss-sidecar"));
+    assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), status);
+}
+
+#[test]
+fn beside_files_of_the_projects_the_tools_config_goes() {
+    let fx = Fresh::linked();
+    put(&fx.at("foo/.codex/skills/x/SKILL.md"), "theirs\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
+    let planned = fx.unlink("foo", &["--dry-run"]);
+    planned.says("would-remove", &[".codex/config.toml"]);
+    assert!(!planned.states().contains(&"left"), "{planned:?}");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("removed", &[".codex/config.toml"]);
+    assert_eq!(support::names(&fx.at("foo/.codex")), ["skills"]);
+    assert!(!fx.exists("foo/.claude") && !fx.has_record());
+}
+
+#[test]
+fn a_copy_of_the_tools_codex_goes() {
+    let fx = Fresh::linked();
+    let config = fx.read("foo/.codex/config.toml");
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    put(&fx.at("foo/.codex/config.toml"), config);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.clean("foo");
+}
+
+#[test]
+fn where_git_holds_the_sidecars_path_the_record_and_the_guard_stay() {
+    for path in ["GEMINI.md", ".codex/config.toml", SETTINGS] {
+        let fx = Fresh::linked();
+        fx.commit_item(path);
+        // What is in the worktree by now does not say.
+        fs::remove_file(fx.at(&format!("foo/{path}"))).unwrap();
+        for content in [None, Some("{}\n")] {
+            if let Some(content) = content {
+                put(&fx.at(&format!("foo/{path}")), content);
+            }
+            let ran = fx.unlink("foo", &[]);
+            assert_eq!(ran.code, Some(1), "{path}: {ran:?}");
+            ran.says("tracked", &[path, "git rm --cached"]);
+            ran.says("kept", &["then unlink again"]);
+            assert!(fx.has_record(), "{path}");
+        }
+        fx.leak(&fx.at("foo-local"));
+        assert_eq!(fx.guard(), Some(1), "{path}");
+        fx.git(&["-C", "foo", "reset", "-q", "leak"]);
+
+        // As it says, out of the commit itself.
+        fx.git(&["-C", "foo", "rm", "-q", "--cached", path]);
+        let amend = ["commit", "-q", "--amend", "--allow-empty", "-m", "none"];
+        fx.git(&[&IDENTITY[..], &["-C", "foo"], &amend].concat());
+        fs::remove_file(fx.at(&format!("foo/{path}"))).unwrap();
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{path}: {ran:?}");
+        assert!(!fx.has_record(), "{path}");
+    }
+}
+
+#[test]
+fn settings_of_the_projects_without_the_sidecars_path_are_let_go() {
+    for theirs in [json!({"permissions": {"deny": [DENY]}}), json!({})] {
+        let fx = Fresh::linked();
+        put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
+        fx.commit_item(SETTINGS);
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        assert_eq!(fx.settings(), theirs);
+        assert!(!fx.has_record());
+    }
+
+    // But not where the worktree has the path in place of those.
+    let fx = Fresh::linked();
+    let path = fx.at(&format!("foo/{SETTINGS}"));
+    let store = fx.at("foo-local");
+    let mut mixed = fx.settings();
+    put(&path, "{}\n");
+    fx.commit_item(SETTINGS);
+    // Entries of the user's among them, of which one has the path, too.
+    let rules = [json!("Bash(mine)"), json!(format!("Read({store}/**)"))];
+    mixed["permissions"]["allow"] = json!(rules);
+    for directories in [json!([store]), json!([])] {
+        mixed["permissions"]["additionalDirectories"] = directories;
+        put(&path, mixed.to_string());
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("kept", &[SETTINGS, "leave your own entries"]);
+        assert_eq!(fx.settings(), mixed);
+        assert!(fx.has_record());
+    }
+    mixed["permissions"]["allow"] = json!(["Bash(mine)"]);
+    put(&path, mixed.to_string());
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.settings(), mixed);
+}
+
+#[test]
+fn what_leads_to_the_sidecar_and_stays_is_told() {
+    let fx = Fresh::new();
+    let config = fx.codex(&fx.at("foo-local")) + "# mine\n";
+    put(&fx.at("foo/.codex/config.toml"), &config);
+    put(&fx.at("foo/.codex/.DS_Store"), "");
+    symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap();
+    fx.link("foo-local", &[]);
+    let ran = fx.unlink("foo", &[]);
+    let told = "do not add it to Git";
+    ran.says("left", &[".codex/: ", told]);
+    ran.says("left", &["GEMINI.md: ", told]);
+    assert_eq!(fx.read("foo/.codex/config.toml"), config);
+
+    // Also beside files of the project's.
+    fx.git(&["-C", "foo", "add", "-f", ".codex/.DS_Store"]);
+    assert_eq!(fx.link("foo-local", &[]).code, Some(1));
+    fx.unlink("foo", &[])
+        .says("left", &[".codex/config.toml: ", told]);
+}
+
+#[test]
+fn a_sidecar_from_before_a_move_that_git_holds_keeps_the_record_too() {
+    let fx = Fresh::linked();
+    fx.commit_item("GEMINI.md");
+    fx.move_sidecar("elsewhere");
+    fx.link("elsewhere", &["../foo"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &["GEMINI.md"]);
+    assert_eq!(fx.recorded(), ["GEMINI.md"]);
+}
+
+#[test]
+fn what_no_record_lists_is_named_for_the_user() {
+    let fx = Fresh::linked();
+    // As the error of a broken record says.
+    put(&fx.at("foo/.git/oss-sidecar/owned.json"), "{");
+    let ran = fx.link("foo", &[]);
+    for left in ["GEMINI.md", ".codex/", SETTINGS, ".git/info/exclude"] {
+        assert!(ran.err.contains(left), "{left}: {}", ran.err);
+    }
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    for _ in 0..2 {
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        ran.says("left", &["info/exclude", SETTINGS, "no record"]);
+        assert!(
+            !ran.lines
+                .iter()
+                .any(|(_, line)| line.contains("not linked"))
+        );
+    }
+}
+
+#[test]
+fn a_checkout_whose_git_directory_is_elsewhere_is_linked_and_unlinked() {
+    let fx = Fresh::new();
+    fs::create_dir(fx.at("apart")).unwrap();
+    fs::rename(fx.at("foo/.git"), fx.at("apart/.git")).unwrap();
+    put(
+        &fx.at("foo/.git"),
+        format!("gitdir: {}\n", fx.at("apart/.git")),
+    );
+    let root = fx.at("foo");
+    fx.git(&["-C", "foo", "config", "core.worktree", &root]);
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.connected("foo", "foo-local");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.clean("foo");
+}
+
+#[test]
+fn what_someone_put_in_an_items_place_is_let_go() {
+    let fx = Fresh::linked();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/GEMINI.md"), "mine\n");
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &["GEMINI.md", "not the tool's"]);
+    ran.says("left", &[".codex/", "not the tool's"]);
+    assert_eq!(fx.read("foo/GEMINI.md"), "mine\n");
+    assert!(!fx.exists("foo/.claude") && !fx.has_record());
+}
+
+#[test]
+fn what_git_no_longer_ignores_goes_too() {
+    let fx = Fresh::linked();
+    let shown = format!("/.gitignore\n!/GEMINI.md\n!/.codex/config.toml\n!/{SETTINGS}\n");
+    put(&fx.at("foo/.gitignore"), shown);
+    let args = ["ls-files", "--others", "--exclude-standard"];
+    let untracked = fx.git(&[&["-C", "foo"], &args[..]].concat());
+    assert_eq!(untracked.lines().count(), 3, "{untracked}");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.clean("foo");
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn only_what_is_still_moved_aside_is_told() {
+    let fx = Fresh::linked();
+    for name in ["a", "b"] {
+        put(&fx.at(&format!("foo/.codex/{name}")), "x");
+    }
+    fx.link("foo", &[]);
+    let record = fx.record();
+    let [gone, there] = [0, 1].map(|n| record["moved"][n].as_str().unwrap().to_owned());
+    fs::remove_file(&gone).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    ran.says("note", &["still in the sidecar", &there]);
+    assert!(!ran.lines.iter().any(|(_, line)| line.contains(&gone)));
+}
+
 // --- what is not the tool's to touch --------------------------------------------
 
 #[test]
@@ -353,7 +642,7 @@ fn settings_that_the_project_tracks_now_are_not_touched() {
     let before = fx.settings();
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[SETTINGS, "the project tracks it now"]);
+    ran.says("kept", &[SETTINGS]);
     assert_eq!(fx.settings(), before);
 }
 
@@ -370,7 +659,7 @@ fn git_is_asked_right_before_each_removal() {
     let ran = fx.unlink_with("foo", &first);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("removed", &["GEMINI.md"]);
-    ran.says("kept", &[SETTINGS, "the project tracks it now"]);
+    ran.says("kept", &[SETTINGS]);
     assert_eq!(fx.settings(), before);
 }
 
@@ -381,7 +670,7 @@ fn a_codex_that_the_project_tracks_now_stays() {
     fx.commit("track");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[".codex/", "the project tracks it now"]);
+    ran.says("kept", &[".codex/"]);
     assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
 }
 
@@ -469,6 +758,19 @@ fn stash_entries_that_would_bring_a_connection_file_back_are_told() {
         &["stash@{1} holds GEMINI.md", "popping it brings them back"],
     );
     ran.says("stash", &["stash@{0}", ".codex/config.toml", SETTINGS]);
+}
+
+#[test]
+fn a_stash_of_the_projects_own_file_is_not_told() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/GEMINI.md"), "theirs\n");
+    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    fx.commit("track");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    put(&fx.at("foo/GEMINI.md"), "changed\n");
+    fx.git(&["-C", "foo", "stash", "-q"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
 }
 
 #[test]
@@ -582,14 +884,15 @@ fn a_sidecar_that_a_first_link_was_cut_off_writing_for_stays_known() {
     fx.link_cut_before_settings("foo-local", &[]);
     assert!(fx.exists("foo/GEMINI.md"));
     assert_eq!(fx.record()["earlier"], json!([fx.at("foo-local")]));
-    // An unlink that cannot take what Git now shows.
-    put(&fx.at("foo/.gitignore"), "!/GEMINI.md\n");
+    // An unlink that cannot take what Git now tracks.
+    fx.git(&["-C", "foo", "add", "-f", "GEMINI.md"]);
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &["GEMINI.md", "does not ignore"]);
+    ran.says("tracked", &["GEMINI.md"]);
     let old = fx.at("foo-local");
     fx.move_sidecar("elsewhere");
     fx.link("elsewhere", &["../foo"]);
+    fx.git(&["-C", "foo", "rm", "-q", "--cached", "GEMINI.md"]);
     fx.leak(&old);
     let (code, _, err) = fx.run("foo", &["guard", "pre-commit"]);
     assert_eq!(code, Some(1), "{err}");
@@ -608,7 +911,7 @@ fn the_earlier_sidecar_stays_while_another_worktree_keeps_an_item() {
     put(&fx.at("foo/.gitignore"), ignore);
     put(&fx.at("wt/.gitignore"), ignore);
     fx.link_cut_before_settings("foo-local", &[]);
-    put(&fx.at("wt/.gitignore"), format!("{ignore}!/GEMINI.md\n"));
+    fx.git(&["-C", "wt", "add", "-f", "GEMINI.md"]);
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     fx.clean("foo");
@@ -665,9 +968,11 @@ fn cut_off_anywhere_it_goes_on_and_the_guard_watches_meanwhile() {
 #[test]
 fn it_needs_a_git_working_tree() {
     let fx = Fresh::new();
-    let ran = fx.unlink("foo-local/.sidecar", &[]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
     fs::create_dir(fx.at("plain")).unwrap();
+    let ran = fx.unlink("foo-local/.sidecar", &[]);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    let why = "foo-local is a sidecar, not a checkout; run oss-sidecar unlink in the checkout";
+    assert!(ran.err.contains(why), "{}", ran.err);
     let ran = fx.unlink("plain", &[]);
     assert_eq!(ran.code, Some(2));
     assert!(

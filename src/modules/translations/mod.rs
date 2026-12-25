@@ -55,7 +55,7 @@ pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
     let why = "is not an ignored, untracked directory in the sidecar";
     let mut found = dirs.iter().zip(standings);
     let unusable = found.find(|(_, standing)| *standing != Standing::Ignored);
-    Ok(unusable.map(|(dir, _)| format!("{store}/{} {why}", dir[0])))
+    Ok(unusable.map(|(dir, _)| format!("{store}/{} {why}", dir.item)))
 }
 
 /// Why `tr record` would refuse any translation in the worktree's own set:

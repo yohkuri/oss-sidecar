@@ -4,16 +4,17 @@
 //! `new` puts the sidecar" under CLI in docs/design.md.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 
 use rustix::fs::Mode;
 
 use super::publish::{self, Plan};
-use super::template::Template;
-use super::{Checkout, Reach, connect, replaces};
+use super::template::{File, Template};
+use super::{Checkout, Reach, astray, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
+use crate::connection::exclude;
 use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
 use crate::git::{Call, Git, SSH_TIMEOUT};
 use crate::manifest::{self, MANIFEST_PATH};
@@ -102,6 +103,24 @@ pub fn new(
     if let Some(why) = checkout.overlap(&real, home)? {
         return Err(why.into());
     }
+    if let Some(outer) = git.toplevel(&parent)?
+        && shows(git, &outer, &real)?
+    {
+        let name = crate::NAME;
+        let ignore = match real.strip_prefix(&outer) {
+            Some(below) => {
+                let file = exclude::path(&git.common_dir(&outer)?);
+                format!("add {below}/ to {file} and run this again, or ")
+            }
+            None => String::new(),
+        };
+        let why = format!(
+            "{real} would be in the working tree of {outer}, whose git add would take it; {ignore}\
+             make a Git repository with a config.md outside that, and run {name} adopt <sidecar> {}",
+            quote(top)
+        );
+        return Err(why.into());
+    }
     check_first(git, &checkout, &real, provisional.then_some(&public))?;
     let template = match wanted.template {
         Some(name) => Template::load(home, name)?,
@@ -109,7 +128,7 @@ pub fn new(
     };
     let manifest = template.manifest(&public)?;
     let mut files = template.files;
-    files.insert(MANIFEST_PATH.to_owned(), manifest.into_bytes());
+    files.insert(MANIFEST_PATH.to_owned(), manifest.into_bytes().into());
     let plan = match wanted.remote {
         true => Some(Plan::confirmed(git, store_name)?),
         false => None,
@@ -138,6 +157,15 @@ pub fn new(
         plan.publish(git, &real, report);
     }
     link_first(git, home, &real, top, report)
+}
+
+/// Whether Git would show the directory at the real path `directory`, once it
+/// is there, in the worktree around it, whose root is `outer`, as a submodule's
+/// parent has it.
+fn shows(git: &Git, outer: &str, directory: &str) -> Result<bool> {
+    let directory = format!("{directory}/");
+    let args = ["check-ignore", "--quiet", "--", &directory];
+    Ok(git.ask(&args, outer)?.is_none())
 }
 
 /// Links the clone of the worktree at `top` to the finished sidecar at
@@ -215,7 +243,8 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
 /// Refuses, before anything is written, what the first link would refuse:
 /// another link, records that name another sidecar, another provisional
 /// public ID (`provisional`, when the checkout has no remote), or records
-/// that cannot be read. It takes no lock, which would write.
+/// that cannot be read, and a worktree that Git has at another path. It takes
+/// no lock, which would write.
 pub(super) fn check_first(
     git: &Git,
     checkout: &Checkout,
@@ -225,10 +254,15 @@ pub(super) fn check_first(
     let top = checkout.top;
     let linked = git.config_get(top, STORE_KEY)?;
     let reached = checkout.reach(git)?;
-    let git_dirs = reached.iter().filter_map(|(_, reach)| match reach {
-        Reach::Here { git_dir, .. } => Some(git_dir.as_str()),
+    let here = |(_, reach): &(bool, Reach)| match reach {
+        Reach::Here { path, git_dir } => Some((path.clone(), git_dir.clone())),
         _ => None,
-    });
+    };
+    let (roots, git_dirs): (Vec<_>, Vec<_>) = reached.iter().filter_map(here).unzip();
+    if let Some(why) = astray(top, roots.iter().map(String::as_str)) {
+        return Err(why.into());
+    }
+    let git_dirs = git_dirs.iter().map(String::as_str);
     let records = Records::load(&checkout.common_dir, git_dirs)?;
     let planned = match provisional {
         Some(_) => git.config_get(top, PROVISIONAL_KEY)?,
@@ -248,11 +282,11 @@ fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
     // Without the user's template directory, whose hooks would run.
     git.run(&["init", "--quiet", "--template="], store, Call::CHECKED)?;
     let mut gitignore = files.remove(GITIGNORE).unwrap_or_default();
-    add_rules(&mut gitignore);
+    add_rules(&mut gitignore.content);
     files.insert(GITIGNORE.to_owned(), gitignore);
-    for (path, content) in &files {
-        create(dir, path)
-            .and_then(|mut file| file.write_all(content))
+    for (path, file) in &files {
+        create(dir, path, file.executable)
+            .and_then(|mut made| made.write_all(&file.content))
             .map_err(|e| format!("{store}/{path}: {e}"))?;
     }
     // Whatever the template's and the user's own ignore rules say.
@@ -269,11 +303,11 @@ fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
 }
 
 /// The files `new` writes, by their path with slashes in the sidecar.
-type Files = BTreeMap<String, Vec<u8>>;
+type Files = BTreeMap<String, File>;
 
 /// Makes the new file at `path`, with slashes, below `dir`, and the
 /// directories it needs there.
-fn create(dir: &Dir, path: &str) -> io::Result<File> {
+fn create(dir: &Dir, path: &str, executable: bool) -> io::Result<fs::File> {
     let parts: Option<Vec<Component>> = path.split('/').map(Component::new).collect();
     let Some((name, parents)) = parts.as_deref().and_then(<[_]>::split_last) else {
         return Err(io::Error::other(format!("{path}: not a relative path")));
@@ -286,7 +320,7 @@ fn create(dir: &Dir, path: &str) -> io::Result<File> {
     opened
         .as_ref()
         .unwrap_or(dir)
-        .create_excl(*name, Mode::from(0o666))
+        .create_excl(*name, Mode::from(if executable { 0o777 } else { 0o666 }))
 }
 
 /// Appends the rules that the `.gitignore` with `content` does not hold yet,

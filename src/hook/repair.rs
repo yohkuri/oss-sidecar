@@ -325,7 +325,7 @@ impl<'r> Repair<'r> {
                 self.found.problems.push(problem);
                 return Ok(());
             }
-            codex::State::Used => return Ok(()), // `link` takes it up
+            codex::State::Used => return Ok(()), // `link` and `doctor` say so
             codex::State::Ours(ours) => ours,
         };
         for name in ours.extra()? {

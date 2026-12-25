@@ -927,7 +927,7 @@ fn the_items_of_every_worktree_are_checked() {
     put(&index, held);
 
     fs::remove_dir_all(&wt).unwrap();
-    let gone = format!("skipped: {wt}: its directory is missing; if it is gone for good, git wor");
+    let gone = format!("skipped: {wt}: its directory is missing; if it moved, run git worktree");
     finds(&fx, 0, &[&gone]);
     // Its record, which `unlink` tells of, is not read.
     put(&fx.at("foo/.git/worktrees/wt/oss-sidecar/owned.json"), "{");
@@ -997,6 +997,14 @@ fn what_others_made_is_left() {
     let fx = linked();
     let foo = fx.at("foo");
     edit_record(&fx, |record| record["items"] = json!([]));
+    // The rule against editing a `.codex/` goes with the tool's.
+    let deny = "stale: deny Edit(/.codex/**) in";
+    let (_, found) = wrong(&fx, "foo");
+    assert!(
+        found[2].starts_with(deny) && found[2].contains("none any more"),
+        "{found:?}"
+    );
+    link(&fx, "foo-local");
     let used = |item| format!("used: {foo}/{item}: as the tool would make it, but made by some");
     finds(&fx, 0, &[&used("GEMINI.md"), &used(".codex/")]);
 
@@ -1005,11 +1013,12 @@ fn what_others_made_is_left() {
     symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at("foo/.codex/config.toml"), "model = \"x\"\n");
     let gemini = format!(
-        "foreign: {foo}/GEMINI.md: not the tool's; left alone. Once it is gone, link makes its own"
+        "foreign: {foo}/GEMINI.md: not the tool's; left alone; it leads to the sidecar, so do not \
+         add it to Git. Once it is gone, link makes its own"
     );
     let codex = format!(
         "foreign: {foo}/.codex/: not the tool's; left alone, and oss-sidecar codex refuses to \
-         start. Once"
+         start"
     );
     finds(&fx, 1, &[&gemini, &codex]);
     fs::rename(fx.at("foo/.codex"), fx.at("elsewhere")).unwrap();
@@ -1112,7 +1121,8 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
 fn a_file_of_the_projects_own_gives_nothing_away() {
     let fx = linked();
     let foo = fx.at("foo");
-    // The tool's config.toml stays beside it, as after a switch of branches.
+    // The tool's config.toml stays beside it until link, as after a switch of
+    // branches.
     put(&fx.at("foo/.codex/rules.md"), "theirs\n");
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at("foo/GEMINI.md"), "theirs\n");
@@ -1120,6 +1130,11 @@ fn a_file_of_the_projects_own_gives_nothing_away() {
     fx.commit("a");
     let theirs = |item| format!("note: {foo}/{item}: the project tracks it, so link writes nothi");
     let (gemini, codex) = (theirs("GEMINI.md"), theirs(".codex/"));
+    let stale = |item| format!("stale: {foo}/{item}: the record lists it as the tool's still");
+    let (no_gemini, no_codex) = (stale("GEMINI.md"), stale(".codex/"));
+    let deny = "stale: deny Edit(/.codex/**) in";
+    finds(&fx, 1, &[&gemini, &no_gemini, &codex, &no_codex, deny]);
+    link(&fx, "foo-local");
     finds(&fx, 0, &[&gemini, &codex]);
 
     // Nothing else gives Claude Code the sidecar.
@@ -1144,14 +1159,19 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
         let why = "outranks the one that link adds, so link writes nothing there";
         shown(item, &format!("{rule} {why}"))
     };
+    let taken = |item, rule: &str| {
+        let takes = "oss-sidecar link takes it away unless someone changed it, since";
+        outranked(item, &format!("{takes} {rule}"))
+    };
     let settings = ".claude/settings.local.json";
+    let config = ".codex/config.toml";
     let excluded = fs::read_to_string(fx.at(EXCLUDE)).unwrap();
 
-    let ignore = "!/GEMINI.md\n!/.codex/\n!settings.local.json\n";
+    let ignore = "!/GEMINI.md\n!/.codex/config.toml\n!settings.local.json\n";
     put(&fx.at("foo/.gitignore"), ignore);
     let want = [
-        outranked("GEMINI.md", "!/GEMINI.md in .gitignore"),
-        outranked(".codex/", "!/.codex/ in .gitignore"),
+        taken("GEMINI.md", "!/GEMINI.md in .gitignore"),
+        taken(config, "!/.codex/config.toml in .gitignore"),
         outranked(settings, "!settings.local.json in .gitignore"),
     ];
     let want: Vec<&str> = want.iter().map(String::as_str).collect();
@@ -1159,30 +1179,64 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
     // Also before link has added its own.
     put(&fx.at(EXCLUDE), "");
     finds(&fx, 1, &want);
-    // Git does not name the rule of a directory that is not there.
+    // Without the item, there is none to take away.
     put(&fx.at(EXCLUDE), &excluded);
     fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
-    let unnamed = outranked(".codex/", "another rule");
-    finds(&fx, 1, &[want[0], &unnamed, want[2]]);
+    let absent = outranked(config, "!/.codex/config.toml in .gitignore");
+    finds(&fx, 1, &[want[0], &absent, want[2]]);
     fs::rename(fx.at("codex"), fx.at("foo/.codex")).unwrap();
 
     // A rule after the tool's in the same file.
     fs::remove_file(fx.at("foo/.gitignore")).unwrap();
     put(&fx.at(EXCLUDE), format!("{excluded}!/GEMINI.md\n"));
-    let later = outranked("GEMINI.md", "!/GEMINI.md in .git/info/exclude");
+    let later = taken("GEMINI.md", "!/GEMINI.md in .git/info/exclude");
     finds(&fx, 1, &[&later]);
 
-    // The user's own file counts for less, and so does a rule for the file
-    // in the directory that the tool's rule is for.
+    // The user's own file counts for less, and so does a rule for the
+    // directory of the file that the tool's rule is for.
     put(&fx.at(EXCLUDE), "");
     put(&fx.at("ignore"), "!GEMINI.md\n");
     fx.git(&["config", "--global", "core.excludesFile", &fx.at("ignore")]);
-    let ignore = "/.codex/*\n!/.codex/config.toml\n";
-    put(&fx.at("foo/.gitignore"), ignore);
-    let want = [adds("GEMINI.md"), adds(".codex/"), adds(settings)];
+    put(&fx.at("foo/.gitignore"), "!/.codex/\n");
+    let want = [adds("GEMINI.md"), adds(config), adds(settings)];
     finds(&fx, 1, &want.each_ref().map(String::as_str));
     link(&fx, "foo-local");
     finds(&fx, 0, &[]);
+}
+
+#[test]
+fn the_wide_pattern_of_an_earlier_version_is_told_until_it_is_gone() {
+    let fx = linked();
+    for file in [EXCLUDE, "foo/.git/oss-sidecar/owned.json"] {
+        let text = fs::read_to_string(fx.at(file)).unwrap();
+        put(
+            &fx.at(file),
+            text.replace("/.codex/config.toml", "/.codex/"),
+        );
+    }
+    let (exclude, foo) = (fx.at(EXCLUDE), fx.at("foo"));
+    let hides = format!("stale: /.codex/ in {exclude}: from an earlier version, it hides your own");
+    finds(&fx, 1, &[&hides]);
+    // `link` alone keeps it, and what the finding says takes it out.
+    link(&fx, "foo-local");
+    let (_, found) = wrong(&fx, "foo");
+    let how = format!("oss-sidecar unlink and then, in the sidecar, oss-sidecar link {foo}, once");
+    assert!(found[0].contains(&how), "{found:?}");
+    assert_eq!(fx.run("foo", &["unlink"]).0, Some(0));
+    assert_eq!(fx.run("foo-local", &["link", &foo]).0, Some(0));
+    finds(&fx, 0, &[]);
+}
+
+#[test]
+fn a_codex_of_the_users_is_told_also_where_a_rule_shows_a_config_there() {
+    let fx = linked();
+    // Not removed, since one made again may get the same inode.
+    fs::rename(fx.at("foo/.codex"), fx.at("codex")).unwrap();
+    put(&fx.at("foo/.codex/skills/a"), "draft\n");
+    put(&fx.at("foo/.gitignore"), "!/.codex/config.toml\n");
+    fx.run("foo", &["link"]);
+    let codex = fx.at("foo/.codex/");
+    finds(&fx, 1, &[&format!("foreign: {codex}: not the tool's")]);
 }
 
 #[test]
@@ -1421,9 +1475,12 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
         fx.git(&["-C", "foo", "add", "-f", path]);
     }
     let kept = format!("note: {foo}/.codex/: the project tracks it");
+    // Until link, which takes the tool's file from beside those.
+    let stale = format!("stale: {foo}/.codex/: the record lists it");
+    let deny = "stale: deny Edit(/.codex/**) in".to_owned();
     put(&fx.at(CONFIG), "");
     let untrusted = format!("note: codex: {foo}: not trusted");
-    finds(&fx, 0, &[&kept, &untrusted]);
+    finds(&fx, 1, &[&kept, &stale, &deny, &untrusted]);
     let config = format!("{ROOTS}{}", project(&fx.at("foo"), "trusted"));
     put(&fx.at(CONFIG), config);
     let loaded = |dir: &str| {
@@ -1435,7 +1492,9 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     let [root, pkg] = [foo.clone(), format!("{foo}/pkg")].map(|dir| loaded(&dir));
     // The tool's file is still there, and so takes the place of the roots.
     let replaced = "note: codex: where it is trusted, .codex/config.toml takes the place of";
-    finds(&fx, 0, &[&kept, &trusted(&fx), &root, &pkg, replaced]);
+    let trust = trusted(&fx);
+    let want = [&kept, &stale, &deny, &trust, &root, &pkg, replaced];
+    finds(&fx, 1, &want);
     // Files that are not the branch's, beside those that are.
     for file in ["rules/b.rules", "rules/c.rules"] {
         put(&fx.at(&format!("foo/.codex/{file}")), "");
@@ -1447,24 +1506,19 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     );
     let nested = format!("nested: {foo}/pkg/.codex/hooks.json: not tracked");
     let want = [
-        &kept,
-        &trusted(&fx),
-        &root,
-        &foreign,
-        &pkg,
-        &nested,
-        replaced,
+        &kept, &stale, &deny, &trust, &root, &foreign, &pkg, &nested, replaced,
     ];
     finds(&fx, 1, &want);
     // A config.toml of someone else's is told of, too, and not taken for one
     // that grants.
     put(&fx.at("foo/.codex/config.toml"), "");
     let foreign = format!("foreign: {foo}/.codex/config.toml and 2 more there: not tracked");
-    let want = [&kept, &trusted(&fx), &root, &foreign, &pkg, &nested];
+    let want = [&kept, &stale, &deny, &trust, &root, &foreign, &pkg, &nested];
     finds(&fx, 1, &want.map(String::as_str));
     // Neither is one that does not read, which hides nothing else.
     let own = fx.at("foo/.codex/config.toml");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o000)).unwrap();
+    let want = [&kept, &trust, &root, &foreign, &pkg, &nested];
     finds(&fx, 1, &want.map(String::as_str));
     put(&fx.at(CONFIG), "");
     let note = |file: &str| {

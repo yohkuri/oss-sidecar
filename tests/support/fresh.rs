@@ -103,6 +103,27 @@ impl Fresh {
         fs::metadata(self.at("foo")).unwrap().uid() == 0
     }
 
+    /// Asserts that nothing the tool makes is in `worktree`.
+    pub fn clean(&self, worktree: &str) {
+        for name in ["GEMINI.md", ".codex", ".claude"] {
+            let path = format!("{worktree}/{name}");
+            assert!(!self.exists(&path), "{path} is left");
+        }
+    }
+
+    /// Has the project of the linked `worktree` track a `GEMINI.md` and a
+    /// `.codex/config.toml` of its own, as a pull does: Git puts them where
+    /// the ignored ones are, without asking.
+    pub fn take_over(&self, worktree: &str) {
+        let items = ["GEMINI.md", ".codex/config.toml"];
+        for item in items {
+            let path = self.at(&format!("{worktree}/{item}"));
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, "# theirs\n").unwrap();
+        }
+        self.git(&[&["-C", worktree, "add", "-f"], &items[..]].concat());
+    }
+
     pub fn chmod(&self, path: &str, mode: u32) {
         fs::set_permissions(self.at(path), fs::Permissions::from_mode(mode)).unwrap();
     }

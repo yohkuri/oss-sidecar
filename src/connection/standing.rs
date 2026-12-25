@@ -29,27 +29,61 @@ pub struct Standings {
     pub settings: Standing,
 }
 
-/// The paths of each item: its own, then those below it that the tool
-/// writes, of which Git has to ignore every one. One that ends in a slash is
+/// The paths by which Git is asked about an item. One that ends in a slash is
 /// a directory's.
-pub(crate) type Paths = &'static [&'static str];
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Paths {
+    /// The item's own. The project has the item once it tracks this, or
+    /// something below it.
+    pub(crate) item: &'static str,
+    /// What the tool writes there, which Git has to ignore. It is all that
+    /// may be hidden: Git overwrites a file that it ignores without asking,
+    /// also one that the user put beside the tool's.
+    pub(crate) written: &'static str,
+}
 
-pub(crate) const GEMINI: Paths = &[gemini::PATH];
-/// Git may ignore the directory and still show the file, as under
-/// `/.codex/*` with `!/.codex/config.toml`.
-pub(crate) const CODEX: Paths = &[codex::PATH, codex::CONFIG_PATH];
-pub(crate) const SETTINGS: Paths = &[settings::PATH];
+impl Paths {
+    const fn only(path: &'static str) -> Paths {
+        Paths {
+            item: path,
+            written: path,
+        }
+    }
+
+    /// The pattern by which `link` has Git ignore what the tool writes.
+    pub(crate) fn pattern(self) -> String {
+        format!("/{}", self.written)
+    }
+
+    /// Whether `pattern` is the one that `link` adds for the item, or that
+    /// earlier versions did, `/.codex/`, which hid the whole directory.
+    pub(crate) fn hidden_by(self, pattern: &str) -> bool {
+        let path = pattern.strip_prefix('/');
+        path.is_some_and(|path| path == self.written || path == self.item)
+    }
+}
+
+pub(crate) const GEMINI: Paths = Paths::only(gemini::PATH);
+pub(crate) const CODEX: Paths = Paths {
+    item: codex::PATH,
+    written: codex::CONFIG_PATH,
+};
+/// The file alone, where the project may track others beside it.
+pub(crate) const CODEX_CONFIG: Paths = Paths::only(codex::CONFIG_PATH);
+pub(crate) const SETTINGS: Paths = Paths::only(settings::PATH);
+/// What the tool makes in a worktree.
+pub(crate) const ITEMS: [Paths; 3] = [GEMINI, CODEX, SETTINGS];
 
 /// The sidecar's own directories for what stays on this machine.
-pub(crate) const STATE: Paths = &[".state/"];
-pub(crate) const TRANSLATIONS: Paths = &["translations/"];
+pub(crate) const STATE: Paths = Paths::only(".state/");
+pub(crate) const TRANSLATIONS: Paths = Paths::only("translations/");
 
 /// The standing of each item in the worktree at `top`.
 ///
 /// It holds only until someone switches branches or edits an ignore file,
 /// so the tool asks for the [`standing`] again right before it writes.
 pub fn standings(git: &Git, top: &str) -> Result<Standings, git::Error> {
-    let [gemini, codex, settings] = each(git, top, [GEMINI, CODEX, SETTINGS])?;
+    let [gemini, codex, settings] = each(git, top, ITEMS)?;
     Ok(Standings {
         gemini,
         codex,
@@ -68,21 +102,21 @@ pub(crate) fn each<const N: usize>(
     top: &str,
     items: [Paths; N],
 ) -> Result<[Standing; N], git::Error> {
-    let tracked = git.tracked_among(top, &items.map(|paths| paths[0]))?;
+    let tracked = git.tracked_among(top, &items.map(|paths| paths.item))?;
     let mut found = [Standing::Shown; N];
     let mut asked = Vec::new();
     for (standing, paths) in found.iter_mut().zip(items) {
-        if tracked.contains(&paths[0]) {
+        if tracked.contains(&paths.item) {
             *standing = Standing::Tracked;
-        } else if blocks(&join(top, dirname(paths[0])))? {
+        } else if blocks(&join(top, dirname(paths.item)))? {
             *standing = Standing::Blocked;
         } else {
-            asked.extend_from_slice(paths);
+            asked.push(paths.written);
         }
     }
     let ignored = git.ignored_among(top, &asked)?;
     for (standing, paths) in found.iter_mut().zip(items) {
-        if paths.iter().all(|path| ignored.contains(path)) {
+        if ignored.contains(&paths.written) {
             *standing = Standing::Ignored;
         }
     }
@@ -125,18 +159,22 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_is_ignored_only_with_the_file_the_tool_writes_there() {
+    fn a_codex_is_ignored_with_the_file_the_tool_writes_there() {
         let fx = Fixture::repo();
         let rules = "/.codex/*\n!/.codex/config.toml\n";
         fs::write(fx.dir.at(".gitignore"), rules).unwrap();
         assert_eq!(all(&fx)[1], Standing::Shown);
-        // Nor is the file enough: the tool owns the whole directory.
-        fs::write(fx.dir.at(".gitignore"), "/.codex/config.toml\n").unwrap();
+        // The pattern that the tool adds does not outrank that.
+        let own = |pattern: &str| fs::write(fx.dir.at(".git/info/exclude"), pattern).unwrap();
+        own(&CODEX.pattern());
         assert_eq!(all(&fx)[1], Standing::Shown);
+        // The file is enough: what others put beside it stays in sight.
+        fs::write(fx.dir.at(".gitignore"), "!/.codex/\n").unwrap();
+        assert_eq!(all(&fx)[1], Standing::Ignored);
         fs::write(fx.dir.at(".gitignore"), rules).unwrap();
         // Git looks at no rule for a file below a directory that is ignored
-        // itself, as by the pattern the tool adds.
-        fs::write(fx.dir.at(".git/info/exclude"), "/.codex/\n").unwrap();
+        // itself, as by the pattern that earlier versions added.
+        own("/.codex/\n");
         assert_eq!(all(&fx)[1], Standing::Ignored);
         fs::write(fx.dir.at(".gitignore"), "!/.codex/\n").unwrap();
         assert_eq!(all(&fx)[1], Standing::Shown);

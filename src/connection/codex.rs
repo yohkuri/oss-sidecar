@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 
 use super::aside::Aside;
-use super::{Error, not_made};
+use super::{Error, changed_just_now, not_made};
 use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
@@ -29,7 +29,8 @@ pub const CONFIG_PATH: &str = ".codex/config.toml";
 #[derive(Debug)]
 pub enum State {
     Absent,
-    /// The directory that the tool made.
+    /// The directory that the tool made, or one in its place with the
+    /// `config.toml` that it wrote.
     Ours(Ours),
     /// Exactly what the tool would make, but made by someone else.
     Used,
@@ -83,9 +84,12 @@ impl Ours {
         aside.take(&self.dir, name)
     }
 
-    /// Removes `config.toml`.
+    /// Removes `config.toml`, if it is still as the tool wrote it.
     pub fn remove_config(&self) -> io::Result<()> {
-        self.dir.unlink(CONFIG)
+        match self.config()? {
+            Config::Current | Config::Stale => self.dir.unlink(CONFIG),
+            Config::Missing | Config::Changed => Err(changed_just_now()),
+        }
     }
 
     /// Writes `config.toml` where there is none, or one that the tool wrote
@@ -182,15 +186,25 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
     let dir = Dir::open(&path)?;
     let want = config(store);
     let names = dir.names()?;
+    let recorded = item.and_then(|item| text(item, "sha256"));
+    let alone = names == [CONFIG.as_str()];
+    // Of a directory that no record lists, only one with nothing else counts.
+    let config = match alone || item.is_some() {
+        true => dir.read(CONFIG)?,
+        false => Found::Missing,
+    };
+    let current = matches!(&config, Found::File(data) if data == want.as_bytes());
+    let written = matches!(&config, Found::File(data) if recorded == Some(&sha256(data)));
     let ours = match item {
         None => false,
+        // Also in another directory, as where the checkout was copied.
+        Some(_) if current || written => true,
         // Cut off before it recorded which directory it is, and so before it
         // wrote anything there. Once it has, the directory says.
         Some(item) if is_pending(item) && !has_fingerprint(item) => names.is_empty(),
         Some(item) => fingerprint_matches(&fstat(&dir)?, item),
     };
     if ours {
-        let recorded = item.and_then(|item| text(item, "sha256"));
         let recorded = recorded.map(str::to_owned);
         return Ok(State::Ours(Ours {
             dir,
@@ -198,9 +212,17 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
             recorded,
         }));
     }
-    let used = names == [CONFIG.as_str()]
-        && matches!(dir.read(CONFIG)?, Found::File(data) if data == want.as_bytes());
-    Ok(if used { State::Used } else { State::Foreign })
+    Ok(if current && alone {
+        State::Used
+    } else {
+        State::Foreign
+    })
+}
+
+/// Whether the `.codex/` in the worktree at `top` holds a `config.toml`,
+/// whoever made it, or may: also where it cannot be looked at.
+pub fn has_config(top: &str) -> bool {
+    !matches!(path_kind(&join(top, CONFIG_PATH)), Ok(None))
 }
 
 /// Whether the tool's `.codex/` in the worktree at `top`, which `item`
@@ -314,14 +336,20 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_made_in_place_of_the_recorded_one_is_not_the_tools() {
+    fn a_directory_in_place_of_the_recorded_one_is_the_tools_by_its_file_alone() {
         let dir = holding(Some(&config(STORE)));
-        let item = done(&dir, &config(STORE));
+        let mut item = done(&dir, &config(STORE));
         fs::rename(dir.at(NAME), dir.at("aside")).unwrap();
         fs::create_dir(dir.at(NAME)).unwrap();
         assert!(matches!(look(&dir, Some(&item)), State::Foreign));
-        fs::write(dir.at(".codex/config.toml"), config(STORE)).unwrap();
-        assert!(matches!(look(&dir, Some(&item)), State::Used));
+        // As where the checkout was copied, also before the sidecar moved.
+        for content in [config(STORE), config(OLD)] {
+            fs::write(dir.at(CONFIG_PATH), &content).unwrap();
+            item.insert("sha256".to_owned(), sha256(content.as_bytes()).into());
+            ours(&dir, &item);
+        }
+        fs::write(dir.at(".codex/extra"), "").unwrap();
+        assert_eq!(ours(&dir, &item).extra().unwrap(), ["extra"]);
     }
 
     #[test]
@@ -434,9 +462,7 @@ mod tests {
         item.extend(pending());
         let found = ours(&part, &item);
         assert_eq!(found.config().unwrap(), Config::Changed);
-        // Another directory in its place is not the tool's, empty or not.
+        // Another directory in its place is not the tool's.
         assert!(matches!(look(&holding(None), Some(&item)), State::Foreign));
-        let same = holding(Some(&config(STORE)));
-        assert!(matches!(look(&same, Some(&item)), State::Used));
     }
 }

@@ -53,10 +53,11 @@ The supported agents are Claude Code, Codex and Antigravity.
    sidecar's manifest names the public repository by its remote. It tracks no
    machine-specific path.
 3. **The tool changes only the connection items it created.** Before creating,
-   replacing, moving or removing one, it checks in that worktree that the path
-   is ignored and untracked. Content someone placed inside a directory the tool
-   created is moved aside, never deleted. Anything else at a connection path is
-   left alone (see [Ownership](#ownership)).
+   replacing or moving one, it checks in that worktree that the path is ignored
+   and untracked, and before removing one, that it is untracked. Content someone
+   placed inside a directory the tool created is moved aside, never deleted.
+   Anything else at a connection path is left alone (see
+   [Ownership](#ownership)).
 4. **Unlinked repositories are left alone.** There an agent hook reads only
    enough to find no link, and a Git hook exits 0 without starting the tool. In
    a linked repository, a hook that fails or runs out of time lets the agent go
@@ -287,14 +288,17 @@ These are the user's own instructions for this project, from <config.md path> in
 
 ### Ignore checks
 
-- Just before it creates, replaces, moves or removes a connection item, the tool
-  checks that worktree: the path is in neither the index nor `HEAD`, and
-  `git check-ignore -q` exits 0. The exit status of `git check-ignore -v` is not
-  used: it is 0 also when a negation pattern matched (measured: `git-ignore`). A
-  directory is checked with a trailing slash: under `/.codex/`,
-  `git check-ignore -q .codex` exits 1 while the directory does not exist, and
-  `.codex/` exits 0 (measured: `git-guard-edges`). `.codex/` counts as ignored
-  only when its `config.toml` is ignored too: under `/.codex/*` with
+- Just before it creates, replaces or moves a connection item, the tool checks
+  that worktree: the path is in neither the index nor `HEAD`, and
+  `git check-ignore -q` exits 0. Before it removes one, only the first counts:
+  an item that Git no longer ignores is the likeliest to be committed. The exit
+  status of `git check-ignore -v` is not used: it is 0 also when a negation
+  pattern matched (measured: `git-ignore`). A directory is checked with a
+  trailing slash: under `/.codex/`, `git check-ignore -q .codex` exits 1 while
+  the directory does not exist, and `.codex/` exits 0 (measured:
+  `git-guard-edges`). For `.codex/`, the question whether the project has it is
+  asked of the whole directory, but whether Git ignores it only of its
+  `config.toml`, the one file that the tool writes there: under `/.codex/*` with
   `!/.codex/config.toml`, Git ignores the directory and shows the file.
 - A check made once at `link` time does not hold. A `.gitignore` negation
   overrides `info/exclude` (measured: `git-ignore`), branches can carry
@@ -303,10 +307,57 @@ These are the user's own instructions for this project, from <config.md path> in
 - Names the public `.gitignore` does not cover go into `.git/info/exclude`, as
   patterns anchored at the worktree root (`/GEMINI.md`), inside a block the tool
   marks. Worktrees share that file, and it hid a `.codex/config.toml` copied
-  into a linked worktree (measured: `codex-project-trust`).
+  into a linked worktree (measured: `codex-project-trust`). Git overwrites a
+  file that it ignores without asking: a pull that brought a `GEMINI.md`
+  replaced a draft hidden so (seen with Git 2.54). So a pattern names no more
+  than what the tool writes, for `.codex/` its `config.toml` alone. Earlier
+  versions hid the whole directory, and with it a draft beside files of the
+  project's there, which a pull then replaced; now Git shows the draft, and
+  refuses the pull (seen with Git 2.54).
+- A pattern would still hide a `GEMINI.md` or `.codex/config.toml` of yours that
+  is not tracked yet. While Git shows someone else's at one of these two paths,
+  in any worktree that `link` can reach, `link` therefore adds no pattern for
+  that path, also where the project tracks other files in that `.codex/`. It
+  makes the item only where the worktree's or your own rules ignore it; `link`
+  and `doctor` say why. Once the other one is gone, or committed, `link` makes
+  the item. Two things are hidden all the same: one made by hand that leads to
+  the sidecar, as Git must not get that either, which also keeps the pattern at
+  `unlink` (beside files of the project's in `.codex/`, `link` adds none for it,
+  so it is hidden only once another worktree needs the pattern, and told of
+  either way); and `.claude/settings.local.json` with your own entries in it,
+  since it is for this machine alone. A pattern stays once it is there. So what
+  you put in place of the tool's item later is hidden, as `link` and `doctor`
+  say except beside files of the project's in `.codex/`, and so is yours in one
+  worktree when the rules of another stopped ignoring the tool's item first.
+- Where Git shows a `GEMINI.md` or `.codex/config.toml` that the tool made, and
+  `link` cannot hide it, `link` takes it away, since `git add` would take it.
+  That is so after a rule that ignored it went, if the pattern would hide yours,
+  and after one like `!/.codex/config.toml` came, which outranks the pattern;
+  with such a rule there from the start, `link` makes none. `oss-sidecar codex`
+  gives Codex the sidecar without it. Until that `link`, and after one that
+  moved a `.codex/.gitignore` of yours that alone ignored the file, only the
+  [guard](#guard) keeps the tool's item out of a commit. The guard is also what
+  stops a copy of the file, such as a `.codex/config.toml.bak` of an editor's,
+  which no pattern hides.
+- A clone that 0.2.0 or an earlier version linked keeps their `/.codex/` until
+  `unlink` takes it out; `link` then adds the narrower one. Until then, `doctor`
+  reports it and names both commands. It is not replaced in place, since that
+  could hide a file that Git shows by then, or show one that it hid. Where
+  `unlink` says that the pattern stays, since a `config.toml` of yours is there,
+  it is for you to remove before that `link`. In a clone linked with the
+  narrower pattern, the `unlink` of those versions leaves the `.codex/` and
+  exits 1 each time, with the file in sight of Git; the `unlink` of a later
+  version finishes it.
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
   seen to lint such files. That is how `link` hides the connection files, so
-  `doctor` says nothing of it; such a tool needs a rule of its own.
+  `doctor` says nothing of it; such a tool needs a rule of its own. `npm pack`
+  is one: with no `files` in `package.json`, it packed `.codex/config.toml` and
+  `.claude/settings.local.json`, which hold the sidecar's path, and left out
+  both when `files` did not name them, or when `.npmignore` listed them. But
+  beside an `.npmignore`, npm does not read `.gitignore`: a new one with only
+  those two paths let in a `.env` that `.gitignore` had kept out, while adding
+  them to `.gitignore` did not (measured by hand, npm 11.21.3). A symlink such
+  as `GEMINI.md` was not packed.
 - For a new project, put `.claude/settings.local.json`, a local name Claude Code
   itself defines, in the public `.gitignore`. Projects often track `GEMINI.md`
   and `.codex/config.toml` for shared use, so those go into `info/exclude`
@@ -319,7 +370,8 @@ These are the user's own instructions for this project, from <config.md path> in
   back (measured: `git-ignore`). The stash keeps them as Git objects, symlink
   targets included, so popping it after `unlink` brings back items the tool no
   longer records, which new sessions then read. `unlink` lists the stash entries
-  that hold a connection path.
+  that add a connection path to the commit they were made at; one that changes
+  the project's own file is none of them.
 
 ### Ownership
 
@@ -334,13 +386,22 @@ These are the user's own instructions for this project, from <config.md path> in
   directory would be left alone as foreign (seen on Linux in the tool's own
   tests). Entries in shared files, the sidecar's real path that `link` verified,
   and those of the sidecars linked before it, go in the same file under the
-  common Git directory; in the main worktree the two are one file. Git never
-  pushes these directories, and removing or pruning a linked worktree deletes
-  its record with it.
+  common Git directory; in the main worktree the two are one file. A command
+  that finds a record it cannot read as one stops, and says how to start over:
+  with that file moved away, `link` runs again and takes what is there for
+  someone else's, so what the tool made before is yours to remove, the block in
+  `info/exclude` and the entries in `settings.local.json` included. `unlink`
+  names them as long as the block is there. Git never pushes these directories,
+  and removing or pruning a linked worktree deletes its record with it.
 - **What is the tool's.** An item is the tool's only if the record lists it and
-  it still matches its fingerprint. An item identical to what the tool would
-  write but not recorded, such as a hand-built one or one whose record was lost,
-  is used but not owned: `unlink` leaves it and reports it.
+  it still matches its fingerprint. A `.codex/` that the record lists is the
+  tool's in another directory, too, while it holds the `config.toml` that the
+  tool wrote: a checkout that was copied, moved to another volume or brought
+  back from a backup has new inodes, and `link` then records the new one and
+  moves other files there aside, as it does in its own. An item identical to
+  what the tool would write but not recorded, such as a hand-built one or one
+  whose record was lost, is used but not owned: `unlink` leaves it and reports
+  it.
 - **Writing.** The tool creates an item without overwriting, so creation fails
   if the path appears meanwhile, and never writes through a symlinked parent
   directory. It records an item as pending before creating it and as done after,
@@ -367,11 +428,35 @@ These are the user's own instructions for this project, from <config.md path> in
   `oss-sidecar link` makes it again; one that leads elsewhere than the record
   says is foreign. A missing entry in `settings.local.json` is reported; hooks
   never write that file.
+- **What the project takes over.** When the project starts to track `GEMINI.md`
+  or something in `.codex/`, a pull puts its files where the tool's were,
+  without asking. The item is no longer the tool's once no symlink into the
+  sidecar is there or no `config.toml` as the tool writes it; that `.codex/` is
+  still the directory the tool made says nothing then, since Git writes into it.
+  Where the project tracks other files in `.codex/` but no `config.toml`, `link`
+  and `unlink` remove the tool's from beside them; to write the sidecar there,
+  start Codex with `oss-sidecar codex`. Then they drop the item from the record.
+  A `config.toml` there that holds the sidecar's path, but was changed or is not
+  the tool's, stays, and `link` and `doctor` report it; if the record lists the
+  `.codex/`, it goes on doing so, and the pattern that hides it stays too.
+  `link` and `unlink` also drop an item whose place a file, a symlink or a
+  directory of someone else's took. When no worktree has a `.codex/` of the
+  tool's any more, `link` also takes out the deny for it, if the tool added it,
+  but not while a worktree is out of reach. Until one of them runs, `doctor`
+  reports the record. While a tracked path in the index or at HEAD holds the
+  path of the sidecar or of an earlier one, as after a `git add -f`, the item
+  stays in the record, whatever is in the worktree, and both report it: the
+  guard goes on checking the clone, and stops a push of that commit. So does an
+  item that the tool wrote and that is in the worktree in place of the project's
+  own. A later commit that takes the path out leaves it in the history, which
+  `unlink` does not look into, so the commit that holds it has to be amended or
+  rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
   SessionStart, as Claude Code always does. A project that tracks `GEMINI.md` is
-  the common case; Antigravity still loads the project's file (docs). Beside a
+  the common case, so `link` and `doctor` only note a `GEMINI.md` or `.codex/`
+  of the project's; Antigravity still loads the project's file (docs). Beside a
   tracked `GEMINI.md`, the model read `config.md` from the injected path and
   followed a rule written there, in each of three runs, with the sidecar added
   through `--add-dir`. Without it, in print mode with `--mode accept-edits` and
@@ -389,22 +474,23 @@ These are the user's own instructions for this project, from <config.md path> in
   not follow, as under a `.gitignore` rule that shows it or in a worktree that
   is not there, keeps the previous path beyond that. So the common record also
   lists the sidecars linked before, and the guard looks for their paths until
-  `unlink` closes the record. A sidecar that a `link` writes for is listed so
-  as well until that `link` ends, also on the first `link`, in case it is cut
-  off and the clone is linked to another sidecar before an `unlink` could take
-  what it left. When the main checkout moved with its Git directory, the
-  record of its `settings.local.json` follows; that of a linked worktree with a
-  file of its own does not, since a worktree made again under the same name
-  could not be told from it. `unlink` removes owned items only (see
-  [Unlinking](#unlinking)).
+  `unlink` closes the record. A sidecar that a `link` writes for is listed so as
+  well until that `link` ends, also on the first `link`, in case it is cut off
+  and the clone is linked to another sidecar before an `unlink` could take what
+  it left. When the main checkout moved with its Git directory, or was copied,
+  the record of its `settings.local.json` follows, also when another clone is in
+  the old place by then; that of a linked worktree with a file of its own does
+  not, since a worktree made again under the same name could not be told from
+  it. `unlink` removes owned items only (see [Unlinking](#unlinking)).
 
 ### `settings.local.json`
 
 The tool owns at most two things in it: the sidecar's entry in
 `permissions.additionalDirectories`, and `Edit(/.codex/**)` in
 `permissions.deny` where it owns `.codex/` (see
-[Codex write access](#codex-write-access)). It only adds them, and leaves every
-key Claude Code wrote untouched.
+[Codex write access](#codex-write-access)). `link` adds them, takes out its own
+that nothing needs any more, a previous sidecar's entry and the deny (see
+[Ownership](#ownership)), and leaves every key Claude Code wrote untouched.
 
 Only `link` and `unlink` write the file, never a hook. Since 2.1.211 a new
 worktree needs no write, and an automatic write that races a save by Claude Code
@@ -446,7 +532,10 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
 - **Scope.** `oss-sidecar unlink` acts on the whole clone, from any of its
   worktrees, since the link is shared. It works from the ownership records
   alone, so it also works after the sidecar was moved or deleted, and can run
-  again after a partial failure. `unlink --dry-run` prints what it would do.
+  again after a partial failure. `unlink --dry-run` prints what it would do. In
+  a clone with no link and no records, it says so, names the tool's block in
+  `info/exclude` if one is left there, writes nothing and exits 0; in a sidecar,
+  it exits 2, since the link is in the checkout.
 - **Lock.** `link`, `unlink` and hooks that write a connection item take an
   `flock` on `oss-sidecar/lock` in the common Git directory, and re-read the
   link once they hold it. A hook waits at most one second for the lock, and less
@@ -454,25 +543,27 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
   later call tries again. The lock file is never deleted, so two processes
   cannot lock different files. The tool targets Unix.
 - **Order.**
-  1. `unlink` first reads every ownership record, so that an unreadable one
-     stops it before it changes anything. Of the changes, the link and the
-     clone's other `oss-sidecar.*` keys go first, so hooks stop injecting and
-     repairing. If that fails, nothing else changes. The sidecar's path stays in
-     the common record until its last entry closes, so the guard keeps its
-     names. `git config --unset` leaves no empty section (measured:
+  1. `unlink` first reads every ownership record and looks for every worktree,
+     so that an unreadable record, or a worktree that Git has elsewhere (see
+     [CLI](#cli)), stops it before it changes anything. Of the changes, the link
+     and the clone's other `oss-sidecar.*` keys go first, so hooks stop
+     injecting and repairing. If that fails, nothing else changes. The sidecar's
+     path stays in the common record until its last entry closes, so the guard
+     keeps its names. `git config --unset` leaves no empty section (measured:
      `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
-     are removed, once Git, asked again right before each, still ignores them
-     and the project does not track them. Symlinks are compared by reading their
-     target, without following it. The tool's `config.toml` leaves an owned
-     `.codex/` also when others put files beside it, so that new Codex sessions
-     lose the grant; the directory is removed only once it is empty, and until
-     then keeps its entry and its deny.
+     are removed, once Git, asked again right before each, says that the project
+     does not track them, whether or not it still ignores them. Symlinks are
+     compared by reading their target, without following it. The tool's
+     `config.toml` leaves an owned `.codex/` also when others put files beside
+     it, so that new Codex sessions lose the grant; the directory is removed
+     only once it is empty, and until then keeps its entry and its deny.
   3. The tool's entries leave each `settings.local.json` it edited, once per
      file. A file the tool created is deleted if nothing else is left in it, and
-     `.claude` with it if that is then empty. The deny for `.codex/` stays while
-     that `.codex/` remains.
+     `.claude` with it if that is then empty. One that the project tracks is
+     left as it is, and its entry closes, unless it holds the sidecar's path.
+     The deny for `.codex/` stays while that `.codex/` remains.
   4. The `info/exclude` block goes last, except the patterns that still hide
      something left behind, the tool's item or a file it does not own. A tracked
      file counts as nothing left behind, since no pattern hides it. Lines
@@ -481,25 +572,30 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      lines, which from then on are yours and still hide those files. Until
      then the markers stay, and so does the entry by which a later `unlink`
      removes them.
-  5. A record entry is closed only when its item is gone or was confirmed
-     absent, with two exceptions: the `info/exclude` entry closes when its block
-     is handed over as in step 4, and a settings entry of a linked worktree
-     closes once both its Git directory and its file are gone, as
-     `git worktree remove` leaves them. A worktree whose directory is missing,
-     which Git lists as `prunable`, or as `locked` if someone locked it
-     (measured: `git-worktree` saw both labels), an item whose fingerprint
-     changed, and any error keep their entries, with the deny and the patterns
-     that guard and hide what they list. They are reported, and make `unlink`
-     exit 1, or 2 after an error. For a worktree that is gone for good,
-     `git worktree prune` deletes its Git directory and its record, after which
-     `unlink` closes the rest.
+  5. A record entry is closed only when its item is gone, was confirmed absent,
+     or gave way to something that is not the tool's, with two exceptions: the
+     `info/exclude` entry closes when its block is handed over as in step 4, and
+     a settings entry of a linked worktree closes once both its Git directory
+     and its file are gone, as `git worktree remove` leaves them. A worktree
+     whose directory is missing, which Git lists as `prunable`, or as `locked`
+     if someone locked it (measured: `git-worktree` saw both labels), a
+     `.codex/` of the tool's with other files in it or a `config.toml` that
+     someone changed, a tracked path that holds the sidecar's in the index or at
+     HEAD, what the tool wrote in place of the project's own file, and any error
+     keep their entries, with the deny and the patterns that guard and hide what
+     they list. They are reported, and make `unlink` exit 1, or 2 after an
+     error. For a worktree that moved, `git worktree repair` run there lets the
+     next `unlink` reach it; for one that is gone for good, `git worktree prune`
+     deletes its Git directory and its record, after which `unlink` closes the
+     rest.
 - **What stays.** The sidecar and everything in it, including foreign `.codex/`
-  content moved into `.state/`, whose paths `unlink` prints; items the tool does
-  not own, which it lists; the public `.gitignore`; Claude Code's saved allow
-  rules; the global agent hooks and the Git hook registration, which inject and
-  repair nothing afterwards, while the guard keeps checking the clone as long as
-  any ownership record remains (see [guard](#guard)); and Codex trust in the
-  checkout, which keeps loading any `.codex/` placed there.
+  content moved into `.state/`, whose paths `unlink` prints while something is
+  there; items the tool does not own, which it lists; the public `.gitignore`;
+  Claude Code's saved allow rules; the global agent hooks and the Git hook
+  registration, which inject and repair nothing afterwards, while the guard
+  keeps checking the clone as long as any ownership record remains (see
+  [guard](#guard)); and Codex trust in the checkout, which keeps loading any
+  `.codex/` placed there.
 - **Open sessions** keep the instructions already in their context. Claude Code
   reloads `settings.local.json` during a session (docs), but whether an open
   session then loses the sidecar directory is not measured. Codex sessions keep
@@ -1908,9 +2004,10 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     deletes refs passes before anything else is checked.
 - **Out of scope.** `git push --no-verify`; text written on GitHub, such as pull
   request bodies, comments and squash-merge messages; Git LFS objects; submodule
-  history; and clients that bundle a Git older than 2.54, which ignores
-  config-based hooks. No server-side check is assumed, since the public
-  repository is often someone else's project.
+  history; packages that a project publishes, such as with `npm pack` (see
+  [Ignore checks](#ignore-checks)); and clients that bundle a Git older than
+  2.54, which ignores config-based hooks. No server-side check is assumed, since
+  the public repository is often someone else's project.
 - Nothing is placed in the public repository.
 
 ## CLI
@@ -1940,10 +2037,13 @@ oss-sidecar --version                                      print the version
   named after the main checkout's directory with `-local` appended, unless
   `--name` gives another name, which must be a single path component. Run from a
   linked worktree whose main checkout's root is unknown, as with a separate Git
-  directory, `new` refuses and asks to be run from the main checkout. This is
-  only a default: `adopt` takes a sidecar at any path under any name, and the
-  tool never infers a link from names. The link is `oss-sidecar.store` and its
-  check against `public`.
+  directory, `new` refuses and asks to be run from the main checkout. It also
+  refuses a place in the working tree of another repository that does not ignore
+  it, as beside a submodule, where a `git add` would take the sidecar, its name
+  included; for a home directory that is a repository, say, it names the line
+  for that one's `info/exclude`. This is only a default: `adopt` takes a sidecar
+  at any path under any name, and the tool never infers a link from names. The
+  link is `oss-sidecar.store` and its check against `public`.
 
 - **Agents and templates.** `link` connects all three agents; there is no choice
   per agent. `new` takes `--template <name>` from
@@ -1952,15 +2052,15 @@ oss-sidecar --version                                      print the version
   no translations. A template is a directory laid out as the sidecar. It needs
   `.sidecar/manifest.toml`, without `version` and `public`, which `new` writes
   before the template's text, and `config.md`, both regular files. `new` copies
-  regular files and directories only, and leaves out empty directories, which a
-  clone would not have. It refuses a template with a symlink or another kind of
-  file, a `.git` anywhere, or `.state` or `translations` at its root, each in
-  any case; one whose manifest, with `version` and `public` added, has an
-  invalid module or an unknown key; and one whose `config.md` exceeds the 24,000
-  bytes Antigravity reads of a rule file (see
-  [Connection per agent](#connection-per-agent)). A template that turns
-  translations on should say in its `config.md` that a translation is updated in
-  the same turn as its source and recorded with `tr record`.
+  regular files and directories only, with whether a file is executable, and
+  leaves out empty directories, which a clone would not have. It refuses a
+  template with a symlink or another kind of file, a `.git` anywhere, or
+  `.state` or `translations` at its root, each in any case; one whose manifest,
+  with `version` and `public` added, has an invalid module or an unknown key;
+  and one whose `config.md` exceeds the 24,000 bytes Antigravity reads of a rule
+  file (see [Connection per agent](#connection-per-agent)). A template that
+  turns translations on should say in its `config.md` that a translation is
+  updated in the same turn as its source and recorded with `tr record`.
 
 - **`new`** checks everything that would make it or `link` refuse before it
   writes anything: the checkout, `public`, the template, an existing link of the
@@ -2016,9 +2116,13 @@ oss-sidecar --version                                      print the version
   none is not taken for a full search. A candidate with no remote is never
   linked by this search, since `public` cannot be checked against it. A checkout
   in neither place is not found; pass its path. Run from a linked checkout,
-  `link` repairs every worktree of the clone it can reach. Run from a checkout
-  that is not linked yet, or whose sidecar is gone from where the link says, it
-  prints the command to run in the sidecar.
+  `link` repairs every worktree of the clone it can reach. A worktree that was
+  moved without `git worktree move` is not one of them, since Git still has it
+  at its old path, and `git worktree prune` would delete its Git directory,
+  index and all. For it, `link`, `unlink`, `new` and `adopt` change nothing,
+  name `git worktree repair` and exit 2, and `doctor` reports it. Run from a
+  checkout that is not linked yet, or whose sidecar is gone from where the link
+  says, it prints the command to run in the sidecar.
 
 - **`setup`** prints JSON to merge into the agent's user configuration: the
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry
@@ -2172,35 +2276,35 @@ oss-sidecar --version                                      print the version
   record or Git's answer for one of the worktrees cannot be read, it leaves the
   items of all of them, and what Codex loads there, unchecked, as `link` stops
   there. A worktree whose directory is missing is only noted, with
-  `git worktree prune`, which drops its record; what the records of worktrees
-  out of reach keep, `unlink` tells. A tracked connection path is reported as a
-  leak, in every reachable worktree, when a file there or below it, in the index
-  or at HEAD, holds the sidecar's path, whatever is in the worktree and in the
-  record: a branch can track a file of its own there. As for the guard, a longer
-  path that starts with it counts too. Where Git cannot read what a tracked path
-  holds, as in a partial clone, only that item is left unchecked. It does not
-  look at earlier commits, which the guard checks before a push. Otherwise a
-  tracked path is noted, but tracked settings need attention, since nothing else
-  gives Claude Code the sidecar. What `link` or a hook moved out of `.codex/` is
-  noted until you delete it. From a linked worktree of a clone with a separate
-  Git directory, the main checkout's settings cannot be checked, which counts as
-  not checked. Run in the sidecar, it checks the sidecar alone: the manifest,
-  `config.md`, that `.state/`, and `translations/` where the manifest turns that
-  module on, is an ignored and untracked directory, uncommitted changes to
-  `config.md` or the manifest, failures in `.state/hook-errors.log`, one per
-  line, which you delete once read and which it reads only while `.state/` is
-  such a directory, and whether what it pushes to is private, as below. In a
-  clone with no link but ownership records, it reports the unfinished `unlink`
-  and checks the guard's hooks. Elsewhere it fails, unless `--global` asks only
-  for the hook registration: for each agent whose configuration directory
-  exists, every event the snippet registers, its executable, and whether the
-  handler and its matcher still equal what `setup` prints; Claude Code's
-  `disableAllHooks` and Project instructions; a disabled Antigravity entry; for
-  Codex the hooks in `hooks.json` and in `config.toml`, what is under
-  [Weak points](#weak-points) and, where one is registered, that
-  `$SHELL -c true` exits 0 and prints nothing; and, outside a clone the guard
-  checks, the guard's hooks in the global and system Git config. Each module
-  adds its own checks.
+  `git worktree repair` in case it moved, and `git worktree prune`, which drops
+  its record; what the records of worktrees out of reach keep, `unlink` tells. A
+  tracked connection path is reported as a leak, in every reachable worktree,
+  when a file there or below it, in the index or at HEAD, holds the sidecar's
+  path, whatever is in the worktree and in the record: a branch can track a file
+  of its own there. As for the guard, a longer path that starts with it counts
+  too. Where Git cannot read what a tracked path holds, as in a partial clone,
+  only that item is left unchecked. It does not look at earlier commits, which
+  the guard checks before a push. Otherwise a tracked path is noted, but tracked
+  settings need attention, since nothing else gives Claude Code the sidecar.
+  What `link` or a hook moved out of `.codex/` is noted until you delete it.
+  From a linked worktree of a clone with a separate Git directory, the main
+  checkout's settings cannot be checked, which counts as not checked. Run in the
+  sidecar, it checks the sidecar alone: the manifest, `config.md`, that
+  `.state/`, and `translations/` where the manifest turns that module on, is an
+  ignored and untracked directory, uncommitted changes to `config.md` or the
+  manifest, failures in `.state/hook-errors.log`, one per line, which you delete
+  once read and which it reads only while `.state/` is such a directory, and
+  whether what it pushes to is private, as below. In a clone with no link but
+  ownership records, it reports the unfinished `unlink` and checks the guard's
+  hooks. Elsewhere it fails, unless `--global` asks only for the hook
+  registration: for each agent whose configuration directory exists, every event
+  the snippet registers, its executable, and whether the handler and its matcher
+  still equal what `setup` prints; Claude Code's `disableAllHooks` and Project
+  instructions; a disabled Antigravity entry; for Codex the hooks in
+  `hooks.json` and in `config.toml`, what is under [Weak points](#weak-points)
+  and, where one is registered, that `$SHELL -c true` exits 0 and prints
+  nothing; and, outside a clone the guard checks, the guard's hooks in the
+  global and system Git config. Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what
