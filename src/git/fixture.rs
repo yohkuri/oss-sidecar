@@ -10,11 +10,10 @@ use crate::rt::Deadline;
 
 pub type Env = Vec<(OsString, OsString)>;
 
-/// `git` that lists no remote and fails to read the config with an exit
-/// status that is neither 1 nor 128.
+/// `git` that fails to read the config with an exit status that is neither 1
+/// nor 128.
 pub const UNREADABLE_CONFIG: &str = r#"#!/bin/sh
 case " $* " in
-*" remote "*) exit 0 ;;
 *" config "*) echo 'cannot read the config' >&2; exit 2 ;;
 esac
 exit 9

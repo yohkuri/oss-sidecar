@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::process::Command;
 
+use oss_sidecar::connection::aside::moved;
 use serde_json::json;
 use support::fresh::{
     DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere, shared,
@@ -646,6 +647,36 @@ fn a_codex_that_is_a_submodule_is_the_projects() {
 }
 
 #[test]
+fn a_claude_that_is_a_repository_of_its_own_gets_no_settings() {
+    let fx = Fresh::new();
+    fs::create_dir(fx.at("foo/.claude")).unwrap();
+    fx.git(&["-C", "foo/.claude", "init", "-q"]);
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("skipped", &[SETTINGS, "a repository of its own", DENY]);
+    assert!(fx.exists("foo/GEMINI.md") && !fx.exists(&format!("foo/{SETTINGS}")));
+    let (code, out, _) = fx.run("foo", &["doctor"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("a repository of its own"), "{out}");
+    assert!(!out.contains("missing"), "{out}");
+
+    // Also as a submodule. What was written before it was one goes.
+    let fx = Fresh::linked();
+    fx.git(&["-C", "foo/.claude", "init", "-q"]);
+    put(&fx.at("foo/.claude/a"), "a\n");
+    fx.git(&["-C", "foo/.claude", "add", "a"]);
+    let commit = ["-C", "foo/.claude", "commit", "-q", "-m", "a"];
+    fx.git(&[&IDENTITY[..], &commit].concat());
+    fx.git(&["-C", "foo", "add", ".claude"]);
+    fx.commit("submodule");
+    fx.link("foo", &[]).says("skipped", &[SETTINGS]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(!fx.exists(&format!("foo/{SETTINGS}")));
+    assert!(!fx.exists("foo/.git/oss-sidecar/owned.json"));
+}
+
+#[test]
 fn a_config_put_in_place_of_the_tools_meanwhile_stays() {
     let fx = Fresh::linked();
     put(&fx.at("foo/.codex/skills/a"), "theirs\n");
@@ -786,6 +817,28 @@ fn what_leads_to_the_sidecar_is_hidden_whoever_made_it() {
     ran.says("foreign", &[".codex/", "do not add it to Git", overwrites]);
     assert!(!format!("{ran:?}").contains("git add -f"), "{ran:?}");
     assert_eq!(fx.untracked("foo"), ".codex/skills/a");
+
+    // So can a pull a GEMINI.md that names the sidecar, unlike a symlink to it.
+    let fx = Fresh::new();
+    let names = format!("@{}/config.md\n", fx.at("foo-local"));
+    put(&fx.at("foo/GEMINI.md"), names);
+    let overwrites = "Git ignores it by the tool's pattern, and so may overwrite it";
+    fx.link("foo-local", &[]).says(
+        "foreign",
+        &["GEMINI.md", "do not add it to Git", overwrites],
+    );
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn a_symlink_to_a_place_named_like_the_sidecar_is_not_hidden() {
+    let fx = Fresh::new();
+    put(&fx.at("foo-local-notes/a.md"), "mine\n");
+    symlink("../foo-local-notes/a.md", fx.at("foo/GEMINI.md")).unwrap();
+    let ran = fx.link("foo-local", &[]);
+    ran.says("foreign", &["GEMINI.md"]);
+    assert!(!format!("{ran:?}").contains("do not add it"), "{ran:?}");
+    assert_eq!(fx.untracked("foo"), "GEMINI.md");
 }
 
 #[test]
@@ -1095,13 +1148,10 @@ fn what_others_put_in_the_tools_codex_goes_into_the_sidecar() {
         ran.says("restored", &[".codex/config.toml"]);
         fx.connected("foo", "foo-local");
     }
-    let record = fx.record();
-    let moved = record["moved"].as_array().unwrap().iter();
-    let moved: Vec<&str> = moved.map(|path| path.as_str().unwrap()).collect();
-    let [rules, first, second] = moved[..] else {
+    let moved = moved(&fx.at("foo-local")).unwrap();
+    let [rules, first, second] = &moved[..] else {
         panic!("{moved:?}");
     };
-    assert!(rules.starts_with(&fx.at("foo-local/.state/moved/")));
     let read = |path: &str| fs::read_to_string(path).unwrap();
     assert_eq!(read(&format!("{rules}/x.rules")), "allow\n");
     assert_eq!((read(first), read(second)), ("1".into(), "2".into()));
@@ -1258,8 +1308,10 @@ fn a_config_edited_or_removed_right_before_the_write_is_not_lost() {
     let ran = fx.link_with("elsewhere", &["../foo"], &first);
     ran.says("moved", &["config.toml"]);
     fx.connected("foo", "elsewhere");
-    let moved = fx.record()["moved"][0].as_str().unwrap().to_owned();
-    assert_eq!(fs::read_to_string(moved).unwrap(), "edited\n");
+    let [edited] = &moved(&fx.at("elsewhere")).unwrap()[..] else {
+        panic!("{ran:?}");
+    };
+    assert_eq!(fs::read_to_string(edited).unwrap(), "edited\n");
 
     // While another file is on its way into the sidecar.
     let fx = Fresh::moved();
@@ -1267,9 +1319,8 @@ fn a_config_edited_or_removed_right_before_the_write_is_not_lost() {
     let first = before_writing(".state/", "echo edited > ../foo/.codex/config.toml");
     fx.link_with("elsewhere", &["../foo"], &first);
     fx.connected("foo", "elsewhere");
-    let record = fx.record();
-    let moved = record["moved"].as_array().unwrap().iter();
-    let moved = moved.map(|path| fs::read_to_string(path.as_str().unwrap()).unwrap());
+    let moved = moved(&fx.at("elsewhere")).unwrap().into_iter();
+    let moved = moved.map(|path| fs::read_to_string(path).unwrap());
     assert_eq!(moved.collect::<Vec<_>>(), ["mine\n", "edited\n"]);
 
     let fx = Fresh::moved();

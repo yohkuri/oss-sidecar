@@ -330,6 +330,11 @@ pub fn remember_note(
     }
 }
 
+/// Has the next turn's context tell of the note again.
+pub fn forget_note(state: &mut Map<String, Value>) {
+    state.remove("told");
+}
+
 // --- `handoff check` ---------------------------------------------------------
 
 /// The verdict for the note of the worktree's branch in the sidecar

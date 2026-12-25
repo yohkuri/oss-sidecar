@@ -302,9 +302,10 @@ sidecar needs a grant.
   `--remote`, `--cloud` and other subcommands such as `login`; every other
   option goes to Codex as it is, but `--help` alone, which describes this
   command. It also refuses while a `.codex/` there holds untracked files other
-  than the tool's, and says why. To start it by typing `codex`, use a shell
-  alias, not a script named `codex` on your `PATH`: the command would find that
-  script in place of Codex, and the two would call each other without end.
+  than the tool's, and says why, and how to start Codex with the sidecar all the
+  same. To start it by typing `codex`, use a shell alias, not a script named
+  `codex` on your `PATH`: the command would find that script in place of Codex,
+  and the two would call each other without end.
 - **`/cd` in Codex takes the grant along** to another checkout. Quit and run
   `oss-sidecar codex` there instead.
 - **A checkout you trust** also grants the sidecar to sessions started without
@@ -418,8 +419,8 @@ The snippet from `oss-sidecar setup git` runs the guard on `pre-commit`,
 link, or with what an unfinished `unlink` left, and stops the command when what
 you commit or push contains:
 
-- the sidecar's absolute path, or its `~/` form, also where your home directory
-  is a symlink
+- the sidecar's absolute path, or its form from `~/`, `$HOME/` or `${HOME}/`,
+  also where your home directory is a symlink
 - the sidecar's directory name
 - a word in the manifest's `[guard] forbid`
 
@@ -521,7 +522,9 @@ tool's. Changing a template does not change sidecars made from it.
   would delete its index.
 - **Unlinking.** `oss-sidecar unlink` works from any worktree and acts on the
   whole clone. It removes only items that still match what the tool made, and
-  lists the rest. Run it in the checkout, not in the sidecar. It keeps the
+  lists the rest. A `GEMINI.md` or `.codex/config.toml` of yours that the tool's
+  pattern hid is in sight of Git afterwards, as an untracked file, unless it
+  leads to the sidecar. Run it in the checkout, not in the sidecar. It keeps the
   sidecar, the project's `.gitignore`, the global hooks and Codex's trust in the
   checkout. Open sessions keep the instructions already in their context.
 

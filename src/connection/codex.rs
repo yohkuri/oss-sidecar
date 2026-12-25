@@ -11,7 +11,8 @@ use super::{Error, changed_just_now, not_made};
 use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
-use crate::fsx::{Component, Dir, FileType, Found, fstat, path_kind, read_regular};
+use crate::fsx::{Component, Dir, FileType, Found, path_kind, read_regular};
+use crate::git::Git;
 use crate::ownership::{
     Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
 };
@@ -85,10 +86,11 @@ impl Ours {
         })
     }
 
-    /// Moves `name` out of the directory, and returns its new path.
-    pub fn move_aside(&self, name: &str, aside: &Aside) -> io::Result<String> {
+    /// Moves `name` out of the directory, into the sidecar at `store`, and
+    /// returns its new path.
+    pub fn move_aside(&self, git: &Git, store: &str, name: &str) -> io::Result<String> {
         let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
-        aside.take(&self.dir, name)
+        Aside::open(git, store)?.take(&self.dir, name)
     }
 
     /// Removes `config.toml`, if it is still as the tool wrote it.
@@ -124,7 +126,7 @@ impl Ours {
     /// What the record says of the directory, with the `config.toml` that
     /// the tool writes there now.
     pub fn done(&self) -> io::Result<Entry> {
-        let mut item = fingerprint(&fstat(&self.dir)?);
+        let mut item = fingerprint(&self.dir)?;
         item.extend(entry([
             ("kind", "codex".into()),
             ("state", "done".into()),
@@ -156,7 +158,7 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
         want: config(store),
         recorded: None,
     };
-    let mut found = fingerprint(&fstat(&made.dir)?);
+    let mut found = fingerprint(&made.dir)?;
     found.extend(pending);
     records.change_worktree(git_dir, |record| record.put_item(NAME, found))?;
     made.write()?;
@@ -208,7 +210,7 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
         // Cut off before it recorded which directory it is, and so before it
         // wrote anything there. Once it has, the directory says.
         false if is_pending(item) && !has_fingerprint(item) => names.is_empty(),
-        false => fingerprint_matches(&fstat(&found.dir)?, item),
+        false => fingerprint_matches(&found.dir, item)?,
     };
     Ok(if ours {
         State::Ours(found)
@@ -237,7 +239,7 @@ pub fn drifted(top: &str, item: &Entry, store: Option<&str>) -> bool {
     }
     let held = || -> io::Result<bool> {
         let dir = Dir::open(&join(top, NAME))?;
-        if !fingerprint_matches(&fstat(&dir)?, item) || dir.names()? != [CONFIG.as_str()] {
+        if !fingerprint_matches(&dir, item)? || dir.names()? != [CONFIG.as_str()] {
             return Ok(false);
         }
         let found = dir.read(CONFIG)?;
@@ -269,7 +271,7 @@ mod tests {
 
     /// What the record says of which directory `.codex` in `dir` is.
     fn directory_fingerprint(dir: &TestDir) -> Entry {
-        fingerprint(&fstat(&Dir::open(&dir.at(NAME)).unwrap()).unwrap())
+        fingerprint(&Dir::open(&dir.at(NAME)).unwrap()).unwrap()
     }
 
     /// The record of the `.codex/` that is there now, as holding `content`.

@@ -117,7 +117,12 @@ impl Pruning<'_> {
                 continue;
             }
             let Some(why) = self.redundant(source, entry) else {
-                keep(&target, "no other set keeps this translation", report);
+                let why = format!(
+                    "no other set keeps this translation; {} tr promote copies it into the set \
+                     of a branch whose source it matches",
+                    crate::NAME
+                );
+                keep(&target, &why, report);
                 continue;
             };
             if !report.dry_run

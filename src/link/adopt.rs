@@ -72,7 +72,7 @@ pub fn adopt(
     }
     let path = join(&store, MANIFEST_PATH);
     write_manifest(&dir, manifest.as_bytes()).map_err(|e| format!("{path}: {e}"))?;
-    report.add("created", format!("{path}{modules}"));
+    report.add("created", format!("{path}, for {public}{modules}"));
     // The rules may be from before this run.
     let note = format!(
         "adopt commits nothing; commit the changes to {GITIGNORE} and {MANIFEST_PATH} in {store}"
@@ -90,9 +90,11 @@ fn adoptable(git: &Git, store: &str) -> Result<String> {
         return Err(format!("{store} is not a directory").into());
     }
     let top = git.toplevel(&real)?;
-    if !top.is_some_and(|top| same_path(&top, &real).unwrap_or(false)) {
+    // As Git spells it, where the file system ignores case: the guard looks
+    // for the path that the link names.
+    let Some(real) = top.filter(|top| same_path(top, &real).unwrap_or(false)) else {
         return Err(format!("{store} is not the root of a Git working tree").into());
-    }
+    };
     let (sidecar_dir, _) = manifest_parts();
     for name in [sidecar_dir.as_str()].into_iter().chain(PRIVATE) {
         let path = join(&real, name.trim_end_matches('/'));

@@ -10,12 +10,11 @@ use crate::base::posix_path::{basename, isabs, join};
 use crate::base::shlex::quote;
 use crate::connection::settings::{self, DENY, Deny, Entries, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing};
-use crate::connection::{codex, exclude, gemini};
-use crate::fsx::path_kind;
+use crate::connection::{aside, codex, exclude, gemini};
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
-    AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, hidden, legacy, reachable,
-    report_used, settings_failed, shown_for, unhidden,
+    APART, AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, hidden, legacy,
+    reachable, report_used, settings_failed, shown_for, unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -108,11 +107,9 @@ pub fn check(
         // `reachable` said why the settings are not checked.
         items.report.incomplete = true;
     }
-    for path in records.common().moved() {
-        if path_kind(path)?.is_some() {
-            let why = "moved out of .codex/ earlier; delete it once you are done with it";
-            report.add("note", format!("{path}: {why}"));
-        }
+    for path in aside::moved(store)? {
+        let why = "moved out of .codex/ earlier; delete it once you are done with it";
+        report.add("note", format!("{path}: {why}"));
     }
     Ok(worktrees.into_iter().map(|tree| tree.top).collect())
 }
@@ -367,6 +364,11 @@ impl Items<'_> {
             let why = "the project tracks it, so link does not add the sidecar for Claude Code";
             self.report
                 .problem("tracked", format!("{}: {why}", settings.path()));
+            return Ok(());
+        }
+        if standing == Standing::Apart {
+            self.report
+                .problem("skipped", format!("{}: {APART}", settings.path()));
             return Ok(());
         }
         if self.shown(tree, standing::SETTINGS, standing, false)? {

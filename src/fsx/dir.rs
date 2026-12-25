@@ -1,14 +1,17 @@
 //! Open directories and the names in them.
 
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::time::Duration;
 
 use rustix::fs::{
     AtFlags, Mode, OFlags, linkat, mkdirat, open, openat, renameat, statat, unlinkat,
 };
+#[cfg(target_os = "linux")]
+use rustix::fs::{StatxFlags, statx};
 use rustix::io::{Errno, retry_on_intr};
 
 use super::Stat;
@@ -102,6 +105,29 @@ impl Dir {
     pub fn make(&self, name: Component, mode: Mode) -> io::Result<Dir> {
         mkdirat(self, name.0, mode)?;
         self.child(name, None)
+    }
+
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        File::from(self.0.try_clone()?).metadata()
+    }
+
+    /// When the directory was made, since the epoch, or None where the file
+    /// system does not keep it.
+    #[cfg(target_os = "linux")]
+    pub fn made(&self) -> Option<Duration> {
+        // Not Metadata::created, which is always an error with musl.
+        let found = statx(self, c"", AtFlags::EMPTY_PATH, StatxFlags::BTIME).ok()?;
+        let kept = found.stx_mask & StatxFlags::BTIME.bits() != 0;
+        let seconds = u64::try_from(found.stx_btime.tv_sec).ok()?;
+        kept.then(|| Duration::new(seconds, found.stx_btime.tv_nsec))
+    }
+
+    /// When the directory was made, since the epoch, or None where the file
+    /// system does not keep it.
+    #[cfg(not(target_os = "linux"))]
+    pub fn made(&self) -> Option<Duration> {
+        let made = self.metadata().ok()?.created().ok()?;
+        made.duration_since(std::time::UNIX_EPOCH).ok()
     }
 
     /// The names in this directory, in order. One that is not UTF-8 is an

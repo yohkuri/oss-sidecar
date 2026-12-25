@@ -125,6 +125,18 @@ fn existing_notes_and_translations_stay() {
 }
 
 #[test]
+fn the_link_names_the_sidecar_as_it_is_spelled() {
+    let fx = built(&[CONFIG]);
+    if !fs::exists(fx.at("FOO-local")).unwrap() {
+        return; // The file system tells them apart.
+    }
+    let ran = adopt(&fx, &["FOO-local", "foo"]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    let linked = fx.git(&["-C", "foo", "config", "oss-sidecar.store"]);
+    assert_eq!(linked, fx.at("foo-local"));
+}
+
+#[test]
 fn without_a_remote_the_public_id_is_given_and_recorded() {
     let fx = built(&[CONFIG]);
     fx.git(&["-C", "foo", "remote", "remove", "origin"]);

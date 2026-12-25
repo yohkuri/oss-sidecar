@@ -535,7 +535,7 @@ fn where_public_checks_the_checkout_given() {
     for cwd in ["foo-local", "home"] {
         let mut command = fx.command(cwd, &["where", "public", "../foo"]);
         let calls = fx.git_calls(&mut command, "$*");
-        let listed = calls.lines().filter(|call| call.ends_with(" remote"));
+        let listed = calls.lines().filter(|call| call.contains(" --get-regexp "));
         assert_eq!(listed.count(), 1, "{cwd}: {calls}");
     }
     // The link leads to the manifest, so it has to hold.
@@ -620,8 +620,9 @@ fn where_public_tells_what_the_search_left_out() {
     assert_eq!(fx.run("foo-local", &["where", "public", "../foo"]), want);
     // Git's failure ends the search, and the notes are still told.
     let mut command = fx.command("foo-local", &["where", "public"]);
-    fx.break_git(&mut command, "=false remote");
-    let line = format!("{failed}oss-sidecar where: git remote: no\n");
+    fx.break_git(&mut command, "=false config -z");
+    let args = r"config -z --name-only --get-regexp ^remote\..*\.(push)?url$";
+    let line = format!("{failed}oss-sidecar where: git {args}: no\n");
     assert_eq!(told(&mut command), (Some(2), String::new(), line));
 }
 
@@ -1018,18 +1019,24 @@ fn tr_status_uses_another_sets_translation() {
     }
     // A change in another set is not ours to record.
     put(&theirs, "# 変\n");
-    let changed = format!("modified docs/guide.md: {theirs} changed after its record");
-    fx.says(1, &[&changed]);
-    let digest = sha256(GUIDE.as_bytes());
-    let named = vec![format!("{changed} (source {digest})")];
-    assert_eq!(fx.status(&["docs/guide.md"]), (Some(1), named));
+    let record = to_record(GUIDE, "docs/guide.md");
+    let changed = |then: &str| {
+        format!("modified docs/guide.md: {theirs} changed after its record; {then} {record}")
+    };
+    let write = format!("write {own}, then run");
+    fx.says(1, &[&changed(&write)]);
+    assert_eq!(
+        fx.status(&["docs/guide.md"]),
+        (Some(1), vec![changed(&write)])
+    );
     let own = fx.record("topic", "# Old\n", "# 旧\n");
     put(&own, "# 旧い\n");
     let edited = format!("modified docs/guide.md: {own} changed after its record");
     let none = format!(
         "{edited}, and no recorded translation applies; keep its changes when you update it"
     );
-    fx.says(1, &[&changed, &none]);
+    let there = format!("{own} is there but not recorded as it is now; once it is right, run");
+    fx.says(1, &[&changed(&there), &none]);
 }
 
 #[test]

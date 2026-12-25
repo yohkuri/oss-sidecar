@@ -49,31 +49,6 @@ impl Stat {
         Mode::from_raw_mode(self.0.st_mode)
     }
 
-    /// The device the entry is on.
-    pub fn dev(&self) -> i64 {
-        // Its type differs between the systems; no device is beyond i64.
-        self.0.st_dev as i64
-    }
-
-    /// The inode.
-    pub fn ino(&self) -> u64 {
-        self.0.st_ino
-    }
-
-    /// When the entry was made, in seconds, as Python's `st_birthtime` gives
-    /// it; None on Linux, where Python has none.
-    #[cfg(target_os = "macos")]
-    pub fn birth(&self) -> Option<f64> {
-        Some(self.0.st_birthtime as f64 + 1e-9 * self.0.st_birthtime_nsec as f64)
-    }
-
-    /// When the entry was made, in seconds, as Python's `st_birthtime` gives
-    /// it; None on Linux, where Python has none.
-    #[cfg(not(target_os = "macos"))]
-    pub fn birth(&self) -> Option<f64> {
-        None
-    }
-
     /// Python's `os.path.samestat`: the same device and inode.
     pub fn same_file(&self, other: &Stat) -> bool {
         self.0.st_dev == other.0.st_dev && self.0.st_ino == other.0.st_ino
@@ -109,22 +84,8 @@ pub fn make_dir(path: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::UNIX_EPOCH;
-
     use super::*;
     use crate::base::testdir::TestDir;
-
-    #[test]
-    fn the_birth_time_is_in_seconds_where_python_has_one() {
-        let dir = TestDir::new();
-        let birth = fstat(&Dir::open(dir.path()).unwrap()).unwrap().birth();
-        assert_eq!(birth.is_some(), cfg!(target_os = "macos"));
-        if let Some(birth) = birth {
-            let created = std::fs::metadata(dir.path()).unwrap().created().unwrap();
-            let want = created.duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
-            assert!((birth - want).abs() < 1e-6, "{birth} {want}");
-        }
-    }
 
     #[test]
     fn only_a_missing_entry_has_no_kind() {

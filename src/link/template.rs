@@ -109,7 +109,8 @@ impl Template {
             return Err(format!("{} is not a template name", quote(name)).into());
         }
         let root = join(home, &format!(".config/oss-sidecar/templates/{name}"));
-        let dir = Dir::open(&root).map_err(|e| match e.kind() {
+        // With the slash, also through a symlink there, as to one's dotfiles.
+        let dir = Dir::open(&format!("{root}/")).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{root}: no such template directory"),
             _ => format!("{root}: {e}"),
         })?;

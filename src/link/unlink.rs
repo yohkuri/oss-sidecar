@@ -15,7 +15,7 @@ use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
 use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Standing, standing};
-use crate::connection::{codex, exclude, gemini};
+use crate::connection::{aside, codex, exclude, gemini};
 use crate::fsx::{path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
 use crate::ownership::{self, Entry, Records, text};
@@ -93,21 +93,20 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         unlinking.items()?;
         unlinking.settings(per_worktree)?;
         unlinking.exclude()?;
-        let moved: Vec<String> = unlinking
+        let stores: Vec<String> = unlinking
             .records
             .common()
-            .moved()
+            .stores()
             .map(str::to_owned)
             .collect();
         if !unlinking.report.dry_run {
             unlinking.records.close()?;
         }
-        for path in moved {
-            if path_kind(&path)?.is_none() {
-                continue;
+        for store in stores {
+            for path in aside::moved(&store)? {
+                let note = format!("moved aside earlier, still in the sidecar: {path}");
+                unlinking.report.add("note", note);
             }
-            let note = format!("moved aside earlier, still in the sidecar: {path}");
-            unlinking.report.add("note", note);
         }
     }
     stashed(git, top, report);
@@ -259,8 +258,9 @@ impl Unlinking<'_> {
             (true, true) => "the main worktree cannot be reached; run unlink again once it is back",
             (false, _) => {
                 "no worktree that can be reached has this Git directory; if its worktree moved, \
-                 run git worktree repair where it is now, or if it is gone for good, git worktree \
-                 prune, and then unlink again"
+                 run git worktree repair in it; if it is gone for good, git worktree prune; if \
+                 another repository has its place, as in a copy of the checkout, delete this Git \
+                 directory; and then unlink again"
             }
         };
         let what = format!("its record keeps {count} item(s)");
@@ -285,10 +285,11 @@ impl Unlinking<'_> {
 
     /// Whether the tool may remove its item at `path`, which stands as `found`,
     /// as Git was asked just now; otherwise it says why not. One that Git no
-    /// longer ignores goes too: it is the likeliest to be committed.
+    /// longer ignores goes too: it is the likeliest to be committed. So does
+    /// what an earlier version wrote in a repository of its own.
     fn may_remove(&mut self, path: &str, found: std::result::Result<Standing, git::Error>) -> bool {
         let why = match found {
-            Ok(Standing::Ignored | Standing::Shown) => return true,
+            Ok(Standing::Ignored | Standing::Shown | Standing::Apart) => return true,
             Ok(Standing::Tracked) => IN_PLACE,
             Ok(Standing::Blocked) => "something else is in the way now",
             Err(e) => return self.failed(path, e),
@@ -505,9 +506,9 @@ impl Unlinking<'_> {
     }
 
     /// Takes the tool's patterns out of the clone's exclude file, but those
-    /// that still hide something left behind, the tool's or not. When
-    /// nothing of the tool's is left, the block's marks go, and the lines
-    /// left in it are the user's.
+    /// that still hide something of the tool's, what leads to the sidecar or
+    /// the settings. When nothing of the tool's is left, the block's marks go,
+    /// and the lines left in it are the user's.
     fn exclude(&mut self) -> Result<()> {
         let mut still: BTreeSet<&str> = self.kept.values().flatten().copied().collect();
         for index in 0..self.trees.len() {
@@ -572,8 +573,8 @@ impl Unlinking<'_> {
     }
 
     /// Adds to `still` the paths in the worktree `self.trees[index]` that
-    /// are there after all, untracked, and reports those that are not the
-    /// tool's.
+    /// are there after all, untracked, and need hiding, and reports those that
+    /// are not the tool's.
     fn left_behind(&mut self, index: usize, still: &mut BTreeSet<&'static str>) {
         let tree = &self.trees[index];
         let mut present: Vec<&'static str> = Vec::new();
@@ -623,18 +624,24 @@ impl Unlinking<'_> {
             self.report.add("left", format!("{config}: {why}"));
         }
         for path in present.into_iter().filter(|path| !tracked.contains(path)) {
-            if path != codex::PATH || codex::has_config(&tree.top) {
+            if kept.is_some_and(|kept| kept.contains(path)) {
+                still.insert(path);
+                continue;
+            }
+            let leads = names_sidecar(&tree.top, path, &stores);
+            // Git overwrites a file that it ignores without asking.
+            if leads || path == settings::PATH {
                 still.insert(path);
             }
-            let owned = kept.is_some_and(|kept| kept.contains(path));
-            if !owned && path != settings::PATH {
-                let at = join(&tree.top, path);
-                // The guard no longer looks for it.
-                let leads = names_sidecar(&tree.top, path, &stores);
-                let leads = if leads { LEADS } else { "" };
-                let why = format!("{at}: not the tool's; unlink leaves it{leads}");
-                self.report.add("left", why);
+            // A dry run finds the tool's own entries still in the settings.
+            if path == settings::PATH && (!leads || self.report.dry_run) {
+                continue;
             }
+            let at = join(&tree.top, path);
+            // The guard no longer looks for it.
+            let leads = if leads { LEADS } else { "" };
+            let why = format!("{at}: not the tool's; unlink leaves it{leads}");
+            self.report.add("left", why);
         }
     }
 }

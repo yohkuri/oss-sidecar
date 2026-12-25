@@ -303,7 +303,11 @@ fn a_write_to_this_branch_note_is_no_change() {
 fn a_write_to_another_branch_note_is_told_now() {
     let fx = Fx::new();
     let other = topic_note(&fx);
+    let mut edit = write_payload(&other);
+    edit["tool_name"] = json!("Edit");
+    let edited = call(&fx, "claude", "PostToolUse", edit);
     let out = call(&fx, "claude", "PostToolUse", write_payload(&other));
+    assert_eq!(edited.json, out.json);
     assert_eq!(
         out.json["hookSpecificOutput"]["hookEventName"],
         "PostToolUse"
@@ -408,6 +412,8 @@ fn antigravity_skips_a_failed_write() {
     let fields = json!({"toolCall": tool, "error": "target not found"});
     call(&fx, "antigravity", "PostToolUse", fields);
     assert_eq!(invocation(&fx, 1).json, json!({}));
+    call(&fx, "antigravity", "PostToolUse", json!({"toolCall": tool}));
+    assert!(antigravity_context(&invocation(&fx, 1)).contains("another branch"));
 }
 
 #[test]
@@ -466,10 +472,21 @@ fn a_branch_change_with_a_missing_note() {
     assert_eq!(out.notices(), want);
     assert_eq!(claude(&fx, "Stop").json, json!({}));
     let context = claude(&fx, "UserPromptSubmit").context();
-    assert_eq!(
-        context,
-        [want, line_for(&fx.note_at("topic.md"), "missing")]
-    );
+    assert_eq!(context, [line_for(&fx.note_at("topic.md"), "missing")]);
+}
+
+#[test]
+fn the_next_turn_hears_how_the_note_is_by_then() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    commit_checkout(&fx, "a.txt");
+    let notices = claude(&fx, "Stop").notices();
+    assert!(notices.contains("note for main is stale"), "{notices}");
+    // Another session wrote it meanwhile.
+    fx.write_note(&fx.head());
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context, [line_for(&fx.note(), "fresh")]);
+    assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
 }
 
 #[test]
@@ -664,6 +681,16 @@ fn a_slow_status_costs_none_of_the_other_notices() {
     // Told once, however it gives no answer.
     let failed = "case \"$*\" in *'status --porcelain -z --untracked-files=all') exit 128;; esac";
     assert_eq!(claude_with(&fx, "Stop", failed, ROOMY).json, json!({}));
+}
+
+#[test]
+fn without_time_for_a_status_the_next_stop_looks() {
+    let fx = Fx::new();
+    draft(&fx, "x\n");
+    // Less than Stop keeps for what follows.
+    assert_eq!(claude_with(&fx, "Stop", "", "1900").json, json!({}));
+    let notices = claude(&fx, "Stop").notices();
+    assert!(notices.contains("draft.md"), "{notices}");
 }
 
 // --- The next turn -----------------------------------------------------------
@@ -955,7 +982,7 @@ fn a_relink_cut_off_is_caught_by_stop() {
     call(&fx, "claude", "Stop", json!({"stop_hook_active": false}));
     assert_eq!(fx.read("foo/.codex/config.toml"), want(&fx));
     // The tool's own earlier content goes.
-    assert!(fx.record().get("moved").is_none(), "{}", fx.record());
+    assert!(!fs::exists(fx.at("foo-local/.state/moved")).unwrap());
 }
 
 #[test]

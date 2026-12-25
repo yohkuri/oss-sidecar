@@ -193,7 +193,7 @@ enum Reach {
 fn away(path: &str, why: NoWorktree) -> String {
     let next = match why {
         NoWorktree::Missing => {
-            "; if it moved, run git worktree repair where it is now, and if it is gone for good, \
+            "; if it moved, run git worktree repair in it, and if it is gone for good, \
              git worktree prune drops its record too"
         }
         NoWorktree::NotARoot => {
@@ -240,8 +240,9 @@ impl<'t> Checkout<'t> {
     fn with(git: &Git, top: &'t str, common_dir: String) -> Result<Checkout<'t>, Error> {
         let worktrees = git.worktrees(top)?;
         if worktrees.first().is_none_or(|main| main.bare) {
-            let why = "a bare repository with worktrees is not supported".to_owned();
-            return Err(Error::Refused(why));
+            let why = "a bare repository with worktrees is not supported; if this clone was not \
+                       made bare, git config core.bare false mends it";
+            return Err(Error::Refused(why.to_owned()));
         }
         let main = git.main_root(top, &common_dir, &worktrees)?;
         Ok(Checkout {
@@ -574,7 +575,8 @@ mod tests {
         ]);
         l.fx.setup(&["-C", "bare", "remote", "add", "origin", ORIGIN]);
         let got = l.resolve_from(&l.at("foo-local"), "topic").unwrap_err();
-        let want = "a bare repository with worktrees is not supported";
+        let want = "a bare repository with worktrees is not supported; if this clone was not \
+                    made bare, git config core.bare false mends it";
         assert_eq!(got.to_string(), want);
     }
 

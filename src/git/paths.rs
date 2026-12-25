@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use memchr::memmem;
+
 use super::run::{Call, Error, Git, decode, failed};
 use crate::base::posix_path::{below, join};
 
@@ -290,7 +292,7 @@ fn at_or_below(name: &str, path: &str, ignore_case: bool) -> bool {
 
 /// Whether `text`, which is not empty, is somewhere in `data`.
 pub fn holds(data: &[u8], text: &str) -> bool {
-    data.windows(text.len()).any(|part| part == text.as_bytes())
+    memmem::find(data, text.as_bytes()).is_some()
 }
 
 #[cfg(test)]

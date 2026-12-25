@@ -307,10 +307,6 @@ fn a_changed_config_is_moved_aside_and_restored_after_a_tool() {
     assert!(moved.starts_with("/foo-local/.state/moved/"), "{moved}");
     assert_eq!(done[1], "restored /wt/.codex/config.toml.");
     fx.connected("wt", "foo-local");
-    assert_eq!(
-        fx.record()["moved"],
-        json!([fx.at(moved.trim_start_matches('/'))])
-    );
     assert!(!repair::codex_drifted(
         &fx.at("wt"),
         Some(&fx.at("foo-local"))
@@ -377,6 +373,25 @@ fn other_files_are_left_for_link() {
         ["/wt/.codex/extra.toml was not written by the tool; `oss-sidecar link` moves it aside."]
     );
     assert_eq!(fx.read("wt/.codex/extra.toml"), "mine\n");
+}
+
+#[test]
+fn a_deny_that_link_does_not_write_is_not_asked_for() {
+    let fx = new_worktree();
+    without_deny(&fx);
+    fx.git(&["-C", "foo/.claude", "init", "-q"]);
+    let found = repair(&fx, "wt", When::SessionStart);
+    assert_eq!(
+        lines(&fx, &found.start_problems),
+        [
+            "/wt/.codex/ was not created, since /foo/.claude/settings.local.json lacks Edit(/.codex/**), and is in a repository of its own, where the tool writes nothing; run `oss-sidecar link`."
+        ]
+    );
+    // As that says, and from then on nothing is left to say.
+    fx.link("foo", &[]);
+    assert!(fx.exists("wt/.codex/config.toml"));
+    let found = repair(&fx, "wt", When::SessionStart);
+    assert!(found.start_problems.is_empty(), "{found:?}");
 }
 
 #[test]

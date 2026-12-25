@@ -454,6 +454,8 @@ fn tr_promote_copies_nothing_while_a_record_cannot_be_used() {
 
 /// How `tr prune` says what to do with what it keeps.
 const BY_HAND: &str = "remove it by hand if you do not need it";
+const UNSHARED: &str = "no other set keeps this translation; oss-sidecar tr promote copies it into the \
+                    set of a branch whose source it matches";
 const ONLY: &str = "# only\n";
 const ONLY_JA: &str = "# 唯一\n";
 
@@ -522,7 +524,7 @@ fn tr_prune_removes_what_another_set_keeps_and_lists_the_rest() {
     let guide = fx.set("gone", "docs/guide-ja.md");
     let only = fx.set("gone", "only-ja.md");
     let removed = format!("{guide}, which main keeps");
-    let kept = format!("kept {only}: no other set keeps this translation; {BY_HAND}");
+    let kept = format!("kept {only}: {UNSHARED}; {BY_HAND}");
     // A dry run takes no lock, and changes nothing, not even the empty
     // directories that a run removes.
     fs::create_dir_all(fx.set("gone", "empty/inner")).unwrap();
@@ -607,7 +609,7 @@ fn tr_prune_removes_a_translation_of_a_former_version() {
     // other set has the current version's, or the document is gone.
     let kept = |fx: &Translated, path: &str, text: &str| {
         let (code, out, _) = fx.prune(&[]);
-        let why = format!("kept {path}: no other set keeps this translation; {BY_HAND}");
+        let why = format!("kept {path}: {UNSHARED}; {BY_HAND}");
         assert_eq!((code, lines(&out)), (Some(1), vec![why]));
         assert_eq!(fs::read_to_string(path).unwrap(), text);
     };
@@ -697,9 +699,7 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
     fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(code, Some(1));
     assert!(
-        lines(&out).contains(&format!(
-            "kept {guide}: no other set keeps this translation; {BY_HAND}"
-        )),
+        lines(&out).contains(&format!("kept {guide}: {UNSHARED}; {BY_HAND}")),
         "{out}"
     );
     assert_eq!(fs::read_to_string(&guide).unwrap(), DOC_JA);

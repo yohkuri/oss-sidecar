@@ -4,6 +4,7 @@
 mod support;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 
 use support::executable;
 use support::fresh::Ran;
@@ -58,7 +59,11 @@ fn creates_commits_and_links() {
     let ran = new(&fx, &["foo"]);
     assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""), "{ran:?}");
     let store = fx.at("foo-local");
-    ran.says("created", &[&store, "built-in template", "first commit"]);
+    let public = "for github.com/example/foo";
+    ran.says(
+        "created",
+        &[&store, public, "built-in template", "first commit"],
+    );
     ran.says("set", &[&format!("oss-sidecar.store = {store}")]);
     let files = git_in(&fx, "foo-local", &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert_eq!(files, ".gitignore\n.sidecar/manifest.toml\nconfig.md");
@@ -166,6 +171,8 @@ fn public_without_a_remote() {
     let fx = checkout();
     git_in(&fx, "foo", &["remote", "remove", "origin"]);
     failed_without_sidecar(&fx, &new(&fx, &["foo"]), "has no remote; pass --public");
+    let ran = new(&fx, &["foo", "--public", "github.com/example/bare.git"]);
+    failed_without_sidecar(&fx, &ran, "ends in .git");
     let ran = new(&fx, &["foo", "--public", "github.com/example/bare"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let bound = git_in(&fx, "foo", &["config", "oss-sidecar.public"]);
@@ -338,6 +345,18 @@ fn a_failed_commit_removes_only_what_it_made() {
 }
 
 #[test]
+fn a_place_it_cannot_write_is_named() {
+    let fx = checkout();
+    if fx.as_root() {
+        return; // Root writes there all the same.
+    }
+    fx.chmod(".", 0o555);
+    let ran = new(&fx, &["foo"]);
+    fx.chmod(".", 0o755);
+    failed_without_sidecar(&fx, &ran, &format!("{}: ", fx.at("foo-local")));
+}
+
+#[test]
 fn a_git_template_directory_adds_nothing() {
     let fx = checkout();
     fs::create_dir_all(fx.at("template/hooks")).unwrap();
@@ -482,6 +501,9 @@ fn a_personal_template() {
     let script = format!("{root}/scripts/run");
     put(&script, "");
     executable(&script, "#!/bin/sh\n", 0o700);
+    // As by what manages one's dotfiles.
+    fs::rename(&root, fx.at("ja")).unwrap();
+    symlink(fx.at("ja"), &root).unwrap();
     let ran = new(&fx, &["foo", "--template", "ja"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &[&fx.at("foo-local"), "from the ja template"]);

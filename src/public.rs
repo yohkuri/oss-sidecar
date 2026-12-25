@@ -10,6 +10,7 @@
 use std::fmt;
 
 use crate::git::{self, Git, SSH_PORT};
+use crate::github;
 use crate::rt::Expired;
 
 /// Where an explicit `link` records the planned `public` of a checkout
@@ -177,14 +178,12 @@ fn without_user(authority: &str) -> Option<&str> {
 }
 
 /// The host that `ssh -G` names for the host alias `host`, if it resolves
-/// to the default port.
+/// to one as [`github::over_ssh`] has it.
 fn resolved_alias(
     host: &str,
     resolve_ssh: &mut impl FnMut(&str) -> Resolved,
 ) -> Result<Option<String>, Expired> {
-    Ok(resolve_ssh(host)?
-        .filter(|&(_, port)| port == SSH_PORT)
-        .map(|(host, _)| host))
+    Ok(resolve_ssh(host)?.and_then(|(host, port)| github::over_ssh(&host, port)))
 }
 
 /// The public ID that a fetch URL names, preferring the host an SSH alias
@@ -225,7 +224,7 @@ pub fn matches(
         return Ok(false);
     }
     let real = resolved_alias(&remote.host, &mut resolve_ssh)?;
-    Ok(real.is_some_and(|host| host.to_lowercase() == key.0))
+    Ok(real.is_some_and(|host| host == key.0))
 }
 
 /// Whether the fetch URL of any of the remotes `names` names `public`.
@@ -283,12 +282,13 @@ mod tests {
         Ok(None)
     }
 
-    /// `gh` and `gh-upper` are aliases of github.com, `gh-alt` of its port
-    /// 2222, and `gl` of gitlab.com.
+    /// `gh` and `gh-upper` are aliases of github.com, `gh-443` of its route
+    /// over the HTTPS port, `gh-alt` of its port 2222, and `gl` of gitlab.com.
     fn aliases(host: &str) -> Resolved {
         Ok(match host {
             "gh" => Some(("github.com".to_owned(), 22)),
             "gh-upper" => Some(("GitHub.com".to_owned(), 22)),
+            "gh-443" => Some(("ssh.github.com".to_owned(), 443)),
             "gl" => Some(("gitlab.com".to_owned(), 22)),
             "gh-alt" => Some(("github.com".to_owned(), 2222)),
             _ => None,
@@ -449,6 +449,9 @@ mod tests {
             id("gh:example/foo.git").as_deref(),
             Some("github.com/example/foo")
         );
+        for url in ["gh-upper:example/foo", "gh-443:example/foo.git"] {
+            assert_eq!(id(url).as_deref(), Some("github.com/example/foo"), "{url}");
+        }
         assert_eq!(
             id("gh-alt:example/foo").as_deref(),
             Some("gh-alt/example/foo")
@@ -505,14 +508,20 @@ mod tests {
 
     #[test]
     fn a_checkout_whose_remotes_git_cannot_list_is_an_error() {
-        let fx = Fixture::new();
+        let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
         let check = mismatch(&fx.git(), &foo(), fx.path());
-        assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
+        // Not the binding, which this Git cannot read either.
+        let listing = |why: &str| why.contains("--get-regexp");
+        assert!(
+            matches!(&check, Err(git::Error::Failed(why)) if listing(why)),
+            "{check:?}"
+        );
     }
 
     #[test]
     fn a_checkout_whose_binding_git_cannot_read_is_an_error() {
-        let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
+        // Outside a repository Git lists no remote, and has no config of its own.
+        let fx = Fixture::new();
         let check = mismatch(&fx.git(), &foo(), fx.path());
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }
