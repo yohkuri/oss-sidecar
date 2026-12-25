@@ -303,8 +303,8 @@ impl Start<'_> {
         if found.replaced && call.agent == Agent::Codex {
             let top = self.top;
             call.notices.push(format!(
-                "{PREFIX}this session already loaded {top}/.codex/config.toml as it was before; \
-                 quit Codex and start it again."
+                "{PREFIX}Codex may have loaded {top}/.codex/config.toml as it was before; quit it \
+                 and start a new session."
             ));
         }
         let from = call.notices.len();

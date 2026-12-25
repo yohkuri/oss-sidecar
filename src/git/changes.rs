@@ -1,5 +1,5 @@
 //! What changed in a worktree since HEAD, and what a commit held: Python's
-//! `git.status_v2`, and the `cat-file --batch` of the translations hooks.
+//! `git.status_v2`, and `cat-file --batch`.
 
 use std::time::Duration;
 
@@ -84,37 +84,50 @@ impl Git<'_> {
             input.push_str(path);
             input.push('\0');
         }
+        self.blobs(top, &input, Some(timeout), |blob| blob.map(sha256))
+    }
+
+    /// What `read` makes of the content of each object that `names` names, a
+    /// NUL after each, in the repository at `top`; it gets None for one that is
+    /// missing or no blob. One Git reads them all.
+    pub(super) fn blobs<T>(
+        &self,
+        top: &str,
+        names: &str,
+        timeout: Option<Duration>,
+        mut read: impl FnMut(Option<&[u8]>) -> T,
+    ) -> Result<Vec<T>, Error> {
         let call = Call {
-            timeout: Some(timeout),
-            input: Some(input.as_bytes()),
+            timeout,
+            input: Some(names.as_bytes()),
             ..Call::CHECKED
         };
         let output = self.run(&["cat-file", "--batch", "-Z"], top, call)?;
         let short = || Error::Failed("git cat-file --batch: the output ends early".to_owned());
         let mut rest = output.stdout.as_slice();
-        let mut digests = Vec::with_capacity(paths.len());
-        for _ in paths {
+        let mut found = Vec::new();
+        for _ in names.split_terminator('\0') {
             let end = rest.iter().position(|&b| b == 0).ok_or_else(short)?;
             let header = &rest[..end];
             rest = &rest[end + 1..];
             // `<name> missing` and `<name> ambiguous` end in no size.
             let mut fields = header.split(|&b| b == b' ');
-            let found = match (fields.next(), fields.next(), fields.next(), fields.next()) {
+            let object = match (fields.next(), fields.next(), fields.next(), fields.next()) {
                 (Some(_), Some(kind), Some(size), None) => str::from_utf8(size)
                     .ok()
                     .and_then(|size| size.parse::<usize>().ok())
                     .map(|size| (kind, size)),
                 _ => None,
             };
-            let Some((kind, size)) = found else {
-                digests.push(None);
+            let Some((kind, size)) = object else {
+                found.push(read(None));
                 continue;
             };
             let data = rest.get(..size).ok_or_else(short)?;
             rest = rest.get(size + 1..).ok_or_else(short)?;
-            digests.push((kind == b"blob").then(|| sha256(data)));
+            found.push(read((kind == b"blob").then_some(data)));
         }
-        Ok(digests)
+        Ok(found)
     }
 }
 

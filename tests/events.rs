@@ -357,6 +357,23 @@ fn this_branch_note_through_a_symlinked_directory() {
 }
 
 #[test]
+fn a_note_is_known_through_a_symlink_of_any_name() {
+    let fx = Fx::new();
+    let other = topic_note(&fx);
+    symlink(&other, fx.at("current")).unwrap();
+    let out = call(
+        &fx,
+        "claude",
+        "PostToolUse",
+        write_payload(&fx.at("current")),
+    );
+    let [line] = &out.context()[..] else {
+        panic!("{:?}", out.json)
+    };
+    assert!(line.contains(&other), "{line}");
+}
+
+#[test]
 fn codex_patch_paths_are_relative_to_the_session() {
     let fx = Fx::new();
     let other = topic_note(&fx);
@@ -829,8 +846,16 @@ fn a_codex_that_became_the_projects_is_looked_into_once() {
         let items = items.as_array().unwrap().clone();
         items.iter().any(|item| item["path"] == ".codex")
     };
+    for file in ["a", "b", "c"] {
+        put(&fx.at(&format!("foo/.codex/skills/{file}")), file);
+    }
+    fx.git(&["-C", "foo", "add", ".codex/skills"]);
     assert!(recorded());
-    assert_eq!(call(&fx, "claude", "PostToolUse", bash()).json, json!({}));
+    let (out, calls) = git_calls(&fx, "claude", "PostToolUse", bash());
+    assert_eq!(out.json, json!({}));
+    // One Git reads all that the project has there.
+    let read = calls.iter().filter(|call| call.contains("cat-file"));
+    assert_eq!(read.count(), 1, "{calls:?}");
     assert_eq!(fx.read("foo/.codex/config.toml"), "theirs = 1\n");
     assert!(!recorded());
     let (_, calls) = git_calls(&fx, "claude", "PostToolUse", bash());
@@ -853,7 +878,10 @@ fn what_is_left_in_a_codex_of_the_projects_is_told_and_stays_recorded() {
     // The tool's file, beside one of theirs.
     put(&fx.at("foo/.codex/hooks.json"), "{}");
     fx.git(&["-C", "foo", "add", ".codex/hooks.json"]);
-    left(&notices(&call(&fx, "claude", "PostToolUse", bash())));
+    let (out, calls) = git_calls(&fx, "claude", "PostToolUse", bash());
+    left(&notices(&out));
+    // However much the project has there, it is not read in vain.
+    assert!(!calls.iter().any(|c| c.contains("cat-file")), "{calls:?}");
     assert_eq!(fx.read("foo/.codex/config.toml"), want(&fx));
     assert_eq!(call(&fx, "claude", "PostToolUse", bash()).json, json!({}));
     fx.git(&["-C", "foo", "rm", "-q", "--cached", ".codex/hooks.json"]);

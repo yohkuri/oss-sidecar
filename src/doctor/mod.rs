@@ -11,6 +11,7 @@ pub mod global;
 pub mod sidecar;
 
 use crate::NAME;
+use crate::base::shlex::quote;
 use crate::fsx::same_path;
 use crate::report::Report;
 
@@ -33,10 +34,13 @@ impl Others {
 
     /// Notes each of them for the hooks of `name`.
     fn note(self, name: &str, report: &mut Report) {
+        let this = std::env::current_exe().unwrap_or_default();
+        let this = this.to_string_lossy();
+        let this = quote(&this);
         for exe in self.0 {
             let why = format!(
                 "{name}: its hooks run {exe}, which is not this {NAME}; if it is an older one, \
-                 update it, or register this one with {NAME} setup {name}"
+                 update it, or register this one with {NAME} setup {name} --exe {this}"
             );
             report.add("note", why);
         }

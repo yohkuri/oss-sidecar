@@ -296,8 +296,9 @@ sidecar needs a grant.
   through without the grant, since the session they continue may belong to
   another checkout, and says so. It refuses `-C`, `--cd`, `--worktree`,
   `--remote`, `--cloud` and other subcommands such as `login`; every other
-  option goes to Codex as it is. It also refuses while a `.codex/` there holds
-  untracked files other than the tool's, and says why.
+  option goes to Codex as it is, but `--help` alone, which describes this
+  command. It also refuses while a `.codex/` there holds untracked files other
+  than the tool's, and says why.
 - **`/cd` in Codex takes the grant along** to another checkout. Quit and run
   `oss-sidecar codex` there instead.
 - **A checkout you trust** also grants the sidecar to sessions started without
@@ -448,7 +449,7 @@ SIGTERM or SIGHUP ended it. `doctor`, `tr status` and the `handoff` commands
 print one line per finding. `oss-sidecar hook` and `oss-sidecar guard` are what
 the registered hooks call; you do not run them yourself. `guard` exits 1 to stop
 the Git command, and `hook` always exits 0. `codex` exits 2 when it does not
-start Codex, and otherwise as Codex does.
+start Codex, 0 for `--help` alone, and otherwise as Codex does.
 
 ### Finding the checkout
 

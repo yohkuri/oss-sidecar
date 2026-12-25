@@ -209,10 +209,18 @@ pub fn link(
     }
     // One that Git gives no answer for, doctor tells of.
     let state = standing(git, store, standing::STATE);
-    if state.is_ok_and(|standing| standing != Standing::Ignored) {
+    if let Ok(state) = state
+        && state != Standing::Ignored
+    {
         let path = join(store, standing::STATE.item);
-        let why = "not an ignored, untracked directory in the sidecar, so hooks keep no state \
-                   there, and tell little; have the sidecar's .gitignore list /.state/";
+        let tracked = match state {
+            Standing::Tracked => ", and take it out of Git with git rm -r --cached .state",
+            _ => "",
+        };
+        let why = format!(
+            "not an ignored, untracked directory in the sidecar, so hooks keep no state there, \
+             and tell little; have the sidecar's .gitignore list /.state/{tracked}"
+        );
         connection
             .report
             .problem("not-ignored", format!("{path}: {why}"));

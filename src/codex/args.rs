@@ -82,7 +82,7 @@ pub fn parse(args: &[impl AsRef<str>]) -> Result<Launch, String> {
         markers: false,
         profiles: Vec::new(),
     };
-    let mut exec = false;
+    let mut inner = false;
     // Whether the word may be the value of the option before it.
     let mut value = false;
     for (at, word) in args.iter().enumerate() {
@@ -96,8 +96,8 @@ pub fn parse(args: &[impl AsRef<str>]) -> Result<Launch, String> {
         } else {
             // Also after an option, which may take none. The words after it
             // are its own.
-            exec |= matches!(*word, "exec" | "e");
-            if !exec && !value && SUBCOMMANDS.contains(word) {
+            inner |= matches!(*word, "exec" | "e" | "resume" | "fork");
+            if !inner && !value && SUBCOMMANDS.contains(word) {
                 return Err(format!(
                     "{NAME} codex starts sessions; run codex {word} directly"
                 ));
@@ -283,6 +283,9 @@ mod tests {
         refused(&["a prompt", "mcp"], "codex mcp");
         is_new(true, &["exec", "login"]);
         is_new(true, &["exec", "help"]);
+        // The prompt of a session that goes on.
+        is_new(false, &["resume", "id", "review"]);
+        is_new(false, &["fork", "id", "help"]);
     }
 
     #[test]

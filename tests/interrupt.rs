@@ -120,6 +120,25 @@ fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
 }
 
 #[test]
+fn a_child_without_a_time_limit_is_stopped_after_it_closed_its_output() {
+    let fx = Linked::checkout();
+    let pid = fx.at("pid");
+    let first = format!(
+        "case \"$*\" in *commit*) exec >&- 2>&-; echo $$ > '{pid}'; exec /bin/sleep 30;; esac"
+    );
+    let git = fx.git_after("wrapped", &first);
+    let child = start(
+        fx.command(".", &["new", "foo"])
+            .env("PATH", format!("{git}:{}", fx.at("bin"))),
+    );
+    let waited = written(&pid);
+    kill(&child, libc::SIGTERM);
+    interrupted_with(143, child);
+    assert!(gone(waited));
+    assert!(!fs::exists(fx.at("foo-local")).unwrap());
+}
+
+#[test]
 fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
     let fx = Linked::checkout();
     let lock = fx.at("foo/.git/oss-sidecar/lock");

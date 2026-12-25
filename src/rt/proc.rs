@@ -44,6 +44,8 @@ const READ_SIZE: usize = 64 * 1024;
 /// The pauses of a wait for a child to exit.
 const FIRST_PAUSE: Duration = Duration::from_millis(1);
 const LONGEST_PAUSE: Duration = Duration::from_millis(50);
+/// Longer than any child runs, for a wait that only has to notice a signal.
+const NO_LIMIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How to run a child, beyond its arguments.
 #[derive(Debug, Default, Clone, Copy)]
@@ -379,11 +381,13 @@ fn feed(pipe: &mut Option<ChildStdin>, input: &mut &[u8]) -> Result<(), Error> {
 }
 
 /// The child's exit code once it exits, reaped; `Timeout` when `limit`
-/// comes first, and `Interrupted` after a signal. Without a limit a signal
-/// does not end the wait: from a terminal, the child had it too.
+/// comes first, and `Interrupted` after a signal, which the child may not have
+/// got.
 fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Result<i32, Error> {
-    let Some(limit) = limit else {
-        return reap(child, watch);
+    let limit = match limit {
+        Some(limit) => limit,
+        None if interrupt::taken_over() => Instant::now() + NO_LIMIT,
+        None => return reap(child, watch),
     };
     let pid = child.id() as libc::pid_t;
     let ended = pause_until(limit, || {

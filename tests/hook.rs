@@ -565,7 +565,7 @@ fn codex_and_antigravity_restore_at_session_start() {
     // Codex reads it before the hook runs.
     let loaded = |out: &Out| {
         let notices = out.notices();
-        notices.contains("quit Codex and start it again")
+        notices.contains("quit it and start a new session")
     };
     for agent in ["codex", "claude", "antigravity"] {
         put(&config, "changed = 1\n");

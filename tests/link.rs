@@ -300,6 +300,16 @@ fn a_sidecar_that_does_not_ignore_its_state_is_told() {
     );
     put(&fx.at("foo-local/.gitignore"), "/.state/\n");
     assert_eq!(fx.link("foo", &[]).code, Some(0));
+    // Which no rule changes for what Git has already.
+    put(&fx.at("foo-local/.state/x"), "");
+    fx.git(&["-C", "foo-local", "add", "-f", ".state/x"]);
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    let remedy = "git rm -r --cached .state";
+    assert!(
+        ran.lines.iter().any(|line| line.1.contains(remedy)),
+        "{ran:?}"
+    );
 }
 
 // --- which checkout -----------------------------------------------------------

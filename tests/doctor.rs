@@ -266,8 +266,14 @@ fn another_executable_than_this_one_is_noted_once() {
         "note: claude: its hooks run {}, which is not this oss-sidecar",
         tool(&fx)
     );
+    let this = env!("CARGO_BIN_EXE_oss-sidecar");
     let noted = findings.iter().filter(|line| line.starts_with(&start));
-    assert_eq!((code, noted.count()), (0, 1), "{findings:?}");
+    let noted: Vec<_> = noted.collect();
+    assert_eq!((code, noted.len()), (0, 1), "{findings:?}");
+    assert!(
+        noted[0].ends_with(&format!("setup claude --exe {this}")),
+        "{noted:?}"
+    );
 
     // The guard's, also without --global.
     let fx = linked();
@@ -1145,7 +1151,7 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
     fs::remove_file(fx.at(&format!("foo/.git/objects/{dir}/{rest}"))).unwrap();
     let foo = fx.at("foo");
     let unread = format!(
-        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; git cat-file"
+        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; Git cannot read"
     );
     finds(&fx, 2, &[&unread]);
     let (_, found) = findings(&mut fx.command("foo", &["doctor"]));

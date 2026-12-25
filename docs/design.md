@@ -441,18 +441,20 @@ These are the user's own instructions for this project, from <config.md path> in
   and otherwise asks for `link`. A `config.toml` there that holds the sidecar's
   path, but was changed or is not the tool's, stays, and `link` and `doctor`
   report it; if the record lists the `.codex/`, it goes on doing so, and the
-  pattern that hides it stays too. `link` and `unlink` also drop an item whose
-  place a file, a symlink or a directory of someone else's took. When no
-  worktree has a `.codex/` of the tool's any more, `link` also takes out the
-  deny for it, if the tool added it, but not while a worktree is out of reach.
-  Until one of them runs, `doctor` reports the record. While a tracked path in
-  the index or at HEAD holds the path of the sidecar or of an earlier one, as
-  after a `git add -f`, the item stays in the record, whatever is in the
-  worktree, and both report it: the guard goes on checking the clone, and stops
-  a push of that commit. So does an item that the tool wrote and that is in the
-  worktree in place of the project's own. A later commit that takes the path out
-  leaves it in the history, which `unlink` does not look into, so the commit
-  that holds it has to be amended or rebased first.
+  pattern that hides it stays too. They say nothing where the project tracks
+  that `config.toml` itself: the guard stops the path once it is staged, and
+  `unlink` tells of it. `link` and `unlink` also drop an item whose place a
+  file, a symlink or a directory of someone else's took. When no worktree has a
+  `.codex/` of the tool's any more, `link` also takes out the deny for it, if
+  the tool added it, but not while a worktree is out of reach. Until one of them
+  runs, `doctor` reports the record. While a tracked path in the index or at
+  HEAD holds the path of the sidecar or of an earlier one, as after a
+  `git add -f`, the item stays in the record, whatever is in the worktree, and
+  both report it: the guard goes on checking the clone, and stops a push of that
+  commit. So does an item that the tool wrote and that is in the worktree in
+  place of the project's own. A later commit that takes the path out leaves it
+  in the history, which `unlink` does not look into, so the commit that holds it
+  has to be amended or rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -797,8 +799,8 @@ where the two are the same.
   in Claude Code and Codex, and so do `link` and `doctor`. No session's file is
   ever deleted by the tool. With no session open, you can delete all of
   `sessions/`; a session resumed later then starts without what it knew. Beside
-  it are `hook-errors.log`, which goes once you read it, and `moved/`, which
-  holds files of yours that were in `.codex/`.
+  it are `hook-errors.log`, for you to delete once you read it, and `moved/`,
+  which holds files of yours that were in `.codex/`.
 
 ### Event mapping
 
@@ -2114,6 +2116,8 @@ oss-sidecar --version                                      print the version
   per finding, starting with its state. `--dry-run` prints the actions without
   taking them. `guard` exits 1 to stop the Git command, `hook` always exits 0,
   and `codex` exits 2 when it does not start Codex and otherwise as Codex does.
+  `--help` or `-h` as its only argument is the wrapper's own, which it answers
+  with 0.
 
 - **Finding the checkout.** Run from the sidecar without an argument, `link`
   looks in two places: the directory beside the sidecar named after the last

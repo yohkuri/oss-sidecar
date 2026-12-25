@@ -376,11 +376,12 @@ impl<'r> Repair<'r> {
         let mut leaks = Report::new();
         let item = records.worktree(git_dir).item(codex::NAME);
         let found = codex::inspect(self.top, item, self.store())?;
-        let left = gives_away(self.git, self.top, codex::PATH, &stores, &mut leaks)
-            || !matches!(
-                among_theirs(self.git, self.top, &found, &stores)?,
-                AmongTheirs::Nothing
-            );
+        // First what one look tells, since the other reads all that the project
+        // tracks there.
+        let left = !matches!(
+            among_theirs(self.git, self.top, &found, &stores)?,
+            AmongTheirs::Nothing
+        ) || gives_away(self.git, self.top, codex::PATH, &stores, &mut leaks);
         if left {
             let path = join(self.top, codex::PATH);
             let problem = format!(

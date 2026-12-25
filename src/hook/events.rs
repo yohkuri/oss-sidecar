@@ -63,8 +63,12 @@ pub(super) fn run(
     } else {
         Vec::new()
     };
-    // Notes, documents and translations all are.
-    written.retain(|path| path.ends_with(".md"));
+    // Notes, documents and translations all are, though a symlink to one may
+    // have any name.
+    written.retain(|path| {
+        let real = || realpath(&join(cwd, path));
+        path.ends_with(".md") || real().is_ok_and(|real| real.ends_with(".md"))
+    });
     if post_tool && written.is_empty() && !watch {
         return Ok(());
     }
