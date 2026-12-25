@@ -186,26 +186,26 @@ fn first_line(path: &str) -> Option<String> {
     str::from_utf8(line).ok().map(str::to_owned)
 }
 
-/// The full commit id of HEAD, or None before the first commit. An error
-/// when HEAD names an object that is no readable commit, or Git fails.
-pub fn head_commit(git: &Git, worktree: &str) -> Result<Option<String>, git::Error> {
+/// HEAD as a note's `head:` names it: its full commit id, or [`UNBORN`]
+/// before the first commit. An error when HEAD names an object that is no
+/// readable commit, or Git fails.
+pub fn head_commit(git: &Git, worktree: &str) -> Result<String, git::Error> {
     let args = ["rev-parse", "-q", "--verify", "HEAD^{commit}"];
     if let Some(head) = git.ask_text(&args, worktree)? {
-        return Ok(Some(head));
+        return Ok(head);
     }
     if git.has_head(worktree)? {
         return Err(git::Error::Failed(format!(
             "{worktree}: HEAD names no readable commit"
         )));
     }
-    Ok(None)
+    Ok(UNBORN.to_owned())
 }
 
-/// HEAD as a note's `head:` names it, a commit id or [`UNBORN`], or None
-/// when it cannot be read.
+/// HEAD as [`head_commit`] gives it, or None when it cannot be read.
 pub fn head_snapshot(git: &Git, worktree: &str) -> Result<Option<String>, Expired> {
     match head_commit(git, worktree) {
-        Ok(head) => Ok(Some(head.unwrap_or_else(|| UNBORN.to_owned()))),
+        Ok(head) => Ok(Some(head)),
         Err(git::Error::Expired) => Err(Expired),
         Err(_) => Ok(None),
     }
@@ -360,18 +360,18 @@ pub fn check(
     };
     let branch = header.as_ref().and_then(|h| h.branch.as_deref());
     let same_branch = branch == Some(&full_ref);
-    // Neither read nor shown for a note of another branch.
-    let mut head = UNBORN.to_owned();
-    if same_branch {
+    let head = if same_branch {
         match head_commit(git, worktree) {
-            Ok(Some(commit)) => head = commit,
-            Ok(None) => {}
+            Ok(head) => head,
             Err(e) => {
                 report.unchecked("no-head", e.to_string());
                 return Ok(());
             }
         }
-    }
+    } else {
+        // Neither read nor shown for a note of another branch.
+        String::new()
+    };
     let verdict = compare(header.as_ref(), &full_ref, &head);
     let state = verdict.as_str();
     match verdict {
@@ -918,7 +918,7 @@ mod tests {
         let fx = Fixture::repo();
         fx.setup(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         assert_eq!(branch(&fx).as_deref(), Some("refs/heads/main"));
-        assert_eq!(head_commit(&fx.git(), fx.path()).unwrap(), None);
+        assert_eq!(head_commit(&fx.git(), fx.path()).unwrap(), UNBORN);
         assert_eq!(
             head_snapshot(&fx.git(), fx.path()).unwrap().as_deref(),
             Some(UNBORN)
@@ -947,10 +947,7 @@ mod tests {
         assert_eq!(head_snapshot(&fx.git(), fx.path()).unwrap(), None);
         let fx = Fixture::repo_with_commit();
         let head = fx.head();
-        assert_eq!(
-            head_commit(&fx.git(), fx.path()).unwrap(),
-            Some(head.clone())
-        );
+        assert_eq!(head_commit(&fx.git(), fx.path()).unwrap(), head);
         assert_eq!(head_snapshot(&fx.git(), fx.path()).unwrap(), Some(head));
     }
 

@@ -198,12 +198,8 @@ impl Pruning<'_> {
     fn keeper(&self, source: &str, wanted: impl Fn(&Entry) -> bool) -> Option<&str> {
         let mut kept = self.kept.iter();
         let found = kept.find(|(set, record)| {
-            record.entries.get(source).is_some_and(|entry| {
-                let path = translation_name(source, &entry.suffix);
-                wanted(entry)
-                    && record::digest(self.store, set, &path)
-                        .is_ok_and(|there| there.as_ref() == Some(&entry.translation_sha256))
-            })
+            let entry = record.entries.get(source).filter(|entry| wanted(entry));
+            entry.is_some_and(|entry| entry.is_intact(self.store, set, source))
         });
         found.map(|(set, _)| *set)
     }

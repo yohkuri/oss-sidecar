@@ -5,7 +5,7 @@
 //! an entry of the own record.
 
 use super::catalog::{self, Catalog, Doc, State, Status};
-use super::record::{self, Entry, Record, set_path};
+use super::record::{self, Entry, set_path};
 use super::write::{Error, refuse_unusable, writing};
 use super::{UNTRANSLATED, record_command, report_unknown, translation_name};
 use crate::base::posix_path::join;
@@ -97,33 +97,30 @@ fn skipped(
         return format!("listed in {UNTRANSLATED}");
     }
     let state = status.name();
-    let path = translation_name(source, &settings.suffix);
-    let entry = |record: &Record| {
-        let entry = record.entries.get(source)?;
-        entry
-            .is_for(digest, settings)
-            .then(|| entry.translation_sha256.clone())
+    // Beside an own one that does not match, it would have been copied.
+    let another = catalog.own_record().ok().and_then(|(own, record)| {
+        let mine = record.entries.get(source)?;
+        let (set, _) = catalog.sets.iter().find(|(set, record)| {
+            let entry = record.as_ref().ok().and_then(|r| r.entries.get(source));
+            entry.is_some_and(|entry| {
+                entry.is_for(digest, settings)
+                    && entry.translation_sha256 != mine.translation_sha256
+                    && entry.is_intact(store, set, source)
+            })
+        })?;
+        Some((own, set))
+    });
+    let Some((own, set)) = another else {
+        return format!("{state}, with no translation in another set to promote");
     };
-    if let Ok((own, record)) = catalog.own_record()
-        && let Some(mine) = entry(record)
-    {
-        for (set, record) in catalog.sets.iter().filter(|(set, _)| set != own) {
-            let theirs = record.as_ref().ok().and_then(entry);
-            if theirs.is_some()
-                && theirs.as_ref() != Some(&mine)
-                && record::digest(store, set, &path).is_ok_and(|there| there == theirs)
-            {
-                return format!(
-                    "{state}, but {} is another translation of this version; to use it, copy it \
-                     to {}, then run {}",
-                    set_path(store, set, &path),
-                    set_path(store, own, &path),
-                    record_command(digest, &join(top, source))
-                );
-            }
-        }
-    }
-    format!("{state}, with no translation in another set to promote")
+    let path = translation_name(source, &settings.suffix);
+    format!(
+        "{state}, but {} is another translation of this version; to use it, copy it to {}, then \
+         run {}",
+        set_path(store, set, &path),
+        set_path(store, own, &path),
+        record_command(digest, &join(top, source))
+    )
 }
 
 /// `tr promote` in the worktree at `top`: copies the translations of the

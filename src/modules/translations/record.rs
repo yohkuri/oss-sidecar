@@ -43,6 +43,13 @@ impl Entry {
     pub fn is_for(&self, digest: &str, settings: &Translations) -> bool {
         self.source_sha256 == digest && self.lang == settings.lang && self.suffix == settings.suffix
     }
+
+    /// Whether the set `set` still has the translation of `source` as it was
+    /// recorded. One that cannot be read does not count.
+    pub(super) fn is_intact(&self, store: &str, set: &str, source: &str) -> bool {
+        let there = digest(store, set, &translation_name(source, &self.suffix));
+        there.is_ok_and(|there| there.as_ref() == Some(&self.translation_sha256))
+    }
 }
 
 /// A set's record; the default, one that names no ref, is that of a set

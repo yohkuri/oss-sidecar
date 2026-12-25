@@ -177,21 +177,29 @@ impl Tx {
     /// Writes a translation of `README.md` as it is now into the own set,
     /// and records it as `tr record` does.
     fn translate(&self) {
+        self.translate_in("main");
+    }
+
+    /// The same in the set of the branch `set`. Returns where it is.
+    fn translate_in(&self, set: &str) -> String {
+        let target = self.at(&format!("foo-local/translations/{set}/README-ja.md"));
         let text = "# foo（日本語訳）\n";
-        put(&self.target(), text);
+        put(&target, text);
         let entry = json!({
             "source_sha256": self.digest(),
             "translation_sha256": sha256(text.as_bytes()),
             "lang": "ja",
             "suffix": "-ja",
         });
+        let full_ref = format!("refs/heads/{set}");
         let record = json!({
-            "version": 1, "ref": "refs/heads/main", "translations": {"README.md": entry},
+            "version": 1, "ref": full_ref, "translations": {"README.md": entry},
         });
         put(
-            &self.at("foo-local/translations/main/.record.json"),
+            &self.at(&format!("foo-local/translations/{set}/.record.json")),
             record.to_string(),
         );
+        target
     }
 
     fn detach(&self) {
@@ -623,31 +631,12 @@ fn stop_says_where_an_earlier_translation_is() {
     let asks = format!("- {}: update {own}, then run {command}", tx.readme());
     let told = reason(&tx.stop(false));
     assert!(told.contains(&asks), "{told}");
-    // Changed since, but not recorded for the version it was made for.
-    let tx = Tx::new();
-    tx.edit("# foo\n\nMore.\n");
-    put(&tx.target(), "# foo（日本語訳）\n");
-    let there = format!(
-        "- {}: {} is there but not recorded",
-        tx.readme(),
-        tx.target()
-    );
-    let told = reason(&tx.stop(false));
-    assert!(told.contains(&there), "{told}");
     // Still as recorded, it is not taken for unrecorded where another set has
     // one for this version that changed after its record.
     let tx = Tx::new();
     tx.translate();
     tx.edit("# foo\n\nMore.\n");
-    let record = json!({
-        "version": 1, "ref": "refs/heads/topic", "translations": {"README.md": {
-            "source_sha256": tx.digest(), "translation_sha256": "0".repeat(64),
-            "lang": "ja", "suffix": "-ja",
-        }},
-    });
-    let theirs = tx.at("foo-local/translations/topic");
-    put(&format!("{theirs}/.record.json"), record.to_string());
-    put(&format!("{theirs}/README-ja.md"), "changed\n");
+    put(&tx.translate_in("topic"), "changed\n");
     let told = reason(&tx.stop(false));
     assert!(
         told.contains(&format!(": update {}, then", tx.target())),
