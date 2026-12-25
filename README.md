@@ -353,7 +353,7 @@ rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
 
 | Command | Effect |
 | --- | --- |
-| `oss-sidecar tr status [<src>...]` | Lists each document as matching, missing, stale, modified, excluded or unplaceable, and what `promote` would copy |
+| `oss-sidecar tr status [<src>...]` | Lists each document as matching, missing, stale, modified or excluded, and what `promote` would copy |
 | `oss-sidecar tr record <src> --source-sha <sha>` | Records a translation as made for the source with that SHA-256; the agent runs it |
 | `oss-sidecar tr promote [<src>...] [--dry-run]` | Copies matching translations from other sets into this branch's set |
 | `oss-sidecar tr prune [--dry-run]` | Deletes translations of deleted branches' sets that another set keeps identical |
@@ -377,6 +377,9 @@ you commit or push contains:
 - the sidecar's absolute path, or its `~/` form
 - the sidecar's directory name
 - a word in the manifest's `[guard] forbid`
+
+It does not know the name of the sidecar's own repository. Where that differs
+from the directory name, add it to `forbid`.
 
 At commit time it checks the staged added lines, the names of added, copied
 and renamed files, symlink targets, and the message. Before a push it checks
@@ -434,6 +437,10 @@ needs:
 - `.sidecar/manifest.toml`, without `version` and `public`, which `new` fills
   in
 - `config.md`, at most 24,000 bytes, the most Antigravity reads of a rule file
+
+`new` commits every file of the template, also those that its `.gitignore` or
+your own ignore rules cover, so keep nothing there that should not get into
+the sidecar.
 
 The built-in template turns on handoff with English sections and adds the
 path of the handoff directory to the guard's words. The language of the

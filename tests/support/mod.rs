@@ -87,7 +87,7 @@ pub fn rows(file: &str) -> json::Map<String, Value> {
     rows
 }
 
-/// Bytes, which the generator writes as `{"hex": ...}`.
+/// Bytes, which the cases hold as `{"hex": ...}`.
 pub fn hex(value: &Value) -> Vec<u8> {
     let digits = value["hex"].as_str().expect("tagged bytes");
     (0..digits.len())

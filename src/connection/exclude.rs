@@ -185,22 +185,16 @@ impl<'a> File<'a> {
         if patterns.is_empty() {
             return self.content(&[]);
         }
-        let crlf = |line: &&[u8]| line.ends_with(b"\r\n");
         let mut lines = self.before.iter().chain(&self.begin).chain(&self.block);
-        let eol = if lines.clone().chain(&self.after).any(crlf) {
-            "\r\n"
-        } else {
-            "\n"
-        };
         let mut added = String::new();
         if lines.next_back().is_some_and(|last| !last.ends_with(b"\n")) {
-            added += eol;
+            added += "\n";
         }
         let begin = self.begin.is_none().then_some(BEGIN);
         let end = self.end.is_none().then_some(END);
         for line in begin.iter().chain(patterns).chain(&end) {
             added += line;
-            added += eol;
+            added += "\n";
         }
         self.content(added.as_bytes())
     }
@@ -232,7 +226,8 @@ impl<'a> File<'a> {
     }
 }
 
-/// A line without its line end.
+/// A line without its line end, which earlier versions made CRLF in a file
+/// that had one.
 fn bare(line: &[u8]) -> &[u8] {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     line.strip_suffix(b"\r").unwrap_or(line)
@@ -340,9 +335,13 @@ mod tests {
             remove(dir.path(), &OURS, Marks::Keep).unwrap();
             assert_eq!(content(&dir), original);
         }
-        let dir = git_dir(b"*.log\r\n");
+        // The marks of an earlier version, in a file with CRLF line ends.
+        let earlier = marked("*.log\r\n[\r\n/x\r\n]\r\n");
+        let dir = git_dir(&earlier);
         add(dir.path(), &["/x"]).unwrap();
-        assert_eq!(content(&dir), marked("*.log\r\n[\r\n/x\r\n]\r\n"));
+        assert_eq!(content(&dir), earlier);
+        remove(dir.path(), &["/x"], Marks::Keep).unwrap();
+        assert_eq!(content(&dir), b"*.log\r\n");
         // Bytes between the marks, and a tail without a line end.
         let odd = [&marked("[\n/x\n")[..], b"\xff\r\n", &marked("]\ntail")].concat();
         let dir = git_dir(&odd);

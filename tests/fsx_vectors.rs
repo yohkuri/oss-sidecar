@@ -1,7 +1,6 @@
-//! The cases of tests/vectors/fsx.json, which `difftest/vectors.py` records
-//! from the system calls Python's callers make, run through `fsx` on the
-//! same fixture: the outcome, and for a call that changes the fixture, every
-//! entry afterwards.
+//! The cases of tests/vectors/fsx.json, recorded from the system calls that
+//! the Python version made, run through `fsx` on the same fixture: the
+//! outcome, and for a call that changes the fixture, every entry afterwards.
 
 mod support;
 
@@ -17,7 +16,7 @@ use oss_sidecar::base::posix_path::{self, join};
 use oss_sidecar::fsx::{self, Component, Dir, FileType, Mode};
 use support::{TestDir, check, fifo, rows};
 
-/// The fixture the generator made for each case, from its entries, in a
+/// The fixture each case was recorded on, made from its entries in a
 /// new directory.
 fn fixture(entries: &Value) -> (TestDir, String) {
     let dir = TestDir::new();

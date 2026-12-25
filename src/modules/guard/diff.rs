@@ -2,9 +2,6 @@
 
 use std::collections::HashSet;
 use std::str;
-use std::sync::LazyLock;
-
-use regex::bytes::Regex;
 
 use super::policy::{Word, first_in};
 use super::{Problem, Result, Stop};
@@ -34,9 +31,22 @@ const OPTIONS: [&str; 14] = [
     "-O/dev/null",
 ];
 
-static HUNK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@").expect("a valid pattern")
-});
+/// The numbers of the hunk header `line`: how many old lines, and where the
+/// new ones begin and how many they are.
+fn hunk(line: &[u8]) -> Option<(usize, usize, usize)> {
+    let ranges = line.strip_prefix(b"@@ -")?;
+    // After them comes the line around the hunk, in any encoding.
+    let end = ranges.windows(3).position(|bytes| bytes == b" @@")?;
+    let ranges = str::from_utf8(&ranges[..end]).ok()?;
+    let (old, new) = ranges.split_once(" +")?;
+    let range = |range: &str| {
+        let (at, count) = range.split_once(',').unwrap_or((range, "1"));
+        Some((at.parse().ok()?, count.parse().ok()?))
+    };
+    let (_, old): (usize, usize) = range(old)?;
+    let (at, new) = range(new)?;
+    Some((old, at, new))
+}
 
 /// The comparison of the index with `base`, or with HEAD, if there is one.
 pub fn of_index(git: &Git, top: &str, base: Option<&str>) -> Result<Vec<u8>> {
@@ -111,14 +121,10 @@ fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
             let name = name.strip_suffix(b"\t").unwrap_or(name);
             file = name.strip_prefix(b"b/").unwrap_or(name);
         }
-        let Some(hunk) = HUNK.captures(line) else {
+        if !line.starts_with(b"@@ -") {
             continue;
-        };
-        let number = |i| {
-            let digits = hunk.get(i).map_or(&b"1"[..], |m| m.as_bytes());
-            str::from_utf8(digits).ok()?.parse::<usize>().ok()
-        };
-        let (mut old, mut at, mut new) = (number(1)?, number(2)?, number(3)?);
+        }
+        let (mut old, mut at, mut new) = hunk(line)?;
         while old > 0 || new > 0 {
             let line = lines.next()?;
             match line.first() {
@@ -224,6 +230,13 @@ mod tests {
         ];
         assert_eq!(added(output).unwrap(), want);
         assert_eq!(added("").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_hunk_header_ends_in_a_line_of_any_encoding() {
+        assert_eq!(hunk(b"@@ -4,3 +5 @@ caf\xe9 @@"), Some((3, 5, 1)));
+        assert_eq!(hunk(b"@@ -4,3 +5"), None);
+        assert_eq!(hunk(b"@@ -4,3 +5,x @@"), None);
     }
 
     #[test]

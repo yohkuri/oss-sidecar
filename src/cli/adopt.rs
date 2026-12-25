@@ -20,7 +20,7 @@ pub(super) fn run(
 ) -> Result<Printed> {
     with_git_writing(|git, _| {
         let top = checkout_root(git, checkout)?;
-        let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
+        let home = posix_path::home(env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
         let adopted = adopt::adopt(git, &home, store, &top, public, template, &mut report);
         Ok(linked("adopt", adopted, report))

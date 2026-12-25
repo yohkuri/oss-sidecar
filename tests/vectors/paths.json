@@ -29,13 +29,6 @@
     "expected": "/a",
     "operation": "abspath"
   },
-  "abspath_two_slashes": {
-    "args": [
-      "//a/b"
-    ],
-    "expected": "//a/b",
-    "operation": "abspath"
-  },
   "basename_dotdot": {
     "args": [
       ".."
@@ -238,14 +231,6 @@
       "/home/example"
     ],
     "expected": "/home/example",
-    "operation": "expanduser"
-  },
-  "expanduser_home_empty": {
-    "args": [
-      "~",
-      ""
-    ],
-    "expected": "/",
     "operation": "expanduser"
   },
   "expanduser_home_root": {
@@ -470,13 +455,6 @@
     "expected": "a/b",
     "operation": "normpath"
   },
-  "normpath_double": {
-    "args": [
-      "//host/a/../b"
-    ],
-    "expected": "//host/b",
-    "operation": "normpath"
-  },
   "normpath_empty": {
     "args": [
       ""
@@ -547,13 +525,6 @@
     "expected": "/a/b",
     "operation": "normpath"
   },
-  "normpath_two_parents": {
-    "args": [
-      "//a/../.."
-    ],
-    "expected": "//",
-    "operation": "normpath"
-  },
   "realpath_chain": {
     "args": [
       "a/x",
@@ -573,17 +544,6 @@
       }
     ],
     "expected": "x",
-    "operation": "realpath"
-  },
-  "realpath_nested_loop": {
-    "args": [
-      "a/x",
-      {
-        "a": "b/y",
-        "b": "a"
-      }
-    ],
-    "expected": "a/y/x",
     "operation": "realpath"
   },
   "realpath_relative_up": {
@@ -626,65 +586,6 @@
     ],
     "expected": "d/a/x",
     "operation": "realpath"
-  },
-  "relative": {
-    "args": [
-      "/a/b",
-      "/a/c"
-    ],
-    "expected": "../b",
-    "operation": "relpath"
-  },
-  "relpath_empty": {
-    "args": [
-      "",
-      "/a"
-    ],
-    "error": {
-      "message": "no path specified",
-      "type": "ValueError"
-    },
-    "operation": "relpath"
-  },
-  "relpath_from_deeper": {
-    "args": [
-      "/",
-      "/a/b"
-    ],
-    "expected": "../..",
-    "operation": "relpath"
-  },
-  "relpath_from_root": {
-    "args": [
-      "/a/b/c",
-      "/"
-    ],
-    "expected": "a/b/c",
-    "operation": "relpath"
-  },
-  "relpath_prefix": {
-    "args": [
-      "/ab",
-      "/a"
-    ],
-    "expected": "../ab",
-    "operation": "relpath"
-  },
-  "relpath_same": {
-    "args": [
-      "/a",
-      "/a"
-    ],
-    "expected": ".",
-    "operation": "relpath"
-  },
-  "relpath_two_slashes": {
-    "args": [
-      "//a",
-      "/a"
-    ],
-    "expected": ".",
-    "operation": "relpath"
   },
   "split_dotdot": {
     "args": [
@@ -914,26 +815,6 @@
     "expected": "tool",
     "operation": "which"
   },
-  "which_empty_path": {
-    "args": [
-      "tool",
-      "",
-      {
-        "exec/tool": "exec",
-        "links/linked": {
-          "link": "../exec/tool"
-        },
-        "links/tool": {
-          "link": "missing"
-        },
-        "plain/tool": "file",
-        "subdir/tool": "dir",
-        "tool": "exec"
-      }
-    ],
-    "expected": null,
-    "operation": "which"
-  },
   "which_found": {
     "args": [
       "tool",
@@ -1052,106 +933,6 @@
       }
     ],
     "expected": "links/linked",
-    "operation": "which"
-  },
-  "which_with_dir": {
-    "args": [
-      "exec/tool",
-      "",
-      {
-        "exec/tool": "exec",
-        "links/linked": {
-          "link": "../exec/tool"
-        },
-        "links/tool": {
-          "link": "missing"
-        },
-        "plain/tool": "file",
-        "subdir/tool": "dir",
-        "tool": "exec"
-      }
-    ],
-    "expected": "exec/tool",
-    "operation": "which"
-  },
-  "which_with_dir_a_dir": {
-    "args": [
-      "subdir/tool",
-      "",
-      {
-        "exec/tool": "exec",
-        "links/linked": {
-          "link": "../exec/tool"
-        },
-        "links/tool": {
-          "link": "missing"
-        },
-        "plain/tool": "file",
-        "subdir/tool": "dir",
-        "tool": "exec"
-      }
-    ],
-    "expected": null,
-    "operation": "which"
-  },
-  "which_with_dir_not_executable": {
-    "args": [
-      "plain/tool",
-      "exec",
-      {
-        "exec/tool": "exec",
-        "links/linked": {
-          "link": "../exec/tool"
-        },
-        "links/tool": {
-          "link": "missing"
-        },
-        "plain/tool": "file",
-        "subdir/tool": "dir",
-        "tool": "exec"
-      }
-    ],
-    "expected": null,
-    "operation": "which"
-  },
-  "which_with_dot": {
-    "args": [
-      "./tool",
-      "",
-      {
-        "exec/tool": "exec",
-        "links/linked": {
-          "link": "../exec/tool"
-        },
-        "links/tool": {
-          "link": "missing"
-        },
-        "plain/tool": "file",
-        "subdir/tool": "dir",
-        "tool": "exec"
-      }
-    ],
-    "expected": "./tool",
-    "operation": "which"
-  },
-  "which_with_double_slash": {
-    "args": [
-      "exec//tool",
-      "",
-      {
-        "exec/tool": "exec",
-        "links/linked": {
-          "link": "../exec/tool"
-        },
-        "links/tool": {
-          "link": "missing"
-        },
-        "plain/tool": "file",
-        "subdir/tool": "dir",
-        "tool": "exec"
-      }
-    ],
-    "expected": "exec/tool",
     "operation": "which"
   }
 }

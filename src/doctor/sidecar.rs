@@ -169,11 +169,7 @@ fn check_changes(git: &Git, store: &str, report: &mut Report) {
 
 /// Whether what the sidecar pushes to is private.
 fn check_visibility(git: &Git, store: &str, report: &mut Report) {
-    let findings = match visibility::check(git, store) {
-        Ok(findings) => findings,
-        Err(why) => return report.unchecked("unchecked", format!("{store}: {why}")),
-    };
-    for finding in findings {
+    for finding in visibility::check(git, store) {
         match finding.state {
             State::Private => report.add("ok", finding.message),
             State::NotPrivate => report.problem("not-private", finding.message),

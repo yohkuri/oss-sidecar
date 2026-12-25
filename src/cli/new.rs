@@ -15,7 +15,7 @@ use crate::report::Report;
 pub(super) fn run(checkout: &str, wanted: Wanted) -> Result<Printed> {
     with_git_writing(|git, _| {
         let top = checkout_root(git, checkout)?;
-        let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
+        let home = posix_path::home(env::var_os("HOME").as_deref())?;
         let mut report = Report::new();
         let made = new::new(git, &home, &top, wanted, &mut report);
         Ok(linked("new", made, report))

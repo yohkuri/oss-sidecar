@@ -49,14 +49,14 @@ impl Translated {
     pub fn record(&self, set: &str, source: &str, text: &str) -> String {
         let path = self.set(set, "docs/guide-ja.md");
         put(&path, text);
-        self.write_record(set, set, &entry("docs/guide.md", source, text));
+        self.write_record(set, &entry("docs/guide.md", source, text));
         path
     }
 
-    /// Writes the set's record, which names `branch` and holds one entry.
-    pub fn write_record(&self, set: &str, branch: &str, entry: &str) {
+    /// Writes the record of the set of the branch `set`, which holds `entry`.
+    pub fn write_record(&self, set: &str, entry: &str) {
         let record =
-            format!(r#"{{"version":1,"ref":"refs/heads/{branch}","translations":{{{entry}}}}}"#);
+            format!(r#"{{"version":1,"ref":"refs/heads/{set}","translations":{{{entry}}}}}"#);
         put(&self.set(set, ".record.json"), &record);
     }
 

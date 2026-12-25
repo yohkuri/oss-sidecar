@@ -1,6 +1,6 @@
 //! The watchdog of a hook call: the thread that ends the call at its
-//! deadline, wherever the work is, as Python's SIGALRM does. See §5.2 of the
-//! port plan and "Deadlines and failures" in docs/design.md.
+//! deadline, wherever the work is. See "Deadlines and failures" in
+//! docs/design.md.
 //!
 //! The work checks the deadline at its own steps and leaves the rest to the
 //! watchdog, which at the deadline stops the child that runs, writes the
@@ -22,11 +22,6 @@
 //! that the deadline does not cut: once begun, the watchdog waits up to
 //! [`HELD_WAIT`] for it to end, and gives the output prepared for a commit
 //! that ended. The deadline wins over a commit that has not begun.
-//!
-//! The work's SIGINT is the watchdog's too: it stops the child and ends the
-//! process as SIGINT does, with nothing written, unless the work is writing
-//! its output, which it then finishes. A SIGINT that this process started out
-//! ignoring stays ignored.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -36,8 +31,8 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use super::deadline::Expired;
-use super::proc::{GRACE, Leader, leader, pollfd, signal_group};
-use super::sigint::{self, exit_now};
+use super::interrupt::exit_now;
+use super::proc::{GRACE, exited, pollfd, signal};
 
 /// How long the watchdog waits for a child being started to be registered,
 /// before it reads the child's id from the pipe.
@@ -53,17 +48,12 @@ const COMMITTING: u8 = 1;
 const COMMITTED: u8 = 2;
 const EXPIRED: u8 = 3;
 
-/// The SIGINT handler's way to wake the watchdog: the write end of its
-/// pipe, or -1.
-static WAKE: AtomicI32 = AtomicI32::new(-1);
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
 /// What the work and its watchdog share.
 #[derive(Debug)]
 pub struct Watch {
     until: Instant,
-    /// The deadline came, or a SIGINT: the work starts no child and reaps
-    /// none from then on.
+    /// The deadline came: the work starts no child and reaps none from then
+    /// on.
     expired: AtomicBool,
     phase: AtomicU8,
     /// Whether the work or the watchdog has claimed stdout.
@@ -97,36 +87,27 @@ impl Watch {
         }
     }
 
-    /// Starts the watchdog of the call, and lets it take over SIGINT.
+    /// Starts the watchdog of the call.
     pub fn start(self: &Arc<Watch>) -> io::Result<()> {
-        let (read, write) = pipe()?;
-        // Open for as long as the process lives, so that the watchdog's
-        // wait does not end at its end.
-        let write = write.into_raw_fd();
-        if !sigint::ignored() {
-            WAKE.store(write, SeqCst);
-            // SAFETY: the handler only stores to an atomic and writes to a
-            // pipe, both async-signal-safe.
-            unsafe { sigint::handle(on_sigint) };
-        }
         // The hard limit holds whatever the watchdog is doing.
         let hard = self.hard();
         std::thread::Builder::new()
             .name("hard limit".into())
             .spawn(move || {
-                while Instant::now() < hard {
-                    std::thread::sleep(hard.saturating_duration_since(Instant::now()));
-                }
+                sleep_until(hard);
                 exit_now(0)
             })?;
         let watch = Arc::clone(self);
         std::thread::Builder::new()
             .name("watchdog".into())
-            .spawn(move || watch.watch(read))?;
+            .spawn(move || {
+                sleep_until(watch.until);
+                watch.expire()
+            })?;
         Ok(())
     }
 
-    /// Whether the deadline has come, or a SIGINT.
+    /// Whether the deadline has come.
     pub fn expired(&self) -> bool {
         self.expired.load(SeqCst) || Instant::now() >= self.until
     }
@@ -215,7 +196,7 @@ impl Watch {
         if self.expired() {
             return Err(Expired);
         }
-        let (read, write) = match pipe() {
+        let (read, write) = match io::pipe() {
             Ok(ends) => ends,
             Err(e) => return Ok(Err(e)),
         };
@@ -238,28 +219,10 @@ impl Watch {
 
     /// Takes the child `pid`, which has exited, off the register; whether
     /// the work may reap it, which it may not once the deadline has come.
-    /// Descendants that outlive it with the pipes closed are not stopped, as
-    /// Python does not stop them either.
+    /// Descendants that outlive it with the pipes closed are not stopped.
     pub(crate) fn release(&self, pid: u32) -> bool {
         let _ = self.child.compare_exchange(pid as i32, 0, SeqCst, SeqCst);
         !self.expired.load(SeqCst)
-    }
-
-    fn watch(&self, wake: OwnedFd) {
-        let mut buf = [0u8; 64];
-        loop {
-            if INTERRUPTED.load(SeqCst) {
-                self.interrupt();
-            }
-            let left = self.until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                self.expire();
-            }
-            if readable(wake.as_raw_fd(), millis(left)) {
-                // SAFETY: the buffer outlives the call; the pipe has data.
-                unsafe { libc::read(wake.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            }
-        }
     }
 
     fn expire(&self) -> ! {
@@ -290,20 +253,6 @@ impl Watch {
         exit_now(0)
     }
 
-    fn interrupt(&self) -> ! {
-        // Once the work is writing, it finishes and exits.
-        self.claim_output_or_park();
-        self.expired.store(true, SeqCst);
-        self.stop_child();
-        // SAFETY: plain system calls; SIGINT's default action ends the
-        // process.
-        unsafe {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::raise(libc::SIGINT);
-        }
-        exit_now(130)
-    }
-
     /// SIGTERM to the group of the child registered or being started,
     /// SIGKILL after the grace. The lock on starting children is kept, so
     /// that no other starts.
@@ -325,51 +274,32 @@ impl Watch {
         }
         // No leader here is reaped, so each group's id is still the child's.
         for &group in &groups {
-            signal_group(group, libc::SIGTERM);
+            signal(-group, libc::SIGTERM);
         }
-        let running = |pid| matches!(leader(pid, false), Ok(Leader::Running));
+        let running = |pid| matches!(exited(pid, false), Ok(false));
         let end = Instant::now() + GRACE;
         while groups.iter().any(|&pid| running(pid)) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(2));
         }
         // The group may outlive its leader.
         for &group in &groups {
-            signal_group(group, libc::SIGKILL);
+            signal(-group, libc::SIGKILL);
         }
         std::mem::forget(spawning);
     }
 }
 
-extern "C" fn on_sigint(_: libc::c_int) {
-    INTERRUPTED.store(true, SeqCst);
-    let fd = WAKE.load(SeqCst);
-    if fd >= 0 {
-        // SAFETY: write is async-signal-safe; the byte outlives the call.
-        unsafe { libc::write(fd, b"x".as_ptr().cast(), 1) };
+fn sleep_until(end: Instant) {
+    while Instant::now() < end {
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
     }
-}
-
-/// A pipe whose ends are closed on exec.
-fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    let (read, write) = io::pipe()?;
-    Ok((read.into(), write.into()))
-}
-
-/// `limit` in whole milliseconds, rounded up, for `poll`.
-fn millis(limit: Duration) -> i32 {
-    i32::try_from(limit.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
-}
-
-/// Whether `fd` can be read within `millis`.
-fn readable(fd: RawFd, millis: i32) -> bool {
-    let mut entry = pollfd(Some(fd), libc::POLLIN);
-    // SAFETY: one entry, which outlives the call.
-    unsafe { libc::poll(&mut entry, 1, millis) > 0 }
 }
 
 /// The id a child wrote to the pipe `fd`, if it did.
 fn pid_written(fd: RawFd) -> Option<i32> {
-    if !readable(fd, 0) {
+    let mut entry = pollfd(Some(fd), libc::POLLIN);
+    // SAFETY: one entry, which outlives the call; it does not wait.
+    if unsafe { libc::poll(&mut entry, 1, 0) } <= 0 {
         return None;
     }
     let mut pid: i32 = 0;

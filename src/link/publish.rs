@@ -10,10 +10,7 @@
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::sync::LazyLock;
 use std::time::Duration;
-
-use regex::Regex;
 
 use crate::base::json;
 use crate::base::shlex::quote;
@@ -52,14 +49,6 @@ const REMOVED: [&str; 4] = [
     "GIT_CURL_VERBOSE",
 ];
 const REMOVED_PREFIXES: [&str; 2] = ["GIT_CONFIG", "GIT_TRACE"];
-
-/// The first line of `gh` for a client error, with which GitHub made
-/// nothing: the message of the body with the status, or the status alone
-/// (gh 2.106.1, `pkg/cmd/api/api.go`). A refusal that it words in another
-/// way counts as one whose outcome is unknown.
-static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^gh: (.*\(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$").expect("a valid pattern")
-});
 
 /// The question and what is said meanwhile go to stderr, the findings to
 /// stdout at the end.
@@ -133,7 +122,7 @@ impl Plan {
         let args = ["config", "get", "git_protocol", "--host", &host];
         let protocol = github::print(git, &host, &args, GH_TIMEOUT)
             .map_err(|why| failed("gh's git_protocol", why))?;
-        let ssh = match text::strip(&String::from_utf8_lossy(&protocol)) {
+        let ssh = match String::from_utf8_lossy(&protocol).trim() {
             "" | "https" => false,
             "ssh" => true,
             _ => {
@@ -310,35 +299,26 @@ impl Publication<'_> {
             "api", "--hostname", host, "--method", "POST", "user/repos",
             "-f", &name, "-F", "private=true", "-F", "auto_init=false",
         ];
-        let unknown = |why: &str| {
+        // Whatever `gh` says, GitHub may have made it.
+        let unknown = |why: String| {
             format!(
-                "whether {repository} was created is unknown: {why}; once it is there, {}",
-                self.by_hand(&self.url, branch)
+                "whether {repository} was created is unknown: {why}; make sure that an \
+                 empty private repository is there for it, under another name if this one is \
+                 taken, then {}",
+                self.by_hand("<its URL>", branch)
             )
         };
         let output = github::run(self.gh, host, &args, GH_TIMEOUT)
-            .map_err(|e| unknown(&github::unanswered(&e)))?;
+            .map_err(|e| unknown(github::unanswered(&e)))?;
         if output.code != 0 {
-            let why = github::failure(&output);
-            // A status on a later line is not that of the answer.
-            if !said(&output)
-                .first()
-                .is_some_and(|line| REFUSED.is_match(line))
-            {
-                return Err(unknown(&why));
-            }
             let reason = reason(&output).map(|reason| format!("{reason}; "));
-            return Err(format!(
-                "GitHub refused to create {repository}: {}{why}; to publish it by hand, create a \
-                 private repository, then {}",
-                reason.unwrap_or_default(),
-                self.by_hand("<its URL>", branch)
-            ));
+            let why = github::failure(&output);
+            return Err(unknown(reason.unwrap_or_default() + &why));
         }
         let made = json::loads_bytes(&output.stdout).unwrap_or_default();
         match made["id"].as_u64() {
             Some(id) if made["full_name"] == full_name.as_str() => Ok(id),
-            _ => Err(unknown("gh's answer does not name it")),
+            _ => Err(unknown("gh's answer does not name it".to_owned())),
         }
     }
 
@@ -425,7 +405,7 @@ fn reason(output: &Output) -> Option<String> {
         .iter()
         .find_map(|error| {
             let text = error.as_str().or_else(|| error["message"].as_str())?;
-            Some(text::strip(text)).filter(|text| !text.is_empty())
+            Some(text.trim()).filter(|text| !text.is_empty())
         })
         .map(redact)
 }
@@ -462,29 +442,6 @@ mod tests {
             "a/b",
         ] {
             assert!(name_problem(bad).is_some(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn only_a_client_error_is_a_refusal() {
-        for line in [
-            "gh: Repository creation failed. (HTTP 422)",
-            "gh: HTTP 422",
-            "gh: HTTP 404",
-        ] {
-            assert!(REFUSED.is_match(line), "{line}");
-        }
-        for line in [
-            "gh: HTTP 502",
-            "gh: HTTP 4220",
-            "gh: Server Error (HTTP 502)",
-            "gh: upstream said (HTTP 422) earlier; Server Error (HTTP 502)",
-            "gh: upstream said gh: HTTP 422",
-            "gh: name already exists on this account",
-            "gh: name already exists (Validation Failed)",
-            "exit 1",
-        ] {
-            assert!(!REFUSED.is_match(line), "{line}");
         }
     }
 

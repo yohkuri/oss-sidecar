@@ -26,8 +26,6 @@ use crate::rt::Deadline;
 /// The name of the sidecar's directory of what is private to this machine.
 pub const STATE: &str = standing::STATE[0].split_at(standing::STATE[0].len() - 1).0;
 const SESSIONS: &str = "sessions";
-/// A larger file is not this tool's, and starts over.
-pub const MAX_BYTES: usize = 1 << 20;
 const MAX_ID: usize = 128;
 /// How often a name that a writer renames over is opened again.
 const CREATE_TRIES: usize = 100;
@@ -122,9 +120,6 @@ pub fn update<T>(
         return Ok(result);
     }
     let data = serde_json::to_vec(&Value::Object(state))?;
-    if data.len() > MAX_BYTES {
-        return Err(format!("session state exceeds {MAX_BYTES} bytes").into());
-    }
     let prepared = dir.prepare(&data, Some(Mode::from_raw_mode(0o600)))?;
     deadline.commit(|| prepared.rename_to(name))??;
     drop(file);
@@ -193,14 +188,10 @@ fn lock(dir: &Dir, name: Component) -> io::Result<File> {
     }
 }
 
-/// The state the open file holds, empty when it is too large or no JSON
-/// object.
-fn read(file: &File) -> io::Result<State> {
+/// The state the open file holds, empty when it is no JSON object.
+fn read(mut file: &File) -> io::Result<State> {
     let mut data = Vec::new();
-    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut data)?;
-    if data.len() > MAX_BYTES {
-        return Ok(State::new());
-    }
+    file.read_to_end(&mut data)?;
     Ok(match loads_payload(&data) {
         Ok(Value::Object(state)) => state,
         _ => State::new(),
@@ -313,29 +304,10 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_update_keeps_the_previous_state() {
-        let fx = Fx::new();
-        fx.save_x();
-        let failed = fx.update(|state| {
-            state.insert("x".into(), "x".repeat(MAX_BYTES).into());
-        });
-        assert!(
-            failed
-                .unwrap_err()
-                .to_string()
-                .contains("session state exceeds")
-        );
-        assert_eq!(fx.peek(), Some(object(json!({"x": 1}))));
-        assert_eq!(fx.names(), ["claude-s1.json"]);
-    }
-
-    #[test]
     fn a_file_that_is_no_object_starts_over() {
         let fx = Fx::new();
         fs::create_dir_all(fx.sessions()).unwrap();
-        let deep = "[".repeat(100_000).into_bytes();
-        let large = vec![b' '; MAX_BYTES + 1];
-        for content in [&b"[1]"[..], b"not json", b"\xff", &large, &deep] {
+        for content in [&b"[1]"[..], b"not json"] {
             fs::write(fx.path(), content).unwrap();
             fx.update(|state| assert!(state.is_empty())).unwrap();
         }

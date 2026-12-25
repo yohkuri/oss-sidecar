@@ -7,9 +7,6 @@
 //! commands with them and Codex trusts a hook by its command (D7). See
 //! "Hooks: one global dispatcher" and "guard" in docs/design.md.
 
-use std::fs;
-
-use rustix::fs::Access;
 use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
@@ -66,13 +63,6 @@ fn git() -> String {
     git + " git"
 }
 
-/// Whether `path` is a file that may be run: what a registered command
-/// needs.
-pub fn executable_file(path: &str) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_file())
-        && rustix::fs::access(path, Access::EXEC_OK).is_ok()
-}
-
 /// `word`, an executable of a registered command, with the home directory
 /// at its start as [`word`](fn@word) writes it.
 fn expand_home(word: &str, home: &str) -> String {
@@ -88,6 +78,12 @@ pub fn word(exe: &str, home: &str) -> String {
         Some(rest) if !home.is_empty() => format!("\"$HOME\"/{}", quote(rest)),
         _ => quote(exe).into_owned(),
     }
+}
+
+/// Both ways that `setup` writes `exe`: from $HOME, and in full where HOME
+/// was empty or unset, which runs whatever HOME is.
+pub fn words(exe: &str, home: &str) -> [String; 2] {
+    [word(exe, home), word(exe, "")]
 }
 
 /// The command to register for one agent event, with `exe` the executable
@@ -517,19 +513,5 @@ mod tests {
         // A home of / is no prefix: every path would be under it.
         assert_eq!(word("/bin/x", "/"), "/bin/x");
         assert_eq!(word("/bin/x", ""), "/bin/x");
-    }
-
-    #[test]
-    fn only_a_regular_file_that_may_be_run_is_executable() {
-        let dir = TestDir::new();
-        let path = |name: &str| format!("{}/{name}", dir.path());
-        executable(&path("run"), "#!/bin/sh\n", 0o755);
-        file(&path("plain"), 0o644);
-        std::os::unix::fs::symlink(path("run"), path("link")).unwrap();
-        assert!(executable_file(&path("run")));
-        assert!(executable_file(&path("link")));
-        assert!(!executable_file(&path("plain")));
-        assert!(!executable_file(dir.path()));
-        assert!(!executable_file(&path("missing")));
     }
 }

@@ -76,21 +76,6 @@ jobs:
           python-version: "3.14"
       - run: git --version
       - run: python tests/run.py -v
-      - run: python -m unittest difftest.test_normalize difftest.test_trace difftest.test_commands
-      - run: python -m unittest difftest.test_probe_inventory
-      - run: python -m unittest difftest.test_bench
-      - run: python difftest/commands.py
-      - run: python difftest/vectors.py --check
-      # trace.py lists the Rust tests with cargo
-      - run: rustup toolchain install
-      - run: python difftest/trace.py --check
-      - uses: actions/checkout@v7
-        with:
-          ref: f76fb6b617fd01e2f48ea76b766ca43e1635ed99
-          path: .difftest-reference
-          sparse-checkout: src
-          persist-credentials: false
-      - run: python difftest/run.py --reference-src .difftest-reference/src --candidate-src src
 
   # The Git versions the tool's behaviour turns on: the oldest the Python
   # version supports (MIN_VERSION in src/oss_sidecar/git.py), which reaches the

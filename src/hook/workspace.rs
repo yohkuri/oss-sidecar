@@ -20,7 +20,7 @@ pub(super) const TRACKED_TOLD: &str = "codex-tracked";
 
 /// The user's home directory, as `HOME` in `env` gives it.
 pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
-    Ok(posix_path::expanduser("~", var(env, "HOME"))?)
+    Ok(posix_path::home(var(env, "HOME"))?)
 }
 
 /// The first of `candidates` inside a worktree whose clone has a link of

@@ -292,8 +292,14 @@ impl<'r> Repair<'r> {
         let item = records.worktree(git_dir).item(codex::NAME);
         let (recorded, pending) = (item.is_some(), item.is_some_and(is_pending));
         let state = match standings.codex {
-            Standing::Ignored => codex::inspect(self.top, item, self.store(), None)?,
-            Standing::Blocked => codex::State::NotADirectory,
+            Standing::Ignored => codex::inspect(self.top, item, self.store())?,
+            Standing::Blocked => {
+                let problem = format!(
+                    "{path} is not a directory the tool made, and Codex loads what it leads to; left alone."
+                );
+                self.found.problems.push(problem);
+                return Ok(());
+            }
             // Tracked or shown: `link` and `doctor` report it.
             Standing::Tracked | Standing::Shown => return Ok(()),
         };
@@ -306,13 +312,6 @@ impl<'r> Repair<'r> {
                 if when == When::SessionStart {
                     self.new_codex(git_dir, &path, records)?;
                 }
-                return Ok(());
-            }
-            codex::State::NotADirectory => {
-                let problem = format!(
-                    "{path} is not a directory the tool made, and Codex loads what it leads to; left alone."
-                );
-                self.found.problems.push(problem);
                 return Ok(());
             }
             codex::State::Foreign => {
@@ -387,7 +386,7 @@ impl<'r> Repair<'r> {
         let config = join(path, codex::CONFIG.as_str());
         let state = ours.config()?;
         if state == Config::Changed {
-            let aside = Aside::open(self.git, self.store(), &self.linked.common_dir, git_dir);
+            let aside = Aside::open(self.git, self.store());
             match aside.and_then(|aside| ours.move_aside(codex::CONFIG.as_str(), &aside)) {
                 Err(e) => {
                     let problem = format!(

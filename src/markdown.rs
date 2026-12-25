@@ -6,36 +6,18 @@
 //! break. It reads bytes, as the syntax it looks for is ASCII; a caller that
 //! needs text checks it is UTF-8 first.
 //!
-//! A line ends at CR, LF or CRLF, as CommonMark has it. Python's handoff
-//! lint ended lines at LF only.
+//! A line ends at LF or CRLF.
 
 /// The lines of `data`, each without its end. Text after the last end is a
 /// line; nothing after it is none.
 pub fn lines(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    spans(data).map(|(_, line, _)| line)
+    data.split_inclusive(|&b| b == b'\n').map(content)
 }
 
-/// The lines of `data` as [`lines`] has them, each with where it starts and
-/// where the next one does, after its end.
-fn spans(data: &[u8]) -> impl Iterator<Item = (usize, &[u8], usize)> {
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        let rest = &data[at..];
-        if rest.is_empty() {
-            return None;
-        }
-        let end = rest
-            .iter()
-            .position(|&b| b == b'\n' || b == b'\r')
-            .unwrap_or(rest.len());
-        let after = match rest.get(end..end + 2) {
-            Some(b"\r\n") => end + 2,
-            _ => (end + 1).min(rest.len()),
-        };
-        let start = at;
-        at += after;
-        Some((start, &rest[..end], at))
-    })
+/// `line` without the LF or CRLF that ends it.
+fn content(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 /// Whether the line holds nothing but spaces and tabs.
@@ -149,8 +131,11 @@ impl Kind<'_> {
 fn outline(data: &[u8]) -> Vec<Item<'_>> {
     let mut items = Vec::new();
     let mut opened = None;
-    let (mut first, mut start) = (0, 0);
-    for (n, (at, line, next)) in (1..).zip(spans(data)) {
+    let (mut first, mut start, mut next) = (0, 0, 0);
+    for (n, line) in (1..).zip(data.split_inclusive(|&b| b == b'\n')) {
+        let at = next;
+        next += line.len();
+        let line = content(line);
         let fence = fence_after(line, opened);
         if opened.is_some() {
             if fence.is_none() {
@@ -227,11 +212,9 @@ mod tests {
     }
 
     #[test]
-    fn cr_lf_and_crlf_each_end_a_line() {
-        assert_eq!(split("a\nb\rc\r\nd"), ["a", "b", "c", "d"]);
-        assert_eq!(split("a\n"), ["a"]);
-        assert_eq!(split("\n\r\n\r"), ["", "", ""]);
-        assert_eq!(split("a\r\rb\n\n"), ["a", "", "b", ""]);
+    fn lf_and_crlf_each_end_a_line() {
+        assert_eq!(split("a\nc\r\nd"), ["a", "c", "d"]);
+        assert_eq!(split("a\n\r\n"), ["a", ""]);
         assert_eq!(split(""), Vec::<&str>::new());
     }
 
@@ -365,13 +348,12 @@ mod tests {
     }
 
     #[test]
-    fn line_ends_count_in_fenced_blocks_and_cr_alone_ends_a_line() {
+    fn line_ends_count_in_fenced_blocks() {
         let block = "```\nx\n```\n";
         assert_ne!(mismatch(block, "```\nx\n```"), None);
         assert_ne!(mismatch(block, "```\r\nx\r\n```\r\n"), None);
         assert_eq!(mismatch("```\r\nx\r\n```\r\n", "```\r\nx\r\n```\r\n"), None);
         // Outside a fenced block, they do not.
         assert_eq!(mismatch("# a\r\n## b\r\n", "# a\n## b"), None);
-        differs("# a\r## b\r", "# a\r", "lacks a level 2 heading");
     }
 }

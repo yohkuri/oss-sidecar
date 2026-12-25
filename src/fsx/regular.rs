@@ -25,12 +25,6 @@ pub fn read_regular(root: &str, path: &str) -> io::Result<Found> {
     contents(found(open(root, path))?)
 }
 
-/// Whether [`read_regular`] would find a regular file at `path`, without
-/// reading it.
-pub fn is_regular(root: &str, path: &str) -> io::Result<bool> {
-    Ok(matches!(found(open(root, path))?, Found::File(_)))
-}
-
 /// Reads the regular file at `path` below `root`, as [`read_regular`]
 /// finds it, only when it did not change while it was read and `path` still
 /// names it after; None when that cannot be told.
@@ -150,9 +144,6 @@ mod tests {
         for path in others {
             assert!(matches!(read(path), Found::Other), "{path}");
         }
-        let regular = |path: &str| is_regular(dir.path(), path).unwrap();
-        assert!(regular("sub/file"));
-        assert!(!regular("missing") && !regular("sub/link") && !regular("fifo"));
         let settled = |path: &str| read_settled(dir.path(), path);
         assert_eq!(settled("sub/file").as_deref(), Some(&b"text"[..]));
         for path in [

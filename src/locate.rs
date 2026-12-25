@@ -1,5 +1,4 @@
-//! Finding the checkout from the sidecar: Python's `locate`, without the
-//! question `link` asks when the search does not settle it.
+//! Finding the checkout from the sidecar.
 //!
 //! See "Finding the checkout" under CLI in docs/design.md. The sidecar keeps
 //! no list of its clones: the search looks beside the sidecar and, when ghq
@@ -12,7 +11,7 @@ use std::time::Duration;
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::same_path;
 use crate::git::{self, Git, SSH_TIMEOUT};
-use crate::public::{RepoId, matching_remote, parse_public};
+use crate::public::{RepoId, any_remote_matches};
 use crate::rt::Deadline;
 use crate::rt::proc::{self, Options};
 
@@ -51,7 +50,7 @@ pub fn matching(
             continue;
         }
         let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-        if matching_remote(git, public, &top, &names, resolve_ssh)?.is_some() {
+        if any_remote_matches(git, public, &top, &names, resolve_ssh)? {
             found.push(top);
         }
     }
@@ -62,27 +61,11 @@ pub fn matching(
 fn candidates(store: &str, public: &RepoId, notes: &mut Vec<String>) -> Vec<String> {
     let name = public.path.last().expect("a repository has a name");
     let mut found = vec![join(dirname(store), name)];
-    match under_ghq(public) {
+    match ghq(&["list", "-p", "-e", &public.to_string()]) {
         Ok(listed) => found.extend(listed),
         Err(why) => notes.push(format!("{why}; looked only beside the sidecar")),
     }
     found
-}
-
-/// The repositories ghq lists at `public`'s place below one of its roots,
-/// or why it listed none.
-fn under_ghq(public: &RepoId) -> Result<Vec<String>, &'static str> {
-    let roots = ghq(&["root", "--all"])?;
-    let mut listed = ghq(&["list", "-p"])?;
-    let want = public.key();
-    listed.retain(|path| {
-        roots.iter().any(|root| {
-            let below = Path::new(path).strip_prefix(root).ok();
-            let id = below.and_then(|below| parse_public(below.to_str()?));
-            id.is_some_and(|id| id.key() == want)
-        })
-    });
-    Ok(listed)
 }
 
 /// The lines ghq prints. Only commands search, and they have no deadline.

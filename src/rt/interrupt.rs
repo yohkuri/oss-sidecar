@@ -8,13 +8,10 @@
 //! the SIGINT as [`pending`], and the end of the last hold exits. So no
 //! caller can take an interrupted child for one that failed, and go on.
 //!
-//! A hook call has its watchdog instead, in [`super::watch`], and never
-//! calls [`take_over`]; nothing is pending there.
+//! A hook call never calls [`take_over`]: SIGINT ends it as any program.
 
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-
-use super::sigint::{self, exit_now};
 
 /// The exit status of an interrupted command.
 const STATUS: i32 = 130;
@@ -26,13 +23,22 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 /// Makes SIGINT exit 130 from now on, unless this process started out
 /// ignoring it, as its children then do too.
 pub fn take_over() {
-    if sigint::ignored() {
-        return;
+    // SAFETY: plain system calls, with a handler that only uses atomics and
+    // _exit, both async-signal-safe.
+    unsafe {
+        if libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) == libc::SIG_IGN
+        {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            return;
+        }
     }
-    // SAFETY: the handler only uses atomics and _exit, both
-    // async-signal-safe.
-    unsafe { sigint::handle(on_sigint) };
     TAKEN_OVER.store(true, SeqCst);
+}
+
+/// Ends the process at once, running nothing more of it.
+pub(super) fn exit_now(status: i32) -> ! {
+    // SAFETY: _exit ends the process; nothing after it runs.
+    unsafe { libc::_exit(status) }
 }
 
 extern "C" fn on_sigint(_: libc::c_int) {

@@ -20,12 +20,11 @@ mod regular;
 mod replace;
 mod same;
 
-use std::ffi::CString;
 use std::io;
 
 pub use dir::{Component, Dir};
 pub use lock::{lock_exclusive, try_lock_exclusive};
-pub use regular::{Found, is_regular, read_regular, read_settled};
+pub use regular::{Found, read_regular, read_settled};
 pub use replace::{Edit, Prepared, edit_file, read_file, replace_file};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
@@ -99,25 +98,13 @@ pub fn path_kind(path: &str) -> io::Result<Option<FileType>> {
     }
 }
 
-/// Makes the directory `path` unless something is there, and returns whether
-/// it did. Its parent has to exist.
-pub fn make_dir(path: &str) -> io::Result<bool> {
+/// Makes the directory `path` unless something is there. Its parent has to
+/// exist.
+pub fn make_dir(path: &str) -> io::Result<()> {
     match std::fs::create_dir(path) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(e),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        made => made,
     }
-}
-
-/// The longest name, in bytes, that the file system at `path` takes: 255, as
-/// nearly all do, when it does not say.
-pub fn name_max(path: &str) -> usize {
-    let Ok(path) = CString::new(path) else {
-        return 255;
-    };
-    // SAFETY: the string is null-terminated and outlives the call.
-    let limit = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_NAME_MAX) };
-    usize::try_from(limit).unwrap_or(255)
 }
 
 #[cfg(test)]
@@ -140,17 +127,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_one_that_made_a_directory_is_told_so() {
+    fn a_directory_that_is_there_already_is_no_error() {
         let dir = TestDir::new();
-        assert!(make_dir(&dir.at("new")).unwrap());
-        assert!(!make_dir(&dir.at("new")).unwrap());
+        make_dir(&dir.at("new")).unwrap();
+        assert!(std::fs::metadata(dir.at("new")).unwrap().is_dir());
+        make_dir(&dir.at("new")).unwrap();
         assert!(make_dir(&dir.at("gone/new")).is_err());
-    }
-
-    #[test]
-    fn a_name_is_at_most_255_bytes_here() {
-        let dir = TestDir::new();
-        assert_eq!(name_max(dir.path()), 255);
-        assert_eq!(name_max(&dir.at("missing")), 255);
     }
 }

@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::env::var;
+use crate::base::json;
 use crate::base::posix_path::{isabs, join, utf8};
-use crate::base::which::which;
-use crate::base::{json, text};
+use crate::base::which::{executable_file, which};
 use crate::codex::live::{self, Status};
 use crate::codex::{args, trust};
 use crate::fsx::read_file;
@@ -251,7 +251,7 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
             report.problem("duplicate", why);
         }
         for hit in hits {
-            if isabs(&hit.exe) && !prelude::executable_file(&hit.exe) {
+            if isabs(&hit.exe) && !executable_file(&hit.exe) {
                 let why = format!(
                     "{name} {event}: {} is not an executable file, so the hook does nothing",
                     hit.exe
@@ -277,14 +277,16 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
 /// absolute there: a hook runs wherever the agent does. Other handlers may
 /// be beside it, and an empty matcher is none.
 fn as_printed(agent: Agent, hit: &Hit, home: &str) -> bool {
-    let exe = prelude::word(&hit.exe, home);
-    let entry = agent.entry(hit.event, prelude::handler(agent, hit.event, &exe));
-    let handler = match hit.index {
-        Some(_) => &entry["hooks"][0],
-        None => &entry,
-    };
     let matcher = hit.matcher.as_ref().filter(|matcher| *matcher != "");
-    isabs(&hit.exe) && hit.handler == *handler && matcher == entry.get("matcher")
+    let printed = |exe: &String| {
+        let entry = agent.entry(hit.event, prelude::handler(agent, hit.event, exe));
+        let handler = match hit.index {
+            Some(_) => &entry["hooks"][0],
+            None => &entry,
+        };
+        hit.handler == *handler && matcher == entry.get("matcher")
+    };
+    isabs(&hit.exe) && prelude::words(&hit.exe, home).iter().any(printed)
 }
 
 /// Reports whether Codex runs each of `hits`, as Codex says itself.
@@ -383,9 +385,9 @@ fn check_shell(env: Env, report: &mut Report) {
     match ran {
         Err(why) => report.unchecked("shell", format!("{run}: {why}")),
         Ok(output) if !output.stdout.is_empty() => {
-            let shown = text::repr(&start(&output.stdout));
+            let shown = start(&output.stdout);
             let why = format!(
-                "{run} printed {shown}; Codex runs hooks this way if it uses this shell, \
+                "{run} printed '{shown}'; Codex runs hooks this way if it uses this shell, \
                  and the text turns their JSON into plain context"
             );
             report.problem("shell", why);

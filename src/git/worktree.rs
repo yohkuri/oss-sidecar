@@ -206,7 +206,7 @@ mod tests {
     fn a_git_that_gave_no_answer_is_an_error_not_no_worktree() {
         let fx = Fixture::with_program("git", None);
         let missing = fx.git().toplevel(fx.path());
-        assert!(matches!(missing, Err(Error::Child { .. })), "{missing:?}");
+        assert!(matches!(missing, Err(Error::Failed(_))), "{missing:?}");
         let fx = Fixture::with_program("git", Some("#!/bin/sh\nkill -KILL $$\n"));
         let killed = fx.git().toplevel(fx.path());
         assert!(matches!(killed, Err(Error::Failed(_))), "{killed:?}");

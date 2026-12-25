@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use super::{Checkout, Reach, belongs, replaces, sidecar};
+use super::{Checkout, Reach, mismatch, replaces, sidecar};
 use crate::base::posix_path::{basename, join, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
@@ -93,10 +93,10 @@ pub fn link(
     }
     let checkout = Checkout::with(git, top, common_dir)?;
     let public = &target.manifest.public;
-    let check = belongs(git, public, top)?;
-    let bind = !check.ok && git.remotes(top)?.is_empty();
-    if !check.ok && !bind {
-        return Err(format!("{top}: {}", check.reason).into());
+    let mismatch = mismatch(git, public, top)?;
+    let bind = mismatch.is_some() && git.remotes(top)?.is_empty();
+    if let Some(why) = mismatch.filter(|_| !bind) {
+        return Err(format!("{top}: {why}").into());
     }
     let planned = match bind && first {
         true => git.config_get(top, PROVISIONAL_KEY)?,
@@ -143,7 +143,6 @@ pub fn link(
     let mut connection = Connection {
         git,
         store,
-        previous: previous.as_deref(),
         common_dir: &checkout.common_dir,
         records,
         report,
@@ -262,8 +261,6 @@ struct Connection<'a> {
     git: &'a Git<'a>,
     /// The sidecar's real path.
     store: &'a str,
-    /// The other sidecar that the clone was linked to before.
-    previous: Option<&'a str>,
     common_dir: &'a str,
     records: Records,
     report: &'a mut Report,
@@ -440,15 +437,12 @@ impl Connection<'_> {
             return Ok(false);
         }
         let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
-        let ours = match codex::inspect(&tree.top, item, self.store, self.previous) {
+        let ours = match codex::inspect(&tree.top, item, self.store) {
             Err(e) => {
                 self.not_written(&path, e.into())?;
                 return Ok(false);
             }
             Ok(codex::State::Absent) => return self.new_codex(tree, &path),
-            Ok(codex::State::NotADirectory) => {
-                return Ok(self.may_write(&path, Standing::Blocked));
-            }
             Ok(codex::State::Used) => {
                 self.not_ours(tree, codex::NAME, &path, true)?;
                 return Ok(false);
@@ -508,7 +502,7 @@ impl Connection<'_> {
         ours: &codex::Ours,
     ) -> std::result::Result<(), connection::Error> {
         for name in ours.extra()? {
-            self.move_aside(tree, path, ours, &name)?;
+            self.move_aside(path, ours, &name)?;
         }
         // Only now: where the file system ignores case, one of those may
         // have been config.toml in another spelling.
@@ -516,7 +510,7 @@ impl Connection<'_> {
         let name = codex::CONFIG.as_str();
         match config {
             codex::Config::Current => self.report.add("ok", path),
-            codex::Config::Changed if !self.move_aside(tree, path, ours, name)? => return Ok(()),
+            codex::Config::Changed if !self.move_aside(path, ours, name)? => return Ok(()),
             _ => {
                 ours.write()?;
                 let new = config == codex::Config::Missing;
@@ -531,13 +525,12 @@ impl Connection<'_> {
     /// and returns whether it did.
     fn move_aside(
         &mut self,
-        tree: &Worktree,
         path: &str,
         ours: &codex::Ours,
         name: &str,
     ) -> std::result::Result<bool, ownership::Error> {
         let from = join(path, name);
-        let aside = Aside::open(self.git, self.store, self.common_dir, &tree.git_dir);
+        let aside = Aside::open(self.git, self.store);
         match aside.and_then(|aside| ours.move_aside(name, &aside)) {
             Err(e) => {
                 let why = format!("{from}: not the tool's, and cannot be moved aside: {e}");
@@ -666,14 +659,8 @@ pub(super) fn settings_gone(entry: &Entry) -> Option<Gone> {
 
 /// Reports settings that were not read or not written.
 pub(crate) fn settings_failed(report: &mut Report, e: &settings::Error) {
-    let state = match e.kind {
-        settings::Kind::LinkedDirectory | settings::Kind::NotAFile => "skipped",
-        settings::Kind::NotADirectory => "foreign",
-        settings::Kind::Invalid | settings::Kind::Failed => "error",
-    };
-    if e.kind == settings::Kind::Failed {
-        report.unchecked(state, e.to_string());
-    } else {
-        report.problem(state, e.to_string());
+    match e {
+        settings::Error::Refused(why) => report.problem("skipped", why.as_str()),
+        settings::Error::Failed(why) => report.unchecked("error", why.as_str()),
     }
 }

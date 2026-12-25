@@ -7,7 +7,6 @@ use std::str;
 
 use super::policy::{Word, first_in};
 use super::{Problem, Result, Stop};
-use crate::base::text;
 use crate::git::Git;
 
 /// Git's cut line, after the comment string and a space, under `commit
@@ -118,9 +117,8 @@ impl Text<'_> {
         }
         let other = other.map_or(String::new(), |name| format!(" but in {name}"));
         Err(Stop::new(format!(
-            "the {place} is not in UTF-8{other}, so {} cannot be looked for in it; {}",
-            text::repr(&word.text),
-            self.remedy
+            "the {place} is not in UTF-8{other}, so '{}' cannot be looked for in it; {}",
+            word.text, self.remedy
         )))
     }
 }

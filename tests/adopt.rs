@@ -11,7 +11,7 @@ use support::fresh::Ran;
 use support::linked::{Linked, put};
 
 const MANIFEST: &str = "version = 1\npublic = \"github.com/example/foo\"\n";
-const RULES: &str = "/.state/\n/translations/\n__pycache__/\n";
+const RULES: &str = "/.state/\n/translations/\n";
 const CONFIG: (&str, &str) = ("config.md", "# mine\n");
 
 /// The checkout `foo` and the repository `foo-local`, whose first commit
@@ -65,9 +65,7 @@ fn adds_a_manifest_and_ignore_rules_and_commits_nothing() {
     let store = fx.at("foo-local");
     ran.says(
         "updated",
-        &[&format!(
-            "{store}/.gitignore: /.state/, /translations/, __pycache__/"
-        )],
+        &[&format!("{store}/.gitignore: /.state/, /translations/")],
     );
     ran.says("created", &[&format!("{store}/.sidecar/manifest.toml")]);
     let commit = "commit the changes to .gitignore and .sidecar/manifest.toml in";
@@ -93,7 +91,7 @@ fn adds_a_manifest_and_ignore_rules_and_commits_nothing() {
 #[test]
 fn a_template_gives_the_modules_only() {
     let modules = "[handoff]\nsections = [\"A\", \"B\", \"C\"]\n";
-    let ignore = ".state/\ntranslations/\n__pycache__/\n";
+    let ignore = ".state/\ntranslations/\n";
     let fx = built(&[CONFIG, (".gitignore", ignore)]);
     let files = [
         (".sidecar/manifest.toml", modules),
@@ -112,15 +110,6 @@ fn a_template_gives_the_modules_only() {
     assert_eq!(read(&fx, "config.md"), CONFIG.1);
     assert_eq!(read(&fx, ".gitignore"), ignore);
     assert!(!fs::exists(fx.at("foo-local/extra.md")).unwrap());
-}
-
-#[test]
-fn rules_go_last_in_the_files_line_endings() {
-    let ignore = ".state/\r\n!.state/\r\n*.log";
-    let fx = built(&[CONFIG, (".gitignore", ignore)]);
-    assert_eq!(adopt(&fx, &["foo-local", "foo"]).code, Some(0));
-    let rules = RULES.replace('\n', "\r\n");
-    assert_eq!(read(&fx, ".gitignore"), format!("{ignore}\r\n{rules}"));
 }
 
 #[test]
@@ -270,9 +259,9 @@ fn an_unknown_visibility_is_a_note() {
 // --- what fails once it writes --------------------------------------------------
 
 /// Runs `adopt` with a Git that runs the shell line `first` when it is
-/// asked for the rules that the `.gitignore` lacks.
+/// asked whether the sidecar ignores its private directories.
 fn adopt_after(fx: &Linked, first: &str) -> Ran {
-    let first = format!("case \"$*\" in *'check-ignore -v'*) {first};; esac");
+    let first = format!("case \"$*\" in *'check-ignore'*) {first};; esac");
     let git = fx.git_after("wrapped", &first);
     let mut command = fx.command(".", &["adopt", "foo-local", "foo"]);
     Ran::of(command.env("PATH", format!("{git}:{}", fx.at("bin"))))

@@ -115,8 +115,6 @@ impl Template {
     pub fn manifest(&self, public: &RepoId) -> Result<String> {
         let at = format!("the {} template's {MANIFEST_PATH}", self.name);
         let fragment = &self.files[MANIFEST_PATH];
-        // Here, since one in the middle of the manifest is no TOML (D1).
-        let fragment = fragment.strip_prefix(b"\xef\xbb\xbf").unwrap_or(fragment);
         let fragment = str::from_utf8(fragment).map_err(|e| format!("{at}: {e}"))?;
         // On its own first, so that a message names the template's lines.
         let own = toml::parse(fragment).map_err(|e| format!("{at}: {e}"))?;
@@ -177,10 +175,6 @@ fn walk(
         let failed = |e: io::Error| format!("{shown}: {e}");
         let stat = dir.stat_nofollow(component).map_err(failed)?;
         match stat.kind() {
-            FileType::Directory if rel.is_empty() && is(".gitignore") => {
-                let why = format!("{shown}: a directory; the sidecar's ignore rules go there");
-                return Err(why.into());
-            }
             FileType::Directory => {
                 let child = dir.child(component, None).map_err(failed)?;
                 walk(&child, &shown, &path, files)?;
@@ -235,9 +229,6 @@ mod tests {
         let tables = "[translations]\nlang = \"ja\"\nsuffix = \"-ja\"";
         let text = manifest(tables.as_bytes()).unwrap();
         assert_eq!(text, format!("{HEADER}\n{tables}\n"));
-        // A byte order mark would sit in the middle of the manifest.
-        let marked = [b"\xef\xbb\xbf", tables.as_bytes()].concat();
-        assert_eq!(manifest(&marked).unwrap(), text);
         assert_eq!(manifest(b"\n").unwrap(), HEADER);
         assert!(manifest(Template::builtin().files[MANIFEST_PATH].as_slice()).is_ok());
     }

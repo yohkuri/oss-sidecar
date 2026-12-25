@@ -61,7 +61,7 @@ fn check(hook: &str, args: &[OsString]) -> Result<Vec<Problem>> {
     env.push(("GIT_GRAFT_FILE".into(), "/dev/null/grafts".into()));
     let deadline = Deadline::unarmed();
     let git = Git::new(&deadline, &env);
-    let home = posix_path::expanduser("~", env::var_os("HOME").as_deref())?;
+    let home = posix_path::home(env::var_os("HOME").as_deref())?;
     let cwd = posix_path::abspath(".")?;
     let mut input = Vec::new();
     if hook == "pre-push" {

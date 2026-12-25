@@ -258,6 +258,22 @@ fn a_registration_that_differs_is_told() {
 }
 
 #[test]
+fn what_setup_prints_without_a_home_is_ok_too() {
+    let fx = home();
+    let print = |target: &str| {
+        let mut setup = fx.command(".", &["setup", target, "--exe", &tool(&fx)]);
+        let (code, out, err) = told(setup.env("HOME", ""));
+        assert_eq!(code, Some(0), "{err}");
+        assert!(out.contains(&format!("exec {} ", tool(&fx))), "{out}");
+        out
+    };
+    fx.configure(&print("git"));
+    put(&fx.at("home/.claude/settings.json"), print("claude"));
+    let events = EVENTS.map(|event| format!("claude {event}"));
+    assert_eq!(found(&fx, "ok")[..EVENTS.len()], events);
+}
+
+#[test]
 fn hooks_that_a_setting_turns_off_are_told() {
     let fx = home();
     let hooks = "home/.gemini/config/hooks.json";
@@ -712,7 +728,7 @@ fn what_the_manifest_holds_is_told() {
     );
     fx.manifest(
         1,
-        "colour = \"red\"\n[translations]\nlang = \"?\"\nsuffix = \"-ja\"\n[guard]\nforbid = 1\n",
+        "colour = \"red\"\n[translations]\nlang = \"\"\nsuffix = \"-ja\"\n[guard]\nforbid = 1\n",
     );
     finds(
         &fx,
@@ -720,7 +736,9 @@ fn what_the_manifest_holds_is_told() {
         &[
             &format!("unknown: {path}: unknown key colour; hooks ignore it"),
             &format!("invalid: {path}: [guard] forbid must be a list"),
-            &format!("invalid: {path}: [translations] lang must be a BCP 47 language tag; hooks"),
+            &format!(
+                "invalid: {path}: [translations] lang must be a non-empty, one-line string; hooks"
+            ),
             &changed,
         ],
     );
@@ -1193,13 +1211,6 @@ fn a_sidecar_that_link_has_not_verified_is_told() {
     let mut git = fx.isolated(Command::new("git"));
     let (code, _, err) = told(git.args(IDENTITY).args(["-C", "foo"]).args(args));
     assert_eq!(code, Some(1), "{err}");
-    // Also what a link for the old one, cut off, had not recorded yet.
-    edit_record(&fx, |record| {
-        let items = record["items"].as_array_mut().unwrap();
-        let codex = items.iter_mut().find(|item| item["path"] == ".codex");
-        *codex.unwrap() = json!({"path": ".codex", "kind": "codex", "state": "pending"});
-    });
-    finds(&fx, 1, &want);
     // An entry that the user took out is not missed.
     put(&settings, "{}");
     finds(
@@ -1515,11 +1526,6 @@ fn notes_that_no_branch_has_are_told() {
     fx.commit_sidecar("a");
     finds(&fx, 0, &[]);
 
-    // As where main.md opens Main.md, on a file system that ignores case.
-    let [live, spelled] =
-        ["main", "spelled"].map(|name| fx.at(&format!("foo-local/handoff/{name}.md")));
-    fs::hard_link(live, &spelled).unwrap();
-    finds(&fx, 0, &[]);
     let bare = note("bare", "no header\n");
     let gone = note("gone", "branch: refs/heads/gone\nhead: x\n");
     let told = |path: &str, header: &str| {
@@ -1550,7 +1556,7 @@ fn translations_to_make_and_sets_that_no_branch_has_are_told() {
     tx.manifest(TRANSLATIONS);
     fx.commit_sidecar("a");
     let foo = fx.at("foo");
-    let set = |name: &str, entries: &str| tx.write_record(name, name, entries);
+    let set = |name: &str, entries: &str| tx.write_record(name, entries);
     tx.write("a.md", "a\n");
     tx.write("b.md", "b\n");
     let needed =

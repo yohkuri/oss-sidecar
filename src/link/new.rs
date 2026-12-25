@@ -3,7 +3,7 @@
 //! it or the link refuse before it writes anything. See "new" and "Where
 //! `new` puts the sidecar" under CLI in docs/design.md.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 
@@ -14,17 +14,13 @@ use super::template::Template;
 use super::{Checkout, Reach, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
-use crate::base::text::nfc;
-use crate::connection::gemini::CONFIG_MD;
-use crate::fsx::{Component, Dir, Found, Stat, fstat, path_kind, read_regular};
-use crate::git::{self, Call, Git, IgnoreRule, SSH_TIMEOUT};
+use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
+use crate::git::{Call, Git, SSH_TIMEOUT};
 use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
 use crate::ownership::Records;
 use crate::prelude::STORE_KEY;
-use crate::public::{
-    PROVISIONAL_KEY, RepoId, Resolved, matching_remote, parse_public, portable_id,
-};
+use crate::public::{PROVISIONAL_KEY, RepoId, any_remote_matches, parse_public, portable_id};
 use crate::report::Report;
 use crate::rt::interrupt;
 
@@ -32,15 +28,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub const COMMIT_MESSAGE: &str = "chore: initialize sidecar";
 
-/// The rules that the sidecar's root `.gitignore` needs: for the
-/// directories that hold per-machine files, and for Python's caches.
-const RULES: [&str; 3] = ["/.state/", "/translations/", "__pycache__/"];
+/// The rules that the sidecar's root `.gitignore` needs, for the
+/// directories that hold per-machine files.
+const RULES: [&str; 2] = ["/.state/", "/translations/"];
 
 pub(super) const GITIGNORE: &str = ".gitignore";
-
-/// The files whose content HEAD and the disk have to hold as written: those
-/// the tool reads.
-const READ: [&str; 3] = [GITIGNORE, MANIFEST_PATH, CONFIG_MD];
 
 /// What the user asks of [`new`].
 #[derive(Debug, Clone, Copy)]
@@ -182,16 +174,9 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
             .map(|(_, public)| (public, true))
             .ok_or_else(|| format!("{top} has no remote; pass --public <host/owner/name>").into());
     }
-    // One `ssh -G` an alias, however many remotes name it.
-    let mut resolved = HashMap::new();
-    let mut resolve = |host: &str| -> Resolved {
-        let found = resolved.entry(host.to_owned());
-        found
-            .or_insert_with(|| git.ssh_hostname(host, SSH_TIMEOUT))
-            .clone()
-    };
+    let resolve = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
     if let Some((given, public)) = public {
-        if matching_remote(git, &public, top, &names, &mut resolve)?.is_none() {
+        if !any_remote_matches(git, &public, top, &names, resolve)? {
             return Err(format!("--public {given}: no remote of {top} names it").into());
         }
         return Ok((public, false));
@@ -202,7 +187,7 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
         let Some(url) = git.remote_fetch_url(top, name)? else {
             continue;
         };
-        if let Some(repo) = portable_id(&url, &mut resolve)?
+        if let Some(repo) = portable_id(&url, resolve)?
             && !found.iter().any(|known| known.key() == repo.key())
         {
             found.push(repo);
@@ -257,43 +242,30 @@ pub(super) fn check_first(
     }
 }
 
-/// Initializes, commits and checks a sidecar in the empty directory `dir`
-/// at `store`, with `files` and the rules its `.gitignore` lacks.
+/// Initializes and commits a sidecar in the empty directory `dir` at
+/// `store`, with `files` and the rules its `.gitignore` lacks.
 fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
     // Without the user's template directory, whose hooks would run.
     git.run(&["init", "--quiet", "--template="], store, Call::CHECKED)?;
     let mut gitignore = files.remove(GITIGNORE).unwrap_or_default();
-    for (path, content) in &files {
-        create(dir, path)?.write_all(content)?;
-    }
-    let mut file = create(dir, GITIGNORE)?;
-    file.write_all(&gitignore)?;
-    let rules = with_rules(&gitignore, &missing_rules(git, store)?);
-    file.write_all(&rules)?;
-    drop(file);
-    gitignore.extend(rules);
+    add_rules(&mut gitignore);
     files.insert(GITIGNORE.to_owned(), gitignore);
-
-    git.run(&["add", "--all"], store, Call::CHECKED)?;
+    for (path, content) in &files {
+        create(dir, path)
+            .and_then(|mut file| file.write_all(content))
+            .map_err(|e| format!("{store}/{path}: {e}"))?;
+    }
+    // Whatever the template's and the user's own ignore rules say.
+    git.run(&["add", "--all", "--force"], store, Call::CHECKED)?;
     git.run(
         &["commit", "--quiet", "-m", COMMIT_MESSAGE],
         store,
         Call::CHECKED,
     )?;
-    check_commit(git, store, &files)?;
-    if let Some(why) = translations::unusable(git, store)? {
-        return Err(why.into());
+    match translations::unusable(git, store)? {
+        Some(why) => Err(why.into()),
+        None => Ok(()),
     }
-    // After the commit's hooks, at the paths that the tool reads them from.
-    for path in READ {
-        let found = read_regular(store, path)?;
-        if !matches!(found, Found::File(found) if found == files[path]) {
-            let why =
-                format!("{store}/{path} changed after the first commit; a Git hook changed it");
-            return Err(why.into());
-        }
-    }
-    Ok(())
 }
 
 /// The files `new` writes, by their path with slashes in the sidecar.
@@ -317,104 +289,26 @@ fn create(dir: &Dir, path: &str) -> io::Result<File> {
         .create_excl(*name, Mode::from(0o666))
 }
 
-/// The rules that the sidecar's root `.gitignore` does not already give:
-/// another ignore file is not shared with other clones.
-pub(super) fn missing_rules(git: &Git, store: &str) -> Result<Vec<&'static str>> {
-    // Each rule's directory, as the path it ignores.
-    let found = git.ignore_rules(store, &RULES.map(|rule| rule.trim_start_matches('/')))?;
-    let given = |rule: &Option<IgnoreRule>| {
-        rule.as_ref()
-            .is_some_and(|rule| rule.source == GITIGNORE && !rule.is_negative())
+/// Appends the rules that the `.gitignore` with `content` does not hold yet,
+/// and returns them.
+pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
+    let bare = |line: &[u8]| {
+        String::from_utf8_lossy(line)
+            // What Git passes over: a space before or a tab is part of a rule.
+            .trim_end_matches([' ', '\r'])
+            .trim_matches('/')
+            .to_owned()
     };
-    Ok(RULES
-        .into_iter()
-        .zip(found)
-        .filter(|(_, found)| !given(found))
-        .map(|(rule, _)| rule)
-        .collect())
-}
-
-/// What to append to the `.gitignore` that holds `content` so that `rules`
-/// come last, in its own line endings.
-pub(super) fn with_rules(content: &[u8], rules: &[&str]) -> Vec<u8> {
-    if rules.is_empty() {
-        return Vec::new();
+    let held: Vec<String> = content.split(|byte| *byte == b'\n').map(bare).collect();
+    let mut missing = RULES.to_vec();
+    missing.retain(|rule| !held.contains(&bare(rule.as_bytes())));
+    if !missing.is_empty() && !content.is_empty() && !content.ends_with(b"\n") {
+        content.push(b'\n');
     }
-    let newline: &[u8] = if content.windows(2).any(|pair| pair == b"\r\n") {
-        b"\r\n"
-    } else {
-        b"\n"
-    };
-    let mut added = Vec::new();
-    if !content.is_empty() && !content.ends_with(b"\n") {
-        added.extend_from_slice(newline);
+    for rule in &missing {
+        content.extend_from_slice(format!("{rule}\n").as_bytes());
     }
-    for rule in rules {
-        added.extend_from_slice(rule.as_bytes());
-        added.extend_from_slice(newline);
-    }
-    added
-}
-
-/// Checks that HEAD holds every file `new` wrote as a regular file, and
-/// those the tool reads with what it wrote, as a clone sees the objects:
-/// without replace refs.
-fn check_commit(git: &Git, store: &str, files: &Files) -> Result<()> {
-    let env = git.env_with(&[
-        ("GIT_NO_REPLACE_OBJECTS", "1"),
-        // Below a file, so that Git finds none.
-        ("GIT_GRAFT_FILE", "/dev/null/grafts"),
-    ]);
-    let call = Call {
-        env: Some(&env),
-        ..Call::CHECKED
-    };
-    let listed = git.run(&["ls-tree", "-r", "-z", "HEAD"], store, call)?;
-    let listed = git::decode(&listed.stdout)?;
-    // "<mode> <type> <object>\t<path>", by the path in NFC: Git on macOS
-    // turns names in NFD into NFC (core.precomposeUnicode).
-    let entries: HashMap<String, (&str, &str)> = listed
-        .split_terminator('\0')
-        .filter_map(|entry| {
-            let (head, path) = entry.split_once('\t')?;
-            let mut head = head.split(' ');
-            let (mode, object) = (head.next()?, head.nth(1)?);
-            Some((nfc(path), (mode, object)))
-        })
-        .collect();
-    let (mut missing, mut odd) = (Vec::new(), Vec::new());
-    for path in files.keys().map(String::as_str) {
-        match entries.get(&nfc(path)) {
-            None => missing.push(path),
-            Some(("100644" | "100755", _)) => {}
-            Some(_) => odd.push(path),
-        }
-    }
-    if !missing.is_empty() {
-        let why = format!(
-            "the first commit lacks {}; an ignore rule or a Git hook left them out",
-            missing.join(", ")
-        );
-        return Err(why.into());
-    }
-    if !odd.is_empty() {
-        let why = format!(
-            "the first commit holds {} as something other than a regular file",
-            odd.join(", ")
-        );
-        return Err(why.into());
-    }
-    for path in READ {
-        let blob = git.run(&["cat-file", "blob", entries[path].1], store, call)?;
-        if blob.stdout != files[path] {
-            let why = format!(
-                "the first commit holds another {path} than the one written; a Git hook or filter \
-                 changed it"
-            );
-            return Err(why.into());
-        }
-    }
-    Ok(())
+    missing
 }
 
 /// Removes the directory at `path` that this run made, with the identity
@@ -429,28 +323,27 @@ fn remove_made(made: &Stat, path: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::fixture::Fixture;
 
     #[test]
-    fn only_the_root_gitignore_gives_a_rule() {
-        let fx = Fixture::repo();
-        fs::write(fx.dir.at(".gitignore"), ".state\n!translations/\n").unwrap();
-        fs::create_dir_all(fx.dir.at(".git/info")).unwrap();
-        fs::write(fx.dir.at(".git/info/exclude"), "__pycache__/\n").unwrap();
-        let missing = missing_rules(&fx.git(), fx.path()).unwrap();
-        assert_eq!(missing, ["/translations/", "__pycache__/"]);
-        fs::write(fx.dir.at(".gitignore"), "").unwrap();
-        let missing = missing_rules(&fx.git(), fx.path()).unwrap();
-        assert_eq!(missing, RULES);
-    }
-
-    #[test]
-    fn rules_come_last_in_the_files_line_endings() {
-        let rules = ["/a/", "b/"];
-        assert_eq!(with_rules(b"", &rules), b"/a/\nb/\n");
-        assert_eq!(with_rules(b"x\n", &rules), b"/a/\nb/\n");
-        assert_eq!(with_rules(b"x\r\ny", &rules), b"\r\n/a/\r\nb/\r\n");
-        // Nothing to add changes nothing, a missing line feed included.
-        assert_eq!(with_rules(b"x", &[]), b"");
+    fn rules_that_are_not_there_come_last() {
+        for (content, want) in [
+            ("", "/.state/\n/translations/\n"),
+            ("x", "x\n/.state/\n/translations/\n"),
+            (
+                ".state\n!translations/\n",
+                ".state\n!translations/\n/translations/\n",
+            ),
+            // Nothing to add changes nothing, a missing line feed included.
+            ("/.state/ \r\ntranslations/", "/.state/ \r\ntranslations/"),
+            // To Git, these are rules for other names.
+            (
+                " /.state/\ntranslations/\t\n",
+                " /.state/\ntranslations/\t\n/.state/\n/translations/\n",
+            ),
+        ] {
+            let mut content = content.as_bytes().to_vec();
+            add_rules(&mut content);
+            assert_eq!(content, want.as_bytes());
+        }
     }
 }

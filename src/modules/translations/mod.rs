@@ -21,10 +21,7 @@ mod prune;
 mod record;
 pub mod write;
 
-pub use catalog::{
-    Catalog, Doc, Error, State, Status, as_listed, catalog, digest, listed, name_key,
-    placement_problems,
-};
+pub use catalog::{Catalog, Doc, Error, State, Status, catalog, digest, listed};
 pub use promote::promote;
 pub use prune::prune;
 pub use record::{is_source, set_dir, set_path};
@@ -37,7 +34,6 @@ use crate::base::shlex::quote;
 use crate::connection::standing::{STATE, Standing, TRANSLATIONS, each};
 use crate::git::{self, Git};
 use crate::manifest::Translations;
-use crate::modules::handoff;
 use crate::report::Report;
 
 /// The sidecar's list of the documents that get no translation.
@@ -62,24 +58,16 @@ pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
     Ok(unusable.map(|(dir, _)| format!("{store}/{} {why}", dir[0])))
 }
 
-/// Why `tr record` would refuse a translation of `source` in the
-/// worktree's own set, whatever the translation says: no set takes it, the
-/// sidecar takes none (`unusable`), the set's record cannot be used, or
-/// something is in the way of its path.
+/// Why `tr record` would refuse any translation in the worktree's own set:
+/// the sidecar takes none, or the set's record cannot be used. That HEAD is
+/// on a branch is for the caller to check.
 pub fn record_problem(
-    catalog: &Catalog,
+    git: &Git,
     store: &str,
-    suffix: &str,
-    source: &str,
-    unusable: Option<&str>,
-) -> Option<String> {
-    // In this order: no set, the sidecar, the record.
-    let own = match (catalog.own_record(), unusable) {
-        (Err(None), _) => return Some(DETACHED.to_owned()),
-        (_, Some(why)) | (Err(Some(why)), None) => return Some(why.to_owned()),
-        (Ok((own, _)), None) => own,
-    };
-    record::in_the_way(store, own, &translation_name(source, suffix))
+    catalog: &Catalog,
+) -> Result<Option<String>, git::Error> {
+    let record = catalog.own_record().err().flatten().map(str::to_owned);
+    Ok(unusable(git, store)?.or(record))
 }
 
 /// The command that records a translation of `path` made for the version
@@ -132,7 +120,7 @@ pub fn status(
         shown.add(doc, report);
     }
     // Else `tr promote` copies nothing.
-    if catalog.sets_read() {
+    if catalog.unread().is_none() {
         for doc in &catalog.docs {
             match promote::promotion(&catalog, store, &settings.suffix, doc) {
                 Ok(promote::Promotion::Copy { from, own, .. }) => {
@@ -188,7 +176,7 @@ pub fn check(
     };
     report_unread(&catalog, report);
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut read = catalog.sets_read();
+    let mut read = catalog.unread().is_none();
     for doc in &catalog.docs {
         match &doc.state {
             State::Unreadable(why) => {
@@ -222,8 +210,8 @@ pub fn check(
         report.add("ok", format!("{top}: {why}"));
     }
     let Some(live) = live else { return };
-    let names = catalog.sets.iter().map(|(name, _)| name.as_str());
-    for name in handoff::unmatched(names, live, |name| set_dir(store, name)) {
+    let names = catalog.sets.iter().map(|(name, _)| name);
+    for name in names.filter(|name| !live.contains(*name)) {
         let why = "no branch of this clone has this set, as after one was renamed or deleted";
         let then = "tr prune removes what other sets keep, and lists the rest";
         let why = format!("{}/: {why}; {} {then}", set_dir(store, name), crate::NAME);
@@ -273,7 +261,6 @@ impl Shown<'_> {
         let mut line = match status {
             Status::Matching { set, .. } => path(set),
             Status::Excluded => format!("listed in {UNTRANSLATED}"),
-            Status::Unplaceable(why) => why.clone(),
             Status::Modified { set } => {
                 let mut line = format!("{} changed after its record", path(set));
                 if own == Some(set) {

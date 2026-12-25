@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use super::{Printed, Result, Target};
 use crate::agents::Agent;
 use crate::base::posix_path;
-use crate::base::which::which;
+use crate::base::which::{executable_file, which};
 use crate::git::Git;
 use crate::prelude;
 use crate::rt::Deadline;
@@ -21,10 +21,10 @@ pub(super) fn run(target: Target, exe: Option<&str>) -> Result<Printed> {
     }
     let home = env::var_os("HOME");
     let exe = executable(exe, home.as_deref(), None)?;
-    // The home the snippet writes as $HOME: the shell's, not the one a `~`
-    // in --exe named.
-    let home = posix_path::expanduser("~", home.as_deref())?;
-    let exe = prelude::word(&exe, &home);
+    // The snippet writes $HOME for the shell's own, not for the home that a
+    // `~` in --exe takes where HOME is empty or unset.
+    let home = home.as_deref().and_then(OsStr::to_str).unwrap_or_default();
+    let exe = prelude::word(&exe, home);
     let snippet = match target {
         Target::Agent(agent) => snippet(agent, &exe),
         Target::Git => git_config(&exe),
@@ -45,12 +45,12 @@ fn executable(exe: Option<&str>, home: Option<&OsStr>, path: Option<&OsStr>) -> 
         posix_path::expanduser(name, home)?
     } else {
         which(name, path)
-            .ok_or_else(|| format!("{name} is not on PATH; pass --exe with its path"))?
+            .ok_or_else(|| format!("'{name}' is not on PATH; pass --exe with its path"))?
     };
     let exe = posix_path::abspath(&found)?;
     // The registered command exits 0 when the executable is missing, so a
     // wrong path would fail unnoticed.
-    if !prelude::executable_file(&exe) {
+    if !executable_file(&exe) {
         return Err(format!("{exe} is not an executable file").into());
     }
     Ok(exe)
@@ -112,7 +112,11 @@ mod tests {
         );
         assert_eq!(
             found(Some("plain")),
-            Err("plain is not on PATH; pass --exe with its path".into())
+            Err("'plain' is not on PATH; pass --exe with its path".into())
+        );
+        assert_eq!(
+            found(Some("")),
+            Err("'' is not on PATH; pass --exe with its path".into())
         );
         assert_eq!(
             found(Some("~/bin/plain")),
@@ -125,7 +129,7 @@ mod tests {
         let nowhere = executable(None, home, Some(OsStr::new(""))).unwrap_err();
         assert_eq!(
             nowhere.to_string(),
-            "oss-sidecar is not on PATH; pass --exe with its path"
+            "'oss-sidecar' is not on PATH; pass --exe with its path"
         );
     }
 

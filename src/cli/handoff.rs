@@ -37,7 +37,7 @@ pub(super) fn lint() -> Result<Report> {
             }
         };
         let mut report = Report::new();
-        handoff::lint_all(git, &store, settings(&manifest)?, &mut report);
+        handoff::lint_all(&store, settings(&manifest)?, &mut report);
         Ok(report)
     })
 }

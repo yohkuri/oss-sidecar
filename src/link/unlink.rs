@@ -9,7 +9,7 @@ use std::io;
 
 use super::connect::{Gone, report_settings, settings_failed, settings_gone};
 use super::{Checkout, Reach};
-use crate::base::posix_path::{dirname, join};
+use crate::base::posix_path::join;
 use crate::connection::settings::{self, Changed, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{codex, exclude, gemini};
@@ -159,9 +159,7 @@ impl Unlinking<'_> {
     /// Removes the items that are still the tool's, in each worktree that
     /// can be reached.
     fn items(&mut self) -> Result<()> {
-        // Only what the record says decides whose an item is. Without a
-        // sidecar named there, a .codex/ left pending is the tool's only
-        // when it is empty.
+        // Only what the record says decides whose an item is.
         let store = self.records.common().store().unwrap_or_default().to_owned();
         let git_dirs: Vec<String> = self.records.git_dirs().map(str::to_owned).collect();
         for git_dir in git_dirs {
@@ -289,11 +287,11 @@ impl Unlinking<'_> {
     /// the directory is gone.
     fn codex(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, codex::PATH);
-        let ours = match codex::inspect(top, Some(item), store, None) {
+        let ours = match codex::inspect(top, Some(item), store) {
             Err(e) => return self.failed(&path, &e),
             Ok(codex::State::Absent) => return true,
             Ok(codex::State::Ours(ours)) => ours,
-            Ok(codex::State::NotADirectory | codex::State::Used | codex::State::Foreign) => {
+            Ok(codex::State::Used | codex::State::Foreign) => {
                 let why = "replaced since the tool made it; left alone";
                 self.report.problem("changed", format!("{path}: {why}"));
                 return false;
@@ -427,16 +425,6 @@ impl Unlinking<'_> {
         if changed.deleted {
             self.report.did(Action::Removed, path);
             self.gone.insert(path.to_owned());
-        }
-        let file_gone = changed.deleted || !changed.existed;
-        if file_gone && owned.made_directory() && !self.report.dry_run {
-            match settings.remove_empty_directory() {
-                Err(e) => self.report.unchecked("error", e.to_string()),
-                Ok(true) => self
-                    .report
-                    .did(Action::Removed, format!("{}/", dirname(path))),
-                Ok(false) => {}
-            }
         }
         owned.released(deny, &changed)
     }

@@ -1,13 +1,10 @@
-//! One deadline per hook call, shared by the call's child processes, from
-//! Python's `deadline`.
+//! One deadline per hook call, shared by the call's child processes.
 //!
-//! Python raises `Expired` in the main thread wherever the work is when a
-//! timer fires. Here the work asks instead: at its own steps through
-//! [`Deadline::check`], and while it waits for a child, which
-//! [`super::proc::run`] bounds by the time left. A hook call's deadline also
-//! has a [`Watch`], whose watchdog ends the call at the deadline wherever
-//! the work is, and stops the child it waits for. Python's `held` is left to
-//! the one block that needs it, the last step of a save:
+//! The work asks for it at its own steps through [`Deadline::check`], and
+//! while it waits for a child, which [`super::proc::run`] bounds by the time
+//! left. A hook call's deadline also has a [`Watch`], whose watchdog ends
+//! the call at the deadline wherever the work is, and stops the child it
+//! waits for. Only the last step of a save is not cut:
 //! [`Deadline::commit`].
 
 use std::fmt;
@@ -47,13 +44,9 @@ impl Deadline {
         Deadline(State::Unarmed)
     }
 
-    /// The deadline `budget` after `started`, the moment the process
-    /// started, as Python counts it from the package's import. `Expired`
-    /// when that moment has already come.
-    pub fn armed(started: Instant, budget: Duration) -> Result<Deadline, Expired> {
-        let deadline = Deadline(State::Armed(started + budget));
-        deadline.check()?;
-        Ok(deadline)
+    /// The deadline `budget` from now.
+    pub fn after(budget: Duration) -> Deadline {
+        Deadline(State::Armed(Instant::now() + budget))
     }
 
     /// The deadline of `watch`, whose watchdog ends the call then.
@@ -125,11 +118,6 @@ impl Deadline {
 
 #[cfg(test)]
 impl Deadline {
-    /// A deadline `budget` from now.
-    pub(crate) fn armed_now(budget: Duration) -> Deadline {
-        Deadline::armed(Instant::now(), budget).unwrap()
-    }
-
     /// A deadline that has just passed.
     pub(crate) fn passed() -> Deadline {
         Deadline(State::Armed(Instant::now()))
@@ -143,17 +131,6 @@ mod tests {
     const LONG: Duration = Duration::from_secs(60);
 
     #[test]
-    fn started_late_expires_at_once() {
-        assert_eq!(
-            Deadline::armed(Instant::now(), Duration::ZERO).unwrap_err(),
-            Expired
-        );
-        let started = Instant::now() - Duration::from_secs(3);
-        assert!(Deadline::armed(started, Duration::from_secs(2)).is_err());
-        assert!(Deadline::armed(started, LONG).is_ok());
-    }
-
-    #[test]
     fn unarmed_never_expires() {
         let deadline = Deadline::unarmed();
         assert!(!deadline.is_armed());
@@ -164,7 +141,7 @@ mod tests {
 
     #[test]
     fn remaining_counts_down_to_zero() {
-        let deadline = Deadline::armed_now(LONG);
+        let deadline = Deadline::after(LONG);
         let left = deadline.remaining().unwrap();
         assert!(
             left <= LONG && left > LONG - Duration::from_secs(5),
@@ -175,13 +152,13 @@ mod tests {
 
     #[test]
     fn check_expires_once_the_deadline_passes() {
-        assert_eq!(Deadline::armed_now(LONG).check(), Ok(()));
+        assert_eq!(Deadline::after(LONG).check(), Ok(()));
         assert_eq!(Deadline::passed().check(), Err(Expired));
     }
 
     #[test]
     fn a_commit_begins_only_before_the_deadline_and_its_result_stands() {
-        let deadline = Deadline::armed_now(LONG);
+        let deadline = Deadline::after(LONG);
         assert_eq!(deadline.commit(|| Ok(7)).unwrap().unwrap(), 7);
         let failed = deadline.commit(|| Err::<(), _>(io::Error::other("rename")));
         assert!(failed.unwrap().is_err());
