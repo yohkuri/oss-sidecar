@@ -3,11 +3,11 @@
 use std::env;
 use std::ffi::OsString;
 
-use super::{Printed, Result, run_with_git};
+use super::{Printed, Result, with_git};
 use crate::NAME;
 use crate::base::posix_path;
 use crate::doctor::{checkout, git_hooks, global, sidecar};
-use crate::git::{Git, environment};
+use crate::git::Git;
 use crate::prelude::STORE_KEY;
 use crate::report::Report;
 use crate::{manifest, ownership};
@@ -25,8 +25,7 @@ enum Place {
 /// directory, and with `hooks`, the hooks in the user's own configuration,
 /// from anywhere.
 pub(super) fn run(hooks: bool) -> Result<Printed> {
-    // Whatever repository the environment names, and fetching nothing.
-    run_with_git(environment(), |git, cwd| {
+    with_git(|git, cwd| {
         let home = posix_path::home(env::var_os("HOME").as_deref())?;
         let env: Vec<_> = env::vars_os().collect();
         let mut report = Report::new();
@@ -65,7 +64,7 @@ fn check_place(
     home: &str,
     report: &mut Report,
 ) -> Result<Place> {
-    let Some(top) = git.toplevel_or_failure(cwd)? else {
+    let Some(top) = git.toplevel(cwd)? else {
         return Ok(Place::Elsewhere);
     };
     if manifest::present(&top) {

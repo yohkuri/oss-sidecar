@@ -1,7 +1,7 @@
 //! `new`: makes a sidecar from a template beside the main checkout, with
-//! its first commit, and links it. It checks what would make
-//! it or the link refuse before it writes anything. See "new" and "Where
-//! `new` puts the sidecar" under CLI in docs/design.md.
+//! its first commit, and links it. It checks what would make it or the link
+//! refuse before it writes anything. See "new" and "Where `new` puts the
+//! sidecar" under CLI in docs/design.md.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,7 +16,7 @@ use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::exclude;
 use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
-use crate::git::{Call, Git, SSH_TIMEOUT};
+use crate::git::{Call, Git};
 use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
 use crate::ownership::Records;
@@ -103,7 +103,7 @@ pub fn new(
     if let Some(why) = checkout.overlap(&real, home)? {
         return Err(why.into());
     }
-    if let Some(outer) = git.toplevel(&parent)?
+    if let Some(outer) = git.find_toplevel(&parent)?
         && shows(git, &outer, &real)?
     {
         let name = crate::NAME;
@@ -202,9 +202,8 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
             .map(|(_, public)| (public, true))
             .ok_or_else(|| format!("{top} has no remote; pass --public <host/owner/name>").into());
     }
-    let resolve = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
     if let Some((given, public)) = public {
-        if !any_remote_matches(git, &public, top, &names, resolve)? {
+        if !any_remote_matches(git, &public, top, &names)? {
             return Err(format!("--public {given}: no remote of {top} names it").into());
         }
         return Ok((public, false));
@@ -215,7 +214,7 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
         let Some(url) = git.remote_fetch_url(top, name)? else {
             continue;
         };
-        if let Some(repo) = portable_id(&url, resolve)?
+        if let Some(repo) = portable_id(&url, |host| git.ssh_hostname(host))?
             && !found.iter().any(|known| known.key() == repo.key())
         {
             found.push(repo);
@@ -253,12 +252,13 @@ pub(super) fn check_first(
 ) -> Result<()> {
     let top = checkout.top;
     let linked = git.config_get(top, STORE_KEY)?;
-    let reached = checkout.reach(git)?;
-    let here = |(_, reach): &(bool, Reach)| match reach {
-        Reach::Here { path, git_dir } => Some((path.clone(), git_dir.clone())),
-        _ => None,
-    };
-    let (roots, git_dirs): (Vec<_>, Vec<_>) = reached.iter().filter_map(here).unzip();
+    let (mut roots, mut git_dirs) = (Vec::new(), Vec::new());
+    for (_, reach) in checkout.reach(git)? {
+        if let Reach::Here { path, git_dir } = reach {
+            roots.push(path);
+            git_dirs.push(git_dir);
+        }
+    }
     if let Some(why) = astray(top, roots.iter().map(String::as_str)) {
         return Err(why.into());
     }

@@ -4,16 +4,17 @@
 //! off. See "Unlinking" in docs/design.md.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io;
 
 use super::connect::{
-    AmongTheirs, Gone, IN_PLACE, LEADS, among_theirs, gives_away, left_config, names_sidecar,
-    remove_codex, remove_config, report_settings, settings_failed, settings_gone,
+    AmongTheirs, Gone, IN_PLACE, LEADS, among_theirs, gives_away, names_sidecar, remove_codex,
+    remove_config, report_settings, settings_failed, settings_gone,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
-use crate::connection::settings::{self, Changed, Owned, Settings};
-use crate::connection::standing::{self, Paths, Standing, standing};
+use crate::connection::settings::{self, Owned, Settings};
+use crate::connection::standing::{self, Standing, standing};
 use crate::connection::{codex, exclude, gemini};
 use crate::fsx::{path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
@@ -61,6 +62,12 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         let trees = reachable(git, &checkout, &records, report)?;
         if let Some(why) = astray(top, trees.iter().map(|tree| tree.top.as_str())) {
             return Err(why.into());
+        }
+        if leaked(git, &trees, &records, report) {
+            let why = "nothing was changed, so the guard still checks the clone; settle that, \
+                       then unlink again";
+            report.problem("kept", format!("{top}: {why}"));
+            return Ok(());
         }
         // First of the changes, so that the hooks stop injecting and repairing.
         for key in git.config_names(top, KEYS)? {
@@ -162,6 +169,20 @@ fn reachable(
     Ok(found)
 }
 
+/// Whether Git holds the sidecar's path where the tool writes in one of
+/// `trees`, as [`gives_away`] has it: also where no record lists the item,
+/// which let go of it on another branch, or for a file of the project's.
+fn leaked(git: &Git, trees: &[Tree], records: &Records, report: &mut Report) -> bool {
+    let stores: Vec<&str> = records.common().stores().collect();
+    let mut leaked = false;
+    for tree in trees {
+        for path in standing::ITEMS.map(|paths| paths.item) {
+            leaked |= gives_away(git, &tree.top, path, &stores, report);
+        }
+    }
+    leaked
+}
+
 /// Where a settings entry of the record is.
 enum Place {
     /// In the worktree `trees[index]`.
@@ -207,14 +228,8 @@ impl Unlinking<'_> {
             for item in &items {
                 let name = text(item, "path").unwrap_or_default();
                 let (path, gone) = match name {
-                    gemini::PATH => {
-                        let kept = self.leaked(&top, gemini::PATH);
-                        (gemini::PATH, !kept && self.gemini(&top, item, &store))
-                    }
-                    codex::NAME => {
-                        let kept = self.leaked(&top, codex::PATH);
-                        (codex::PATH, !kept && self.codex(&top, item, &store))
-                    }
+                    gemini::PATH => (gemini::PATH, self.gemini(&top, item, &store)),
+                    codex::NAME => (codex::PATH, self.codex(&top, item, &store)),
                     _ => {
                         let why = "an item this version does not know; its record keeps it";
                         self.report.problem("kept", format!("{top}: {name}: {why}"));
@@ -268,51 +283,23 @@ impl Unlinking<'_> {
             .extend(standing::ITEMS.map(|paths| paths.item));
     }
 
-    /// Whether Git holds what the tool made at `path` in the worktree at
-    /// `top`, as [`gives_away`] has it: the record stays while it does,
-    /// whatever is in the worktree, and with it the guard.
-    fn leaked(&mut self, top: &str, path: &str) -> bool {
-        let stores: Vec<&str> = self.records.common().stores().collect();
-        let leaked = gives_away(self.git, top, path, &stores, self.report);
-        if leaked {
-            let path = join(top, path);
-            let why = "left alone until that is settled; then unlink again";
-            self.report.problem("kept", format!("{path}: {why}"));
-        }
-        leaked
-    }
-
-    /// Whether the tool may remove its item at `path`, untracked as Git says
-    /// right now; otherwise it says why not. One that Git no longer ignores
-    /// goes too: it is the likeliest to be committed.
-    fn may_remove(&mut self, path: &str, top: &str, paths: Paths) -> bool {
-        let found = standing(self.git, top, paths);
-        self.may_remove_as(path, found)
-    }
-
-    /// [`Unlinking::may_remove`], where Git was just asked how the item
-    /// stands.
-    fn may_remove_as(
-        &mut self,
-        path: &str,
-        found: std::result::Result<Standing, git::Error>,
-    ) -> bool {
+    /// Whether the tool may remove its item at `path`, which stands as `found`,
+    /// as Git was asked just now; otherwise it says why not. One that Git no
+    /// longer ignores goes too: it is the likeliest to be committed.
+    fn may_remove(&mut self, path: &str, found: std::result::Result<Standing, git::Error>) -> bool {
         let why = match found {
             Ok(Standing::Ignored | Standing::Shown) => return true,
             Ok(Standing::Tracked) => IN_PLACE,
             Ok(Standing::Blocked) => "something else is in the way now",
-            Err(e) => {
-                self.report.unchecked("error", format!("{path}: {e}"));
-                return false;
-            }
+            Err(e) => return self.failed(path, e),
         };
         self.report
             .problem("kept", format!("{path}: {why}; then unlink again"));
         false
     }
 
-    /// Reports an item that could not be removed.
-    fn failed(&mut self, path: &str, e: &io::Error) -> bool {
+    /// Reports an item that was not removed, since `e` came up.
+    fn failed(&mut self, path: &str, e: impl fmt::Display) -> bool {
         self.report.unchecked("error", format!("{path}: {e}"));
         false
     }
@@ -323,20 +310,20 @@ impl Unlinking<'_> {
     fn gemini(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, gemini::PATH);
         let found = match gemini::inspect(top, Some(item), store) {
-            Err(e) => return self.failed(&path, &e),
+            Err(e) => return self.failed(&path, e),
             Ok(found) => found,
         };
         let Some(current) = found.ours(store) else {
             return true;
         };
-        if !self.may_remove(&path, top, standing::GEMINI) {
+        if !self.may_remove(&path, standing(self.git, top, standing::GEMINI)) {
             return false;
         }
         // What is there after Git was asked may be another's.
         if !self.report.dry_run
             && let Err(e) = gemini::remove(&path, &current)
         {
-            return self.failed(&path, &e);
+            return self.failed(&path, e);
         }
         self.report.did(Action::Removed, path.as_str());
         self.gone.insert(path);
@@ -350,7 +337,7 @@ impl Unlinking<'_> {
     fn codex(&mut self, top: &str, item: &Entry, store: &str) -> bool {
         let path = join(top, codex::PATH);
         let found = match codex::inspect(top, Some(item), store) {
-            Err(e) => return self.failed(&path, &e),
+            Err(e) => return self.failed(&path, e),
             Ok(found) => found,
         };
         let codex::State::Ours(ours) = &found else {
@@ -360,13 +347,9 @@ impl Unlinking<'_> {
             Ok(Standing::Tracked) => {
                 let stores: Vec<&str> = self.records.common().stores().collect();
                 match among_theirs(self.git, top, &found, &stores) {
-                    Err(e) => {
-                        self.report.unchecked("error", format!("{path}: {e}"));
-                        return false;
-                    }
+                    Err(e) => return self.failed(&path, e),
                     Ok(AmongTheirs::Nothing) => return true,
                     Ok(AmongTheirs::Left(why)) => {
-                        let why = left_config(top, why);
                         self.report
                             .problem("kept", format!("{why}; then unlink again"));
                         return false;
@@ -380,7 +363,7 @@ impl Unlinking<'_> {
                 }
             }
             found => {
-                if !self.may_remove_as(&path, found) {
+                if !self.may_remove(&path, found) {
                     return false;
                 }
                 remove_codex(ours, top, self.report).inspect(|gone| {
@@ -390,7 +373,7 @@ impl Unlinking<'_> {
                 })
             }
         };
-        gone.unwrap_or_else(|e| self.failed(&path, &e))
+        gone.unwrap_or_else(|e| self.failed(&path, e))
     }
 
     /// Takes the tool's entries out of each settings file it edited. The
@@ -468,37 +451,23 @@ impl Unlinking<'_> {
     /// `top`, but with `deny` the rule against editing `.codex/`, and
     /// returns what the record is to keep of `entry`.
     fn clean_settings(&mut self, top: &str, entry: &Entry, deny: bool) -> Option<Entry> {
-        let owned = Owned::of(entry);
-        let (settings, changed) = match self.release(top, &owned, deny) {
-            Err(e) => {
-                settings_failed(self.report, &e);
-                return Some(entry.clone());
-            }
-            Ok(None) => return Some(entry.clone()),
-            Ok(Some(released)) => released,
-        };
-        let path = settings.path();
-        report_settings(self.report, &changed, path);
-        if changed.deleted {
-            self.report.did(Action::Removed, path);
-            self.gone.insert(path.to_owned());
-        }
-        owned.released(deny, &changed)
+        self.release(top, entry, deny).unwrap_or_else(|e| {
+            settings_failed(self.report, &e);
+            Some(entry.clone())
+        })
     }
 
-    /// Makes the change that [`Owned::release`] gives, unless Git says that
-    /// the file is no longer the tool's to change, with None. Returns the
-    /// settings and what was changed, or would be.
+    /// [`Unlinking::clean_settings`], by the change that [`Owned::release`]
+    /// gives, unless Git says that the file is no longer the tool's to change.
     fn release(
         &mut self,
         top: &str,
-        owned: &Owned,
+        entry: &Entry,
         deny: bool,
-    ) -> std::result::Result<Option<(Settings, Changed)>, settings::Error> {
-        if self.leaked(top, settings::PATH) {
-            return Ok(None);
-        }
+    ) -> std::result::Result<Option<Entry>, settings::Error> {
+        let owned = Owned::of(entry);
         let settings = Settings::open(top)?;
+        let path = settings.path();
         let change = owned.release(deny);
         let changed = settings.preview(&change)?;
         let found = standing(self.git, top, standing::SETTINGS);
@@ -507,27 +476,32 @@ impl Unlinking<'_> {
             // but for the sidecar's path. The user's entries may be in it too.
             let stores: Vec<&str> = self.records.common().stores().collect();
             if names_sidecar(top, settings::PATH, &stores) {
-                let path = settings.path();
                 let why = "the project tracks it, and it holds the sidecar's path in the worktree, \
                            though not in Git; take that out of it, and leave your own entries \
                            there, then unlink again";
                 self.report.problem("kept", format!("{path}: {why}"));
-                return Ok(None);
+                return Ok(Some(entry.clone()));
             }
-            return Ok(Some((settings, Changed::default())));
+            // Nothing of the tool's is in it, so the record lets go of it.
+            return Ok(None);
         }
         if changed.is_empty() && !changed.deleted {
-            return Ok(Some((settings, changed)));
+            return Ok(owned.released(deny, &changed));
         }
-        if !self.may_remove_as(settings.path(), found) {
-            return Ok(None);
+        if !self.may_remove(path, found) {
+            return Ok(Some(entry.clone()));
         }
         let changed = if self.report.dry_run {
             changed
         } else {
             settings.apply(&change)?
         };
-        Ok(Some((settings, changed)))
+        report_settings(self.report, &changed, path);
+        if changed.deleted {
+            self.report.did(Action::Removed, path);
+            self.gone.insert(path.to_owned());
+        }
+        Ok(owned.released(deny, &changed))
     }
 
     /// Takes the tool's patterns out of the clone's exclude file, but those

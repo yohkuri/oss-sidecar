@@ -35,11 +35,16 @@ pub(super) const PATHSPEC_MODES: [&str; 4] = [
 /// process's, without what would choose another one, and with Git kept from
 /// fetching what a partial clone lacks.
 pub fn environment() -> Vec<(OsString, OsString)> {
-    let mut env: Vec<_> = std::env::vars_os()
-        .filter(|(key, _)| !REPO_ENV.iter().any(|name| key == name))
-        .collect();
+    let mut env = environment_fetching();
     env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
     env
+}
+
+/// [`environment`], but with Git free to fetch.
+pub fn environment_fetching() -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(key, _)| !REPO_ENV.iter().any(|name| key == name))
+        .collect()
 }
 
 /// Starts Git under one deadline, in one environment.

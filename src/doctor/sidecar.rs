@@ -26,7 +26,7 @@ pub fn check(git: &Git, store: &str, report: &mut Report) {
     };
     check_config(store, report);
     // Else Git may answer for a repository that holds it.
-    let no_root = match git.toplevel_or_failure(store) {
+    let no_root = match git.toplevel(store) {
         Ok(Some(top)) if same_path(&top, store).unwrap_or(false) => None,
         Ok(_) => Some("it is not the root of a Git working tree".to_owned()),
         Err(why) => Some(why.to_string()),
@@ -117,8 +117,10 @@ fn check_directories(git: &Git, store: &str, translations: bool, report: &mut Re
         report.problem("not-ignored", why);
     };
     if !state {
-        let then = "hooks log no failure there, those logged before are not shown here, and \
-                    link moves nothing aside into it";
+        let then = "hooks keep no state there, so they tell nothing of the handoff note, \
+                    uncommitted changes or translations after a session's start, and log no \
+                    failure; those logged before are not shown here, and link moves nothing \
+                    aside into it";
         unusable(STATE.item, then);
     }
     if translations && !kept {

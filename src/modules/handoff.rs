@@ -138,21 +138,18 @@ pub fn read_header(path: &str) -> io::Result<Option<Header>> {
     Ok(Some(header))
 }
 
-/// How the note's header stands against the branch `full_ref` at `head`,
-/// None for an unborn one.
-pub fn compare(header: Option<&Header>, full_ref: &str, head: Option<&str>) -> Verdict {
+/// How the note's header stands against the branch `full_ref` at `head`, a
+/// commit id or [`UNBORN`].
+pub fn compare(header: Option<&Header>, full_ref: &str, head: &str) -> Verdict {
     let Some(header) = header else {
         return Verdict::Missing;
     };
-    if header.branch.as_deref() != Some(full_ref)
-        || header.head.as_deref() != Some(head.unwrap_or(UNBORN))
-    {
-        return Verdict::Stale;
-    }
-    if head.is_some() {
-        Verdict::Fresh
-    } else {
+    if header.branch.as_deref() != Some(full_ref) || header.head.as_deref() != Some(head) {
+        Verdict::Stale
+    } else if head == UNBORN {
         Verdict::Unknown
+    } else {
+        Verdict::Fresh
     }
 }
 
@@ -189,26 +186,26 @@ fn first_line(path: &str) -> Option<String> {
     str::from_utf8(line).ok().map(str::to_owned)
 }
 
-/// The full commit id of HEAD, or None before the first commit. An error
-/// when HEAD names an object that is no readable commit, or Git fails.
-pub fn head_commit(git: &Git, worktree: &str) -> Result<Option<String>, git::Error> {
+/// HEAD as a note's `head:` names it: its full commit id, or [`UNBORN`]
+/// before the first commit. An error when HEAD names an object that is no
+/// readable commit, or Git fails.
+pub fn head_commit(git: &Git, worktree: &str) -> Result<String, git::Error> {
     let args = ["rev-parse", "-q", "--verify", "HEAD^{commit}"];
     if let Some(head) = git.ask_text(&args, worktree)? {
-        return Ok(Some(head));
+        return Ok(head);
     }
     if git.has_head(worktree)? {
         return Err(git::Error::Failed(format!(
             "{worktree}: HEAD names no readable commit"
         )));
     }
-    Ok(None)
+    Ok(UNBORN.to_owned())
 }
 
-/// HEAD as a note's `head:` names it, a commit id or [`UNBORN`], or None
-/// when it cannot be read.
+/// HEAD as [`head_commit`] gives it, or None when it cannot be read.
 pub fn head_snapshot(git: &Git, worktree: &str) -> Result<Option<String>, Expired> {
     match head_commit(git, worktree) {
-        Ok(head) => Ok(Some(head.unwrap_or_else(|| UNBORN.to_owned()))),
+        Ok(head) => Ok(Some(head)),
         Err(git::Error::Expired) => Err(Expired),
         Err(_) => Ok(None),
     }
@@ -231,10 +228,7 @@ pub fn verdict(
     }
     Ok(match read_head()? {
         None => Verdict::Unknown,
-        Some(head) => {
-            let head = (head != UNBORN).then_some(head.as_str());
-            compare(Some(&header), full_ref, head)
-        }
+        Some(head) => compare(Some(&header), full_ref, &head),
     })
 }
 
@@ -319,7 +313,9 @@ pub fn was_told(state: &Map<String, Value>, full_ref: Option<&str>, path: Option
 }
 
 /// Records the branch `full_ref` and the note `path` a session was told of,
-/// and, when its freshness was `checked`, the note's version.
+/// and, when its freshness was `checked`, the note's version, unless it holds
+/// an earlier one: a session that was compacted or resumed knows that one, and
+/// Stop tells of a change by another since.
 pub fn remember_note(
     state: &mut Map<String, Value>,
     full_ref: Option<&str>,
@@ -327,7 +323,9 @@ pub fn remember_note(
     checked: bool,
 ) {
     state.insert("told".into(), told(full_ref, path));
-    if let Some(path) = path.filter(|_| checked) {
+    if let Some(path) = path.filter(|_| checked)
+        && state.get("seen").and_then(|seen| seen.get(path)).is_none()
+    {
         remember_version(state, path);
     }
 }
@@ -371,9 +369,10 @@ pub fn check(
             }
         }
     } else {
-        None
+        // Neither read nor shown for a note of another branch.
+        String::new()
     };
-    let verdict = compare(header.as_ref(), &full_ref, head.as_deref());
+    let verdict = compare(header.as_ref(), &full_ref, &head);
     let state = verdict.as_str();
     match verdict {
         Verdict::Fresh => report.add(state, path),
@@ -390,7 +389,7 @@ pub fn check(
                 format!("{path}: written for {branch} at {written}; the worktree is on {full_ref}");
             if same_branch {
                 message += " at ";
-                message += head.as_deref().unwrap_or(UNBORN);
+                message += &head;
             }
             report.problem(state, message);
         }
@@ -503,7 +502,9 @@ fn lint_header<'a>(path: &str, lines: &mut impl Iterator<Item = &'a str>, report
         let value = lines
             .next()
             .and_then(|line| line.strip_prefix(key)?.strip_prefix(": "))
-            .filter(|value| !value.trim().is_empty());
+            // As [`field`] reads it.
+            .map(|value| value.trim_matches([' ', '\t']))
+            .filter(|value| !value.is_empty());
         if value.is_none() {
             report.problem("header", format!("{path}: line {n} must be `{key}: ...`"));
         }
@@ -844,28 +845,19 @@ mod tests {
     fn compare_the_header_with_the_branch_and_head() {
         let (r, head) = ("refs/heads/main", HEAD);
         let b = "b".repeat(40);
-        assert_eq!(compare(None, r, Some(head)), Verdict::Missing);
+        assert_eq!(compare(None, r, head), Verdict::Missing);
+        assert_eq!(compare(fields(r, head).as_ref(), r, head), Verdict::Fresh);
+        assert_eq!(compare(fields(r, &b).as_ref(), r, head), Verdict::Stale);
         assert_eq!(
-            compare(fields(r, head).as_ref(), r, Some(head)),
-            Verdict::Fresh
-        );
-        assert_eq!(
-            compare(fields(r, &b).as_ref(), r, Some(head)),
+            compare(fields("refs/heads/x", head).as_ref(), r, head),
             Verdict::Stale
         );
+        assert_eq!(compare(Some(&Header::default()), r, head), Verdict::Stale);
         assert_eq!(
-            compare(fields("refs/heads/x", head).as_ref(), r, Some(head)),
-            Verdict::Stale
-        );
-        assert_eq!(
-            compare(Some(&Header::default()), r, Some(head)),
-            Verdict::Stale
-        );
-        assert_eq!(
-            compare(fields(r, UNBORN).as_ref(), r, None),
+            compare(fields(r, UNBORN).as_ref(), r, UNBORN),
             Verdict::Unknown
         );
-        assert_eq!(compare(fields(r, head).as_ref(), r, None), Verdict::Stale);
+        assert_eq!(compare(fields(r, head).as_ref(), r, UNBORN), Verdict::Stale);
     }
 
     // --- the branch and HEAD ------------------------------------------------
@@ -926,7 +918,7 @@ mod tests {
         let fx = Fixture::repo();
         fx.setup(&["symbolic-ref", "HEAD", "refs/heads/main"]);
         assert_eq!(branch(&fx).as_deref(), Some("refs/heads/main"));
-        assert_eq!(head_commit(&fx.git(), fx.path()).unwrap(), None);
+        assert_eq!(head_commit(&fx.git(), fx.path()).unwrap(), UNBORN);
         assert_eq!(
             head_snapshot(&fx.git(), fx.path()).unwrap().as_deref(),
             Some(UNBORN)
@@ -955,10 +947,7 @@ mod tests {
         assert_eq!(head_snapshot(&fx.git(), fx.path()).unwrap(), None);
         let fx = Fixture::repo_with_commit();
         let head = fx.head();
-        assert_eq!(
-            head_commit(&fx.git(), fx.path()).unwrap(),
-            Some(head.clone())
-        );
+        assert_eq!(head_commit(&fx.git(), fx.path()).unwrap(), head);
         assert_eq!(head_snapshot(&fx.git(), fx.path()).unwrap(), Some(head));
     }
 
@@ -1096,6 +1085,11 @@ mod tests {
             let report = case.main(plain_note(branch, HEAD));
             assert_eq!(found(&report, "header").len(), 1, "{branch}");
         }
+        // Spaces and tabs around a value count for nothing, as in the verdict.
+        let report = case.main(format!(
+            "branch: refs/heads/main  \nhead: {HEAD} \t\n\n## Next\n"
+        ));
+        assert_eq!(states(&report), ["ok"]);
         for text in ["branch:refs/heads/main\n", "branch:  \n"] {
             let report = case.main(text);
             assert_eq!(

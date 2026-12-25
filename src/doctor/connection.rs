@@ -14,8 +14,8 @@ use crate::connection::{codex, exclude, gemini};
 use crate::fsx::path_kind;
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
-    AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, left_config, legacy,
-    reachable, report_used, settings_failed, shown_for, unhidden,
+    AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, hidden, legacy, reachable,
+    report_used, settings_failed, shown_for, unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -122,15 +122,6 @@ fn stores<'a>(records: &'a Records, store: &'a str) -> Vec<&'a str> {
     records.common().stores().chain([store]).collect()
 }
 
-/// Whose the item in a worktree is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Whose {
-    Tools,
-    Foreign,
-    /// Not there, or not known, or none to tell of.
-    Other,
-}
-
 struct Items<'a> {
     git: &'a Git<'a>,
     store: &'a str,
@@ -150,47 +141,39 @@ impl Items<'_> {
         gives_away(self.git, &tree.top, path, &stores, self.report)
     }
 
-    /// Whether `link` may write the item with these paths, which stands as
-    /// `standing`; otherwise it says why not, and that it takes the tool's own
-    /// item away.
-    fn may_write(
+    /// Whether Git shows the item with these paths, which stands as
+    /// `standing`, so that `link` does not write it; it says why, and where the
+    /// item there is the tool's `own`, that `link` takes it away. What else
+    /// keeps `link` from it is told of elsewhere.
+    fn shown(
         &mut self,
         tree: &Worktree,
         paths: Paths,
         standing: Standing,
-        whose: Whose,
+        own: bool,
     ) -> Result<bool> {
-        let shown = join(&tree.top, paths.written);
-        match standing {
-            // What stands in the way of `.codex/` is what `inspect` finds, and
-            // what the project tracks is told before.
-            Standing::Ignored | Standing::Blocked | Standing::Tracked => return Ok(true),
-            // It is told of as what it is.
-            Standing::Shown if whose == Whose::Foreign => return Ok(true),
-            Standing::Shown => {
-                let takes = match whose {
-                    Whose::Tools => {
-                        format!("{NAME} link takes it away unless someone changed it, since ")
-                    }
-                    Whose::Foreign | Whose::Other => String::new(),
-                };
-                let why = match self.unhidden.get(paths.item) {
-                    Some(theirs) if whose == Whose::Tools => format!(
-                        "Git does not ignore it, so git add takes it; {takes}to hide it would \
-                         hide {} too, not the tool's",
-                        theirs.join(" and ")
-                    ),
-                    Some(theirs) => shown_for(theirs),
-                    None => {
-                        let why = self.why_shown(tree, paths, &takes)?;
-                        format!("Git does not ignore it, so git add takes it; {why}")
-                    }
-                };
-                self.report
-                    .problem("not-ignored", format!("{shown}: {why}"));
-            }
+        if standing != Standing::Shown {
+            return Ok(false);
         }
-        Ok(false)
+        let takes = match own {
+            true => format!("{NAME} link takes it away unless someone changed it, since "),
+            false => String::new(),
+        };
+        let why = match self.unhidden.get(paths.item) {
+            Some(theirs) if own => format!(
+                "Git does not ignore it, so git add takes it; {takes}to hide it would hide {} \
+                 too, not the tool's",
+                theirs.join(" and ")
+            ),
+            Some(theirs) => shown_for(theirs),
+            None => {
+                let why = self.why_shown(tree, paths, &takes)?;
+                format!("Git does not ignore it, so git add takes it; {why}")
+            }
+        };
+        let path = join(&tree.top, paths.written);
+        self.report.problem("not-ignored", format!("{path}: {why}"));
+        Ok(true)
     }
 
     /// Tells of the item at `path` that the project tracks, and returns
@@ -231,7 +214,7 @@ impl Items<'_> {
         let own = rule
             .as_ref()
             .is_some_and(|rule| !isabs(&rule.source) && basename(&rule.source) == ".gitignore");
-        if !own && !self.block.iter().any(|pattern| paths.hidden_by(pattern)) {
+        if !own && !hidden(self.block, paths) {
             return Ok(format!("{NAME} link adds it to info/exclude"));
         }
         let rule = rule.map_or_else(
@@ -278,13 +261,11 @@ impl Items<'_> {
             }
             return Ok(());
         }
-        let whose = match found {
-            Ok(gemini::State::Ours | gemini::State::Stale { .. }) => Whose::Tools,
-            Ok(gemini::State::Foreign) => Whose::Foreign,
-            _ => Whose::Other,
-        };
         let standing = tree.standings.gemini;
-        if !self.may_write(tree, standing::GEMINI, standing, whose)? {
+        // One that is not the tool's is told of as that.
+        let foreign = matches!(found, Ok(gemini::State::Foreign));
+        let own = matches!(found, Ok(gemini::State::Ours | gemini::State::Stale { .. }));
+        if !foreign && self.shown(tree, standing::GEMINI, standing, own)? {
             return Ok(());
         }
         match found {
@@ -312,18 +293,15 @@ impl Items<'_> {
             };
             let stores = stores(self.records, self.store);
             let left = match among_theirs(self.git, &tree.top, &found, &stores)? {
-                AmongTheirs::Left(why) => Some(left_config(&tree.top, why)),
+                AmongTheirs::Left(why) => Some(why),
                 AmongTheirs::Config(_) | AmongTheirs::Nothing => None,
             };
             return Ok(self.tracked(tree, codex::PATH, item.is_some(), left));
         }
-        let whose = match found {
-            Ok(codex::State::Ours(_)) => Whose::Tools,
-            Ok(codex::State::Foreign) => Whose::Foreign,
-            _ => Whose::Other,
-        };
         let standing = tree.standings.codex;
-        if !self.may_write(tree, standing::CODEX, standing, whose)? {
+        let foreign = matches!(found, Ok(codex::State::Foreign));
+        let own = matches!(found, Ok(codex::State::Ours(_)));
+        if !foreign && self.shown(tree, standing::CODEX, standing, own)? {
             return Ok(item.is_some());
         }
         match found {
@@ -391,7 +369,7 @@ impl Items<'_> {
                 .problem("tracked", format!("{}: {why}", settings.path()));
             return Ok(());
         }
-        if !self.may_write(tree, standing::SETTINGS, standing, Whose::Other)? {
+        if self.shown(tree, standing::SETTINGS, standing, false)? {
             return Ok(());
         }
         let owned = Owned::new(self.records.common(), &tree.git_dir);

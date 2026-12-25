@@ -287,6 +287,24 @@ fn it_tells_whether_codex_trusts_the_checkout() {
     assert!(trust().unwrap().contains("is not known"));
 }
 
+#[test]
+fn a_sidecar_that_does_not_ignore_its_state_is_told() {
+    let fx = Fresh::new();
+    put(&fx.at("foo-local/.gitignore"), "/translations/\n");
+    let ran = fx.link("foo-local", &["../foo"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    let state = fx.at("foo-local/.state/");
+    ran.says("not-ignored", &[&state, "not an ignored"]);
+    put(&fx.at("foo-local/.gitignore"), "/.state/\n");
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    // Which no rule changes for what Git has already.
+    put(&fx.at("foo-local/.state/x"), "");
+    fx.git(&["-C", "foo-local", "add", "-f", ".state/x"]);
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("not-ignored", &[&state, "git rm -r --cached .state"]);
+}
+
 // --- which checkout -----------------------------------------------------------
 
 #[test]
@@ -310,7 +328,7 @@ fn a_search_that_does_not_settle_it_says_what_to_run() {
     fs::remove_dir_all(fx.at("foo")).unwrap();
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(2));
-    let want = "ghq is not installed; looked only beside the sidecar\n\
+    let want = "oss-sidecar link: ghq is not installed; looked only beside the sidecar\n\
                 oss-sidecar link: found no checkout of github.com/example/foo; \
                 run oss-sidecar link <checkout> with its path\n";
     assert_eq!(ran.err, want);
@@ -530,10 +548,7 @@ fn a_config_someone_changed_beside_the_projects_files_stays_known() {
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("kept", &[".codex/", why]);
     // Hidden from Git still, and the guard still looks for the path.
-    assert_eq!(
-        fx.git(&["-C", "foo", "ls-files", "-o", "--exclude-standard"]),
-        ""
-    );
+    assert_eq!(fx.untracked("foo"), "");
     assert_eq!(fx.recorded(), [".codex"]);
 
     // With the path taken out of it, it is the user's.
@@ -587,7 +602,23 @@ fn the_projects_own_files_in_codex_are_not_read_one_by_one() {
     let count = format!("case \"$*\" in *cat-file*) echo >> '{log}';; esac");
     let ran = fx.link_with("foo-local", &["../foo"], &count);
     assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert!(!fx.exists("read"));
+    assert_eq!(fx.read("read").lines().count(), 1);
+}
+
+#[test]
+fn a_copy_of_the_tools_config_that_git_holds_is_told() {
+    let fx = Fresh::linked();
+    let config = fx.read("foo/.codex/config.toml");
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    // No record lists the `.codex/` any more.
+    let copy = fx.at("foo/.codex/config.toml.bak");
+    put(&copy, config);
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[&copy, "the index or HEAD holds"]);
 }
 
 #[test]
@@ -621,7 +652,8 @@ fn a_config_put_in_place_of_the_tools_meanwhile_stays() {
     fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
     // Right before link removes its own, as by a switch of branches.
     let config = fx.at("foo/.codex/config.toml");
-    let swap = format!("case \"$*\" in *' -- .codex/config.toml') echo mine > '{config}';; esac");
+    let swap =
+        format!("case \"$*\" in *' -- :(icase).codex/config.toml') echo mine > '{config}';; esac");
     let ran = fx.link_with("foo", &[], &swap);
     assert_eq!(ran.code, Some(2), "{ran:?}");
     ran.says("error", &["changed just now"]);
@@ -709,10 +741,7 @@ fn the_tools_items_go_where_git_shows_them_and_hiding_them_would_hide_the_users(
 
 #[test]
 fn what_others_put_in_the_tools_codex_stays_where_git_shows_it() {
-    for (file, left) in [
-        ("extra", vec!["extra"]),
-        ("config.toml", vec!["config.toml"]),
-    ] {
+    for file in ["extra", "config.toml"] {
         let fx = both_ignored();
         put(&fx.at(&format!("wt/.codex/{file}")), "theirs\n");
         for worktree in ["foo", "wt"] {
@@ -720,7 +749,7 @@ fn what_others_put_in_the_tools_codex_stays_where_git_shows_it() {
         }
         let ran = fx.link("foo", &[]);
         assert_eq!(ran.code, Some(1), "{ran:?}");
-        assert_eq!(support::names(&fx.at("wt/.codex")), left);
+        assert_eq!(support::names(&fx.at("wt/.codex")), [file]);
         assert_eq!(fx.read(&format!("wt/.codex/{file}")), "theirs\n");
         ran.says("not-ignored", &[&fx.at("wt/.codex/"), "git add takes it"]);
         let nothing = format!("{}: Git does not ignore it", fx.at("wt/.codex/"));
@@ -756,13 +785,7 @@ fn what_leads_to_the_sidecar_is_hidden_whoever_made_it() {
     let overwrites = "Git ignores its config.toml by the tool's pattern, and so may overwrite it";
     ran.says("foreign", &[".codex/", "do not add it to Git", overwrites]);
     assert!(!format!("{ran:?}").contains("git add -f"), "{ran:?}");
-    assert_eq!(untracked(&fx, "foo"), ".codex/skills/a");
-}
-
-/// The files that Git shows as new in `worktree`.
-fn untracked(fx: &Fresh, worktree: &str) -> String {
-    let args = ["ls-files", "--others", "--exclude-standard"];
-    fx.git(&[&["-C", worktree], &args[..]].concat())
+    assert_eq!(fx.untracked("foo"), ".codex/skills/a");
 }
 
 #[test]
@@ -775,7 +798,7 @@ fn a_draft_in_the_projects_codex_stays_in_sight() {
     put(&fx.at("foo/.codex/skills/b"), "draft\n");
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert_eq!(untracked(&fx, "foo"), ".codex/skills/b");
+    assert_eq!(fx.untracked("foo"), ".codex/skills/b");
     fx.connected("wt", "foo-local");
 
     // Also where the project took the directory over after the link.
@@ -783,7 +806,7 @@ fn a_draft_in_the_projects_codex_stays_in_sight() {
     put(&fx.at("foo/.codex/skills/a"), "theirs\n");
     fx.git(&["-C", "foo", "add", ".codex/skills"]);
     put(&fx.at("foo/.codex/skills/b"), "draft\n");
-    assert_eq!(untracked(&fx, "foo"), ".codex/skills/b");
+    assert_eq!(fx.untracked("foo"), ".codex/skills/b");
 }
 
 #[test]
@@ -795,7 +818,7 @@ fn a_config_of_the_users_beside_the_projects_files_is_not_hidden() {
     put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    assert_eq!(untracked(&fx, "foo"), ".codex/config.toml");
+    assert_eq!(fx.untracked("foo"), ".codex/config.toml");
     let why = format!("that would hide {} too", fx.at("foo/.codex/config.toml"));
     ran.says("skipped", &[&fx.at("wt/.codex/config.toml"), &why]);
     assert!(!fx.exists("wt/.codex"));
@@ -807,7 +830,7 @@ fn a_config_of_the_users_beside_the_projects_files_is_not_hidden() {
     put(&fx.at("foo/.codex/config.toml"), config);
     let ran = fx.link("foo", &[]);
     ran.says("skipped", &[&fx.at("foo/.codex/config.toml"), "leads to"]);
-    assert_eq!(untracked(&fx, "foo"), "");
+    assert_eq!(fx.untracked("foo"), "");
     fx.connected("wt", "foo-local");
 }
 
@@ -834,20 +857,14 @@ fn a_codex_of_the_users_without_a_config_is_in_nothings_way() {
     ran.says("foreign", &[&fx.at("foo/.codex/"), "left alone"]);
     // Git hides nothing of it.
     assert!(!format!("{ran:?}").contains("overwrite"), "{ran:?}");
-    assert_eq!(untracked(&fx, "foo"), ".codex/skills/a");
+    assert_eq!(fx.untracked("foo"), ".codex/skills/a");
     fx.connected("wt", "foo-local");
 }
 
 /// As an earlier version linked it, which hid the whole `.codex/`.
 fn linked_by_an_earlier_version() -> Fresh {
     let fx = Fresh::linked();
-    let earlier = |text: String| text.replace("/.codex/config.toml", "/.codex/");
-    let files = ["foo/.git/info/exclude", "foo/.git/oss-sidecar/owned.json"];
-    for file in files {
-        let text = fx.read(file);
-        assert!(text.contains("/.codex/config.toml"), "{file}");
-        put(&fx.at(file), earlier(text));
-    }
+    fx.hide_all_of_codex();
     fx
 }
 
@@ -857,12 +874,12 @@ fn what_an_earlier_version_hid_comes_into_sight_with_unlink_and_link() {
     put(&fx.at("foo/.codex/skills/a"), "theirs\n");
     fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
     put(&fx.at("foo/.codex/skills/b"), "draft\n");
-    assert_eq!(untracked(&fx, "foo"), "");
+    assert_eq!(fx.untracked("foo"), "");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("dropped", &["/.codex/ from"]);
     assert_eq!(fx.link("foo-local", &[]).code, Some(0));
-    assert_eq!(untracked(&fx, "foo"), ".codex/skills/b");
+    assert_eq!(fx.untracked("foo"), ".codex/skills/b");
 
     // But the pattern stays while it hides what unlink leaves.
     let fx = linked_by_an_earlier_version();
@@ -892,10 +909,7 @@ fn what_is_as_the_tool_makes_it_is_used_but_not_its_own() {
     put(&fx.at("foo/.codex/config.toml"), fx.codex(&store));
     let permissions = json!({"allow": ["Bash(ls)"], "additionalDirectories": [store]});
     let theirs = json!({"permissions": permissions, "model": "x"});
-    put(
-        &fx.at("foo/.claude/settings.local.json"),
-        theirs.to_string(),
-    );
+    put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("used", &["GEMINI.md"]);
@@ -954,7 +968,7 @@ fn what_a_later_gitignore_shows_goes() {
     let fx = Fresh::linked();
     let rules = "/.gitignore\n!/GEMINI.md\n!/.codex/config.toml\n";
     ignore(&fx, "foo", rules);
-    assert_eq!(untracked(&fx, "foo"), ".codex/config.toml\nGEMINI.md");
+    assert_eq!(fx.untracked("foo"), ".codex/config.toml\nGEMINI.md");
     let (_, out, _) = fx.run("foo", &["doctor"]);
     let takes = "oss-sidecar link takes it away unless someone changed it, since !/.codex/";
     assert!(out.contains(takes), "{out}");
@@ -964,7 +978,7 @@ fn what_a_later_gitignore_shows_goes() {
     ran.says("removed", &[".codex/config.toml"]);
     ran.says("skipped", &[".codex/config.toml", "another rule"]);
     ran.says("dropped", &[DENY]);
-    assert_eq!(untracked(&fx, "foo"), "");
+    assert_eq!(fx.untracked("foo"), "");
     assert!(fx.recorded().is_empty());
 
     ignore(&fx, "foo", "/.gitignore\n");

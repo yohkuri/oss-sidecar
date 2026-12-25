@@ -8,7 +8,6 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
-use oss_sidecar::codex::args::version as known;
 use serde_json::{Value, json};
 use support::executable;
 use support::linked::{IDENTITY, Linked, project, put, told};
@@ -31,7 +30,7 @@ fn home() -> Linked {
     let fx = Linked::checkout();
     fx.configure(&fx.guard_config());
     fs::create_dir_all(fx.at("home/.local/bin")).unwrap();
-    executable(&tool(&fx), "#!/bin/sh\n", 0o755);
+    symlink(env!("CARGO_BIN_EXE_oss-sidecar"), tool(&fx)).unwrap();
     fx
 }
 
@@ -121,18 +120,17 @@ fn running(file: &str) -> Vec<Value> {
         .to_vec()
 }
 
-/// A Codex of the version known, with hooks on, that lists `hooks` and gives
+/// A Codex with hooks on, that lists `hooks` and gives
 /// `warnings`.
 fn codex(fx: &Linked, hooks: Vec<Value>, warnings: &[&str]) {
     let list = json!({"hooks": hooks, "warnings": warnings, "errors": []});
-    codex_of(fx, &known(), true, list);
+    codex_of(fx, true, list);
 }
 
-fn codex_of(fx: &Linked, version: &str, feature: bool, list: Value) {
-    let user_agent = format!("oss-sidecar/{version} (test)");
+fn codex_of(fx: &Linked, feature: bool, list: Value) {
     let feature = json!({"name": "hooks", "enabled": feature});
     let [first, features, hooks] = [
-        json!({"id": 1, "result": {"userAgent": user_agent}}),
+        json!({"id": 1, "result": {}}),
         json!({"id": 2, "result": {"data": [feature]}}),
         json!({"id": 3, "result": {"data": [list]}}),
     ]
@@ -255,6 +253,37 @@ fn a_registration_that_differs_is_told() {
     put(&place, settings);
     fs::remove_file(tool(&fx)).unwrap();
     assert_eq!(found(&fx, "missing").len(), EVENTS.len());
+}
+
+#[test]
+fn another_executable_than_this_one_is_noted_once() {
+    let fx = home();
+    fs::remove_file(tool(&fx)).unwrap();
+    executable(&tool(&fx), "#!/bin/sh\n", 0o755);
+    register(&fx, "claude", "home/.claude/settings.json", same);
+    let (code, findings) = doctor(&fx, &[]);
+    let start = format!(
+        "note: claude: its hooks run {}, which is not this oss-sidecar",
+        tool(&fx)
+    );
+    let this = env!("CARGO_BIN_EXE_oss-sidecar");
+    let noted = findings.iter().filter(|line| line.starts_with(&start));
+    let noted: Vec<_> = noted.collect();
+    assert_eq!((code, noted.len()), (0, 1), "{findings:?}");
+    assert!(
+        noted[0].ends_with(&format!("setup claude --exe {this}")),
+        "{noted:?}"
+    );
+
+    // The guard's, also without --global.
+    let fx = linked();
+    let old = fx.at("old/oss-sidecar");
+    fs::create_dir(fx.at("old")).unwrap();
+    executable(&old, "#!/bin/sh\n", 0o755);
+    let config = fx.guard_config();
+    fx.configure(&config.replace(env!("CARGO_BIN_EXE_oss-sidecar"), &old));
+    let note = format!("note: git: its hooks run {old}, which is not this oss-sidecar");
+    finds(&fx, 0, &[&note]);
 }
 
 #[test]
@@ -465,26 +494,10 @@ fn a_codex_hook_outside_a_matcher_group_is_told() {
 fn with_the_feature_off_codex_runs_none() {
     let fx = home();
     register(&fx, "codex", CODEX, same);
-    codex_of(&fx, &known(), false, json!({"hooks": []}));
+    codex_of(&fx, false, json!({"hooks": []}));
     let (code, findings) = doctor(&fx, &[]);
     let off = "disabled: codex: features.hooks is off, so no hook runs".to_owned();
     assert_eq!((code, asked(&findings)), (1, &[off][..]));
-}
-
-#[test]
-fn another_version_of_codex_is_a_note() {
-    let fx = home();
-    register(&fx, "codex", CODEX, same);
-    let list = json!({"hooks": running(&fx.at(CODEX))});
-    codex_of(&fx, "9.9.9", true, list);
-    let (code, findings) = doctor(&fx, &[]);
-    let want = format!(
-        "note: codex: {} is codex-cli 9.9.9, and oss-sidecar codex knows the options of {}",
-        fx.at("bin/codex"),
-        known()
-    );
-    assert!(findings.contains(&want), "{findings:?}");
-    assert_eq!(code, 0);
 }
 
 #[test]
@@ -689,7 +702,40 @@ fn a_link_that_does_not_hold_leaves_the_guard_checked() {
     fx.git(&["-C", "foo", "remote", "set-url", "origin", url]);
     let why = format!(
         "failed: the link does not check out: {}: no remote matches github.com/example/foo; \
-         hooks inject nothing",
+         hooks inject nothing and repair nothing until it does, and the guard stops every commit \
+         and push. To mend it, if the public repository has another name now, correct public in",
+        fx.at("foo")
+    );
+    finds_guarded(&fx, 2, &why);
+
+    // The sidecar moved.
+    let git = |args: &[&str]| fx.git(&[&["-C", "foo"], args].concat());
+    git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/example/foo.git",
+    ]);
+    fs::rename(fx.at("foo-local"), fx.at("moved")).unwrap();
+    let why = format!(
+        "failed: the link does not check out: {}/.sidecar/manifest.toml: no manifest; hooks \
+         inject nothing and repair nothing until it does. To mend it, if it moved, run \
+         oss-sidecar link {} where it is now; if it is gone for good",
+        fx.at("foo-local"),
+        fx.at("foo")
+    );
+    finds_guarded(&fx, 2, &why);
+    link(&fx, "moved");
+    finds(&fx, 0, &[]);
+
+    // A name chosen before there is a remote, and changed.
+    git(&["remote", "remove", "origin"]);
+    git(&["config", "oss-sidecar.public", "github.com/example/old"]);
+    let why = format!(
+        "failed: the link does not check out: {}: the provisional binding github.com/example/old \
+         does not match github.com/example/foo; hooks inject nothing and repair nothing until it \
+         does, and the guard stops every commit and push. To mend it, once public in the \
+         sidecar's .sidecar/manifest.toml is right, run oss-sidecar link here",
         fx.at("foo")
     );
     finds_guarded(&fx, 2, &why);
@@ -1048,13 +1094,7 @@ fn a_sidecars_path_that_git_holds_is_told() {
         ".claude/settings.local.json",
     ];
     let git = |args: &[&str]| fx.git(&[&["-C", "foo"], args].concat());
-    let held = |item| {
-        let path = fx.at("foo");
-        format!(
-            "tracked: {path}/{item}: the index or HEAD holds the sidecar's path; take the file out"
-        )
-    };
-    let [gemini, codex, settings] = items.map(held);
+    let [gemini, codex, settings] = items.map(|item| held(&fx, &format!("foo/{item}")));
     let all = [gemini.as_str(), &codex, &settings];
     git(&[&["add", "-f"], &items[..]].concat());
     finds(&fx, 1, &all);
@@ -1075,6 +1115,12 @@ fn a_sidecars_path_that_git_holds_is_told() {
     finds(&fx, 1, &[&settings]);
 }
 
+/// What is told of the file at `path`, which gives the sidecar away.
+fn held(fx: &Linked, path: &str) -> String {
+    let path = fx.at(path);
+    format!("tracked: {path}: the index or HEAD holds the sidecar's path; take the file out")
+}
+
 #[test]
 fn a_sidecars_path_is_found_wherever_an_item_is() {
     let fx = linked();
@@ -1087,13 +1133,7 @@ fn a_sidecars_path_is_found_wherever_an_item_is() {
     fs::rename(fx.at("wt/.codex"), fx.at("codex")).unwrap();
     symlink(fx.at("foo-local"), fx.at("wt/.codex")).unwrap();
     fx.git(&["-C", "wt", "add", "-f", ".claude", ".codex"]);
-    let held = |path| {
-        format!(
-            "tracked: {}: the index or HEAD holds the sidecar's path; take the file out",
-            fx.at(path)
-        )
-    };
-    finds(&fx, 1, &[&held("wt/.codex"), &held(settings)]);
+    finds(&fx, 1, &[&held(&fx, "wt/.codex"), &held(&fx, settings)]);
 }
 
 #[test]
@@ -1105,7 +1145,7 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
     fs::remove_file(fx.at(&format!("foo/.git/objects/{dir}/{rest}"))).unwrap();
     let foo = fx.at("foo");
     let unread = format!(
-        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; git cat-file"
+        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; Git cannot read"
     );
     finds(&fx, 2, &[&unread]);
     let (_, found) = findings(&mut fx.command("foo", &["doctor"]));
@@ -1165,7 +1205,7 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
     };
     let settings = ".claude/settings.local.json";
     let config = ".codex/config.toml";
-    let excluded = fs::read_to_string(fx.at(EXCLUDE)).unwrap();
+    let excluded = fx.read(EXCLUDE);
 
     let ignore = "!/GEMINI.md\n!/.codex/config.toml\n!settings.local.json\n";
     put(&fx.at("foo/.gitignore"), ignore);
@@ -1207,13 +1247,7 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
 #[test]
 fn the_wide_pattern_of_an_earlier_version_is_told_until_it_is_gone() {
     let fx = linked();
-    for file in [EXCLUDE, "foo/.git/oss-sidecar/owned.json"] {
-        let text = fs::read_to_string(fx.at(file)).unwrap();
-        put(
-            &fx.at(file),
-            text.replace("/.codex/config.toml", "/.codex/"),
-        );
-    }
+    fx.hide_all_of_codex();
     let (exclude, foo) = (fx.at(EXCLUDE), fx.at("foo"));
     let hides = format!("stale: /.codex/ in {exclude}: from an earlier version, it hides your own");
     finds(&fx, 1, &[&hides]);
@@ -1495,6 +1529,13 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
     let trust = trusted(&fx);
     let want = [&kept, &stale, &deny, &trust, &root, &pkg, replaced];
     finds(&fx, 1, &want);
+    let starts = |found: &[String]| {
+        let loaded = found.iter().filter(|line| line.starts_with("loaded: "));
+        loaded
+            .filter(|line| line.contains("start Codex with oss-sidecar codex"))
+            .count()
+    };
+    assert_eq!(starts(&wrong(&fx, "foo").1), 2);
     // Files that are not the branch's, beside those that are.
     for file in ["rules/b.rules", "rules/c.rules"] {
         put(&fx.at(&format!("foo/.codex/{file}")), "");
@@ -1509,6 +1550,8 @@ fn a_codex_directory_of_the_branch_is_told_where_it_is_trusted() {
         &kept, &stale, &deny, &trust, &root, &foreign, &pkg, &nested, replaced,
     ];
     finds(&fx, 1, &want);
+    // With which oss-sidecar codex does not start there.
+    assert_eq!(starts(&wrong(&fx, "foo").1), 0);
     // A config.toml of someone else's is told of, too, and not taken for one
     // that grants.
     put(&fx.at("foo/.codex/config.toml"), "");
@@ -1633,7 +1676,8 @@ fn translations_to_make_and_sets_that_no_branch_has_are_told() {
     tx.write("a.md", "new\n");
     put(&tx.set("old", "a-ja.md"), "changed\n");
     set("old", &entry("a.md", "new\n", "A\n"));
-    let old = format!("unmatched: {kept}/old/: no branch of this clone has this set");
+    let old = "no branch of this clone has this set, as after refs/heads/old was renamed";
+    let old = format!("unmatched: {kept}/old/: {old}");
     finds(fx, 1, &[&needed("1 modified"), &old]);
     tx.write("a.md", "a\n");
     tx.write("b.md", "changed\n");
@@ -1705,6 +1749,23 @@ fn a_guard_that_git_does_not_run_as_registered_is_told() {
     set(&[&enabled, "false"]);
     let disabled = format!("disabled: git pre-commit: disabled, so the guard does not run: {key}");
     finds(&fx, 1, &[&disabled]);
+    // As Git 2.55 and later list the hooks of an event that is turned off.
+    set(&["--unset", &enabled]);
+    let listed = "case \"$*\" in *'hook list -z pre-commit') \
+                  printf 'event-disabled\\toss-sidecar-pre-commit\\0'; exit;; esac";
+    let mut command = fx.command("foo", &["doctor"]);
+    command.env(
+        "PATH",
+        format!("{}:{}", fx.git_after("newer", listed), fx.at("bin")),
+    );
+    let (code, found) = findings(&mut command);
+    let off = "disabled: git pre-commit: hook.pre-commit.enabled is false, so Git runs no hook \
+               there, and the guard neither";
+    assert!(
+        code == 1 && found.iter().any(|line| line == off),
+        "{found:?}"
+    );
+    set(&[&enabled, "false"]);
     // Another that runs it is enough, and one more is too many.
     set(&[&format!("{other}.event"), "pre-commit"]);
     set(&[&format!("{other}.command"), &registered]);

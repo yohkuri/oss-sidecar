@@ -402,15 +402,14 @@ fn where_store_checks_the_link() {
         fx.at("moved")
     ));
     fx.link(&fx.at("foo-local"));
-    fx.manifest(1, "[handoff]\n");
-    broken("[handoff] sections must be three non-empty, one-line strings");
     fx.manifest(2, "");
     let (code, out, err) = fx.where_store("foo");
     assert_eq!((code, out), (Some(2), String::new()));
-    assert!(
-        err.contains("check out: manifest version 2 is newer"),
-        "{err}"
-    );
+    assert!(err.contains("version 2 is newer"), "{err}");
+    // An invalid table of a module is not in the way.
+    fx.manifest(1, "[handoff]\n");
+    let want = (Some(0), fx.at("foo-local\n"), String::new());
+    assert_eq!(fx.where_store("foo"), want);
     // Git's failure says nothing about the link.
     fx.manifest(1, "");
     let mut command = fx.command("foo", &["where", "store"]);
@@ -430,7 +429,55 @@ fn where_refuses_an_old_git() {
     );
 }
 
-const NO_GHQ: &str = "ghq is not installed; looked only beside the sidecar\n";
+#[test]
+fn where_goes_by_the_directory_not_by_what_git_gives_a_hook() {
+    let fx = Linked::new();
+    fx.git(&[
+        "-C",
+        "foo-local",
+        "worktree",
+        "add",
+        "-q",
+        "--orphan",
+        "../w",
+    ]);
+    let where_from = |cwd: &str, args: &[&str]| {
+        let mut command = fx.command(cwd, &[&["where"], args].concat());
+        // As Git sets it in a hook of the sidecar's linked worktree.
+        told(command.env("GIT_DIR", fx.at("foo-local/.git/worktrees/w")))
+    };
+    let want = |path: &str| (Some(0), fx.at(path) + "\n", String::new());
+    assert_eq!(where_from("foo", &["store"]), want("foo-local"));
+    assert_eq!(where_from("foo-local", &["public"]), want("foo"));
+    assert_eq!(where_from("foo-local", &["public", "../foo"]), want("foo"));
+}
+
+#[test]
+fn a_config_that_git_cannot_read_is_told_as_such() {
+    let fx = Linked::new();
+    let config = fx.at("foo/.git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}[bad\n")).unwrap();
+    for args in [
+        &["where", "store"][..],
+        &["where", "public"],
+        &["link"],
+        &["unlink"],
+        &["codex"],
+        &["handoff", "check"],
+        &["tr", "status"],
+    ] {
+        let (code, out, err) = fx.run("foo", args);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
+        assert!(err.contains("bad config line"), "{args:?}: {err}");
+    }
+    // Not passed over for the sidecar that the checkout given is linked to.
+    std::fs::write(&config, text).unwrap();
+    std::fs::write(fx.at("foo-local/.git/config"), "[bad\n").unwrap();
+    let (code, _, err) = fx.run("foo-local", &["where", "public", "../foo"]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("bad config line"), "{err}");
+}
 
 #[test]
 fn where_public_prints_the_root_of_the_checkout() {
@@ -443,7 +490,8 @@ fn where_public_prints_the_root_of_the_checkout() {
         let want = (Some(0), fx.at(top) + "\n", String::new());
         assert_eq!(fx.run(cwd, &["where", "public"]), want, "{cwd}");
     }
-    let want = (Some(0), fx.at("foo\n"), NO_GHQ.to_owned());
+    // The search says nothing of ghq, which is not there, once it found one.
+    let want = (Some(0), fx.at("foo\n"), String::new());
     assert_eq!(fx.run("foo-local", &["where", "public"]), want);
     let home = fx.at("home");
     let want = where_error(&format!(
@@ -543,20 +591,27 @@ fn where_public_tells_what_the_search_left_out() {
     let fx = Linked::new();
     let public = || fx.run("foo-local", &["where", "public"]);
     let none = "oss-sidecar where: found 0 checkouts of github.com/example/foo\n";
-    let failed = "ghq failed; looked only beside the sidecar\n";
-    let want = (Some(0), fx.at("foo\n"), failed.to_owned());
+    let failed = "oss-sidecar where: ghq failed; looked only beside the sidecar\n";
+    let found = (Some(0), fx.at("foo\n"), String::new());
+    std::fs::rename(fx.at("foo"), fx.at("away")).unwrap();
     // It fails, or prints a path that is not UTF-8.
     for body in ["exit 1", "printf '\\377\\n'"] {
         let script = format!("#!/bin/sh\n{body}\n");
         support::executable(&fx.at("bin/ghq"), &script, 0o755);
+        let want = (Some(2), String::new(), format!("{failed}{none}"));
         assert_eq!(public(), want, "{body}");
+        // One that is found is all that is told.
+        std::fs::rename(fx.at("away"), fx.at("foo")).unwrap();
+        assert_eq!(public(), found, "{body}");
+        std::fs::rename(fx.at("foo"), fx.at("away")).unwrap();
     }
+    std::fs::rename(fx.at("away"), fx.at("foo")).unwrap();
     // With a provisional binding too: only its path links such a checkout.
     fx.git(&["-C", "foo", "remote", "remove", "origin"]);
     let id = "github.com/example/foo";
     fx.git(&["-C", "foo", "config", "oss-sidecar.public", id]);
     let no_remote = format!(
-        "{failed}{}: no remote, so it was left out of the search\n",
+        "{failed}oss-sidecar where: {}: no remote, so it was left out of the search\n",
         fx.at("foo")
     );
     let want = (Some(2), String::new(), format!("{no_remote}{none}"));
@@ -764,11 +819,12 @@ fn tr_status_follows_a_translation() {
     let digest = sha256(GUIDE.as_bytes());
     let run = to_record(GUIDE, "docs/guide.md");
     let missing = format!("missing docs/guide.md: no translation of source {digest}");
-    fx.says(1, &[&format!("{missing}; write {own} and run {run}")]);
+    fx.says(1, &[&format!("{missing}; write {own}, then run {run}")]);
 
     // A translation counts once it is recorded.
     put(&own, GUIDE_JA);
-    fx.guide_is("missing");
+    let there = format!("{own} is there but not recorded as it is now; once it is right");
+    fx.says(1, &[&format!("{missing}; {there}, run {run}")]);
     fx.record("main", GUIDE, GUIDE_JA);
     fx.says(0, &[&format!("matching docs/guide.md: {own}")]);
     fx.write("README.md", "# r\n");
@@ -790,13 +846,17 @@ fn tr_status_follows_a_translation() {
     let run = to_record("# New\n", "docs/guide.md");
     let stale =
         "stale docs/guide.md: translations exist only for another version, language or suffix";
-    let stale = format!("{stale}, such as {own}; update {own} and run {run}");
+    let stale = format!("{stale}, such as {own}; update {own}, then run {run}");
     fx.says(1, &[&stale]);
 
     // A change to it is told beside the state.
     put(&own, "# 手引\n");
     let changed = format!(
         "{changed}, and no recorded translation applies; keep its changes when you update it"
+    );
+    let stale = stale.replace(
+        &format!("update {own}, then run"),
+        &format!("{own} is there but not recorded as it is now; once it is right, run"),
     );
     fx.says(1, &[&stale, &changed]);
 }
@@ -909,6 +969,12 @@ fn tr_status_uses_another_sets_translation() {
     let edited = format!("modified docs/guide.md: {own} changed after its record");
     let applies = format!("{edited}, so the translation in main applies");
     fx.says(1, &[&matching, &applies]);
+    // Made for this version, it can be recorded again.
+    fx.record("topic", GUIDE, GUIDE_JA);
+    put(&own, "# 旧い\n");
+    let run = to_record(GUIDE, "docs/guide.md");
+    let again = format!("{applies}; to use the changed one, run {run}");
+    fx.says(1, &[&matching, &again]);
     // Nor is one that cannot be read passed over, though no record names it.
     std::fs::remove_dir_all(fx.set("topic", "")).unwrap();
     std::fs::create_dir_all(&own).unwrap();
@@ -1000,7 +1066,10 @@ fn tr_status_takes_paths_from_where_it_runs() {
     };
     let ends = |(code, lines): (Option<i32>, Vec<String>), run: &str| {
         assert_eq!((code, lines.len()), (Some(1), 1), "{lines:?}");
-        assert!(lines[0].ends_with(&format!(" and run {run}")), "{lines:?}");
+        assert!(
+            lines[0].ends_with(&format!(", then run {run}")),
+            "{lines:?}"
+        );
     };
     ends(
         status("foo", &["-a b.md"]),
@@ -1064,8 +1133,11 @@ fn tr_status_reports_what_it_cannot_read() {
     starts(&[], 2, &[&odd, "missing "]);
     starts(&["nope.md"], 2, &[&unknown, &odd]);
     put(&record, "{}");
-    let odd = format!("unreadable {record}: not a record this tool wrote; its ");
+    let odd = format!("unreadable {record}: not a record this tool wrote; remove it and ");
     starts(&[], 2, &[&odd, "missing "]);
+    let (_, lines) = fx.status(&[]);
+    let end = "; its translations were not checked";
+    assert!(lines[0].ends_with(end), "{lines:?}");
     std::fs::remove_dir_all(fx.set("odd", "")).unwrap();
 
     // A match elsewhere does not hide what cannot be read.

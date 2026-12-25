@@ -7,7 +7,8 @@
 use super::catalog::{self, Catalog, Doc, State, Status};
 use super::record::{self, Entry, set_path};
 use super::write::{Error, refuse_unusable, writing};
-use super::{report_unknown, translation_name};
+use super::{UNTRANSLATED, record_command, report_unknown, translation_name};
+use crate::base::posix_path::join;
 use crate::fsx::Mode;
 use crate::git::Git;
 use crate::manifest::Translations;
@@ -79,6 +80,49 @@ pub fn promotion<'c>(
     })
 }
 
+/// Why `tr promote` copies nothing for the document `source` of `top`, now
+/// with the SHA-256 `digest`, whose translation stands as `status`. Another
+/// set's translation of the same version beside a matching own one, as after a
+/// branch improved it, is named: which is better is not for the tool to say.
+fn skipped(
+    catalog: &Catalog,
+    top: &str,
+    store: &str,
+    settings: &Translations,
+    source: &str,
+    digest: &str,
+    status: &Status,
+) -> String {
+    if *status == Status::Excluded {
+        return format!("listed in {UNTRANSLATED}");
+    }
+    let state = status.name();
+    // Beside an own one that does not match, it would have been copied.
+    let another = catalog.own_record().ok().and_then(|(own, record)| {
+        let mine = record.entries.get(source)?;
+        let (set, _) = catalog.sets.iter().find(|(set, record)| {
+            let entry = record.as_ref().ok().and_then(|r| r.entries.get(source));
+            entry.is_some_and(|entry| {
+                entry.is_for(digest, settings)
+                    && entry.translation_sha256 != mine.translation_sha256
+                    && entry.is_intact(store, set, source)
+            })
+        })?;
+        Some((own, set))
+    });
+    let Some((own, set)) = another else {
+        return format!("{state}, with no translation in another set to promote");
+    };
+    let path = translation_name(source, &settings.suffix);
+    format!(
+        "{state}, but {} is another translation of this version; to use it, copy it to {}, then \
+         run {}",
+        set_path(store, set, &path),
+        set_path(store, own, &path),
+        record_command(digest, &join(top, source))
+    )
+}
+
 /// `tr promote` in the worktree at `top`: copies the translations of the
 /// documents `wanted` names, or of all, from the sets where they match
 /// into the own one, and records them there. A dry run takes no lock and
@@ -123,13 +167,15 @@ pub fn promote(
                 ..
             }) => (from, entry, target),
             Ok(Promotion::None) => {
-                if named.is_some() {
-                    let state = match &doc.state {
-                        State::Unreadable(_) => "unreadable",
-                        State::Read { status, .. } => status.name(),
-                    };
-                    let why = "with no translation in another set to promote";
-                    report.add("skipped", format!("{source}: {state}, {why}"));
+                match &doc.state {
+                    State::Unreadable(why) => {
+                        report.unchecked("unreadable", format!("{source}: {why}"));
+                    }
+                    State::Read { digest, status, .. } if named.is_some() => {
+                        let why = skipped(&catalog, top, store, settings, source, digest, status);
+                        report.add("skipped", format!("{source}: {why}"));
+                    }
+                    State::Read { .. } => {}
                 }
                 continue;
             }

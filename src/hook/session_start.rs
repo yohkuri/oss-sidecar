@@ -23,7 +23,9 @@ use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::posix_path::{self, join};
+use crate::connection::codex;
 use crate::connection::gemini::{self, CONFIG_MD};
+use crate::connection::standing::STATE;
 use crate::fsx::{self, FileType};
 use crate::git::{self, Git, status_paths};
 use crate::link::Linked;
@@ -186,7 +188,7 @@ impl Start<'_> {
             || problems.as_ref().is_some_and(|p| !p.is_empty())
             || tracked.as_ref().is_some_and(|t| !t.is_empty())
             || forget;
-        if !worth || !session::state_usable(self.git, self.store())? {
+        if !self.keeps_state(call, worth)? {
             return Ok(());
         }
         // Once saved, the call is done; a deadline then is no failure.
@@ -205,6 +207,29 @@ impl Start<'_> {
         })
     }
 
+    /// Whether the session's state can be kept, and is `worth` it. Tells where
+    /// it cannot, since nothing that rests on it is told later.
+    fn keeps_state(&self, call: &mut Call, worth: bool) -> Result<bool> {
+        if !worth && !call.agent.start_notices() {
+            return Ok(false);
+        }
+        let usable = match session::state_usable(self.git, self.store()) {
+            // Such as where the sidecar is no repository, which doctor tells.
+            Err(git::Error::Failed(_)) if !worth => return Ok(false),
+            usable => usable?,
+        };
+        if !usable {
+            call.notices.push(format!(
+                "{PREFIX}the sidecar's {} is not an ignored, untracked directory, so the hooks \
+                 keep no state: they tell nothing of the handoff note, uncommitted changes or \
+                 translations later in the session; run `{NAME} doctor`.",
+                STATE.item
+            ));
+            call.publish();
+        }
+        Ok(usable && worth)
+    }
+
     /// Prepares the pointer, or Codex's inlined config, the grant and the
     /// note's line, publishing each step: what the session is told of the
     /// note, and HEAD as far as it was read.
@@ -220,7 +245,6 @@ impl Start<'_> {
         // The note's line goes before the grant.
         let note_at = call.context.len();
         call.context.extend(call.agent.grant().map(str::to_owned));
-        call.prepared = true;
         call.publish();
 
         let mut told = None;
@@ -277,6 +301,13 @@ impl Start<'_> {
         self.git.deadline().check()?;
         call.notices
             .extend(prefixed(found.done.iter().chain(&found.start_problems)));
+        if found.replaced && call.agent == Agent::Codex {
+            let config = join(self.top, codex::CONFIG_PATH);
+            call.notices.push(format!(
+                "{PREFIX}Codex may have loaded {config} as it was before; quit it \
+                 and start a new session."
+            ));
+        }
         let from = call.notices.len();
         call.notices.extend(prefixed(&found.problems));
         Ok(Some(from..call.notices.len()))

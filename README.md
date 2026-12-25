@@ -111,6 +111,9 @@ snippet; merge it into the file named below.
 | `oss-sidecar setup antigravity` | the `oss-sidecar` entry in `~/.gemini/config/hooks.json` |
 | `oss-sidecar setup git` | your global Git config (`git config --global --edit`), or a file it includes |
 
+Where you set `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, use the file of that name in
+that directory instead of the one in `~/.claude` or `~/.codex`.
+
 Codex runs a hook only once you trust it, and asks again when its definition
 or its place in the file changes: after you copy a changed snippet, or add or
 remove a hook before it under the same event. The desktop app does not ask;
@@ -125,7 +128,8 @@ oss-sidecar doctor --global
 
 Run the same commands as for the installation. Then run the `setup` commands
 again and merge what changed: `doctor --global` reports a registered hook that
-differs from what `setup` prints now.
+differs from what `setup` prints now, and notes one that runs another
+`oss-sidecar` than the one you call.
 
 The commands that install a release keep the executable they replace with
 another version. To go back to it:
@@ -150,9 +154,10 @@ mv -f ~/.local/share/oss-sidecar/oss-sidecar.old ~/.local/bin/oss-sidecar
 oss-sidecar new ~/src/foo
 ```
 
-This creates `~/src/foo-local` from the built-in template, commits it, and
-links it to `~/src/foo`. The public repository is the one the checkout's remote
-names; with no remote, pass `--public github.com/owner/name`.
+This creates `~/src/foo-local` from the built-in template, commits it, and links
+it to `~/src/foo`. The public repository is the one the checkout's remote names;
+with no remote, or with remotes that name several repositories, as a fork's
+`origin` and `upstream` do, pass `--public github.com/owner/name`.
 
 - `--name <dir>` names the sidecar's directory instead of `foo-local`.
 - `--template <name>` copies your own template instead of the built-in one
@@ -177,7 +182,7 @@ result, then start your agents there as usual. Start Codex through
 | `handoff` | yes | One handoff note per branch, `<name>.md` |
 | `.untranslated` | yes | Public documents to leave untranslated, one path per line |
 | `translations/<name>/` | no | Translations, one *set* per branch |
-| `.state/` | no | Hook state and the hook error log |
+| `.state/` | no | Hook state in `sessions/`, the hook error log, and `moved/`, your own files that were in the way in `.codex/` |
 
 The manifest turns modules on by their tables:
 
@@ -211,6 +216,10 @@ push in that clone.
 **Keep `config.md` under 9,000 bytes.** Past that, Codex gets only its path,
 and followed some rules less reliably that way. Antigravity reads at most
 24,000 bytes of it.
+
+**Do not delete all of `.state/`** to make room: `moved/` holds files of yours.
+`sessions/` grows by a small file per session, and you can delete it while no
+session is open.
 
 **After `new`, the tool commits nothing in the sidecar.** Commit handoff notes
 and edits to `config.md` yourself or through an agent; Codex needs your
@@ -289,12 +298,13 @@ sidecar needs a grant.
 - **`oss-sidecar codex [args...]`** starts Codex with `--add-dir <sidecar>` for
   a new session. Use it in place of `codex`. It passes `resume` and `fork`
   through without the grant, since the session they continue may belong to
-  another checkout. It refuses `-C`, `--cd`, `--worktree`, `--remote`,
-  `--cloud`, other subcommands such as `login`, and an option it does not know
-  unless given as `--name=value`. It also refuses while a `.codex/` there holds
-  untracked files other than the tool's, and says why.
-- **It reads Codex's arguments as one Codex version does**, and names that
-  version when it refuses an option it does not know.
+  another checkout, and says so. It refuses `-C`, `--cd`, `--worktree`,
+  `--remote`, `--cloud` and other subcommands such as `login`; every other
+  option goes to Codex as it is, but `--help` alone, which describes this
+  command. It also refuses while a `.codex/` there holds untracked files other
+  than the tool's, and says why. To start it by typing `codex`, use a shell
+  alias, not a script named `codex` on your `PATH`: the command would find that
+  script in place of Codex, and the two would call each other without end.
 - **`/cd` in Codex takes the grant along** to another checkout. Quit and run
   `oss-sidecar codex` there instead.
 - **A checkout you trust** also grants the sidecar to sessions started without
@@ -310,8 +320,11 @@ sidecar needs a grant.
   you when that happens; pass them with `--add-dir` instead.
 - **A resumed session keeps the grant it started with**, even after
   `oss-sidecar unlink`.
-- When a write to the sidecar fails with `operation not permitted`, restart
-  through `oss-sidecar codex`. The agent is told to say so.
+- When a write to the sidecar fails with `operation not permitted`, start a new
+  session with `oss-sidecar codex`; resuming the old one keeps its permissions.
+  The agent is told to say so. In a checkout you have not trusted, `codex exec`
+  is read-only unless you pass a sandbox that writes, such as
+  `--sandbox workspace-write`, and the grant alone does not change that.
 
 ## Handoff notes
 
@@ -332,8 +345,9 @@ head: <full commit id, or unborn before the first commit>
 
 - **The verdict.** A note is *fresh* when `branch:` and `head:` match the
   worktree's branch and commit, and *stale* otherwise; *unknown* when both are
-  unborn or the check ran out of time. Fresh means only that it was written at
-  this commit; it can describe uncommitted work.
+  unborn, the note or the commit cannot be read, or the check ran out of time.
+  Fresh means only that it was written at this commit; it can describe
+  uncommitted work.
 - **At session start** the agent gets the note's path and verdict.
 - **At the end of a turn** you and the agent are told when the branch or commit
   moved and the note is now stale or missing, and when another session changed
@@ -378,16 +392,24 @@ rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
 | `oss-sidecar tr status [<src>...]` | Lists each document as matching, missing, stale, modified or excluded, and what `promote` would copy |
 | `oss-sidecar tr record <src> --source-sha <sha>` | Records a translation as made for the source with that SHA-256; the agent runs it |
 | `oss-sidecar tr promote [<src>...] [--dry-run]` | Copies matching translations from other sets into this branch's set |
-| `oss-sidecar tr prune [--dry-run]` | Deletes translations of deleted branches' sets that another set keeps identical |
+| `oss-sidecar tr prune [--dry-run]` | Deletes translations of deleted branches' sets that other sets make redundant |
 
 `tr status` calls a translation *missing* when there is none, *stale* when one
-exists only for an older version of the source, and *modified* when it was
-edited after it was recorded.
+exists only for another version of the source, and *modified* when it was edited
+after it was recorded. A set holds one version of each translation, so a
+document can become stale on a branch that never touched it, once the default
+branch has a newer version and its translation; it matches again when the branch
+takes in that change.
 
-After merging a branch, run `tr promote` on the default branch, so its set
-holds the merged translations. Then delete the branch, run `git fetch --prune`
-so that no remote-tracking ref keeps it, and run `tr prune`. `prune` deletes
-only what another set still keeps, and lists the rest.
+After merging a branch, run `tr promote` on the default branch, so its set holds
+the merged translations. Then delete the branch, run `git fetch --prune` so that
+no remote-tracking ref keeps it, and run `tr prune`. `prune` deletes a
+translation that another set still keeps, and one for another version of a
+document than the checkout has, or another language or suffix than the
+manifest's, when another set has the translation that matches there. That can be
+the only copy of a translation, as of a version on a branch you have not
+fetched; an agent can make it again from the source. `prune` lists the rest, for
+you to remove by hand if you do not need it.
 
 ## The guard
 
@@ -396,7 +418,8 @@ The snippet from `oss-sidecar setup git` runs the guard on `pre-commit`,
 link, or with what an unfinished `unlink` left, and stops the command when what
 you commit or push contains:
 
-- the sidecar's absolute path, or its `~/` form
+- the sidecar's absolute path, or its `~/` form, also where your home directory
+  is a symlink
 - the sidecar's directory name
 - a word in the manifest's `[guard] forbid`
 
@@ -412,10 +435,12 @@ not fetched the public repository, the first push checks the whole history.
 
 - **It catches accidents.** `git commit --no-verify` and `git push --no-verify`
   skip it, and it does not see pull request bodies or comments written on
-  GitHub.
+  GitHub. An app that brings its own Git older than 2.54, as a graphical client
+  may, commits and pushes without it and says nothing.
 - **A name meant to be public.** When the project holds the sidecar's directory
   name on purpose, `oss-sidecar link --allow-name` lets it pass in that clone. A
-  later `link` without the option checks the name again.
+  later `link` without the option checks the name again. For a forbidden word,
+  take it out of `[guard] forbid`; the built-in template puts `handoff/` there.
 
 ## Commands
 
@@ -435,11 +460,12 @@ not fetched the public repository, the first push checks the whole history.
 | `oss-sidecar --version` | Prints the version |
 
 Every command exits 0 when nothing needs attention, 1 when something does, 2
-when it could not do its work, and 130 when interrupted. `doctor`, `tr status`
-and the `handoff` commands print one line per finding. `oss-sidecar hook` and
-`oss-sidecar guard` are what the registered hooks call; you do not run them
-yourself. `guard` exits 1 to stop the Git command, and `hook` always exits 0.
-`codex` exits 2 when it does not start Codex, and otherwise as Codex does.
+when it could not do its work, and 130 when interrupted, or 143 or 129 when
+SIGTERM or SIGHUP ended it. `doctor`, `tr status` and the `handoff` commands
+print one line per finding. `oss-sidecar hook` and `oss-sidecar guard` are what
+the registered hooks call; you do not run them yourself. `guard` exits 1 to stop
+the Git command, and `hook` always exits 0. `codex` exits 2 when it does not
+start Codex, 0 for `--help` alone, and otherwise as Codex does.
 
 ### Finding the checkout
 
@@ -475,6 +501,11 @@ tool's. Changing a template does not change sidecars made from it.
   `ghq get`, and run `oss-sidecar link` from the sidecar. Register the hooks
   there too. Translations, hook state, agent trust and Claude Code's saved
   permissions stay per machine.
+- **The sidecar moved.** Run `oss-sidecar link <checkout>` in it, where it is
+  now. Until then agents get nothing from it, and `doctor` says so.
+- **The public repository got another name.** Correct `public` in the manifest
+  and commit it. In a checkout that has no remote yet, also run
+  `oss-sidecar link` there. Until then the guard stops every commit.
 - **A sidecar built by hand.** `oss-sidecar adopt <sidecar> <checkout>` adds a
   manifest and links it. It needs a `config.md` at the sidecar's root, and
   refuses a sidecar whose remote is not private. With `--template <name>` it
@@ -509,8 +540,8 @@ tool's. Changing a template does not change sidecars made from it.
   that points into the sidecar.
 - **Hooks hold an agent only briefly.** A hook that fails or runs out of time
   lets the agent go on and names `oss-sidecar doctor`. Failures go to the
-  sidecar's `.state/hook-errors.log`; `doctor` reports them until you delete the
-  file.
+  sidecar's `.state/hook-errors.log`, but for running out of time, which only
+  the notice tells; `doctor` reports them until you delete the file.
 
 ## Documentation
 

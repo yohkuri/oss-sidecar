@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::note_others;
 use crate::NAME;
 use crate::base::posix_path::isabs;
 use crate::base::which::executable_file;
@@ -17,7 +18,17 @@ struct Hook {
     /// The executable it runs.
     exe: String,
     command: String,
-    disabled: bool,
+    off: Option<Off>,
+}
+
+/// Why Git runs no hook that it lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Off {
+    /// `hook.<name>.enabled` is false.
+    Hook,
+    /// `hook.<event>.enabled` is false, which turns off every hook of the
+    /// event, since Git 2.55.
+    Event,
 }
 
 /// Checks the hooks that Git runs in `cwd`: in a repository, those from its
@@ -42,15 +53,23 @@ pub fn check(git: &Git, cwd: &str, home: &str, report: &mut Report) {
         let keys: Vec<&str> = hooks.iter().map(|hook| hook.key.as_str()).collect();
         keys.join(", ")
     };
+    let mut exes = Vec::new();
     for (event, hooks) in found {
         let (disabled, running): (Vec<_>, Vec<_>) =
-            hooks.into_iter().partition(|hook| hook.disabled);
+            hooks.into_iter().partition(|hook| hook.off.is_some());
         match (&running[..], &disabled[..]) {
             ([], []) => {
                 let why = format!(
                     "git {event}: no hook in the config runs the guard; {NAME} setup git prints it"
                 );
                 report.problem("unregistered", why);
+            }
+            ([], [hook, ..]) if hook.off == Some(Off::Event) => {
+                let why = format!(
+                    "git {event}: hook.{event}.enabled is false, so Git runs no hook there, and \
+                     the guard neither"
+                );
+                report.problem("disabled", why);
             }
             ([], disabled) => {
                 let keys = keys(disabled);
@@ -65,14 +84,17 @@ pub fn check(git: &Git, cwd: &str, home: &str, report: &mut Report) {
             }
         }
         for hook in &running {
-            check_hook(event, hook, home, report);
+            if check_hook(event, hook, home, report) {
+                exes.push(hook.exe.clone());
+            }
         }
     }
+    note_others("git", exes, report);
 }
 
 /// Compares `hook`, which Git runs for `event`, with what `setup git`
-/// prints.
-fn check_hook(event: &str, hook: &Hook, home: &str, report: &mut Report) {
+/// prints, and returns whether it is that.
+fn check_hook(event: &str, hook: &Hook, home: &str, report: &mut Report) -> bool {
     let Hook {
         key, exe, command, ..
     } = hook;
@@ -85,11 +107,13 @@ fn check_hook(event: &str, hook: &Hook, home: &str, report: &mut Report) {
         report.problem("missing", why);
     } else if isabs(exe) && prelude::words(exe, home).iter().any(printed) {
         report.add("ok", format!("git {event}"));
+        return true;
     } else {
         let why =
             format!("git {event}: {key} differs from what {NAME} setup git prints now; replace it");
         report.problem("outdated", why);
     }
+    false
 }
 
 /// The hooks that run the guard in `cwd`, of each event.
@@ -130,14 +154,17 @@ fn hooks(
     let listed = git.ask_text(&["hook", "list", "-z", event], cwd)?;
     let listed = listed.unwrap_or_default();
     let ours = listed.split('\0').filter_map(|listed| {
-        let disabled = listed.strip_prefix("disabled\t");
-        let name = disabled.unwrap_or(listed);
+        let marks = [("event-disabled\t", Off::Event), ("disabled\t", Off::Hook)];
+        let marked = marks
+            .into_iter()
+            .find_map(|(mark, off)| Some((listed.strip_prefix(mark)?, Some(off))));
+        let (name, off) = marked.unwrap_or((listed, None));
         let command = commands.get(name)?;
         Some(Hook {
             key: format!("hook.{name}"),
             exe: prelude::git_guard_exe(command, home)?,
             command: command.clone(),
-            disabled: disabled.is_some(),
+            off,
         })
     });
     Ok(ours.collect())

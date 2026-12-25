@@ -271,8 +271,7 @@ fn a_config_that_leads_to_the_sidecar_stays_hidden_beside_the_projects_files() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("left", &["foo/.codex/config.toml", "do not add it to Git"]);
     ran.says("note", &["/.codex/config.toml stays in"]);
-    let args = ["ls-files", "--others", "--exclude-standard"];
-    assert_eq!(fx.git(&[&["-C", "foo"], &args[..]].concat()), "");
+    assert_eq!(fx.untracked("foo"), "");
     assert!(!fx.has_record());
 }
 
@@ -291,13 +290,97 @@ fn a_config_that_git_tracks_is_told_while_it_holds_the_sidecars_path() {
         assert_eq!(fx.link("foo-local", &[]).code, Some(0));
         put(&fx.at(config), fx.codex(&fx.at("foo-local")) + "# mine\n");
         if !own {
+            // Staged, where the guard is what stops it.
             fx.git(&["-C", "foo", "add", ".codex"]);
+            let ran = fx.unlink("foo", &[]);
+            assert_eq!(ran.code, Some(1), "{ran:?}");
+            ran.says("tracked", &[&fx.at(config), "the index or HEAD holds"]);
+            ran.says("kept", &["nothing was changed"]);
+            fx.git(&["-C", "foo", "rm", "-q", "--cached", ".codex/config.toml"]);
+            fx.git(&["-C", "foo", "add", "-N", ".codex/config.toml"]);
         }
         let ran = fx.unlink("foo", &[]);
         assert_eq!(ran.code, Some(0), "{ran:?}");
         ran.says("left", &[&fx.at(config), "before you commit it"]);
         assert!(!fx.read("foo/.git/info/exclude").contains(".codex"));
     }
+}
+
+/// The record lets go of an item on the branch that is checked out, and not
+/// all of the clone's branches need to be as clean.
+#[test]
+fn a_leak_that_no_record_lists_any_more_stops_it_before_any_change() {
+    for (leaked, record) in [(".codex/config.toml", ".codex"), ("GEMINI.md", "GEMINI.md")] {
+        let fx = Fresh::linked();
+        put(&fx.at("foo/a"), "a\n");
+        fx.git(&["-C", "foo", "add", "a"]);
+        fx.commit("a");
+        fx.git(&["-C", "foo", "branch", "clean"]);
+        fx.git(&["-C", "foo", "checkout", "-q", "-b", "leak"]);
+        fx.git(&["-C", "foo", "add", "-f", leaked]);
+        fx.commit("leak");
+        fx.git(&["-C", "foo", "checkout", "-q", "main"]);
+        fx.git(&[
+            "-C",
+            "foo",
+            "rm",
+            "-q",
+            "--cached",
+            "--ignore-unmatch",
+            leaked,
+        ]);
+        put(&fx.at(&format!("foo/{leaked}")), "theirs\n");
+        fx.git(&["-C", "foo", "add", "-f", leaked]);
+        fx.commit("theirs");
+        assert_eq!(fx.link("foo", &[]).code, Some(0));
+        assert!(!fx.recorded().contains(&record.to_owned()));
+
+        fx.git(&["-C", "foo", "checkout", "-q", "leak"]);
+        let before = fx.read("foo/.git/config");
+        let exclude = fx.read("foo/.git/info/exclude");
+        for args in [&["--dry-run"][..], &[]] {
+            let ran = fx.unlink("foo", args);
+            assert_eq!(ran.code, Some(1), "{ran:?}");
+            ran.says("tracked", &[&fx.at(&format!("foo/{leaked}"))]);
+            ran.says("kept", &["the guard still checks the clone"]);
+        }
+        assert_eq!(fx.read("foo/.git/config"), before);
+        assert_eq!(fx.read("foo/.git/info/exclude"), exclude);
+
+        fx.git(&["-C", "foo", "checkout", "-q", "clean"]);
+        assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+        assert!(!fx.has_record());
+    }
+}
+
+#[test]
+fn a_leak_beside_what_the_records_list_stops_it_too() {
+    // A copy of the tool's file, where the record let go of the `.codex/`.
+    let fx = Fresh::linked();
+    let copy = "foo/.codex/config.toml.bak";
+    let config = fx.read("foo/.codex/config.toml");
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    put(&fx.at(copy), config);
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[&fx.at(copy)]);
+
+    // The settings, copied to a worktree where no record lists them.
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    let copy = fx.at(&format!("wt/{SETTINGS}"));
+    put(&copy, fx.read(&format!("foo/{SETTINGS}")));
+    fx.git(&["-C", "wt", "add", "-f", SETTINGS]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[&copy]);
+    ran.says("kept", &["nothing was changed"]);
+    fx.git(&["-C", "wt", "rm", "-q", "--cached", SETTINGS]);
+    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
 }
 
 #[test]
@@ -543,7 +626,7 @@ fn a_sidecar_from_before_a_move_that_git_holds_keeps_the_record_too() {
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("tracked", &["GEMINI.md"]);
-    assert_eq!(fx.recorded(), ["GEMINI.md"]);
+    assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
 }
 
 #[test]
@@ -608,8 +691,7 @@ fn what_git_no_longer_ignores_goes_too() {
     let fx = Fresh::linked();
     let shown = format!("/.gitignore\n!/GEMINI.md\n!/.codex/config.toml\n!/{SETTINGS}\n");
     put(&fx.at("foo/.gitignore"), shown);
-    let args = ["ls-files", "--others", "--exclude-standard"];
-    let untracked = fx.git(&[&["-C", "foo"], &args[..]].concat());
+    let untracked = fx.untracked("foo");
     assert_eq!(untracked.lines().count(), 3, "{untracked}");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
@@ -642,7 +724,8 @@ fn settings_that_the_project_tracks_now_are_not_touched() {
     let before = fx.settings();
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[SETTINGS]);
+    ran.says("tracked", &[SETTINGS]);
+    ran.says("kept", &["nothing was changed"]);
     assert_eq!(fx.settings(), before);
 }
 
@@ -670,8 +753,8 @@ fn a_codex_that_the_project_tracks_now_stays() {
     fx.commit("track");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[".codex/"]);
-    assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
+    ran.says("kept", &["nothing was changed"]);
+    fx.connected("foo", "foo-local");
 }
 
 #[test]
@@ -696,6 +779,21 @@ fn settings_that_cannot_be_looked_at_keep_their_pattern() {
     assert_eq!(ran.code, Some(2), "{ran:?}");
     assert_eq!(fx.excluded(), ["/.claude/settings.local.json"]);
     assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.clean("foo");
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn settings_that_git_says_nothing_of_stay_in_the_record() {
+    let fx = Fresh::linked();
+    let settings = fx.settings();
+    let fails = "case \"$*\" in *'check-ignore -- .claude/'*) echo no >&2; exit 128;; esac";
+    let ran = fx.unlink_with("foo", fails);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &[SETTINGS]);
+    assert_eq!(fx.settings(), settings);
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     fx.clean("foo");
@@ -911,12 +1009,15 @@ fn the_earlier_sidecar_stays_while_another_worktree_keeps_an_item() {
     put(&fx.at("foo/.gitignore"), ignore);
     put(&fx.at("wt/.gitignore"), ignore);
     fx.link_cut_before_settings("foo-local", &[]);
-    fx.git(&["-C", "wt", "add", "-f", "GEMINI.md"]);
+    put(&fx.at("wt/.codex/extra"), "mine\n");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     fx.clean("foo");
     let old = fx.at("foo-local");
     assert_eq!(fx.record()["earlier"], json!([old]));
+    // Nor does a link to another lose it, while Git holds it there.
+    put(&fx.at("wt/.codex/extra"), &old);
+    fx.git(&["-C", "wt", "add", "-f", ".codex/extra"]);
     fx.move_sidecar("elsewhere");
     assert_eq!(fx.link("elsewhere", &["../foo"]).code, Some(1));
     fx.leak(&old);

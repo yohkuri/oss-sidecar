@@ -161,11 +161,16 @@ impl Git<'_> {
                 add(mode, id, entry[1]);
             }
         }
+        let ids = blobs.iter().map(|(_, id)| id.clone());
+        let held = self.blobs(top, ids, None, |blob| {
+            blob.map(|data| texts.iter().any(|text| holds(data, text)))
+        })?;
         let mut found = Vec::new();
-        for (name, id) in blobs {
-            let blob = self.run(&["cat-file", "blob", &id], top, Call::CHECKED)?;
-            if texts.iter().any(|text| holds(&blob.stdout, text)) {
-                found.push(name);
+        for ((name, id), held) in blobs.into_iter().zip(held) {
+            match held {
+                Some(true) => found.push(name),
+                Some(false) => {}
+                None => return Err(Error::Failed(format!("Git cannot read {id}, {name}"))),
             }
         }
         // One that the index and HEAD both have, side by side here.

@@ -49,8 +49,6 @@ struct Hook {
 
 #[derive(Debug, PartialEq)]
 pub struct Answer {
-    /// Codex's version, when it says it as expected.
-    pub version: Option<String>,
     /// `features.hooks`, when Codex tells.
     pub feature: Option<bool>,
     /// The hooks it loaded, whether it runs them or not.
@@ -122,11 +120,9 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         path: text(&hook["sourcePath"]),
         status: status(&hook["enabled"], &hook["trustStatus"]),
     });
-    let result = |id| reply(&output.stdout, id).map(|mut reply| reply["result"].take());
     Ok(Answer {
-        version: result(INITIALIZE).and_then(|result| version(result["userAgent"].as_str()?)),
-        feature: result(FEATURES).and_then(|result| {
-            let mut features = result["data"].as_array()?.iter();
+        feature: reply(&output.stdout, FEATURES).and_then(|reply| {
+            let mut features = reply["result"]["data"].as_array()?.iter();
             features.find(|feature| feature["name"] == "hooks")?["enabled"].as_bool()
         }),
         hooks: hooks.collect(),
@@ -175,15 +171,6 @@ fn message(value: &Value) -> String {
         .map_or_else(|| text.to_string(), str::to_owned)
 }
 
-/// The version in `oss-sidecar/0.179.0 (Mac OS 27.2.0; arm64) ...`.
-fn version(user_agent: &str) -> Option<String> {
-    let (_, rest) = user_agent.split_once('/')?;
-    let version = rest.split_whitespace().next()?;
-    version
-        .starts_with(|c: char| c.is_ascii_digit())
-        .then(|| version.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,7 +193,7 @@ mod tests {
 while read -r line; do
     printf '%s\n' "$line" >> '{log}'
     case $line in
-    *'"initialize"'*) echo '{{"id":1,"result":{{"userAgent":"oss-sidecar/1.2.3 (x) y"}}}}' ;;
+    *'"initialize"'*) echo '{{"id":1,"result":{{}}}}' ;;
     *experimentalFeature/list*)
         echo '{{"id":2,"result":{{"data":[{{"name":"a"}},{{"name":"hooks","enabled":true}}]}}}}' ;;
     *hooks/list*)
@@ -222,7 +209,6 @@ done"#
             status: Status::Trusted,
         };
         let want = Answer {
-            version: Some("1.2.3".into()),
             feature: Some(true),
             hooks: vec![hook],
             warnings: vec!["w".into()],
@@ -252,7 +238,6 @@ done"#
         let dir = TestDir::new();
         let bare = r#"echo '{"id":3,"result":{"data":[{"hooks":[]}]}}'"#;
         let want = Answer {
-            version: None,
             feature: None,
             hooks: Vec::new(),
             warnings: Vec::new(),

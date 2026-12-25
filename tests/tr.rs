@@ -9,7 +9,7 @@ use std::process::Command;
 use oss_sidecar::base::digest::sha256;
 use serde_json::{Value, json};
 use support::linked::{put, told};
-use support::translated::{GUIDE, Translated, entry, lines};
+use support::translated::{GUIDE, Translated, entry, lines, to_record};
 
 const DOC: &str = "# Title\n\nText.\n\n```sh\necho hi\n```\n\n## Part\n";
 const DOC_JA: &str = "# タイトル\n\n本文。\n\n```sh\necho hi\n```\n\n## 部\n";
@@ -131,6 +131,12 @@ fn tr_record_refuses_what_it_cannot_vouch_for() {
     let (code, _, err) = fx.0.run("foo", &args);
     assert_eq!(code, Some(2));
     assert!(err.contains("--source-sha ABC: not a SHA-256"), "{err}");
+    // As from the wrong directory.
+    let (code, _, err) = fx.record_in("foo/docs", "docs/guide.md", DOC);
+    assert_eq!(code, Some(2));
+    let from = fx.0.at("foo/docs");
+    let why = format!("docs/guide.md: no such document, as seen from {from}");
+    assert!(err.contains(&why), "{err}");
     let (code, _, err) = fx.record_in("foo", "nope.md", "");
     assert_eq!(code, Some(2));
     assert!(err.contains("nope.md: not a public document"), "{err}");
@@ -153,12 +159,36 @@ fn tr_record_refuses_what_it_cannot_vouch_for() {
 }
 
 #[test]
+fn tr_record_tells_of_a_translation_left_as_it_was() {
+    let fx = with_doc();
+    let target = fx.set("main", "docs/guide-ja.md");
+    let recorded = |text: &str| {
+        fx.write("docs/guide.md", text);
+        let (code, out, err) = fx.record_now("docs/guide.md");
+        assert_eq!(code, Some(0), "{err}");
+        let digest = sha256(text.as_bytes());
+        let line = format!("recorded {target} for docs/guide.md at {digest}");
+        lines(&out)[0].strip_prefix(&line).unwrap().to_owned()
+    };
+    put(&target, DOC_JA);
+    assert_eq!(recorded(DOC), "");
+    assert_eq!(recorded(DOC), "");
+    // Which is recorded all the same: the change may need none.
+    let same = "; the translation is unchanged since it was recorded for another version";
+    assert_eq!(recorded(DOC_NEW), same);
+    fx.guide_is("matching");
+    fx.write("docs/guide.md", DOC);
+    put(&target, DOC_JA_NEW);
+    assert_eq!(recorded(DOC), "");
+}
+
+#[test]
 fn the_hint_of_tr_status_runs_as_it_is() {
     let fx = Translated::new();
     fx.write("-a b.md", "# x\n");
     put(&fx.set("main", "-a b-ja.md"), "# y\n");
     let (_, status) = fx.status(&["--", "-a b.md"]);
-    let hint = status[0].split(" and run ").nth(1).unwrap();
+    let hint = status[0].split("once it is right, run ").nth(1).unwrap();
     assert!(hint.ends_with(" -- '-a b.md'"), "{hint}");
     let (code, out, err) = fx.0.shell("foo", hint);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -180,6 +210,10 @@ fn tr_record_leaves_a_record_it_cannot_read_as_it_is() {
     let record = fx.set("main", ".record.json");
     put(&record, "{");
     fx.refused("docs/guide.md", "not JSON");
+    fx.refused(
+        "docs/guide.md",
+        "; remove it and record its translations again on its branch",
+    );
     assert_eq!(fs::read_to_string(&record).unwrap(), "{");
     fs::remove_file(&record).unwrap();
     let elsewhere = fx.0.at("elsewhere.json");
@@ -291,6 +325,45 @@ fn tr_promote_copies_into_the_branchs_set() {
 }
 
 #[test]
+fn tr_promote_says_why_it_copies_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Another set has another translation of the same version.
+    let fx = merged(false);
+    let own = fx.record("main", DOC_NEW, DOC_JA_NEW);
+    let better = format!("{DOC_JA_NEW}手直し。\n");
+    let theirs = fx.record("feature", DOC_NEW, &better);
+    let (code, out, _) = fx.promote(&["docs/guide.md"]);
+    let run = to_record(DOC_NEW, &fx.0.at("foo/docs/guide.md"));
+    let why = format!(
+        "skipped docs/guide.md: matching, but {theirs} is another translation of this version; \
+         to use it, copy it to {own}, then run {run}"
+    );
+    assert_eq!((code, lines(&out)), (Some(0), vec![why]));
+    assert_eq!(fs::read_to_string(&own).unwrap(), DOC_JA_NEW);
+
+    put(&fx.0.at("foo-local/.untranslated"), "docs/guide.md\n");
+    let (code, out, _) = fx.promote(&["docs/guide.md"]);
+    let why = "skipped docs/guide.md: listed in .untranslated".to_owned();
+    assert_eq!((code, lines(&out)), (Some(0), vec![why]));
+
+    // A document that cannot be read is told of, named or not.
+    let guide = fx.0.at("foo/docs/guide.md");
+    let mode = |mode| fs::set_permissions(&guide, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if fs::read(&guide).is_ok() {
+        return; // Root reads anyway.
+    }
+    for args in [&[][..], &["docs/guide.md"]] {
+        let (code, out, _) = fx.promote(args);
+        assert_eq!(code, Some(2), "{out}");
+        let told = &lines(&out)[0];
+        assert!(told.starts_with("unreadable docs/guide.md: "), "{out}");
+    }
+    mode(0o644);
+}
+
+#[test]
 fn tr_promote_replaces_a_stale_translation_and_keeps_its_mode() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -379,6 +452,8 @@ fn tr_promote_copies_nothing_while_a_record_cannot_be_used() {
     assert!(fs::symlink_metadata(&target).is_err());
 }
 
+/// How `tr prune` says what to do with what it keeps.
+const BY_HAND: &str = "remove it by hand if you do not need it";
 const ONLY: &str = "# only\n";
 const ONLY_JA: &str = "# 唯一\n";
 
@@ -447,7 +522,7 @@ fn tr_prune_removes_what_another_set_keeps_and_lists_the_rest() {
     let guide = fx.set("gone", "docs/guide-ja.md");
     let only = fx.set("gone", "only-ja.md");
     let removed = format!("{guide}, which main keeps");
-    let kept = format!("kept {only}: no other set keeps this translation");
+    let kept = format!("kept {only}: no other set keeps this translation; {BY_HAND}");
     // A dry run takes no lock, and changes nothing, not even the empty
     // directories that a run removes.
     fs::create_dir_all(fx.set("gone", "empty/inner")).unwrap();
@@ -509,6 +584,58 @@ fn tr_prune_removes_a_set_once_nothing_is_left() {
 }
 
 #[test]
+fn tr_prune_removes_a_translation_of_a_former_version() {
+    // `gone` has the guide before a line was added, and `main` the one after.
+    let fx = with_doc();
+    fx.write("docs/guide.md", DOC_NEW);
+    fx.record("main", DOC_NEW, DOC_JA_NEW);
+    // `zz` has the same, which a dry run does not take for kept by `gone`.
+    for (args, did) in [(&["--dry-run"][..], "would-remove"), (&[], "removed")] {
+        let mut want = Vec::new();
+        for set in ["gone", "zz"] {
+            let former = fx.record(set, DOC, DOC_JA);
+            want.push(format!(
+                "{did} {former}, since main has the current version's"
+            ));
+            want.push(format!("{did} {}", fx.set(set, "")));
+        }
+        let (code, out, err) = fx.prune(args);
+        assert_eq!((code, lines(&out), err.as_str()), (Some(0), want, ""));
+    }
+
+    // One stays that is for the current version but another text, or while no
+    // other set has the current version's, or the document is gone.
+    let kept = |fx: &Translated, path: &str, text: &str| {
+        let (code, out, _) = fx.prune(&[]);
+        let why = format!("kept {path}: no other set keeps this translation; {BY_HAND}");
+        assert_eq!((code, lines(&out)), (Some(1), vec![why]));
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    };
+    let other = format!("{DOC_JA_NEW}手直し。\n");
+    let path = fx.record("gone", DOC_NEW, &other);
+    kept(&fx, &path, &other);
+    let path = fx.record("gone", DOC, DOC_JA);
+    fx.write("docs/guide.md", "# Newer\n");
+    kept(&fx, &path, DOC_JA);
+    fs::remove_file(fx.0.at("foo/docs/guide.md")).unwrap();
+    kept(&fx, &path, DOC_JA);
+}
+
+#[test]
+fn tr_prune_counts_no_copy_of_a_set_whose_record_cannot_be_used() {
+    let fx = pruned();
+    put(&fx.set("main", ".record.json"), "{");
+    let guide = fx.set("gone", "docs/guide-ja.md");
+    let (code, out, _) = fx.prune(&[]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(
+        out.contains("; its translations do not count as kept copies"),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&guide).unwrap(), DOC_JA);
+}
+
+#[test]
 fn tr_prune_keeps_the_first_of_two_pruned_sets() {
     let fx = pruned();
     fx.unmatched("zz");
@@ -533,7 +660,9 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
     put(&guide, "edited\n");
     let (_, out, _) = fx.prune(&[]);
     assert!(
-        lines(&out).contains(&format!("kept {guide}: changed after its record")),
+        lines(&out).contains(&format!(
+            "kept {guide}: changed after its record; {BY_HAND}"
+        )),
         "{out}"
     );
     assert_eq!(fs::read_to_string(&guide).unwrap(), "edited\n");
@@ -550,7 +679,7 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
     assert_eq!(code, Some(2), "{out}");
     let out = lines(&out);
     assert!(
-        out.contains(&format!("kept {extra}: not in the set's record")),
+        out.contains(&format!("kept {extra}: not in the set's record; {BY_HAND}")),
         "{out:?}"
     );
     let unread =
@@ -569,11 +698,24 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
     assert_eq!(code, Some(1));
     assert!(
         lines(&out).contains(&format!(
-            "kept {guide}: no other set keeps this translation"
+            "kept {guide}: no other set keeps this translation; {BY_HAND}"
         )),
         "{out}"
     );
     assert_eq!(fs::read_to_string(&guide).unwrap(), DOC_JA);
+
+    // Nor does one that changed after its record, or is gone.
+    for text in [Some("edited\n"), None] {
+        let fx = pruned();
+        let guide = fx.set("gone", "docs/guide-ja.md");
+        let kept = fx.set("main", "docs/guide-ja.md");
+        match text {
+            Some(text) => put(&kept, text),
+            None => fs::remove_file(&kept).unwrap(),
+        }
+        assert_eq!(fx.prune(&[]).0, Some(1));
+        assert_eq!(fs::read_to_string(&guide).unwrap(), DOC_JA);
+    }
 
     // A directory of the set is a symlink, which is not followed.
     let fx = pruned();
@@ -583,7 +725,7 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
     std::os::unix::fs::symlink(&outside, fx.set("gone", "docs")).unwrap();
     let (_, out, _) = fx.prune(&[]);
     let odd = format!(
-        "kept {}: not a regular file or directory, or could not be read",
+        "kept {}: not a regular file or directory, or could not be read; {BY_HAND}",
         fx.set("gone", "docs")
     );
     assert!(lines(&out).contains(&odd), "{out}");

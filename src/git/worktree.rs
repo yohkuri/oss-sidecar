@@ -47,9 +47,9 @@ impl Git<'_> {
     ///
     /// Git exits alike outside a repository, in a Git directory and where it
     /// cannot read the config, so all of these are None. That suits a
-    /// search; what must stop when Git fails, as the guard, asks otherwise,
-    /// and `doctor` with [`Git::toplevel_or_failure`].
-    pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
+    /// search; a command that runs in the worktree asks with
+    /// [`Git::toplevel`].
+    pub fn find_toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
         let args = ["rev-parse", "--show-toplevel"];
         let Some(output) = self.find(&args, cwd)? else {
             return Ok(None);
@@ -57,10 +57,10 @@ impl Git<'_> {
         Ok(Some(stdout_text(output.stdout)?).filter(|top| !top.is_empty()))
     }
 
-    /// [`Git::toplevel`], but a config that Git cannot read is an error, not
+    /// [`Git::find_toplevel`], but a config that Git cannot read is an error, not
     /// the lack of a worktree.
-    pub fn toplevel_or_failure(&self, cwd: &str) -> Result<Option<String>, Error> {
-        let top = self.toplevel(cwd)?;
+    pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
+        let top = self.find_toplevel(cwd)?;
         if top.is_none() {
             // Unlike `git config --list`, it also fails for a value that Git
             // does not take. Its answer needs no repository.
@@ -197,21 +197,21 @@ mod tests {
         fs::create_dir(format!("{top}/sub")).unwrap();
         // Trailing line feeds are lost, as in Python.
         let git = fx.git();
-        let found = git.toplevel(&format!("{top}/sub")).unwrap();
+        let found = git.find_toplevel(&format!("{top}/sub")).unwrap();
         assert_eq!(found.as_deref(), Some(top.trim_end()));
-        assert_eq!(git.toplevel(fx.path()).unwrap(), None);
-        assert_eq!(git.toplevel(&format!("{top}/.git")).unwrap(), None);
+        assert_eq!(git.find_toplevel(fx.path()).unwrap(), None);
+        assert_eq!(git.find_toplevel(&format!("{top}/.git")).unwrap(), None);
         fs::write(format!("{top}/.git/config"), "[bad").unwrap();
-        assert_eq!(git.toplevel(&top).unwrap(), None);
+        assert_eq!(git.find_toplevel(&top).unwrap(), None);
     }
 
     #[test]
     fn a_git_that_gave_no_answer_is_an_error_not_no_worktree() {
         let fx = Fixture::with_program("git", None);
-        let missing = fx.git().toplevel(fx.path());
+        let missing = fx.git().find_toplevel(fx.path());
         assert!(matches!(missing, Err(Error::Failed(_))), "{missing:?}");
         let fx = Fixture::with_program("git", Some("#!/bin/sh\nkill -KILL $$\n"));
-        let killed = fx.git().toplevel(fx.path());
+        let killed = fx.git().find_toplevel(fx.path());
         assert!(matches!(killed, Err(Error::Failed(_))), "{killed:?}");
     }
 

@@ -1,4 +1,4 @@
-//! Ctrl-C during a command: the exit status, the child it was waiting for,
+//! Ctrl-C, SIGTERM or SIGHUP during a command: the exit status, the child it was waiting for,
 //! and what it leaves.
 
 mod support;
@@ -33,9 +33,13 @@ fn start(command: &mut Command) -> Child {
 
 /// Asserts that `child` exits 130 soon, saying nothing.
 fn interrupted(child: Child) {
+    interrupted_with(130, child);
+}
+
+fn interrupted_with(status: i32, child: Child) {
     // Well before the timeout of `ssh`, which would end the wait too.
     let out = ended(child, Duration::from_secs(3));
-    assert_eq!(out.status.code(), Some(130), "{out:?}");
+    assert_eq!(out.status.code(), Some(status), "{out:?}");
     assert_eq!((out.stdout, out.stderr), (vec![], vec![]));
 }
 
@@ -109,11 +113,29 @@ fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
             .env("PATH", format!("{git}:{}", fx.at("bin"))),
     );
     let holder = written(&pid);
-    // SAFETY: a plain system call on a child not yet reaped.
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    kill(&child, libc::SIGINT);
     interrupted(child);
     assert!(gone(holder));
     assert!(!fs::exists(fx.at("wrapped/git.lock")).unwrap());
+}
+
+#[test]
+fn a_child_without_a_time_limit_is_stopped_after_it_closed_its_output() {
+    let fx = Linked::checkout();
+    let pid = fx.at("pid");
+    let first = format!(
+        "case \"$*\" in *commit*) exec >&- 2>&-; echo $$ > '{pid}'; exec /bin/sleep 30;; esac"
+    );
+    let git = fx.git_after("wrapped", &first);
+    let child = start(
+        fx.command(".", &["new", "foo"])
+            .env("PATH", format!("{git}:{}", fx.at("bin"))),
+    );
+    let waited = written(&pid);
+    kill(&child, libc::SIGTERM);
+    interrupted_with(143, child);
+    assert!(gone(waited));
+    assert!(!fs::exists(fx.at("foo-local")).unwrap());
 }
 
 #[test]
@@ -159,8 +181,42 @@ fn a_visibility_check_ends_with_its_gh_and_nothing_is_written() {
     assert_eq!(status, "?? config.md");
 }
 
+/// They reach the command alone, unlike Ctrl-C.
 #[test]
-fn a_command_started_with_sigint_ignored_goes_on() {
+fn a_signal_to_end_stops_the_child_and_undoes_too() {
+    for (signal, status) in [(libc::SIGTERM, 143), (libc::SIGHUP, 129)] {
+        let fx = Linked::checkout();
+        let pid = fx.at("pid");
+        // In a session of its own, before the sidecar is made.
+        ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
+        let child = start(&mut fx.command(".", &["new", "foo"]));
+        let held = written(&pid);
+        kill(&child, signal);
+        interrupted_with(status, child);
+        assert!(gone(held));
+
+        let fx = Linked::checkout();
+        let pid = fx.at("pid");
+        fx.identify();
+        fx.hook(
+            "pre-commit",
+            &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"),
+        );
+        let child = start(&mut fx.command(".", &["new", "foo"]));
+        written(&pid);
+        kill(&child, signal);
+        interrupted_with(status, child);
+        assert!(!fs::exists(fx.at("foo-local")).unwrap());
+    }
+}
+
+fn kill(child: &Child, signal: i32) {
+    // SAFETY: a plain system call on a child not yet reaped.
+    unsafe { libc::kill(child.id() as i32, signal) };
+}
+
+#[test]
+fn a_command_started_with_the_signals_ignored_goes_on() {
     let fx = Linked::checkout();
     let pid = fx.at("pid");
     ssh(
@@ -172,13 +228,17 @@ fn a_command_started_with_sigint_ignored_goes_on() {
     // SAFETY: signal is async-signal-safe, and nothing else runs.
     unsafe {
         command.pre_exec(|| {
-            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_IGN);
+            }
             Ok(())
         });
     }
     let child = start(&mut command);
     written(&pid);
     ctrl_c(&child);
+    kill(&child, libc::SIGTERM);
+    kill(&child, libc::SIGHUP);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(fs::exists(fx.at("foo-local")).unwrap());

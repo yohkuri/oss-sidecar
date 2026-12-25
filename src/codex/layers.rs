@@ -21,7 +21,7 @@ pub struct Loaded {
     /// What the project does not have either, each with why it stands in the
     /// way.
     pub foreign: Vec<String>,
-    /// The files that the current branch tracks.
+    /// The files that Git tracks, in the main checkout too.
     pub tracked: Vec<String>,
 }
 

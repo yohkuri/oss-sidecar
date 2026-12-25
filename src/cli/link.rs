@@ -4,7 +4,7 @@
 use std::env;
 use std::path::Path;
 
-use super::{Printed, Result, with_git_writing, worktree_root};
+use super::{Printed, Result, line, told, with_git_writing, worktree_root};
 use crate::base::posix_path;
 use crate::base::shlex::quote;
 use crate::codex::trust;
@@ -68,27 +68,27 @@ pub(super) fn toplevel(git: &Git, start: &str) -> Result<String> {
 /// to tell the user otherwise.
 fn search(git: &Git, store: &str) -> Result<std::result::Result<String, Printed>> {
     let public = manifest::load(store)?.public;
-    let mut lines = Vec::new();
-    let found = locate::matching(git, store, &public, &mut lines)?;
+    let mut notes = Vec::new();
+    let found = locate::matching(git, store, &public, &mut notes)?;
     if let [only] = found.as_slice() {
         return Ok(Ok(only.clone()));
     }
     let name = crate::NAME;
+    let mut stderr: String = notes.iter().map(|note| told("link", note)).collect();
     if found.is_empty() {
         let how = format!("run {name} link <checkout> with its path");
-        lines.push(format!("{name} link: found no checkout of {public}; {how}"));
+        stderr += &told("link", &format!("found no checkout of {public}; {how}"));
     } else {
         let count = found.len();
-        lines.push(format!(
-            "{name} link: found {count} checkouts of {public}; run one of these"
-        ));
+        let found_some = format!("found {count} checkouts of {public}; run one of these");
+        stderr += &told("link", &found_some);
         let commands = found
             .iter()
-            .map(|top| format!("  {name} link {}", quote(top)));
-        lines.extend(commands);
+            .map(|top| line(&format!("  {name} link {}", quote(top))));
+        stderr.extend(commands);
     }
     Ok(Err(Printed {
-        stderr: lines.iter().map(|line| super::line(line)).collect(),
+        stderr,
         status: 2,
         ..Printed::default()
     }))

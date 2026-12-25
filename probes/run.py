@@ -1700,7 +1700,7 @@ POINTER = (
 NOTE = "The handoff note for this branch is {path} ({verdict})."
 GRANT = (
     "Writing the sidecar needs a grant. If a write there fails with `operation not permitted`, "
-    "say so and suggest restarting through `oss-sidecar codex`."
+    "say so and suggest a new session with `oss-sidecar codex`."
 )
 INLINE = (
     "# AGENTS.md instructions for {checkout}\n\n<INSTRUCTIONS>\n{text}\n</INSTRUCTIONS>\n"

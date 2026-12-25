@@ -84,7 +84,7 @@ pub enum Error {
     Expired,
     /// The child took longer than its timeout.
     Timeout,
-    /// A SIGINT came, which ends the command once [`interrupt::hold`] does.
+    /// A signal came, which ends the command once [`interrupt::hold`] does.
     Interrupted,
     /// It could not start.
     NotStarted(io::Error),
@@ -155,7 +155,7 @@ pub fn run<S: AsRef<OsStr>>(
     finished
 }
 
-/// `Interrupted` once a SIGINT is pending.
+/// `Interrupted` once a signal is pending.
 fn check_interrupt() -> Result<(), Error> {
     if interrupt::pending() {
         return Err(Error::Interrupted);
@@ -314,7 +314,7 @@ pub(super) fn pollfd(fd: Option<i32>, events: libc::c_short) -> libc::pollfd {
 }
 
 /// Waits until a pipe is ready; `Timeout` once `limit` has passed, and
-/// `Interrupted` after a SIGINT.
+/// `Interrupted` after a signal.
 fn poll(fds: &mut [libc::pollfd], limit: Option<Instant>) -> Result<(), Error> {
     loop {
         check_interrupt()?;
@@ -322,7 +322,7 @@ fn poll(fds: &mut [libc::pollfd], limit: Option<Instant>) -> Result<(), Error> {
         if left == Some(Duration::ZERO) {
             return Err(Error::Timeout);
         }
-        // A SIGINT ends the wait, but not one that came just before it.
+        // A signal ends the wait, but not one that came just before it.
         if interrupt::taken_over() {
             left = Some(left.map_or(LONGEST_PAUSE, |left| left.min(LONGEST_PAUSE)));
         }
@@ -379,12 +379,12 @@ fn feed(pipe: &mut Option<ChildStdin>, input: &mut &[u8]) -> Result<(), Error> {
 }
 
 /// The child's exit code once it exits, reaped; `Timeout` when `limit`
-/// comes first, and `Interrupted` after a SIGINT. Without a limit a SIGINT
-/// does not end the wait: from a terminal, the child had it too.
+/// comes first, and `Interrupted` after a signal, which the child may not have
+/// got.
 fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Result<i32, Error> {
-    let Some(limit) = limit else {
+    if limit.is_none() && !interrupt::taken_over() {
         return reap(child, watch);
-    };
+    }
     let pid = child.id() as libc::pid_t;
     let ended = pause_until(limit, || {
         Ok((exited(pid, false)? || interrupt::pending()).then_some(()))
@@ -410,9 +410,9 @@ fn reap(child: &mut Child, watch: Option<&Watch>) -> Result<i32, Error> {
 }
 
 /// Asks `probe` with growing pauses between, until it gives a value or
-/// `limit` passes. It asks at least once.
+/// `limit`, if any, passes. It asks at least once.
 pub(crate) fn pause_until<T>(
-    limit: Instant,
+    limit: Option<Instant>,
     mut probe: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
     let mut pause = FIRST_PAUSE;
@@ -420,11 +420,11 @@ pub(crate) fn pause_until<T>(
         if let Some(value) = probe()? {
             return Ok(Some(value));
         }
-        let left = limit.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let left = limit.map(|limit| limit.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
             return Ok(None);
         }
-        std::thread::sleep(pause.min(left));
+        std::thread::sleep(left.map_or(pause, |left| pause.min(left)));
         pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }
@@ -438,7 +438,7 @@ fn stop(child: &mut Child, own_session: bool, watch: Option<&Watch>) -> Option<E
     let pid = child.id() as libc::pid_t;
     let target = if own_session { -pid } else { pid };
     let settled = || {
-        pause_until(Instant::now() + GRACE, || {
+        pause_until(Some(Instant::now() + GRACE), || {
             Ok(exited(pid, false)?.then_some(()))
         })
     };

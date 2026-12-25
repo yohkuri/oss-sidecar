@@ -18,9 +18,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::base::posix_path;
+use crate::base::shlex::quote;
 use crate::fsx::{contains, same_path};
-use crate::git::{self, Git, NoWorktree, SSH_TIMEOUT, Worktree};
-use crate::manifest::{self, Manifest};
+use crate::git::{self, Git, NoWorktree, Worktree};
+use crate::manifest::{self, MANIFEST_PATH, Manifest};
 use crate::public::{self, RepoId};
 
 /// A sidecar that a link was found to name rightly.
@@ -36,6 +37,8 @@ pub struct Target {
 pub enum Error {
     /// What the link names is no sidecar for this checkout.
     Refused(String),
+    /// Nothing names the checkout as the sidecar's `public`.
+    Mismatch(String),
     /// The sidecar's manifest does not read, also when the sidecar is gone.
     Manifest(manifest::Error),
     /// Git gave no answer, which says nothing about the link.
@@ -45,7 +48,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Refused(why) => f.write_str(why),
+            Error::Refused(why) | Error::Mismatch(why) => f.write_str(why),
             Error::Manifest(e) => e.fmt(f),
             Error::Git(e) => e.fmt(f),
         }
@@ -64,6 +67,39 @@ impl From<git::Error> for Error {
     fn from(e: git::Error) -> Error {
         Error::Git(e)
     }
+}
+
+/// What puts the link `linked` of the worktree at `top` right, which does not
+/// hold for `why`, or None where the reason says it.
+pub fn mend(git: &Git, linked: &str, top: &str, why: &Error) -> Option<String> {
+    let name = crate::NAME;
+    match why {
+        // The path is as an earlier `link` wrote it, or written by hand.
+        Error::Manifest(manifest::Error::Unreadable(_)) | Error::Refused(_)
+            if !posix_path::isabs(linked) || !Path::new(linked).is_dir() =>
+        {
+            Some(format!(
+                "{}; if it is gone for good, run {name} unlink here",
+                moved(top)
+            ))
+        }
+        // Without a remote, by the binding that `link` records.
+        Error::Mismatch(_) if git.remotes(top).is_ok_and(|names| names.is_empty()) => Some(
+            format!("once public in the sidecar's {MANIFEST_PATH} is right, run {name} link here"),
+        ),
+        Error::Mismatch(_) => Some(format!(
+            "if the public repository has another name now, correct public in the sidecar's \
+             {MANIFEST_PATH} and commit it, or else the checkout's remote"
+        )),
+        Error::Refused(_) | Error::Manifest(_) | Error::Git(_) => None,
+    }
+}
+
+/// What to run when the sidecar that the checkout at `top` is linked to is
+/// somewhere else by now.
+fn moved(top: &str) -> String {
+    let (name, top) = (crate::NAME, quote(top));
+    format!("if it moved, run {name} link {top} where it is now")
 }
 
 /// What to tell the user of a link that does not hold, as `why` says.
@@ -100,8 +136,8 @@ pub struct Linked {
 pub fn resolve_linked(git: &Git, home: &str, linked: &str, top: &str) -> Result<Linked, Error> {
     let target = sidecar(linked)?;
     let checkout = Checkout::find(git, top)?;
-    if let Some(why) = mismatch(git, &target.manifest.public, top)? {
-        return Err(Error::Refused(format!("{top}: {why}")));
+    if let Some(why) = public::mismatch(git, &target.manifest.public, top)? {
+        return Err(Error::Mismatch(format!("{top}: {why}")));
     }
     checkout.allows(&target.store, home)?;
     Ok(Linked {
@@ -135,12 +171,6 @@ pub fn resolve_store(linked: &str) -> Result<String, Error> {
 
 fn unreadable(store: &str, e: io::Error) -> Error {
     Error::Refused(format!("the sidecar {store}: {e}"))
-}
-
-/// Why the worktree at `top` is no checkout of `public`, or None.
-fn mismatch(git: &Git, public: &RepoId, top: &str) -> Result<Option<String>, git::Error> {
-    let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-    public::mismatch(git, public, top, resolve_ssh)
 }
 
 /// Where a worktree that Git lists is.
@@ -388,7 +418,7 @@ mod tests {
         /// Why the link to `store` is refused.
         fn refused(&self, store: &str) -> String {
             match self.resolve(store) {
-                Err(Error::Refused(why)) => why,
+                Err(Error::Refused(why) | Error::Mismatch(why)) => why,
                 other => panic!("{store}: {other:?}"),
             }
         }

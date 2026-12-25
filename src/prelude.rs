@@ -126,16 +126,14 @@ pub fn handler(agent: Agent, event: &str, exe: &str) -> Value {
     })
 }
 
-/// The executable that `command`, registered for one agent event, runs as
-/// [`agent`] writes it: `<exe> hook <agent> <event>` at its end. None when it
-/// is not that hook.
+/// The executable that `command`, registered for one agent event, runs as its
+/// hook, whether or not it is what [`agent`] writes: `<exe> hook <agent>
+/// <event>` anywhere in it. None when it runs none.
 pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
     let words = split(command)?;
-    let [.., exe, hook, name, last] = &words[..] else {
-        return None;
-    };
-    let ours = hook == "hook" && name == agent.name() && last == event;
-    ours.then(|| expand_home(exe, home))
+    let mut runs = words.windows(4);
+    let run = runs.find(|w| w[1] == "hook" && w[2] == agent.name() && w[3] == event)?;
+    Some(expand_home(&run[0], home))
 }
 
 /// The command for a config-based Git hook (`hook.<name>.command`), with
@@ -257,10 +255,12 @@ mod tests {
         ] {
             assert_eq!(exe(&agent(Agent::Codex, "Stop", &word)), mine);
         }
+        // Changed by hand.
+        let logged = agent(Agent::Codex, "Stop", "/x") + " 2>> /tmp/log";
+        assert_eq!(exe(&logged).as_deref(), Some("/x"));
         for command in [
             "/x hook claude Stop",
             "/x hook codex PostToolUse",
-            "/x hook codex Stop more",
             "hook codex Stop",
             "echo 'unbalanced",
         ] {

@@ -60,7 +60,7 @@ const TURN_START_RESERVE: Duration = Duration::from_millis(500);
 const STOP_LIMIT: Duration = Duration::from_millis(1500);
 const HEAD_LIMIT: Duration = Duration::from_secs(1);
 /// Stop's time left for the check that follows its look.
-const STOP_RESERVE: Duration = Duration::from_secs(2);
+pub(super) const STOP_RESERVE: Duration = Duration::from_secs(2);
 
 /// A written Markdown file in the worktree, by its path from the root and
 /// its real path.
@@ -166,7 +166,7 @@ pub struct Scan {
 
 /// The time a look may take: `limit`, or less, so as to leave `reserve`
 /// of the call's.
-fn time_for(git: &Git, limit: Duration, reserve: Duration) -> Duration {
+pub(super) fn time_for(git: &Git, limit: Duration, reserve: Duration) -> Duration {
     share(git.deadline().remaining(), limit, reserve)
 }
 
@@ -582,7 +582,7 @@ pub fn at_stop(
         let entry = &written[real.as_str()];
         let sha = entry["sha"].clone();
         let stop = entry.get("stop").and_then(Value::as_str).map(str::to_owned);
-        let digest = match found {
+        let (digest, status) = match found {
             Read::Read {
                 status: Status::Matching { .. } | Status::Excluded,
                 ..
@@ -598,7 +598,7 @@ pub fn at_stop(
                 written.shift_remove(real);
                 continue;
             }
-            Read::Read { digest, .. } => digest,
+            Read::Read { digest, status, .. } => (digest, status),
         };
         if sha != digest.as_str() {
             stopped.held.push(changed(&shown));
@@ -631,7 +631,14 @@ pub fn at_stop(
         let target = tr::set_path(store, own, &translation_name(rel, &settings.suffix));
         let command = format!("`{}`", tr::record_command(digest, &shown));
         if stop.as_deref() != Some(BLOCKED) && continued == Some(false) {
-            let line = format!("- {shown}: write {target}, then run {command}");
+            let step = tr::next_step(&catalog, store, &settings.suffix, rel, &command);
+            let former = match status {
+                Status::Stale { other } if *other != target => {
+                    format!("one of another version, language or suffix is at {other}; ")
+                }
+                _ => String::new(),
+            };
+            let line = format!("- {shown}: {former}{step}");
             candidates.push((rel, real, shown, line));
             continue;
         }

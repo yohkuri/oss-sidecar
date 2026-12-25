@@ -143,7 +143,14 @@ pub fn record(
         lang: settings.lang.clone(),
         suffix: suffix.clone(),
     };
+    let mut line = format!("{shown} for {source} at {source_sha}");
+    // Which a change of the source may leave right, so it is only told.
+    if saved.entries.get(source).is_some_and(|former| {
+        former.source_sha256 != source_sha && former.translation_sha256 == entry.translation_sha256
+    }) {
+        line += "; the translation is unchanged since it was recorded for another version";
+    }
     saved.entries.insert(source.to_owned(), entry);
     record::save(store, &own, &saved)?;
-    Ok(format!("{shown} for {source} at {source_sha}"))
+    Ok(line)
 }

@@ -15,6 +15,7 @@ pub(crate) mod session_start;
 mod translations;
 mod workspace;
 
+use std::any::Any;
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -57,8 +58,6 @@ pub(crate) struct Call<'w> {
     /// At Stop, why the turn goes on, for the model: given only once the
     /// session's state is saved, never with a failure.
     block: Option<String>,
-    /// From here on, running out of time still returns the context.
-    pub prepared: bool,
     watch: &'w Watch,
 }
 
@@ -72,7 +71,6 @@ impl Call<'_> {
             context: Vec::new(),
             notices: Vec::new(),
             block: None,
-            prepared: false,
             watch,
         }
     }
@@ -86,11 +84,9 @@ impl Call<'_> {
                 "{PREFIX}the hook failed ({failure}); run `{NAME} doctor`."
             ));
         }
-        let context = self.prepared.then(|| self.context.join("\n"));
+        let context = self.context.join("\n");
         let block = self.block.as_deref().filter(|_| failure.is_none());
-        let out = self
-            .agent
-            .render(&self.event, context.as_deref(), &notices, block);
+        let out = self.agent.render(&self.event, &context, &notices, block);
         rendered(&out)
     }
 
@@ -119,12 +115,10 @@ impl Call<'_> {
         let given = Given {
             context: self.context.len(),
             notices: self.notices.len(),
-            prepared: self.prepared,
         };
         self.context.extend(context);
         self.notices.extend(notices);
         self.block = block;
-        self.prepared = true;
         self.publish();
         self.publish_saved();
         given
@@ -136,7 +130,6 @@ impl Call<'_> {
         self.context.truncate(given.context);
         self.notices.truncate(given.notices);
         self.block = None;
-        self.prepared = given.prepared;
         self.publish();
     }
 }
@@ -145,7 +138,6 @@ impl Call<'_> {
 pub(crate) struct Given {
     context: usize,
     notices: usize,
-    prepared: bool,
 }
 
 /// `lines` as notices for the user.
@@ -184,7 +176,7 @@ pub fn main(started: Instant, args: &[OsString]) -> ! {
     let failure = match ran {
         Ok(Ok(())) => None,
         Ok(Err(e)) => Some(e.to_string()),
-        Err(_) => Some("it panicked".to_owned()),
+        Err(why) => Some(panicked(&*why)),
     };
     if failure.is_some() && deadline.check().is_err() {
         // The watchdog answers.
@@ -194,6 +186,15 @@ pub fn main(started: Instant, args: &[OsString]) -> ! {
         let _ = log(&git, store, agent, event, failure);
     }
     watch.finish(&call.output(failure.as_deref()))
+}
+
+/// The failure of a call that panicked with `why`, which holds the message.
+fn panicked(why: &(dyn Any + Send)) -> String {
+    let text = why.downcast_ref::<String>().map(String::as_str);
+    match text.or_else(|| why.downcast_ref::<&str>().copied()) {
+        Some(text) => format!("it panicked: {text}"),
+        None => "it panicked".to_owned(),
+    }
 }
 
 /// The time a call for `event` may take. A debug build takes it from
@@ -292,6 +293,14 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_is_told_with_its_message() {
+        let caught = |f: fn()| panicked(&*panic::catch_unwind(f).unwrap_err());
+        assert_eq!(caught(|| panic!("boom")), "it panicked: boom");
+        assert_eq!(caught(|| panic!("at {}", 1)), "it panicked: at 1");
+        assert_eq!(caught(|| panic::panic_any(1)), "it panicked");
+    }
+
+    #[test]
     fn a_block_is_given_only_after_the_save() {
         let watch = Watch::new(Instant::now());
         let mut call = Call::new(Agent::Claude, "Stop", &watch);
@@ -318,13 +327,12 @@ mod tests {
     fn a_failure_is_told_only_where_a_link_was_found() {
         let watch = Watch::new(Instant::now());
         let mut call = Call::new(Agent::Claude, "SessionStart", &watch);
-        call.context.push("ready".into());
         assert_eq!(call.output(Some("boom")), b"{}\n");
         call.linked = true;
         let out: Value = serde_json::from_slice(&call.output(Some("a\nb"))).unwrap();
         let notice = "oss-sidecar: the hook failed (a\\nb); run `oss-sidecar doctor`.";
         assert_eq!(out, serde_json::json!({"systemMessage": notice}));
-        call.prepared = true;
+        call.context.push("ready".into());
         let out: Value = serde_json::from_slice(&call.output(None)).unwrap();
         assert_eq!(out["hookSpecificOutput"]["additionalContext"], "ready");
     }

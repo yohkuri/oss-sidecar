@@ -485,7 +485,7 @@ fn a_personal_template() {
     let ran = new(&fx, &["foo", "--template", "ja"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("created", &[&fx.at("foo-local"), "from the ja template"]);
-    let read = |path: &str| fs::read_to_string(fx.at(&format!("foo-local/{path}"))).unwrap();
+    let read = |path: &str| fx.read(&format!("foo-local/{path}"));
     assert_eq!(read("config.md"), "# 個人的な指示\n");
     assert!(read(".sidecar/manifest.toml").ends_with(&format!("\n\n{JA_MANIFEST}")));
     let ignored = ".DS_Store\n/.state/\n/translations/\n";

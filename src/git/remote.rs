@@ -93,13 +93,9 @@ impl Git<'_> {
     }
 
     /// The hostname and port that ssh would use for `alias`, if it resolves
-    /// within `timeout`. Only the deadline's passing is an error.
-    pub fn ssh_hostname(
-        &self,
-        alias: &str,
-        timeout: Duration,
-    ) -> Result<Option<(String, u16)>, Expired> {
-        self.ssh_destination(None, alias, None, timeout)
+    /// within [`SSH_TIMEOUT`]. Only the deadline's passing is an error.
+    pub fn ssh_hostname(&self, alias: &str) -> Result<Option<(String, u16)>, Expired> {
+        self.ssh_destination(None, alias, None, SSH_TIMEOUT)
     }
 
     /// [`Git::ssh_hostname`] for a URL that also names `user` or `port`,
@@ -292,7 +288,7 @@ esac
     fn ssh_names_the_host_and_port_it_would_use() {
         let fx = with_ssh(Some(SSH));
         let git = fx.git();
-        let resolve = |alias| git.ssh_hostname(alias, SSH_TIMEOUT).unwrap();
+        let resolve = |alias| git.ssh_hostname(alias).unwrap();
         let host = |name: &str, port| Some((name.to_owned(), port));
         assert_eq!(resolve("gh"), host("github.com", 22));
         assert_eq!(resolve("alt"), host("github.com", 2222));
@@ -306,16 +302,18 @@ esac
     #[test]
     fn ssh_that_fails_to_answer_resolves_nothing() {
         let fx = with_ssh(Some(SSH));
-        let slow = fx.git().ssh_hostname("slow", Duration::from_millis(100));
+        let slow = fx
+            .git()
+            .ssh_destination(None, "slow", None, Duration::from_millis(100));
         assert_eq!(slow, Ok(None));
         let missing = with_ssh(None);
-        assert_eq!(missing.git().ssh_hostname("gh", SSH_TIMEOUT), Ok(None));
+        assert_eq!(missing.git().ssh_hostname("gh"), Ok(None));
     }
 
     #[test]
     fn ssh_after_the_deadline_is_an_error() {
         let mut fx = with_ssh(Some(SSH));
         fx.deadline = Deadline::passed();
-        assert_eq!(fx.git().ssh_hostname("gh", SSH_TIMEOUT), Err(Expired));
+        assert_eq!(fx.git().ssh_hostname("gh"), Err(Expired));
     }
 }

@@ -4,9 +4,9 @@ use std::env;
 use std::io::{self, Write};
 use std::path::Path;
 
-use super::{Printed, Result, with_git};
-use crate::base::{posix_path, text};
-use crate::git::{Git, SSH_TIMEOUT};
+use super::{Printed, Result, told, with_git, worktree_root};
+use crate::base::posix_path;
+use crate::git::Git;
 use crate::prelude::STORE_KEY;
 use crate::public::mismatch;
 use crate::{link, locate, manifest};
@@ -45,12 +45,9 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
     // Git gets the path as it was given: `..` after a symlink is for the
     // system to follow.
     if let Some(store) = git.toplevel(cwd)?.filter(|top| manifest::present(top)) {
-        let Some(top) = git.toplevel(checkout)? else {
-            return Err(format!("{checkout} is not inside a Git working tree").into());
-        };
+        let top = worktree_root(git, checkout)?;
         let public = manifest::load(&store)?.public;
-        let resolve_ssh = |host: &str| git.ssh_hostname(host, SSH_TIMEOUT);
-        return match mismatch(git, &public, &top, resolve_ssh)? {
+        return match mismatch(git, &public, &top)? {
             Some(why) => Err(format!("{top}: {why}").into()),
             None => Ok(top),
         };
@@ -77,15 +74,14 @@ fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
     let public = manifest::load(&top)?.public;
     let mut notes = Vec::new();
     let found = locate::matching(git, &top, &public, &mut notes);
-    // Whatever the search comes to, and not on stdout, which holds only the
-    // path.
+    if let Ok([only]) = found.as_deref() {
+        return Ok(only.clone());
+    }
+    // What may have kept it from being found.
     for note in notes {
-        writeln!(io::stderr(), "{}", text::one_line(&note))?;
+        io::stderr().write_all(told("where", &note).as_bytes())?;
     }
-    match found?.as_slice() {
-        [only] => Ok(only.clone()),
-        found => Err(format!("found {} checkouts of {public}", found.len()).into()),
-    }
+    Err(format!("found {} checkouts of {public}", found?.len()).into())
 }
 
 /// The root of the sidecar that `cwd` is in, or that its checkout's link
@@ -97,14 +93,11 @@ fn store_of(git: &Git, cwd: &str) -> Result<String> {
     }
 }
 
-/// The root of the sidecar that the link of the worktree at `top` leads to,
-/// which has to be in order: a script goes on to use it.
+/// The root of the sidecar that the link of the worktree at `top` leads to.
+/// What is wrong with a module's table in the manifest does not matter here.
 fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
     let target = checked_link(git, linked, top)?.target;
-    let problems = target.manifest.problems();
-    if !problems.is_empty() {
-        return Err(link::broken(&problems.join("; ")).into());
-    }
+    target.manifest.require_supported()?;
     Ok(target.store)
 }
 

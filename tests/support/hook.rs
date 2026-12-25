@@ -30,6 +30,7 @@ impl std::ops::Deref for Fx {
 }
 
 /// What a hook call wrote and how it ended.
+#[derive(Debug)]
 pub struct Out {
     pub code: Option<i32>,
     pub json: Value,
