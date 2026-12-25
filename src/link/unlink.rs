@@ -62,6 +62,12 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         if let Some(why) = astray(top, trees.iter().map(|tree| tree.top.as_str())) {
             return Err(why.into());
         }
+        if unrecorded_leak(git, &trees, &records, report) {
+            let why = "nothing was changed, so the guard still checks the clone; settle that, \
+                       then unlink again";
+            report.problem("kept", format!("{top}: {why}"));
+            return Ok(());
+        }
         // First of the changes, so that the hooks stop injecting and repairing.
         for key in git.config_names(top, KEYS)? {
             if !report.dry_run {
@@ -160,6 +166,27 @@ fn reachable(
         }
     }
     Ok(found)
+}
+
+/// Whether Git holds the sidecar's path where the tool writes in one of
+/// `trees`, though its record lists nothing there: it let go of the item on
+/// another branch, or for a file of the project's. The record would not keep
+/// the guard on.
+fn unrecorded_leak(git: &Git, trees: &[Tree], records: &Records, report: &mut Report) -> bool {
+    let stores: Vec<&str> = records.common().stores().collect();
+    let mut leaked = false;
+    for tree in trees {
+        let record = records.worktree(&tree.git_dir);
+        for (item, path) in [
+            (gemini::PATH, gemini::PATH),
+            (codex::NAME, codex::CONFIG_PATH),
+        ] {
+            if record.item(item).is_none() {
+                leaked |= gives_away(git, &tree.top, path, &stores, report);
+            }
+        }
+    }
+    leaked
 }
 
 /// Where a settings entry of the record is.

@@ -442,19 +442,19 @@ These are the user's own instructions for this project, from <config.md path> in
   path, but was changed or is not the tool's, stays, and `link` and `doctor`
   report it; if the record lists the `.codex/`, it goes on doing so, and the
   pattern that hides it stays too. They say nothing where the project tracks
-  that `config.toml` itself: the guard stops the path once it is staged, and
-  `unlink` tells of it. `link` and `unlink` also drop an item whose place a
-  file, a symlink or a directory of someone else's took. When no worktree has a
-  `.codex/` of the tool's any more, `link` also takes out the deny for it, if
-  the tool added it, but not while a worktree is out of reach. Until one of them
-  runs, `doctor` reports the record. While a tracked path in the index or at
-  HEAD holds the path of the sidecar or of an earlier one, as after a
-  `git add -f`, the item stays in the record, whatever is in the worktree, and
-  both report it: the guard goes on checking the clone, and stops a push of that
-  commit. So does an item that the tool wrote and that is in the worktree in
-  place of the project's own. A later commit that takes the path out leaves it
-  in the history, which `unlink` does not look into, so the commit that holds it
-  has to be amended or rebased first.
+  that `config.toml` itself: the guard and `unlink` stop at the path once it is
+  staged, and `unlink` tells of it before. `link` and `unlink` also drop an item
+  whose place a file, a symlink or a directory of someone else's took. When no
+  worktree has a `.codex/` of the tool's any more, `link` also takes out the
+  deny for it, if the tool added it, but not while a worktree is out of reach.
+  Until one of them runs, `doctor` reports the record. While a tracked path in
+  the index or at HEAD holds the path of the sidecar or of an earlier one, as
+  after a `git add -f`, the item stays in the record, whatever is in the
+  worktree, and both report it: the guard goes on checking the clone, and stops
+  a push of that commit. So does an item that the tool wrote and that is in the
+  worktree in place of the project's own. A later commit that takes the path out
+  leaves it in the history, which `unlink` does not look into, so the commit
+  that holds it has to be amended or rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -549,12 +549,15 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
 - **Order.**
   1. `unlink` first reads every ownership record and looks for every worktree,
      so that an unreadable record, or a worktree that Git has elsewhere (see
-     [CLI](#cli)), stops it before it changes anything. Of the changes, the link
-     and the clone's other `oss-sidecar.*` keys go first, so hooks stop
-     injecting and repairing. If that fails, nothing else changes. The sidecar's
-     path stays in the common record until its last entry closes, so the guard
-     keeps its names. `git config --unset` leaves no empty section (measured:
-     `git-worktree`).
+     [CLI](#cli)), stops it before it changes anything. So does the sidecar's
+     path in the index or at HEAD of a worktree, in a `GEMINI.md` or
+     `.codex/config.toml` that its record does not list, as on another branch
+     than the one where the record let go of it: no record would keep the guard
+     on. Of the changes, the link and the clone's other `oss-sidecar.*` keys go
+     first, so hooks stop injecting and repairing. If that fails, nothing else
+     changes. The sidecar's path stays in the common record until its last entry
+     closes, so the guard keeps its names. `git config --unset` leaves no empty
+     section (measured: `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project

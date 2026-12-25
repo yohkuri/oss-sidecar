@@ -291,12 +291,67 @@ fn a_config_that_git_tracks_is_told_while_it_holds_the_sidecars_path() {
         assert_eq!(fx.link("foo-local", &[]).code, Some(0));
         put(&fx.at(config), fx.codex(&fx.at("foo-local")) + "# mine\n");
         if !own {
+            // Staged, where the guard is what stops it.
             fx.git(&["-C", "foo", "add", ".codex"]);
+            let ran = fx.unlink("foo", &[]);
+            assert_eq!(ran.code, Some(1), "{ran:?}");
+            ran.says("tracked", &[&fx.at(config), "the index or HEAD holds"]);
+            ran.says("kept", &["nothing was changed"]);
+            fx.git(&["-C", "foo", "rm", "-q", "--cached", ".codex/config.toml"]);
+            fx.git(&["-C", "foo", "add", "-N", ".codex/config.toml"]);
         }
         let ran = fx.unlink("foo", &[]);
         assert_eq!(ran.code, Some(0), "{ran:?}");
         ran.says("left", &[&fx.at(config), "before you commit it"]);
         assert!(!fx.read("foo/.git/info/exclude").contains(".codex"));
+    }
+}
+
+/// The record lets go of an item on the branch that is checked out, and not
+/// all of the clone's branches need to be as clean.
+#[test]
+fn a_leak_that_no_record_lists_any_more_stops_it_before_any_change() {
+    for (leaked, record) in [(".codex/config.toml", ".codex"), ("GEMINI.md", "GEMINI.md")] {
+        let fx = Fresh::linked();
+        put(&fx.at("foo/a"), "a\n");
+        fx.git(&["-C", "foo", "add", "a"]);
+        fx.commit("a");
+        fx.git(&["-C", "foo", "branch", "clean"]);
+        fx.git(&["-C", "foo", "checkout", "-q", "-b", "leak"]);
+        fx.git(&["-C", "foo", "add", "-f", leaked]);
+        fx.commit("leak");
+        fx.git(&["-C", "foo", "checkout", "-q", "main"]);
+        fx.git(&[
+            "-C",
+            "foo",
+            "rm",
+            "-q",
+            "--cached",
+            "--ignore-unmatch",
+            leaked,
+        ]);
+        put(&fx.at(&format!("foo/{leaked}")), "theirs\n");
+        fx.git(&["-C", "foo", "add", "-f", leaked]);
+        fx.commit("theirs");
+        assert_eq!(fx.link("foo", &[]).code, Some(0));
+        let items = fx.record()["items"].to_string();
+        assert!(!items.contains(record), "{items}");
+
+        fx.git(&["-C", "foo", "checkout", "-q", "leak"]);
+        let before = fx.read("foo/.git/config");
+        let exclude = fx.read("foo/.git/info/exclude");
+        for args in [&["--dry-run"][..], &[]] {
+            let ran = fx.unlink("foo", args);
+            assert_eq!(ran.code, Some(1), "{ran:?}");
+            ran.says("tracked", &[&fx.at(&format!("foo/{leaked}"))]);
+            ran.says("kept", &["the guard still checks the clone"]);
+        }
+        assert_eq!(fx.read("foo/.git/config"), before);
+        assert_eq!(fx.read("foo/.git/info/exclude"), exclude);
+
+        fx.git(&["-C", "foo", "checkout", "-q", "clean"]);
+        assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+        assert!(!fx.has_record());
     }
 }
 
