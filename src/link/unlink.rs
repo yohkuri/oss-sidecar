@@ -177,11 +177,16 @@ fn unrecorded_leak(git: &Git, trees: &[Tree], records: &Records, report: &mut Re
     let mut leaked = false;
     for tree in trees {
         let record = records.worktree(&tree.git_dir);
-        for (item, path) in [
-            (gemini::PATH, gemini::PATH),
-            (codex::NAME, codex::CONFIG_PATH),
+        let settings = records.common().shared().any(|entry| {
+            let of = text(entry, "git_dir").unwrap_or_default();
+            text(entry, "kind") == Some("settings") && same_path(of, &tree.git_dir).unwrap_or(false)
+        });
+        for (listed, path) in [
+            (record.item(gemini::PATH).is_some(), gemini::PATH),
+            (record.item(codex::NAME).is_some(), codex::PATH),
+            (settings, settings::PATH),
         ] {
-            if record.item(item).is_none() {
+            if !listed {
                 leaked |= gives_away(git, &tree.top, path, &stores, report);
             }
         }

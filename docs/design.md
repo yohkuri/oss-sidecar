@@ -550,14 +550,14 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
   1. `unlink` first reads every ownership record and looks for every worktree,
      so that an unreadable record, or a worktree that Git has elsewhere (see
      [CLI](#cli)), stops it before it changes anything. So does the sidecar's
-     path in the index or at HEAD of a worktree, in a `GEMINI.md` or
-     `.codex/config.toml` that its record does not list, as on another branch
-     than the one where the record let go of it: no record would keep the guard
-     on. Of the changes, the link and the clone's other `oss-sidecar.*` keys go
-     first, so hooks stop injecting and repairing. If that fails, nothing else
-     changes. The sidecar's path stays in the common record until its last entry
-     closes, so the guard keeps its names. `git config --unset` leaves no empty
-     section (measured: `git-worktree`).
+     path in the index or at HEAD of a worktree, in a `GEMINI.md`, `.codex/` or
+     `.claude/settings.local.json` that no record lists there, as on another
+     branch than the one where the record let go of it: no record would keep the
+     guard on. Of the changes, the link and the clone's other `oss-sidecar.*`
+     keys go first, so hooks stop injecting and repairing. If that fails,
+     nothing else changes. The sidecar's path stays in the common record until
+     its last entry closes, so the guard keeps its names. `git config --unset`
+     leaves no empty section (measured: `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project

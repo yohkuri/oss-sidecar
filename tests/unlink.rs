@@ -356,6 +356,37 @@ fn a_leak_that_no_record_lists_any_more_stops_it_before_any_change() {
 }
 
 #[test]
+fn a_leak_beside_what_the_records_list_stops_it_too() {
+    // A copy of the tool's file, where the record let go of the `.codex/`.
+    let fx = Fresh::linked();
+    let copy = "foo/.codex/config.toml.bak";
+    let config = fx.read("foo/.codex/config.toml");
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    put(&fx.at(copy), config);
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[&fx.at(copy)]);
+
+    // The settings, copied to a worktree where no record lists them.
+    let fx = Fresh::new();
+    fx.worktree("wt");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    let settings = ".claude/settings.local.json";
+    let copy = fx.at(&format!("wt/{settings}"));
+    put(&copy, fx.read(&format!("foo/{settings}")));
+    fx.git(&["-C", "wt", "add", "-f", settings]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[&copy]);
+    ran.says("kept", &["nothing was changed"]);
+    fx.git(&["-C", "wt", "rm", "-q", "--cached", settings]);
+    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+}
+
+#[test]
 fn a_draft_in_a_codex_left_behind_needs_no_pattern() {
     let fx = Fresh::new();
     fx.worktree("wt");
