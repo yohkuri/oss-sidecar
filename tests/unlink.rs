@@ -786,6 +786,21 @@ fn settings_that_cannot_be_looked_at_keep_their_pattern() {
 }
 
 #[test]
+fn settings_that_git_says_nothing_of_stay_in_the_record() {
+    let fx = Fresh::linked();
+    let settings = fx.settings();
+    let fails = "case \"$*\" in *'check-ignore -- .claude/'*) echo no >&2; exit 128;; esac";
+    let ran = fx.unlink_with("foo", fails);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &[SETTINGS]);
+    assert_eq!(fx.settings(), settings);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.clean("foo");
+    assert!(!fx.has_record());
+}
+
+#[test]
 fn a_pattern_that_could_not_be_taken_out_is_not_told_as_dropped() {
     let fx = Fresh::linked();
     if fx.as_root() {
