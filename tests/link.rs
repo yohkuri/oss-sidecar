@@ -293,11 +293,8 @@ fn a_sidecar_that_does_not_ignore_its_state_is_told() {
     put(&fx.at("foo-local/.gitignore"), "/translations/\n");
     let ran = fx.link("foo-local", &["../foo"]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    let want = format!("{}/.state/: not an ignored", fx.at("foo-local"));
-    assert!(
-        ran.lines.iter().any(|line| line.1.contains(&want)),
-        "{ran:?}"
-    );
+    let state = fx.at("foo-local/.state/");
+    ran.says("not-ignored", &[&state, "not an ignored"]);
     put(&fx.at("foo-local/.gitignore"), "/.state/\n");
     assert_eq!(fx.link("foo", &[]).code, Some(0));
     // Which no rule changes for what Git has already.
@@ -305,11 +302,7 @@ fn a_sidecar_that_does_not_ignore_its_state_is_told() {
     fx.git(&["-C", "foo-local", "add", "-f", ".state/x"]);
     let ran = fx.link("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    let remedy = "git rm -r --cached .state";
-    assert!(
-        ran.lines.iter().any(|line| line.1.contains(remedy)),
-        "{ran:?}"
-    );
+    ran.says("not-ignored", &[&state, "git rm -r --cached .state"]);
 }
 
 // --- which checkout -----------------------------------------------------------
@@ -612,7 +605,23 @@ fn the_projects_own_files_in_codex_are_not_read_one_by_one() {
     let count = format!("case \"$*\" in *cat-file*) echo >> '{log}';; esac");
     let ran = fx.link_with("foo-local", &["../foo"], &count);
     assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert!(!fx.exists("read"));
+    assert_eq!(fx.read("read").lines().count(), 1);
+}
+
+#[test]
+fn a_copy_of_the_tools_config_that_git_holds_is_told() {
+    let fx = Fresh::linked();
+    let config = fx.read("foo/.codex/config.toml");
+    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    // No record lists the `.codex/` any more.
+    let copy = fx.at("foo/.codex/config.toml.bak");
+    put(&copy, config);
+    fx.git(&["-C", "foo", "add", "-f", ".codex"]);
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[&copy, "the index or HEAD holds"]);
 }
 
 #[test]
@@ -646,7 +655,8 @@ fn a_config_put_in_place_of_the_tools_meanwhile_stays() {
     fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
     // Right before link removes its own, as by a switch of branches.
     let config = fx.at("foo/.codex/config.toml");
-    let swap = format!("case \"$*\" in *' -- .codex/config.toml') echo mine > '{config}';; esac");
+    let swap =
+        format!("case \"$*\" in *' -- :(icase).codex/config.toml') echo mine > '{config}';; esac");
     let ran = fx.link_with("foo", &[], &swap);
     assert_eq!(ran.code, Some(2), "{ran:?}");
     ran.says("error", &["changed just now"]);

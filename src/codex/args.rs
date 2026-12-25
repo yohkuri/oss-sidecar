@@ -12,10 +12,6 @@ use crate::codex::trust::MARKERS;
 /// letters are then no options.
 const WITH_VALUE: &str = "acimops";
 
-/// The options that start the session elsewhere than in the checkout it is
-/// started from. Codex no longer has `--cloud`.
-const ELSEWHERE: [&str; 4] = ["cd", "cloud", "remote", "worktree"];
-
 /// The top-level subcommands, hidden ones and aliases included, that start no
 /// session here. Codex no longer has `apply` and `cloud`, but an older one
 /// would run them.
@@ -134,28 +130,31 @@ impl Launch {
     /// Takes in the option `name`, whose value is `value` if it takes one, or
     /// refuses one that starts the session elsewhere.
     fn option(&mut self, name: &str, value: &str) -> Result<(), String> {
-        if ELSEWHERE.contains(&name) {
-            return Err(match name {
-                "cd" => format!(
-                    "-C and --cd start Codex in another directory than the one {NAME} codex \
-                     checks; cd there and run it again"
-                ),
-                "worktree" => format!(
-                    "--worktree starts Codex in a checkout {NAME} codex has not checked; \
-                     run it in that checkout instead"
-                ),
-                _ => format!(
-                    "--{name} runs the session outside this machine or on another server, \
-                     where {NAME} codex can check nothing; run codex directly"
-                ),
-            });
-        }
         match name {
             "config" => {
                 let key = value.split('=').next().unwrap_or_default();
                 self.markers |= key.trim() == MARKERS;
             }
             "profile" => self.profiles.push(value.to_owned()),
+            "cd" => {
+                return Err(format!(
+                    "-C and --cd start Codex in another directory than the one {NAME} codex \
+                     checks; cd there and run it again"
+                ));
+            }
+            "worktree" => {
+                return Err(format!(
+                    "--worktree starts Codex in a checkout {NAME} codex has not checked; \
+                     run it in that checkout instead"
+                ));
+            }
+            // Codex no longer has `--cloud`.
+            "cloud" | "remote" => {
+                return Err(format!(
+                    "--{name} runs the session outside this machine or on another server, \
+                     where {NAME} codex can check nothing; run codex directly"
+                ));
+            }
             _ => {}
         }
         Ok(())

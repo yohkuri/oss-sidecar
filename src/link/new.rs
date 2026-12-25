@@ -103,7 +103,7 @@ pub fn new(
     if let Some(why) = checkout.overlap(&real, home)? {
         return Err(why.into());
     }
-    if let Some(outer) = git.toplevel(&parent)?
+    if let Some(outer) = git.find_toplevel(&parent)?
         && shows(git, &outer, &real)?
     {
         let name = crate::NAME;

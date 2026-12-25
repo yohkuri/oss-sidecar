@@ -26,7 +26,7 @@ pub fn check(git: &Git, store: &str, report: &mut Report) {
     };
     check_config(store, report);
     // Else Git may answer for a repository that holds it.
-    let no_root = match git.toplevel_or_failure(store) {
+    let no_root = match git.toplevel(store) {
         Ok(Some(top)) if same_path(&top, store).unwrap_or(false) => None,
         Ok(_) => Some("it is not the root of a Git working tree".to_owned()),
         Err(why) => Some(why.to_string()),

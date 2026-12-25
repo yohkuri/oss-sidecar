@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use serde_json::{Value, json};
-use support::hook::{Fx, HANDOFF, Out, ROOMY, line_for, put_note, run, trust};
+use support::hook::{Fx, HANDOFF, Out, ROOMY, TRANSLATIONS, line_for, put_note, run, trust};
 use support::linked::{IDENTITY, put};
 
 const DETACHED: &str = "HEAD is detached, so no branch's handoff note applies.";
@@ -153,7 +153,7 @@ fn no_state_where_the_sidecar_does_not_ignore_it() {
     assert!(!fx.exists("foo-local/.state"));
     // Also with only the translations to keep state for, and none at all
     // where the agent shows no notice.
-    fx.manifest(1, "[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
+    fx.manifest(1, TRANSLATIONS);
     let notices = claude(&fx, "SessionStart").notices();
     assert!(notices.contains(".state/ is not an ignored"), "{notices}");
     let out = call(&fx, "antigravity", "SessionStart", json!({}));
@@ -841,11 +841,7 @@ fn a_codex_that_became_the_projects_is_looked_into_once() {
     let fx = Fx::new();
     put(&config(&fx), "theirs = 1\n");
     fx.git(&["-C", "foo", "add", "-f", ".codex/config.toml"]);
-    let recorded = || {
-        let items = fx.record()["items"].clone();
-        let items = items.as_array().unwrap().clone();
-        items.iter().any(|item| item["path"] == ".codex")
-    };
+    let recorded = || fx.recorded().contains(&".codex".to_owned());
     for file in ["a", "b", "c"] {
         put(&fx.at(&format!("foo/.codex/skills/{file}")), file);
     }
@@ -871,9 +867,7 @@ fn what_is_left_in_a_codex_of_the_projects_is_told_and_stays_recorded() {
     let left = |told: &[String]| {
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains("is the project's by now"), "{told:?}");
-        let items = fx.record()["items"].clone();
-        let mut items = items.as_array().unwrap().iter();
-        assert!(items.any(|item| item["path"] == ".codex"));
+        assert!(fx.recorded().contains(&".codex".to_owned()));
     };
     // The tool's file, beside one of theirs.
     put(&fx.at("foo/.codex/hooks.json"), "{}");

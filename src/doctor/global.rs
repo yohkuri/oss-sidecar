@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::Others;
+use super::note_others;
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::env::var;
@@ -241,7 +241,7 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
         report.problem("unregistered", why);
         return;
     }
-    let mut others = Others::default();
+    let mut exes = Vec::new();
     for event in agent.events() {
         let hits: Vec<&Hit> = hits.iter().filter(|hit| hit.event == event).collect();
         if hits.is_empty() && !disabled.contains(&event) {
@@ -270,11 +270,11 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
                 report.problem("outdated", why);
             } else {
                 report.add("ok", format!("{name} {event}"));
-                others.add(&hit.exe);
+                exes.push(hit.exe.clone());
             }
         }
     }
-    others.note(name, report);
+    note_others(name, exes, report);
 }
 
 /// Whether `hit` is what `setup` prints for its executable, whose path is

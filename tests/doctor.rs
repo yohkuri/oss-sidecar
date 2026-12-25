@@ -130,7 +130,7 @@ fn codex(fx: &Linked, hooks: Vec<Value>, warnings: &[&str]) {
 fn codex_of(fx: &Linked, feature: bool, list: Value) {
     let feature = json!({"name": "hooks", "enabled": feature});
     let [first, features, hooks] = [
-        json!({"id": 1, "result": {"userAgent": "oss-sidecar/1.2.3 (test)"}}),
+        json!({"id": 1, "result": {}}),
         json!({"id": 2, "result": {"data": [feature]}}),
         json!({"id": 3, "result": {"data": [list]}}),
     ]

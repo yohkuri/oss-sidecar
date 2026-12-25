@@ -43,6 +43,22 @@ const STATUS_LIMIT: Duration = Duration::from_millis(1500);
 /// What the state keeps for a `git status` that failed or took too long.
 const STATUS_FAILED: &str = "failed";
 
+/// The real paths of the Markdown files among `written`, once each; a relative
+/// one is from `base`. Notes, documents and translations all are such files,
+/// though a symlink to one may have any name.
+fn written_markdown(written: &[&str], base: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for path in written {
+        if let Ok(real) = realpath(&join(base, path))
+            && real.ends_with(".md")
+            && !found.contains(&real)
+        {
+            found.push(real);
+        }
+    }
+    found
+}
+
 /// Fills the call's context and notices for `payload`, after updating the
 /// session's state. Most calls end before anything is checked: a tool call
 /// that wrote no Markdown file and left `.codex/` as it was, or a
@@ -58,17 +74,13 @@ pub(super) fn run(
     let post_tool = call.event == "PostToolUse";
     let stop = call.event == "Stop";
     let watch = agent.watches_codex(&call.event);
-    let mut written = if post_tool {
-        agent.written(payload)
+    let candidates = agent.workspaces(payload, env, cwd);
+    let written = if post_tool {
+        let base = candidates.first().map_or(cwd, String::as_str);
+        written_markdown(&agent.written(payload), base)
     } else {
         Vec::new()
     };
-    // Notes, documents and translations all are, though a symlink to one may
-    // have any name.
-    written.retain(|path| {
-        let real = || realpath(&join(cwd, path));
-        path.ends_with(".md") || real().is_ok_and(|real| real.ends_with(".md"))
-    });
     if post_tool && written.is_empty() && !watch {
         return Ok(());
     }
@@ -76,7 +88,6 @@ pub(super) fn run(
     let Some(name) = session::file_name(agent, agent.session_id(payload)) else {
         return Ok(());
     };
-    let candidates = agent.workspaces(payload, env, cwd);
     if post_tool && written.is_empty() && !repair::drift_near(&candidates) {
         return Ok(());
     }
@@ -98,22 +109,12 @@ pub(super) fn run(
         let store = isabs(&linked).then(|| realpath(&linked)).transpose()?;
         repair::codex_drifted(&top, store.as_deref())
     };
-    let base = candidates.first().map_or(cwd, String::as_str);
-    // Resolved first: through a symlink, another name may be a note or a
-    // document.
-    let mut paths: Vec<String> = Vec::new();
-    for path in &written {
-        let real = realpath(&join(base, path))?;
-        if !paths.contains(&real) {
-            paths.push(real);
-        }
-    }
-    let mut notes = handoff::written_notes(&paths, &linked)?;
+    let mut notes = handoff::written_notes(&written, &linked)?;
     let root = realpath(&top)?;
-    let (mut docs, mut set_files) = if paths.is_empty() {
+    let (mut docs, mut set_files) = if written.is_empty() {
         Default::default()
     } else {
-        translations::written_paths(&paths, &root, &linked)?
+        translations::written_paths(&written, &root, &linked)?
     };
     let documents = !docs.is_empty() || !set_files.is_empty();
     if post_tool && !drifted && notes.is_empty() && !(documents && translations_on(&linked)) {
@@ -403,14 +404,10 @@ impl Event<'_> {
             ..GitCall::UNCHECKED
         };
         let output = match self.git.run(&args, self.store, call) {
-            Ok(output) if output.code == 0 => Ok(output),
-            Ok(_) => Err("failed"),
-            Err(git::Error::Timeout) => Err("took too long"),
+            Ok(output) if output.code == 0 => output,
+            Ok(_) => return Ok(self.unknown_status(state, "failed")),
+            Err(git::Error::Timeout) => return Ok(self.unknown_status(state, "took too long")),
             Err(e) => return Err(e.into()),
-        };
-        let output = match output {
-            Ok(output) => output,
-            Err(why) => return Ok(self.unknown_status(state, why)),
         };
         if output.stdout.is_empty() {
             state.remove("uncommitted");

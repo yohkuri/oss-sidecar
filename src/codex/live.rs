@@ -120,10 +120,9 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         path: text(&hook["sourcePath"]),
         status: status(&hook["enabled"], &hook["trustStatus"]),
     });
-    let result = |id| reply(&output.stdout, id).map(|mut reply| reply["result"].take());
     Ok(Answer {
-        feature: result(FEATURES).and_then(|result| {
-            let mut features = result["data"].as_array()?.iter();
+        feature: reply(&output.stdout, FEATURES).and_then(|reply| {
+            let mut features = reply["result"]["data"].as_array()?.iter();
             features.find(|feature| feature["name"] == "hooks")?["enabled"].as_bool()
         }),
         hooks: hooks.collect(),
@@ -194,7 +193,7 @@ mod tests {
 while read -r line; do
     printf '%s\n' "$line" >> '{log}'
     case $line in
-    *'"initialize"'*) echo '{{"id":1,"result":{{"userAgent":"oss-sidecar/1.2.3 (x) y"}}}}' ;;
+    *'"initialize"'*) echo '{{"id":1,"result":{{}}}}' ;;
     *experimentalFeature/list*)
         echo '{{"id":2,"result":{{"data":[{{"name":"a"}},{{"name":"hooks","enabled":true}}]}}}}' ;;
     *hooks/list*)

@@ -35,7 +35,7 @@ pub fn matching(
         if !Path::new(&path).is_dir() || seen.iter().any(|root| same(root, &path)) {
             continue;
         }
-        let Some(top) = git.toplevel(&path)? else {
+        let Some(top) = git.find_toplevel(&path)? else {
             continue;
         };
         if !same(&top, &path) {

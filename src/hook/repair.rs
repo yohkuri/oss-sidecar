@@ -19,12 +19,11 @@ use crate::connection::gemini;
 use crate::connection::settings::{self, CODEX_DENY, Settings};
 use crate::connection::standing::{Standing, Standings, standings};
 use crate::git::{self, Git};
-use crate::link::connect::{AmongTheirs, among_theirs, gives_away};
+use crate::link::connect::{AmongTheirs, among_theirs};
 use crate::link::{self, Linked};
 use crate::manifest;
 use crate::ownership::{self, Record, Records, is_pending};
 use crate::prelude::STORE_KEY;
-use crate::report::Report;
 
 /// How long a hook waits for `link` or another hook to finish.
 pub const LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -258,7 +257,7 @@ impl<'r> Repair<'r> {
         }
         let path = join(self.top, gemini::PATH);
         let item = records.worktree(git_dir).item(gemini::PATH);
-        let (recorded, pending) = (item.is_some(), item.is_some_and(is_pending));
+        let recorded = item.is_some();
         let problem = match gemini::inspect(self.top, item, self.store())? {
             gemini::State::Absent if recorded => gone(&path),
             gemini::State::Absent => {
@@ -280,13 +279,13 @@ impl<'r> Repair<'r> {
                     "{path} was changed after the tool made it, and is left alone; run `{NAME} doctor`."
                 )
             }
-            gemini::State::Ours if pending => {
-                // Made by a call cut off before it recorded so.
+            gemini::State::Ours => {
+                // Also where a call was cut off before it recorded so.
                 let done = gemini::done(self.store());
                 records.change_worktree(git_dir, |record| record.put_item(gemini::PATH, done))?;
                 return Ok(());
             }
-            gemini::State::Foreign | gemini::State::Ours | gemini::State::Used => return Ok(()),
+            gemini::State::Foreign | gemini::State::Used => return Ok(()),
         };
         self.found.start_problems.push(problem);
         Ok(())
@@ -373,7 +372,6 @@ impl<'r> Repair<'r> {
     /// the tool wrote and is still there, and a leak, are left for `link`.
     fn tracked_codex(&mut self, git_dir: &str, records: &mut Records) -> Result<()> {
         let stores: Vec<&str> = records.common().stores().collect();
-        let mut leaks = Report::new();
         let item = records.worktree(git_dir).item(codex::NAME);
         let found = codex::inspect(self.top, item, self.store())?;
         // First what one look tells, since the other reads all that the project
@@ -381,7 +379,10 @@ impl<'r> Repair<'r> {
         let left = !matches!(
             among_theirs(self.git, self.top, &found, &stores)?,
             AmongTheirs::Nothing
-        ) || gives_away(self.git, self.top, codex::PATH, &stores, &mut leaks);
+        ) || !self
+            .git
+            .committed_with(self.top, codex::PATH, &stores)?
+            .is_empty();
         if left {
             let path = join(self.top, codex::PATH);
             let problem = format!(

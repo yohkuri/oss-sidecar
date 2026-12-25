@@ -64,7 +64,7 @@ fn check_place(
     home: &str,
     report: &mut Report,
 ) -> Result<Place> {
-    let Some(top) = git.toplevel_or_failure(cwd)? else {
+    let Some(top) = git.toplevel(cwd)? else {
         return Ok(Place::Elsewhere);
     };
     if manifest::present(&top) {

@@ -654,7 +654,7 @@ fn a_child_that_ignores_sigterm_is_killed_and_the_call_answers() {
 #[test]
 fn a_reader_that_takes_nothing_does_not_keep_the_call_past_its_deadline() {
     let fx = Fx::new();
-    let (reader, mut writer) = std::io::pipe().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
     // Fill it, so that the first byte the hook writes has to wait.
     let nonblocking = |on: bool| {
         let flags = if on { libc::O_NONBLOCK } else { 0 };
@@ -668,7 +668,6 @@ fn a_reader_that_takes_nothing_does_not_keep_the_call_past_its_deadline() {
     while (&writer).write(&[0; 512]).is_ok() {}
     while (&writer).write(&[0]).is_ok() {}
     nonblocking(false);
-    writer.flush().unwrap();
     let mut command = fx.command("claude", "SessionStart", &fx.at("foo"));
     let mut child = command
         .env("OSS_SIDECAR_HOOK_BUDGET_MS", "1000")

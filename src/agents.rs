@@ -248,12 +248,12 @@ impl Agent {
     pub fn render(
         self,
         event: &str,
-        context: Option<&str>,
+        context: &str,
         notices: &[String],
         block: Option<&str>,
     ) -> Value {
         let mut out = Map::new();
-        let context = context.filter(|context| !context.is_empty());
+        let context = Some(context).filter(|context| !context.is_empty());
         if let Some(reason) = block.filter(|block| !block.is_empty()) {
             let decision = match self {
                 Agent::Claude | Agent::Codex => "block",

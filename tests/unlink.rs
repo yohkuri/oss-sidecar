@@ -334,8 +334,7 @@ fn a_leak_that_no_record_lists_any_more_stops_it_before_any_change() {
         fx.git(&["-C", "foo", "add", "-f", leaked]);
         fx.commit("theirs");
         assert_eq!(fx.link("foo", &[]).code, Some(0));
-        let items = fx.record()["items"].to_string();
-        assert!(!items.contains(record), "{items}");
+        assert!(!fx.recorded().contains(&record.to_owned()));
 
         fx.git(&["-C", "foo", "checkout", "-q", "leak"]);
         let before = fx.read("foo/.git/config");
@@ -629,7 +628,7 @@ fn a_sidecar_from_before_a_move_that_git_holds_keeps_the_record_too() {
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("tracked", &["GEMINI.md"]);
-    assert_eq!(fx.recorded(), ["GEMINI.md"]);
+    assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
 }
 
 #[test]
@@ -728,7 +727,8 @@ fn settings_that_the_project_tracks_now_are_not_touched() {
     let before = fx.settings();
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[SETTINGS]);
+    ran.says("tracked", &[SETTINGS]);
+    ran.says("kept", &["nothing was changed"]);
     assert_eq!(fx.settings(), before);
 }
 
@@ -756,8 +756,8 @@ fn a_codex_that_the_project_tracks_now_stays() {
     fx.commit("track");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &[".codex/"]);
-    assert_eq!(fx.git(&["-C", "foo", "status", "--porcelain"]), "");
+    ran.says("kept", &["nothing was changed"]);
+    fx.connected("foo", "foo-local");
 }
 
 #[test]
@@ -997,12 +997,15 @@ fn the_earlier_sidecar_stays_while_another_worktree_keeps_an_item() {
     put(&fx.at("foo/.gitignore"), ignore);
     put(&fx.at("wt/.gitignore"), ignore);
     fx.link_cut_before_settings("foo-local", &[]);
-    fx.git(&["-C", "wt", "add", "-f", "GEMINI.md"]);
+    put(&fx.at("wt/.codex/extra"), "mine\n");
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     fx.clean("foo");
     let old = fx.at("foo-local");
     assert_eq!(fx.record()["earlier"], json!([old]));
+    // Nor does a link to another lose it, while Git holds it there.
+    put(&fx.at("wt/.codex/extra"), &old);
+    fx.git(&["-C", "wt", "add", "-f", ".codex/extra"]);
     fx.move_sidecar("elsewhere");
     assert_eq!(fx.link("elsewhere", &["../foo"]).code, Some(1));
     fx.leak(&old);

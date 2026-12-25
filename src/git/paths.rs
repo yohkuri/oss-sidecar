@@ -161,11 +161,8 @@ impl Git<'_> {
                 add(mode, id, entry[1]);
             }
         }
-        if blobs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ids: String = blobs.iter().map(|(_, id)| format!("{id}\0")).collect();
-        let held = self.blobs(top, &ids, None, |blob| {
+        let ids = blobs.iter().map(|(_, id)| id.clone());
+        let held = self.blobs(top, ids, None, |blob| {
             blob.map(|data| texts.iter().any(|text| holds(data, text)))
         })?;
         let mut found = Vec::new();

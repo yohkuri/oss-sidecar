@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::Others;
+use super::note_others;
 use crate::NAME;
 use crate::base::posix_path::isabs;
 use crate::base::which::executable_file;
@@ -53,7 +53,7 @@ pub fn check(git: &Git, cwd: &str, home: &str, report: &mut Report) {
         let keys: Vec<&str> = hooks.iter().map(|hook| hook.key.as_str()).collect();
         keys.join(", ")
     };
-    let mut others = Others::default();
+    let mut exes = Vec::new();
     for (event, hooks) in found {
         let (disabled, running): (Vec<_>, Vec<_>) =
             hooks.into_iter().partition(|hook| hook.off.is_some());
@@ -85,11 +85,11 @@ pub fn check(git: &Git, cwd: &str, home: &str, report: &mut Report) {
         }
         for hook in &running {
             if check_hook(event, hook, home, report) {
-                others.add(&hook.exe);
+                exes.push(hook.exe.clone());
             }
         }
     }
-    others.note("git", report);
+    note_others("git", exes, report);
 }
 
 /// Compares `hook`, which Git runs for `event`, with what `setup git`

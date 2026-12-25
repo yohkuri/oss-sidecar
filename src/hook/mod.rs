@@ -84,12 +84,9 @@ impl Call<'_> {
                 "{PREFIX}the hook failed ({failure}); run `{NAME} doctor`."
             ));
         }
-        // Also when time ran out; the agent's `render` leaves out none.
         let context = self.context.join("\n");
         let block = self.block.as_deref().filter(|_| failure.is_none());
-        let out = self
-            .agent
-            .render(&self.event, Some(&context), &notices, block);
+        let out = self.agent.render(&self.event, &context, &notices, block);
         rendered(&out)
     }
 

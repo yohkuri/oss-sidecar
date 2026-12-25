@@ -527,7 +527,7 @@ pub fn lock(common_dir: &str) -> Result<Lock, Error> {
 pub fn lock_within(common_dir: &str, wait: Duration) -> Result<Option<Lock>, Error> {
     let path = join(common_dir, LOCK_PATH);
     let file = open_lock(&path)?;
-    let taken = pause_until(Instant::now() + wait, || {
+    let taken = pause_until(Some(Instant::now() + wait), || {
         Ok(fsx::try_lock_exclusive(&file)?.then_some(()))
     });
     let taken = taken.map_err(|e| Error::new(&path, e))?;

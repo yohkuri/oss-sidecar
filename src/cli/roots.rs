@@ -4,7 +4,7 @@ use std::env;
 use std::io::{self, Write};
 use std::path::Path;
 
-use super::{Printed, Result, with_git};
+use super::{Printed, Result, told, with_git, worktree_root};
 use crate::base::posix_path;
 use crate::git::Git;
 use crate::prelude::STORE_KEY;
@@ -44,13 +44,8 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
     }
     // Git gets the path as it was given: `..` after a symlink is for the
     // system to follow.
-    if let Some(store) = git
-        .toplevel_or_failure(cwd)?
-        .filter(|top| manifest::present(top))
-    {
-        let Some(top) = git.toplevel_or_failure(checkout)? else {
-            return Err(format!("{checkout} is not inside a Git working tree").into());
-        };
+    if let Some(store) = git.toplevel(cwd)?.filter(|top| manifest::present(top)) {
+        let top = worktree_root(git, checkout)?;
         let public = manifest::load(&store)?.public;
         return match mismatch(git, &public, &top)? {
             Some(why) => Err(format!("{top}: {why}").into()),
@@ -70,7 +65,7 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
 /// The root of the worktree that holds `cwd`, linked or not; when that is
 /// the sidecar, of its one checkout a search finds.
 fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
-    let Some(top) = git.toplevel_or_failure(cwd)? else {
+    let Some(top) = git.toplevel(cwd)? else {
         return Err(format!("{cwd} is neither a sidecar nor inside a checkout").into());
     };
     if !manifest::present(&top) {
@@ -84,8 +79,7 @@ fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
     }
     // What may have kept it from being found.
     for note in notes {
-        let note = super::line(&format!("{} where: {note}", crate::NAME));
-        io::stderr().write_all(note.as_bytes())?;
+        io::stderr().write_all(told("where", &note).as_bytes())?;
     }
     Err(format!("found {} checkouts of {public}", found?.len()).into())
 }
@@ -109,7 +103,7 @@ fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
 
 /// Where `cwd` is, which must be a sidecar or a linked checkout.
 pub(super) fn place(git: &Git, cwd: &str) -> Result<Place> {
-    if let Some(top) = git.toplevel_or_failure(cwd)? {
+    if let Some(top) = git.toplevel(cwd)? {
         if manifest::present(&top) {
             return Ok(Place::Sidecar(top));
         }

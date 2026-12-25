@@ -77,26 +77,24 @@ impl Git<'_> {
         paths: &[&str],
         timeout: Duration,
     ) -> Result<Vec<Option<String>>, Error> {
-        let mut input = String::new();
-        for path in paths {
-            input.push_str(commit);
-            input.push(':');
-            input.push_str(path);
-            input.push('\0');
-        }
-        self.blobs(top, &input, Some(timeout), |blob| blob.map(sha256))
+        let names = paths.iter().map(|path| format!("{commit}:{path}"));
+        self.blobs(top, names, Some(timeout), |blob| blob.map(sha256))
     }
 
-    /// What `read` makes of the content of each object that `names` names, a
-    /// NUL after each, in the repository at `top`; it gets None for one that is
-    /// missing or no blob. One Git reads them all.
+    /// What `read` makes of the content of each object that `names` names in
+    /// the repository at `top`; it gets None for one that is missing or no
+    /// blob. One Git reads them all.
     pub(super) fn blobs<T>(
         &self,
         top: &str,
-        names: &str,
+        names: impl Iterator<Item = String>,
         timeout: Option<Duration>,
         mut read: impl FnMut(Option<&[u8]>) -> T,
     ) -> Result<Vec<T>, Error> {
+        let names: String = names.map(|name| name + "\0").collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
         let call = Call {
             timeout,
             input: Some(names.as_bytes()),

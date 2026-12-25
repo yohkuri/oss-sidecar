@@ -31,7 +31,7 @@ pub(super) fn find_link(git: &Git, candidates: &[String]) -> Result<Option<(Stri
         let Some(linked) = link_in(git, directory)? else {
             continue;
         };
-        if let Some(top) = git.toplevel(directory)? {
+        if let Some(top) = git.find_toplevel(directory)? {
             return Ok(Some((top, linked)));
         }
     }

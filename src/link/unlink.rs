@@ -62,7 +62,7 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         if let Some(why) = astray(top, trees.iter().map(|tree| tree.top.as_str())) {
             return Err(why.into());
         }
-        if unrecorded_leak(git, &trees, &records, report) {
+        if leaked(git, &trees, &records, report) {
             let why = "nothing was changed, so the guard still checks the clone; settle that, \
                        then unlink again";
             report.problem("kept", format!("{top}: {why}"));
@@ -169,26 +169,14 @@ fn reachable(
 }
 
 /// Whether Git holds the sidecar's path where the tool writes in one of
-/// `trees`, though its record lists nothing there: it let go of the item on
-/// another branch, or for a file of the project's. The record would not keep
-/// the guard on.
-fn unrecorded_leak(git: &Git, trees: &[Tree], records: &Records, report: &mut Report) -> bool {
+/// `trees`, as [`gives_away`] has it: also where no record lists the item,
+/// which let go of it on another branch, or for a file of the project's.
+fn leaked(git: &Git, trees: &[Tree], records: &Records, report: &mut Report) -> bool {
     let stores: Vec<&str> = records.common().stores().collect();
     let mut leaked = false;
     for tree in trees {
-        let record = records.worktree(&tree.git_dir);
-        let settings = records.common().shared().any(|entry| {
-            let of = text(entry, "git_dir").unwrap_or_default();
-            text(entry, "kind") == Some("settings") && same_path(of, &tree.git_dir).unwrap_or(false)
-        });
-        for (listed, path) in [
-            (record.item(gemini::PATH).is_some(), gemini::PATH),
-            (record.item(codex::NAME).is_some(), codex::PATH),
-            (settings, settings::PATH),
-        ] {
-            if !listed {
-                leaked |= gives_away(git, &tree.top, path, &stores, report);
-            }
+        for path in standing::ITEMS.map(|paths| paths.item) {
+            leaked |= gives_away(git, &tree.top, path, &stores, report);
         }
     }
     leaked
@@ -239,14 +227,8 @@ impl Unlinking<'_> {
             for item in &items {
                 let name = text(item, "path").unwrap_or_default();
                 let (path, gone) = match name {
-                    gemini::PATH => {
-                        let kept = self.leaked(&top, gemini::PATH);
-                        (gemini::PATH, !kept && self.gemini(&top, item, &store))
-                    }
-                    codex::NAME => {
-                        let kept = self.leaked(&top, codex::PATH);
-                        (codex::PATH, !kept && self.codex(&top, item, &store))
-                    }
+                    gemini::PATH => (gemini::PATH, self.gemini(&top, item, &store)),
+                    codex::NAME => (codex::PATH, self.codex(&top, item, &store)),
                     _ => {
                         let why = "an item this version does not know; its record keeps it";
                         self.report.problem("kept", format!("{top}: {name}: {why}"));
@@ -298,20 +280,6 @@ impl Unlinking<'_> {
             .entry(git_dir.to_owned())
             .or_default()
             .extend(standing::ITEMS.map(|paths| paths.item));
-    }
-
-    /// Whether Git holds what the tool made at `path` in the worktree at
-    /// `top`, as [`gives_away`] has it: the record stays while it does,
-    /// whatever is in the worktree, and with it the guard.
-    fn leaked(&mut self, top: &str, path: &str) -> bool {
-        let stores: Vec<&str> = self.records.common().stores().collect();
-        let leaked = gives_away(self.git, top, path, &stores, self.report);
-        if leaked {
-            let path = join(top, path);
-            let why = "left alone until that is settled; then unlink again";
-            self.report.problem("kept", format!("{path}: {why}"));
-        }
-        leaked
     }
 
     /// Whether the tool may remove its item at `path`, untracked as Git says
@@ -527,9 +495,6 @@ impl Unlinking<'_> {
         owned: &Owned,
         deny: bool,
     ) -> std::result::Result<Option<(Settings, Changed)>, settings::Error> {
-        if self.leaked(top, settings::PATH) {
-            return Ok(None);
-        }
         let settings = Settings::open(top)?;
         let change = owned.release(deny);
         let changed = settings.preview(&change)?;

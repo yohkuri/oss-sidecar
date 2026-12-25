@@ -44,8 +44,6 @@ const READ_SIZE: usize = 64 * 1024;
 /// The pauses of a wait for a child to exit.
 const FIRST_PAUSE: Duration = Duration::from_millis(1);
 const LONGEST_PAUSE: Duration = Duration::from_millis(50);
-/// Longer than any child runs, for a wait that only has to notice a signal.
-const NO_LIMIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How to run a child, beyond its arguments.
 #[derive(Debug, Default, Clone, Copy)]
@@ -384,11 +382,9 @@ fn feed(pipe: &mut Option<ChildStdin>, input: &mut &[u8]) -> Result<(), Error> {
 /// comes first, and `Interrupted` after a signal, which the child may not have
 /// got.
 fn wait(child: &mut Child, limit: Option<Instant>, watch: Option<&Watch>) -> Result<i32, Error> {
-    let limit = match limit {
-        Some(limit) => limit,
-        None if interrupt::taken_over() => Instant::now() + NO_LIMIT,
-        None => return reap(child, watch),
-    };
+    if limit.is_none() && !interrupt::taken_over() {
+        return reap(child, watch);
+    }
     let pid = child.id() as libc::pid_t;
     let ended = pause_until(limit, || {
         Ok((exited(pid, false)? || interrupt::pending()).then_some(()))
@@ -414,9 +410,9 @@ fn reap(child: &mut Child, watch: Option<&Watch>) -> Result<i32, Error> {
 }
 
 /// Asks `probe` with growing pauses between, until it gives a value or
-/// `limit` passes. It asks at least once.
+/// `limit`, if any, passes. It asks at least once.
 pub(crate) fn pause_until<T>(
-    limit: Instant,
+    limit: Option<Instant>,
     mut probe: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
     let mut pause = FIRST_PAUSE;
@@ -424,11 +420,11 @@ pub(crate) fn pause_until<T>(
         if let Some(value) = probe()? {
             return Ok(Some(value));
         }
-        let left = limit.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let left = limit.map(|limit| limit.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
             return Ok(None);
         }
-        std::thread::sleep(pause.min(left));
+        std::thread::sleep(left.map_or(pause, |left| pause.min(left)));
         pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }
@@ -442,7 +438,7 @@ fn stop(child: &mut Child, own_session: bool, watch: Option<&Watch>) -> Option<E
     let pid = child.id() as libc::pid_t;
     let target = if own_session { -pid } else { pid };
     let settled = || {
-        pause_until(Instant::now() + GRACE, || {
+        pause_until(Some(Instant::now() + GRACE), || {
             Ok(exited(pid, false)?.then_some(()))
         })
     };

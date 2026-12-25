@@ -456,7 +456,7 @@ pub(crate) fn among_theirs<'f>(
         // Nor can Git be asked about it where `.codex` is a submodule.
         return Ok(AmongTheirs::Nothing);
     }
-    if standing(git, top, standing::CODEX_CONFIG)? == Standing::Tracked {
+    if !git.tracked_among(top, &[codex::CONFIG_PATH])?.is_empty() {
         return Ok(match written {
             true => AmongTheirs::Left(IN_PLACE),
             false => AmongTheirs::Nothing,
@@ -673,14 +673,8 @@ impl Connection<'_> {
 
     /// Whether Git holds what the tool made at `path`, as [`gives_away`] has
     /// it, also where the record does not list it: a worktree of a branch that
-    /// has it got it from Git. Of a `.codex/` that no record lists, only the
-    /// file that the tool writes is looked into: the project may have many.
+    /// has it got it from Git.
     fn leaked(&mut self, tree: &Worktree, path: &str) -> bool {
-        let recorded = self.records.worktree(&tree.git_dir).item(codex::NAME);
-        let path = match path {
-            codex::PATH if recorded.is_none() => codex::CONFIG_PATH,
-            path => path,
-        };
         let stores: Vec<&str> = self.records.common().stores().collect();
         gives_away(self.git, &tree.top, path, &stores, self.report)
     }

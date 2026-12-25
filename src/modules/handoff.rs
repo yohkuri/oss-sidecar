@@ -329,12 +329,9 @@ pub fn remember_note(
     checked: bool,
 ) {
     state.insert("told".into(), told(full_ref, path));
-    let seen = |path: &str| {
-        state
-            .get("seen")
-            .is_some_and(|seen| seen.get(path).is_some())
-    };
-    if let Some(path) = path.filter(|path| checked && !seen(path)) {
+    if let Some(path) = path.filter(|_| checked)
+        && state.get("seen").and_then(|seen| seen.get(path)).is_none()
+    {
         remember_version(state, path);
     }
 }

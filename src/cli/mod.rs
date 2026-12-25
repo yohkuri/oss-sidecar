@@ -19,8 +19,8 @@ pub mod setup;
 mod tr;
 mod unlink;
 
-use std::env;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::panic;
 
@@ -30,10 +30,10 @@ use clap::{Arg, ArgAction, Command, value_parser};
 
 use crate::agents::Agent;
 use crate::base::{posix_path, text};
-use crate::git::{Git, environment};
+use crate::git::{Git, environment, environment_fetching};
 use crate::link::new::Wanted;
 use crate::manifest::Manifest;
-use crate::prelude::{GUARD_EVENTS, REPO_ENV};
+use crate::prelude::GUARD_EVENTS;
 use crate::report::Report;
 use crate::rt::{Deadline, interrupt};
 
@@ -365,9 +365,7 @@ fn with_git<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
 /// Runs a command as [`with_git`] does, but one that changes things, for
 /// which Git fetches what it needs.
 fn with_git_writing<T>(command: impl FnOnce(&Git, &str) -> Result<T>) -> Result<T> {
-    let mut env: Vec<_> = env::vars_os().collect();
-    env.retain(|(key, _)| !REPO_ENV.iter().any(|name| key == name));
-    run_with_git(env, command)
+    run_with_git(environment_fetching(), command)
 }
 
 fn run_with_git<T>(
@@ -382,7 +380,7 @@ fn run_with_git<T>(
 
 /// The root of the working tree that holds `cwd`.
 fn worktree_root(git: &Git, cwd: &str) -> Result<String> {
-    let top = git.toplevel_or_failure(cwd)?;
+    let top = git.toplevel(cwd)?;
     top.ok_or_else(|| format!("{cwd} is not inside a Git working tree").into())
 }
 
@@ -451,8 +449,8 @@ fn finish(command: &str, result: Result<Printed>) -> u8 {
     }
 }
 
-/// How the user is told what stopped `command`.
-fn told(command: &str, why: &dyn std::error::Error) -> String {
+/// What `command` tells the user on stderr, such as what stopped it.
+fn told(command: &str, why: &(impl Display + ?Sized)) -> String {
     line(&format!("{} {command}: {why}", crate::NAME))
 }
 

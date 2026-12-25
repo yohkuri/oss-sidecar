@@ -450,11 +450,12 @@ These are the user's own instructions for this project, from <config.md path> in
   Until one of them runs, `doctor` reports the record. While a tracked path in
   the index or at HEAD holds the path of the sidecar or of an earlier one, as
   after a `git add -f`, the item stays in the record, whatever is in the
-  worktree, and both report it: the guard goes on checking the clone, and stops
-  a push of that commit. So does an item that the tool wrote and that is in the
-  worktree in place of the project's own. A later commit that takes the path out
-  leaves it in the history, which `unlink` does not look into, so the commit
-  that holds it has to be amended or rebased first.
+  worktree, and both report it, `unlink` without a change to anything: the guard
+  goes on checking the clone, and stops a push of that commit. So does an item
+  that the tool wrote and that is in the worktree in place of the project's own.
+  A later commit that takes the path out leaves it in the history, which
+  `unlink` does not look into, so the commit that holds it has to be amended or
+  rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -550,14 +551,15 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
   1. `unlink` first reads every ownership record and looks for every worktree,
      so that an unreadable record, or a worktree that Git has elsewhere (see
      [CLI](#cli)), stops it before it changes anything. So does the sidecar's
-     path in the index or at HEAD of a worktree, in a `GEMINI.md`, `.codex/` or
-     `.claude/settings.local.json` that no record lists there, as on another
-     branch than the one where the record let go of it: no record would keep the
-     guard on. Of the changes, the link and the clone's other `oss-sidecar.*`
-     keys go first, so hooks stop injecting and repairing. If that fails,
-     nothing else changes. The sidecar's path stays in the common record until
-     its last entry closes, so the guard keeps its names. `git config --unset`
-     leaves no empty section (measured: `git-worktree`).
+     path in the index or at HEAD of a worktree, in its `GEMINI.md`, `.codex/`
+     or `.claude/settings.local.json`, since the guard has to go on until it is
+     out of there. No record needs to list the item: it may have let go of it on
+     another branch than the one that holds the path. Of the changes, the link
+     and the clone's other `oss-sidecar.*` keys go first, so hooks stop
+     injecting and repairing. If that fails, nothing else changes. The sidecar's
+     path stays in the common record until its last entry closes, so the guard
+     keeps its names. `git config --unset` leaves no empty section (measured:
+     `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project
@@ -587,14 +589,13 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
      whose directory is missing, which Git lists as `prunable`, or as `locked`
      if someone locked it (measured: `git-worktree` saw both labels), a
      `.codex/` of the tool's with other files in it or a `config.toml` that
-     someone changed, a tracked path that holds the sidecar's in the index or at
-     HEAD, what the tool wrote in place of the project's own file, and any error
-     keep their entries, with the deny and the patterns that guard and hide what
-     they list. They are reported, and make `unlink` exit 1, or 2 after an
-     error. For a worktree that moved, `git worktree repair` run there lets the
-     next `unlink` reach it; for one that is gone for good, `git worktree prune`
-     deletes its Git directory and its record, after which `unlink` closes the
-     rest.
+     someone changed, what the tool wrote in place of the project's own file,
+     and any error keep their entries, with the deny and the patterns that guard
+     and hide what they list. They are reported, and make `unlink` exit 1, or 2
+     after an error. For a worktree that moved, `git worktree repair` run there
+     lets the next `unlink` reach it; for one that is gone for good,
+     `git worktree prune` deletes its Git directory and its record, after which
+     `unlink` closes the rest.
 - **What stays.** The sidecar and everything in it, including foreign `.codex/`
   content moved into `.state/`, whose paths `unlink` prints while something is
   there; items the tool does not own, which it lists; the public `.gitignore`;

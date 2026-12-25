@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use super::roots::{Place, checked_link, place};
-use super::{Printed, Result, line, with_git};
+use super::{Printed, Result, line, told, with_git};
 use crate::NAME;
 use crate::base::posix_path::{below, utf8};
 use crate::base::which::which;
@@ -36,12 +36,12 @@ pub(super) fn run(args: &[OsString]) -> Result<Printed> {
              and the tool never overwrites it",
             loaded.tracked.join(", ")
         );
-        io::stderr().write_all(line(&format!("{NAME} codex: {warning}")).as_bytes())?;
+        io::stderr().write_all(told("codex", &warning).as_bytes())?;
     }
     if !launch.new {
         let why = "a session that is resumed or forked keeps its own permissions, so nothing \
                    was added; to write to the sidecar, start a new one";
-        io::stderr().write_all(line(&format!("{NAME} codex: {why}")).as_bytes())?;
+        io::stderr().write_all(told("codex", why).as_bytes())?;
     }
     let mut command = Command::new(&codex);
     if launch.new {

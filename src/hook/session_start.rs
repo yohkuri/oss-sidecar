@@ -23,6 +23,7 @@ use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::posix_path::{self, join};
+use crate::connection::codex;
 use crate::connection::gemini::{self, CONFIG_MD};
 use crate::connection::standing::STATE;
 use crate::fsx::{self, FileType};
@@ -301,9 +302,9 @@ impl Start<'_> {
         call.notices
             .extend(prefixed(found.done.iter().chain(&found.start_problems)));
         if found.replaced && call.agent == Agent::Codex {
-            let top = self.top;
+            let config = join(self.top, codex::CONFIG_PATH);
             call.notices.push(format!(
-                "{PREFIX}Codex may have loaded {top}/.codex/config.toml as it was before; quit it \
+                "{PREFIX}Codex may have loaded {config} as it was before; quit it \
                  and start a new session."
             ));
         }
