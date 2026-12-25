@@ -210,12 +210,18 @@ fn command() -> Command {
              subcommands that start no session. For Codex's own options, run codex --help.",
         );
     let doctor = Command::new("doctor")
-        .about("Say what is wrong with the link, the sidecar and the hooks, and change nothing")
+        .about(
+            "Say what is wrong with the link, the sidecar and the guard's hooks, \
+             and change nothing",
+        )
         .arg(
             Arg::new("global")
                 .long("global")
                 .action(ArgAction::SetTrue)
-                .help("Also check the hooks of each agent and Git, asking Codex which it runs"),
+                .help(
+                    "Also check the hooks of each agent, and Git's outside a linked clone, \
+                     asking Codex which it runs",
+                ),
         );
     Command::new(crate::NAME)
         .about("Link a public checkout to a private sidecar repository")

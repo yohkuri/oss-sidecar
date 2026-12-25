@@ -56,8 +56,8 @@ pub fn check(
         let why = format!(
             "/{} in {file}: from an earlier version, it hides your own files there too, which Git \
              may then overwrite, as on a pull; run {NAME} unlink and then, in the sidecar, {NAME} \
-             link {}, once. If unlink says that the pattern stays, take that line out of the file \
-             before you link",
+             link {}, and both once more if {NAME} doctor in the checkout still says this. If \
+             unlink says that the pattern stays, take that line out of the file before you link",
             codex::PATH,
             quote(top)
         );

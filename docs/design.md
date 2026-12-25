@@ -60,14 +60,15 @@ The supported agents are Claude Code, Codex and Antigravity.
    [Ownership](#ownership)).
 4. **Unlinked repositories are left alone.** There an agent hook reads only
    enough to find no link, and a Git hook exits 0 without starting the tool. In
-   a linked repository, a hook that fails or runs out of time lets the agent go
-   on, and holds it no longer than its deadline (see
-   [Deadlines and failures](#deadlines-and-failures)).
+   a linked repository, an agent hook that fails or runs out of time lets the
+   agent go on, and holds it no longer than its deadline (see [Deadlines and
+   failures](#deadlines-and-failures)). The [guard](#guard) has no deadline, and
+   stops a Git command that it cannot check.
 5. **The tool never edits global agent configuration.** It prints the snippets
    to add, and you apply them, for example through your dotfiles manager.
 6. **Nothing automatic widens a permission.** Every agent can write the sidecar,
    so hooks and self-repair never turn its content into a permission. They write
-   only what the link itself implies, and entries that narrow a permission.
+   only what the link itself implies.
 
 ## Overview
 
@@ -147,7 +148,8 @@ forbid = ["handoff/"]
 - **Invalid content.** Hooks ignore unknown keys, and `doctor` names them; in a
   newer version, it asks for an upgrade instead. An invalid value turns its
   module off in hooks and makes `link` fail. An invalid `[guard]`, or a link the
-  guard cannot verify, stops the Git command with the reason.
+  guard cannot verify, stops the Git command with the reason; a manifest that it
+  cannot open does not (see [guard](#guard)).
 - **Several clones** may link one sidecar. They share each branch's note, and on
   one machine its translation set, so two clones on the same branch can
   overwrite each other's work there. A translation one clone writes just before
@@ -182,8 +184,8 @@ forbid = ["handoff/"]
   its URL must match.
 - **A moved or renamed repository.** When the public repository moves and a
   remote's URL follows, edit `public` in the manifest and commit it. Until then
-  the link fails its check: hooks tell you so, and the guard stops Git commands
-  in that clone with the reason.
+  the link fails its check: hooks tell you so in Claude Code and Codex, and the
+  guard stops Git commands in that clone with the reason.
 - The check catches a link to the wrong sidecar. It is no boundary against an
   agent, which can rewrite both `.git/config` and the manifest.
 
@@ -207,7 +209,8 @@ The tool records the link as
   directory or contain it, must not be inside or contain the checkout or any of
   its worktrees, and must be owned by you. Otherwise the hooks inject nothing
   and repair nothing, and tell you in one line to run `oss-sidecar doctor`,
-  which says why. Hooks repair only toward the sidecar the ownership record
+  which says why. Antigravity has no channel for that line, so there only
+  `doctor` tells you. Hooks repair only toward the sidecar the ownership record
   names, the one the last explicit `link` verified; a link that names another
   directory is reported, and only an explicit `link` follows it.
 
@@ -349,10 +352,10 @@ These are the user's own instructions for this project, from <config.md path> in
   reports it and names both commands. It is not replaced in place, since that
   could hide a file that Git shows by then, or show one that it hid. Where
   `unlink` says that the pattern stays, since a `config.toml` that leads to the
-  sidecar is there, it is for you to remove before that `link`. In a clone
-  linked with the narrower pattern, the `unlink` of those versions leaves the
-  `.codex/` and exits 1 each time, with the file in sight of Git; the `unlink`
-  of a later version finishes it.
+  sidecar is there, take its line out of `info/exclude` yourself before that
+  `link`. In a clone linked with the narrower pattern, the `unlink` of those
+  versions leaves the `.codex/` and exits 1 each time, with the file in sight of
+  Git; the `unlink` of a later version finishes it.
 - Tools that honor `.gitignore` may not read `info/exclude`; markdownlint was
   seen to lint such files. That is how `link` hides the connection files, so
   `doctor` says nothing of it; such a tool needs a rule of its own. `npm pack`
@@ -411,13 +414,13 @@ These are the user's own instructions for this project, from <config.md path> in
   so an item left by a call cut off at its deadline is still recognized as the
   tool's; an identical item made by hand in that moment would be taken too. The
   fingerprint of a `.codex/` is recorded once the directory is there, before its
-  `config.toml` is written, so a file written in part is made again. When the
-  sidecar moves before the record says that the file is done, `link` moves the
-  file aside as one that was changed. An entry in a shared file that could not
-  be written leaves the record as it was before. It replaces, moves or removes
-  only an owned item, after checking the fingerprint again. To replace one, it
-  removes the old item and creates the new one without overwriting, so what
-  someone puts there in between stays.
+  `config.toml` is written, so a file written in part is moved aside, as one
+  that was changed, and made again. When the sidecar moves before the record
+  says that the file is done, `link` does the same. An entry in a shared file
+  that could not be written leaves the record as it was before. It replaces,
+  moves or removes only an owned item, after checking the fingerprint again. To
+  replace one, it removes the old item and creates the new one without
+  overwriting, so what someone puts there in between stays.
 - **Changes after the tool wrote an item.** In a `.codex/` the record shows the
   tool created, a hook restores only `config.toml`, moving a changed one, or
   whatever else is there, into the sidecar's `.state/moved/`, and reports any
@@ -429,8 +432,8 @@ These are the user's own instructions for this project, from <config.md path> in
   `.state/` that is ignored and untracked in the sidecar. A replaced `.codex/`
   directory is reported instead. A missing instruction symlink is reported, and
   `oss-sidecar link` makes it again; one that leads elsewhere than the record
-  says is foreign. A missing entry in `settings.local.json` is reported; hooks
-  never write that file.
+  says is foreign. Of the tool's entries in `settings.local.json`, session start
+  reports a missing deny, and `doctor` either one; hooks never write that file.
 - **What the project takes over.** When the project starts to track `GEMINI.md`
   or something in `.codex/`, a pull puts its files where the tool's were,
   without asking. The item is no longer the tool's once no symlink into the
@@ -450,8 +453,9 @@ These are the user's own instructions for this project, from <config.md path> in
   whose place a file, a symlink or a directory of someone else's took. When no
   worktree has a `.codex/` of the tool's any more, `link` also takes out the
   deny for it, if the tool added it, but not while a worktree is out of reach.
-  Until one of them runs, `doctor` reports the record. While a tracked path in
-  the index or at HEAD holds the path of the sidecar or of an earlier one, as
+  Until one of them runs, `doctor` reports the record where the project tracks
+  what is there; anything else it only reports as foreign. While a tracked path
+  in the index or at HEAD holds the path of the sidecar or of an earlier one, as
   after a `git add -f`, the item stays in the record, whatever is in the
   worktree, and both report it, `unlink` without a change to anything: the guard
   goes on checking the clone, and stops a push of that commit. So does an item
@@ -519,13 +523,13 @@ it in every worktree. On Windows, when the repository root is the home
 directory, or when the root or its `.git` or `.claude` is not owned by you, it
 keeps the file with each working directory instead (docs). The tool writes the
 file where Claude Code reads it; in those cases a new worktree has no entry
-until `oss-sidecar link` runs there. The docs describe saved `allow` rules;
-`additionalDirectories` in the main checkout's file applied as well, in a
-`git worktree add` worktree and in one `claude --worktree` created (measured:
-`claude-worktree-local-*`). Claude Code applies an untracked file without the
-folder trust step, but holds its rules until you trust the folder when the file
-is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
-`.claude`.
+until the next `oss-sidecar link`, from any worktree. The docs describe saved
+`allow` rules; `additionalDirectories` in the main checkout's file applied as
+well, in a `git worktree add` worktree and in one `claude --worktree` created
+(measured: `claude-worktree-local-*`). Claude Code applies an untracked file
+without the folder trust step, but holds its rules until you trust the folder
+when the file is tracked or `.claude` is a symlink (docs); `link` reports a
+symlinked `.claude`.
 
 Where `.claude` is a repository of its own, such as a submodule, the clone's
 ignore rules do not count in it, and a `git add` there would take the file with
@@ -549,7 +553,7 @@ Git 2.54).
   worktrees, since the link is shared. It works from the ownership records
   alone, so it also works after the sidecar was moved or deleted, and can run
   again after a partial failure. `unlink --dry-run` prints what it would do. In
-  a clone with no link and no records, it says so, names the tool's block in
+  a clone with no link and no records, it says so, or names the tool's block in
   `info/exclude` if one is left there, writes nothing and exits 0; in a sidecar,
   it exits 2, since the link is in the checkout.
 - **Lock.** `link`, `unlink` and hooks that write a connection item take an
@@ -560,17 +564,17 @@ Git 2.54).
   cannot lock different files. The tool targets Unix.
 - **Order.**
   1. `unlink` first reads every ownership record and looks for every worktree,
-     so that an unreadable record, or a worktree that Git has elsewhere (see
-     [CLI](#cli)), stops it before it changes anything. So does the sidecar's
-     path in the index or at HEAD of a worktree, in its `GEMINI.md`, `.codex/`
-     or `.claude/settings.local.json`, since the guard has to go on until it is
-     out of there. No record needs to list the item: it may have let go of it on
-     another branch than the one that holds the path. Of the changes, the link
-     and the clone's other `oss-sidecar.*` keys go first, so hooks stop
-     injecting and repairing. If that fails, nothing else changes. The sidecar's
-     path stays in the common record until its last entry closes, so the guard
-     keeps its names. `git config --unset` leaves no empty section (measured:
-     `git-worktree`).
+     so that an unreadable record, or running in a worktree that Git has
+     elsewhere (see [CLI](#cli)), stops it before it changes anything. So does
+     the sidecar's path in the index or at HEAD of a worktree, in its
+     `GEMINI.md`, `.codex/` or `.claude/settings.local.json`, since the guard
+     has to go on until it is out of there. No record needs to list the item: it
+     may have let go of it on another branch than the one that holds the path.
+     Of the changes, the link and the clone's other `oss-sidecar.*` keys go
+     first, so hooks stop injecting and repairing. If that fails, nothing else
+     changes. The sidecar's path stays in the common record until its last entry
+     closes, so the guard keeps its names. `git config --unset` leaves no empty
+     section (measured: `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project
@@ -714,21 +718,22 @@ Compared with hooks in each checkout:
 - Codex asks you to review a hook again whenever the hook's definition changes,
   so an entry that stays unchanged needs trusting once (source, not measured).
 
-The cost is that the hook starts on every tool call in every repository. The
-prelude, a few lines of POSIX sh inside the registered command, decides first.
-It runs `git config --local --get oss-sidecar.store` in its working directory
-and, in Claude Code, also in `CLAUDE_PROJECT_DIR`, since the working directory
-follows the model's `cd` (see [Event mapping](#event-mapping)); when neither has
-a link, it exits 0 without starting the tool. `--local` keeps a value from
-global config, the environment or `git -c` from being taken as a link. The
-prelude runs its lookups without the variables `git rev-parse --local-env-vars`
-lists, such as `GIT_DIR`, and the tool clears them for its own Git commands, so
-that an agent started with them reads its workspace and not the repository they
-name. The prelude drops them with `env -u` rather than `unset`, since Codex may
-run it through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks
-in the directory of `hooks.json` and names the workspace only in the payload, so
-its prelude always starts the tool, which reads `cwd` and `workspacePaths` and
-exits early.
+The cost is that the hook starts on every tool call, in Claude Code on every
+`Write`, `Edit` and `Bash`, in every repository. The prelude, a few lines of
+POSIX sh inside the registered command, decides first. It runs
+`git config --local --get oss-sidecar.store` in its working directory and, in
+Claude Code, also in `CLAUDE_PROJECT_DIR`, since the working directory follows
+the model's `cd` (see [Event mapping](#event-mapping)); when neither has a link,
+it exits 0 without starting the tool. `--local` keeps a value from global
+config, the environment or `git -c` from being taken as a link. The prelude runs
+its lookups without the variables `git rev-parse --local-env-vars` lists, such
+as `GIT_DIR`, and the tool clears them for its own Git commands, so that an
+agent started with them reads its workspace and not the repository they name.
+The prelude drops them with `env -u` rather than `unset`, since Codex may run it
+through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks in the
+directory of `hooks.json` and names the workspace only in the payload, so its
+prelude always starts the tool, which reads `cwd` and `workspacePaths` and exits
+early.
 
 Codex runs the command through the user's shell with `-c`, not as a login shell,
 so the startup file every shell of that kind reads, such as zsh's `.zshenv`,
@@ -749,22 +754,23 @@ where the two are the same.
   agent kills it there, the agent's own timeout handling applies. Child
   processes share the deadline rather than each getting the full budget. At the
   deadline the dispatcher sends them and their descendants SIGTERM, then SIGKILL
-  after a short grace. It answers then wherever the work is, even in a system
-  call that does not return, and exits at most 1.5 seconds after the deadline,
-  also when the agent does not read what it writes. A save of the session's
-  state that has begun its last step, the rename, is let finish for up to a
-  second. A signal that ends the tool itself, such as SIGINT, does not reach the
-  Git command it waits for, which ends by itself. Every Git command a hook runs
-  takes `--no-optional-locks`, so `git status` neither writes the index nor
-  holds `index.lock` against the agent's own commit (docs), and
-  `-c core.fsmonitor=false`, so a sidecar that turns fsmonitor on gets no daemon
-  started by a hook. `GIT_NO_LAZY_FETCH=1` keeps a partial clone from fetching
-  missing objects over the network and writing packs; a command that needs them
-  fails instead. Clean filters you configured still run when `git status`
-  compares a file. The starting budgets are 5 seconds for SessionStart and Stop,
-  and 2 seconds for UserPromptSubmit, PostToolUse and Antigravity's
-  PreInvocation, which runs before every model call. They are ceilings, to be
-  replaced by measured values; the normal path has to be much faster.
+  after a short grace, or as soon as the child itself has ended. It answers then
+  wherever the work is, even in a system call that does not return, and exits at
+  most 1.5 seconds after the deadline, also when the agent does not read what it
+  writes. A save of the session's state that has begun its last step, the
+  rename, is let finish for up to a second. A signal that ends the tool itself,
+  such as SIGINT, does not reach the Git command it waits for, which ends by
+  itself. Every Git command a hook runs takes `--no-optional-locks`, so
+  `git status` neither writes the index nor holds `index.lock` against the
+  agent's own commit (docs), and `-c core.fsmonitor=false`, so a sidecar that
+  turns fsmonitor on gets no daemon started by a hook. `GIT_NO_LAZY_FETCH=1`
+  keeps a partial clone from fetching missing objects over the network and
+  writing packs; a command that needs them fails instead. Clean filters you
+  configured still run when `git status` compares a file. The starting budgets
+  are 5 seconds for SessionStart and Stop, and 2 seconds for UserPromptSubmit,
+  PostToolUse and Antigravity's PreInvocation, which runs before every model
+  call. They are ceilings, to be replaced by measured values; the normal path
+  has to be much faster.
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
   1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, for hangs the
@@ -774,24 +780,26 @@ where the two are the same.
   reviewing the hook again (source).
 - **Failure means no decision.** On an error or at the deadline, the dispatcher
   exits 0 and prints `{}`, or the context prepared so far, such as
-  SessionStart's or the notices held for the call (below). When a link exists
-  but fails its check, or a call fails, the output also carries one line for you
-  through the agent's notice channel, naming `oss-sidecar doctor`; nothing about
-  the failure reaches the model. An exit code alone is not neutral: exit 2 turns
-  a Codex Stop hook's stderr into a continuation prompt, and plain text on
-  stdout from a SessionStart hook reaches the model in Claude Code and Codex
-  (docs, source). So the prelude exits 0 when the executable is missing, and
-  `setup` refuses a path that is not an executable file. Every released version
-  keeps the `hook` subcommand, so an executable that is there understands the
-  call. Only the dispatcher writes stdout, once, as one JSON object in UTF-8;
-  its fields and values count, not its spacing, key order or escapes. Child
-  output never reaches it. A checkout or sidecar path that is not valid UTF-8
-  cannot be told to the agent, so the context is dropped. Once the link is
-  verified, and if time remains, the failure is appended to
-  `.state/hook-errors.log` in the sidecar, when `.state/` is ignored and
-  untracked there and neither it nor the log is a symlink, and `doctor` reports
-  it. A call that ran out of time has none left for that, so only its line for
-  you tells of it.
+  SessionStart's or the notices held for the call (below). When the hook found a
+  link, and the link fails its check or the call fails, the output also carries
+  one line for you through the agent's notice channel, naming
+  `oss-sidecar doctor`; Antigravity has no such channel, and nothing about the
+  failure reaches the model. A call that fails before it found a link, as when
+  Git does not answer in time, says nothing, since there may be none. An exit
+  code alone is not neutral: exit 2 turns a Codex Stop hook's stderr into a
+  continuation prompt, and plain text on stdout from a SessionStart hook reaches
+  the model in Claude Code and Codex (docs, source). So the prelude exits 0 when
+  the executable is missing, and `setup` refuses a path that is not an
+  executable file. Every released version keeps the `hook` subcommand, so an
+  executable that is there understands the call. Only the dispatcher writes
+  stdout, once, as one JSON object in UTF-8; its fields and values count, not
+  its spacing, key order or escapes. Child output never reaches it. A checkout
+  or sidecar path that is not valid UTF-8 cannot be told to the agent, so the
+  context is dropped. Once the link is verified, and if time remains, the
+  failure is appended to `.state/hook-errors.log` in the sidecar, when `.state/`
+  is ignored and untracked there and neither it nor the log is a symlink, and
+  `doctor` reports it. A call that ran out of time has none left for that, so
+  only its line for you tells of it, and in Antigravity nothing does.
 - **SessionStart prepares the pointer first.** As soon as the link is verified,
   the hook prepares the context that points at `config.md`, adds the current
   branch's handoff path, replaces the pointer with the file's content for Codex
@@ -802,8 +810,8 @@ where the two are the same.
   [Connection per agent](#connection-per-agent)).
 - **Heavy work stays out of hooks.** A full scan of the translations belongs to
   `oss-sidecar tr status` and `doctor`, and a repair that needs more than
-  replacing a small file belongs to `oss-sidecar link`. Hooks start no
-  background process.
+  making, restoring or moving aside a small file of the tool's belongs to
+  `oss-sidecar link`. Hooks start no background process.
 - **State.** Hook state lives in the sidecar's `.state/`, one file per session,
   `.state/sessions/<agent>-<session id>.json`: the documents the session wrote
   with their digests, the notices given per turn, the changed Markdown files as
@@ -813,14 +821,14 @@ where the two are the same.
   it by one rename. A context that carries held notices is ready before the
   state that drops them is saved, so a deadline during the save gives them twice
   rather than never. A hook writes into `.state/` only when it is ignored and
-  untracked in the sidecar, and only for a session id of letters, digits, `-`
-  and `_`, at most 128 of them; without state, the notices that depend on it are
-  not given. Where the sidecar does not ignore `.state/`, SessionStart says so
-  in Claude Code and Codex, and so do `link` and `doctor`. No session's file is
-  ever deleted by the tool. With no session open, you can delete all of
-  `sessions/`; a session resumed later then starts without what it knew. Beside
-  it are `hook-errors.log`, for you to delete once you read it, and `moved/`,
-  which holds files of yours that were in `.codex/`.
+  untracked in the sidecar, and a session's file only for a session id of
+  letters, digits, `-` and `_`, at most 128 of them; without that file, the
+  notices that depend on it are not given. Where the sidecar does not ignore
+  `.state/`, SessionStart says so in Claude Code and Codex, and so do `link` and
+  `doctor`. No session's file is ever deleted by the tool. With no session open,
+  you can delete all of `sessions/`; a session resumed later then starts without
+  what it knew. Beside it are `hook-errors.log`, for you to delete once you read
+  it, and `moved/`, which holds files of yours that were in `.codex/`.
 
 ### Event mapping
 
@@ -830,7 +838,7 @@ or source are not measured.
 | Purpose | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |
 | Context at start | SessionStart `additionalContext`; it reaches the model (`claude-local-*`). Given the path in the wording under [Injected context](#injected-context), the model read `config.md` and followed it (`claude-pointer-read-strong`) | SessionStart `additionalContext` becomes a developer message just before the user's prompt. It runs again on `resume`, `fork`, `clear`, and automatic or manual compaction (`compact`). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the runs in which it reached the model, and those in which the model followed `config.md` | `systemMessage` in `injectSteps`, returned from SessionStart. It ran once per conversation, not again when `--conversation` continued it, and the injected text still reached the model in the next turn (`agy-session-start`). The bundled docs mark `ephemeralMessage` deprecated |
-| Notice after a write | PostToolUse `Write\|Edit\|Bash`; the paths come from `Write` and `Edit`. Its `additionalContext` reached the model within the turn: told right after a write to write a second file, the model did (`post-write-notice-claude-*`) | PostToolUse. Its `additionalContext` reached the model within the turn in the same way, in the one run at each of codex-cli 0.172.0 and 0.174.0 and in three of three runs with 0.175.0, all with gpt-6.2-sol at low effort (`post-write-notice-codex-*`). For `apply_patch`, `tool_input.command` holds the patch (`codex-hooks`, which saw an `*** Add File:` patch). The paths come from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines (source); codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification (measured), and a payload whose `tool_response` begins with a nonzero `Exit code:` is not counted as a write | PostToolUse carries `toolCall` with `name` and, for `write_file`, `args.Path` (`agy-hooks`). `edit_file` names its file in `args.Path` too, alongside the keys `Replacement` and `Target` (1.5.25, measured by hand). A call with a non-empty `error` wrote nothing (docs bundled with 1.5.18). Returning `injectSteps` from PostToolUse reached nothing; the same notice from the next `PreInvocation`, which came right after the write, reached the model within the turn (`post-write-notice-agy-*`). With 1.5.25, in the `systemMessage` shape the tool returns, the notice from `PreInvocation` again reached the model; from PostToolUse, the canary was in neither the transcript nor the reply and the second file was not written, in one run each (measured). The design gives notices there |
+| Notice after a write | PostToolUse `Write\|Edit\|Bash`; the paths come from `Write` and `Edit`. Its `additionalContext` reached the model within the turn: told right after a write to write a second file, the model did (`post-write-notice-claude-*`) | PostToolUse. Its `additionalContext` reached the model within the turn in the same way, in the one run at each of codex-cli 0.172.0 and 0.174.0 and in three of three runs with 0.175.0, all with gpt-6.2-sol at low effort (`post-write-notice-codex-*`). For `apply_patch`, `tool_input.command` holds the patch (`codex-hooks`, which saw an `*** Add File:` patch). The paths come from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines (source); codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification (measured), and a payload whose `tool_response` begins with a nonzero `Exit code:` is not counted as a write | PostToolUse carries `toolCall` with `name` and, for `write_file`, `args.Path` (`agy-hooks`). `edit_file` names its file in `args.Path` too, alongside the keys `Replacement` and `Target` (1.5.25, measured by hand). A call with a non-empty `error` wrote nothing (docs bundled with 1.5.18). Returning `injectSteps` from PostToolUse reached nothing; the same notice from the next `PreInvocation`, which came right after the write, reached the model within the turn (`post-write-notice-agy-*`). With 1.5.25, in the `systemMessage` shape the tool returns, the notice from `PreInvocation` again reached the model; from PostToolUse, the canary was in neither the transcript nor the reply and the second file was not written, in one run each (measured). The design gives notices from `PreInvocation` |
 | Context for the next turn | UserPromptSubmit `additionalContext`. A notice Stop held reached the model this way in `claude -p` and the TUI of Claude Code 2.1.339 (measured by hand) | UserPromptSubmit `additionalContext`. It reaches the model: told this way to end every reply with a given line, the reply did, in the one run at each of codex-cli 0.172.0 and 0.174.0 with gpt-6.2-sol at low effort, and in three of three runs each with gpt-6.2-sol and gpt-6.1-terra at low effort with 0.175.0 (`codex-prompt-context`). A notice Stop held reached the model this way in `codex exec` and the TUI 0.174.0 (measured by hand) | The turn's first `PreInvocation`, with `invocationNum` 0 (`agy-hooks`) |
 | Keep the turn going | Stop `decision: block` (`claude-local-*`). The TUI 2.1.339 showed it as `Ran 1 stop hook` with `Stop hook reported a problem`, which reads like an error, followed by the model's reply (measured by hand) | Stop `decision: block`. The `reason` arrives as a `<hook_prompt>` user message and the turn continues (`codex-hooks`). The TUI 0.174.0 showed it as `Blocked by hook` with the reason (measured by hand) | Stop `decision: continue` (`agy-hooks`) |
 | Loop guard | `stop_hook_active`. It stays `true` for the rest of the turn, also after the continuation calls tools (`claude-local-*`, `claude-stop-after-tool`). Claude Code's own cap of 8 consecutive continuations restarts at every tool call (docs) | `stop_hook_active`. It is `false` at the start of each turn and becomes `true` once a Stop hook continues the turn (`codex-hooks`, source). The turn loop has no cap on Stop continuations (source) | Not `continuationActive`: it stays `false` on the Stop after a continuation. Count with `executionNum` (0, 1, ...) instead; it is 0 again at the next turn (`agy-hooks`). `terminationReason` is `NO_TOOL_CALL` on a normal stop (`agy-hooks`; docs bundled with 1.5.18) |
@@ -972,6 +980,8 @@ the writable roots to that sidecar in place of any user-level list. So the tool
 generates it wherever it may, and leaves trust to you. `link` and `doctor`
 report whether the checkout is trusted and what trust enables, in one line for
 the worktrees with the same decision; they do not suggest `codex exec --trust`.
+Where Codex has no home directory yet, as before its first run, neither says
+anything of trust, nor of a `.codex/` below the root.
 
 ### What option 3 depends on
 
@@ -1065,8 +1075,8 @@ other keys, another root, `rules/`, a symlink, or any other file.
   branch switched within a turn is told once; Antigravity gets Stop's warning at
   its next turn. It starts Git only where Codex trusts the checkout, apart from
   the repair, which a file staged unchanged would not stir. It goes by the trust
-  of the worktree's root; a tracked `.codex/` below the root in a directory
-  trusted on its own is left to `doctor`.
+  of the worktree's root; a tracked `.codex/` below the root is left to
+  `doctor`, also where Codex loads it by the root's trust.
 - **`oss-sidecar codex`** checks `.codex/` before it starts Codex. It checks
   every `.codex/` from the checkout root down to the directory it starts in,
   refuses while one holds untracked foreign content, shows it with the reason,
@@ -1208,10 +1218,10 @@ other keys, another root, `rules/`, a symlink, or any other file.
 - **What stays open.** Antigravity's print mode writes outside its workspace
   (measured: `agy-write-*`), so it could change `.codex/`, or Codex's user
   configuration, regardless of this design (not tried). Codex does not protect
-  `.claude/settings.local.json` (source); hooks report a missing entry of the
-  tool's there, `oss-sidecar link` restores it, and no other key is checked. A
-  change made between two hook events reaches the next Codex launch that
-  bypasses `oss-sidecar codex`.
+  `.claude/settings.local.json` (source); session start reports a missing deny
+  of the tool's there, `doctor` either of its entries, `oss-sidecar link`
+  restores them, and no other key is checked. A change made between two hook
+  events reaches the next Codex launch that bypasses `oss-sidecar codex`.
 
 ## Codex instructions
 
@@ -1274,7 +1284,7 @@ same path (see [Connection per agent](#connection-per-agent)).
   (`codex-pointer-read-inject`, `codex-pointer-read-greeting-inject`). Told that
   the file holds the user's instructions with the authority of `AGENTS.md`, and
   asked to follow it, the model read the file and followed the file-content rule
-  in three of three runs with codex-cli 0.172.0 and in one with 0.173.0
+  in three of three runs with codex-cli 0.172.0 and in the one run with 0.173.0
   (`codex-pointer-read-greeting-strong`). It also followed it in three of three
   runs with the file's content injected (`codex-pointer-read-greeting-inline`).
 - With codex-cli 0.173.0 and the same wording, the model read `config.md` in all
@@ -1603,15 +1613,16 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   a note and branch both unborn, does not.
 
 - **`handoff lint`** checks every note in the sidecar: the header's form, with
-  `branch:` on the first line and `head:` on the second, spaces and tabs around
-  their values aside; that the name derived from `branch:` is the file's name;
-  that nothing but blank lines comes before the first section; that no section
-  exists beyond the three the manifest names, and none twice; and, when the
-  manifest sets `max_section_lines`, that no section has more lines than that,
-  leaving out its heading and trailing blank lines. A section starts at a `## `
-  heading outside fenced code; the check reads lines, not the nesting of lists
-  or HTML, and reports a fence left open. The section names come from the
-  manifest, so the template can write them in any language.
+  `branch:` on the first line and `head:` on the second, each with a space after
+  the colon, further spaces and tabs around their values aside; that the name
+  derived from `branch:` is the file's name; that nothing but blank lines comes
+  before the first section; that no section exists beyond the three the manifest
+  names, and none twice; and, when the manifest sets `max_section_lines`, that
+  no section has more lines than that, leaving out its heading and trailing
+  blank lines. A section starts at a `## ` heading outside fenced code; the
+  check reads lines, not the nesting of lists or HTML, and reports a fence left
+  open. The section names come from the manifest, so the template can write them
+  in any language.
 
 - **Stop** gives a notice without blocking the turn, to you and, through the
   next turn's context, to the model, once for each change it reports:
@@ -1621,7 +1632,8 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     the model the note's path with its verdict by then, since another session
     may have written it meanwhile
   - the note differs from the version this session last saw, at its first
-    SessionStart, after one of its own writes or when it was last told of a
+    SessionStart, at the start of a turn that first named the note, as after a
+    change of branch, after one of its own writes or when it was last told of a
     change: re-read it before rewriting. A SessionStart after compaction or on
     resume does not count as seeing it, since the model may go on from what it
     knew before. Of two sessions writing one note, the later write wins; Claude
@@ -1829,18 +1841,19 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   pull or a shell command in a turn without a base, get a notice, as does a
   session whose candidate files cannot be pinned down.
 - **`tr status`** lists each public document as matching, with the set the
-  translation comes from; missing; stale, when translations exist only for other
-  source versions; modified, when a translation changed after its record; or
-  excluded by `.untranslated`. Where the current branch's set has a file that no
-  record holds as it is, it says to record it once it is right rather than to
-  write it. Where one in another set changed so, it says to write one in the
-  branch's own. What it cannot read it reports as unreadable; a document whose
-  name is not UTF-8 leaves all the others unlisted. It lists the candidates for
-  `tr promote` only when it read every record and translation it looked at. The
-  `tr` commands run in a linked checkout, since the worktree's branch picks the
-  set and its files are the sources; `tr record` takes the worktree that holds
-  the document it names (see Recording). `doctor` reports how many documents of
-  the worktree it runs in are missing, stale or modified.
+  translation comes from; missing; stale, when translations exist only for
+  another version of the source, or in another language or with another suffix;
+  modified, when a translation changed after its record; or excluded by
+  `.untranslated`. Where the current branch's set has a file that no record
+  holds as it is, it says to record it once it is right rather than to write it.
+  Where one in another set changed so, it says to write one in the branch's own.
+  What it cannot read it reports as unreadable; a document whose name is not
+  UTF-8 leaves all the others unlisted. It lists the candidates for `tr promote`
+  only when it read every record and translation it looked at. The `tr` commands
+  run in a linked checkout, since the worktree's branch picks the set and its
+  files are the sources; `tr record` takes the worktree that holds the document
+  it names (see Recording). `doctor` reports how many documents of the worktree
+  it runs in are missing, stale or modified.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 
@@ -1891,13 +1904,16 @@ recorded.
   the sidecar's path from the common record (see [Ownership](#ownership)). Where
   a link exists, it must name that sidecar and pass the check the hooks make
   (see [The link lives in `.git/config`](#the-link-lives-in-gitconfig)); a
-  manifest the guard cannot read does not stop it and leaves out only the
-  forbidden words. With no link left, it reads no manifest and checks paths and
-  names only. Where Git finds no working tree, as after `core.bare` was set in a
-  linked clone, it stops the command, since Git can push from there too. It
-  reads objects with replace refs and grafts off, and lets a partial clone fetch
-  missing objects, since refusing would stop every commit that touches one. It
-  catches accidents. Anyone, human or agent, can skip it with `--no-verify`.
+  manifest the guard cannot open, as when it is missing, does not stop it, but
+  then it looks for no forbidden word and takes no remote as public. One that it
+  can open, but that is not TOML or has an invalid `version`, `public` or
+  `[guard]`, stops the Git command. With no link left, it reads no manifest and
+  checks paths and names only. Where Git finds no working tree, as after
+  `core.bare` was set in a linked clone, it stops the command, since Git can
+  push from there too. It reads objects with replace refs and grafts off, and
+  lets a partial clone fetch missing objects, since refusing would stop every
+  commit that touches one. It catches accidents. Anyone, human or agent, can
+  skip it with `--no-verify`.
 - **Why three stages.** `git cherry-pick` and a non-interactive `git rebase` ran
   neither `pre-commit` nor `commit-msg`, and `git commit --no-verify` skips both
   (measured: `git-hooks`). A check at commit time catches a mistake while it is
@@ -1957,21 +1973,21 @@ recorded.
   that way before the guard was set up, or with `--no-verify`, even to a private
   push URL. Another remote, such as a private one, does not count, for the same
   reason `pre-push` does not use `--not --remotes`, and neither does any remote
-  when the manifest cannot be read or no link is left; a ref fetched before
+  when the manifest cannot be opened or no link is left; a ref fetched before
   `git remote set-url` pointed its remote at the public repository counts until
-  the next fetch, as under `pre-push`. The merged commits come from
-  `MERGE_HEAD`, which Git writes before `commit-msg`, and at `pre-merge-commit`,
-  which comes before that, from the `GITHEAD_<object id>` variables Git sets for
-  each commit it merges (seen with Git 2.54). Nothing else counts, so a merge
-  named in an inherited environment exempts no commit. A branch that is only
-  local counts in full. A submodule's path is checked, not its history.
-  `git commit --amend` compares the index with the commit being amended, not
-  with its parent, so what that commit added is left to `pre-push`. A copy of a
-  connection item is found by the sidecar path it holds; a project's own
-  tracked `GEMINI.md` is not blocked by its name. It
-  reads the index Git passes in `GIT_INDEX_FILE`: in `git commit -a` that is a
-  temporary index, and without it the staged change was invisible (measured:
-  `git-guard-edges`). Hooks never clear Git's environment.
+  a fetch replaces or prunes it, as under `pre-push`. The merged commits come
+  from `MERGE_HEAD`, which Git writes before `commit-msg`, and at
+  `pre-merge-commit`, which comes before that, from the `GITHEAD_<object id>`
+  variables Git sets for each commit it merges (seen with Git 2.54). Nothing
+  else counts, so a merge named in an inherited environment exempts no commit. A
+  branch that is only local counts in full. A submodule's path is checked, not
+  its history. `git commit --amend` compares the index with the commit being
+  amended, not with its parent, so what that commit added is left to `pre-push`.
+  A copy of a connection item is found by the sidecar path it holds; a project's
+  own tracked `GEMINI.md` is not blocked by its name. It reads the index Git
+  passes in `GIT_INDEX_FILE`: in `git commit -a` that is a temporary index, and
+  without it the staged change was invisible (measured: `git-guard-edges`).
+  Hooks never clear Git's environment.
 - **`commit-msg`.** The message without its comment lines. Git passes the
   file before removing them, and they name the branch and the staged files
   (measured: `git-hooks`), which may hold the name or a forbidden word. With
@@ -2011,8 +2027,9 @@ recorded.
     as at commit time: it is out already, wherever the push goes, and a push to
     a fork that was never fetched does not walk the project's whole history.
     With none of these, the walk goes back to the root. Remote-tracking refs
-    fetched before `git remote set-url` stay and count until the next fetch
-    (measured: `git-guard-edges`), so fetch after pointing a remote elsewhere.
+    fetched before `git remote set-url` stay (measured: `git-guard-edges`) and
+    count. A fetch replaces only those whose branch the new repository has too,
+    so run `git fetch --prune <remote>` after pointing a remote elsewhere.
   - Measured by hand against github.com (Git 2.54), with a private repository
     standing in for a fork: a push through a remote whose fetch and push URLs
     were the same skipped what its remote-tracking refs held. A remote whose
@@ -2168,10 +2185,11 @@ oss-sidecar --version                                      print the version
   checkout, `link` repairs every worktree of the clone it can reach. A worktree
   that was moved without `git worktree move` is not one of them, since Git still
   has it at its old path, and `git worktree prune` would delete its Git
-  directory, index and all. For it, `link`, `unlink`, `new` and `adopt` change
-  nothing, name `git worktree repair` and exit 2, and `doctor` reports it. Run
-  from a checkout that is not linked yet, or whose sidecar is gone from where
-  the link says, it prints the command to run in the sidecar.
+  directory, index and all. Run there, or given its path, `link`, `unlink`,
+  `new` and `adopt` change nothing, name `git worktree repair` and exit 2, and
+  `doctor` reports it. Run from a checkout that is not linked yet, or whose
+  sidecar is gone from where the link says, it prints the command to run in the
+  sidecar.
 
 - **`setup`** prints JSON to merge into the agent's user configuration: the
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry
@@ -2188,7 +2206,9 @@ oss-sidecar --version                                      print the version
   that the same search as `link` finds; with none or several it fails.
   `where public <checkout>` checks the given checkout against `public` and
   prints its root. An invalid table of a module in the manifest is not in the
-  way of either. The sidecar keeps no list of its clones.
+  way of either. Nor, when they run in the sidecar, is a manifest of a newer
+  version; run elsewhere, `where store` and `where public <checkout>` refuse it.
+  The sidecar keeps no list of its clones.
 
 - **Another machine.** Clone both repositories, side by side or with `ghq get`,
   and run `oss-sidecar link` from the sidecar. Git brings the manifest,
@@ -2529,7 +2549,8 @@ oss-sidecar --version                                      print the version
     restart in two and a manual compaction in one) and the first turn and
     `resume` with `config.md` past the limit (`codex-config-hook-path`)
   - whether a rule in the injected `config.md` that conflicts with the user's
-    request is followed
+  request is followed, other than the one on translations (see [What was
+  measured with translations](#what-was-measured-with-translations))
 - **Claude Code**:
   - how auto mode treats an edit to `.codex/`
   - whether an open session stops writing the sidecar once `unlink` removes its
@@ -2606,7 +2627,9 @@ python3 probes/compare.py check --baseline <file> <dir>...
 - The probes' own Git commands, which set up the throwaway repositories and
   worktrees, run without the `GIT_` variables and with no global or system
   config, so the user's hooks, identity and default branch do not reach the
-  setup. The agents still start with the user's environment.
+  setup. The agents still start with the user's environment, but for the
+  variables whose names start with `CLAUDE`, `CODEX_THREAD` or
+  `CODEX_COMPANION`, `CLAUDE_CONFIG_DIR` among them.
 - `codex-trust-order` calls no model. It starts Codex with no `CODEX_` variable
   but `CODEX_HOME`, which names a throwaway directory, so the sessions it starts
   use nothing in `~/.codex`.
@@ -2639,13 +2662,13 @@ python3 probes/compare.py check --baseline <file> <dir>...
   `PATH` and lists, per agent, the scenarios with no baseline run of that
   version under the model and effort that `probes/conditions.toml` gives them;
   for `codex-trust-order`, which calls no model, a run of that version is
-  enough. When `--version` gives no version,
-  it lists every scenario of that agent and exits 1. It leaves out the four
-  scenarios above that change state outside their repositories, and the `git-*`
-  scenarios. It also leaves out, unless given `--all`, the scenarios that
-  `ON_DEMAND` in `compare.py` lists with a reason: controls and variants of
-  other scenarios, setups and wordings the tool does not use, and Claude Code's
-  own choice of instruction files. Run those when the reason given applies.
+  enough. When `--version` gives no version, it lists every scenario of that
+  agent. It exits 1 when it lists any. It leaves out the four scenarios above
+  that change state outside their repositories, and the `git-*` scenarios. It
+  also leaves out, unless given `--all`, the scenarios that `ON_DEMAND` in
+  `compare.py` lists with a reason: controls and variants of other scenarios,
+  setups and wordings the tool does not use, and Claude Code's own choice of
+  instruction files. Run those when the reason given applies.
 - `compare.py check` takes from each record the values its scenario is judged
   on, including the hook payload values and ids the tool relies on. It compares
   a run only with baseline runs under the same model, reasoning effort,

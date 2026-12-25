@@ -1254,7 +1254,9 @@ fn the_wide_pattern_of_an_earlier_version_is_told_until_it_is_gone() {
     // `link` alone keeps it, and what the finding says takes it out.
     link(&fx, "foo-local");
     let (_, found) = wrong(&fx, "foo");
-    let how = format!("oss-sidecar unlink and then, in the sidecar, oss-sidecar link {foo}, once");
+    let how = format!(
+        "oss-sidecar unlink and then, in the sidecar, oss-sidecar link {foo}, and both once more"
+    );
     assert!(found[0].contains(&how), "{found:?}");
     assert_eq!(fx.run("foo", &["unlink"]).0, Some(0));
     assert_eq!(fx.run("foo-local", &["link", &foo]).0, Some(0));

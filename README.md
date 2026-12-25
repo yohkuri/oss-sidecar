@@ -52,8 +52,8 @@ once per machine: each agent's global hooks run oss-sidecar hook <agent> <event>
 - **The tool never edits your global configuration.** `oss-sidecar setup` prints
   what to add, and you add it, for example with your dotfiles manager.
 
-*Public documents*, below, are the Markdown files the public checkout tracks,
-or has not added yet and does not ignore.
+*Public documents*, below, are the Markdown files, those named `*.md`, that the
+public checkout tracks, or has not added yet and does not ignore.
 
 ## Requirements
 
@@ -140,9 +140,9 @@ mv -f ~/.local/share/oss-sidecar/oss-sidecar.old ~/.local/bin/oss-sidecar
 
 ### Uninstalling
 
-1. Run `oss-sidecar unlink` in every linked clone. There the Git hooks run the
-   tool without checking that it is installed, so a missing tool would stop
-   every commit.
+1. Run `oss-sidecar unlink` in every clone you linked, settling what it reports,
+   until it exits 0. There the Git hooks run the tool without checking that it
+   is installed, so a missing tool would stop every commit.
 2. Remove what `oss-sidecar setup` printed from each agent's configuration and
    from your Git config.
 3. Delete `~/.local/bin/oss-sidecar` and `~/.local/share/oss-sidecar`. The
@@ -209,7 +209,8 @@ forbid = ["internal-notes"]
 - `[guard]` adds words the guard stops. The guard runs in every linked clone
   whether or not the table is there.
 
-Edit `public` and commit it when the public repository moves; until then the
+When the public repository moves, change the remote's URL in each clone and
+`public` together, and commit `public`. While no remote matches `public`, the
 link fails its check, the hooks say so, and the guard stops every commit and
 push in that clone.
 
@@ -253,14 +254,17 @@ tracked:
   sidecar: `oss-sidecar codex` refuses to start beside it, and in any worktree
   if it is in the main checkout. It starts once yours is committed or moved out.
   Of one of yours that the tool's pattern already hides, `link` and `doctor` say
-  so; `git add -f` takes it in.
+  so; `git add -f` takes it in. In a `.codex/` that the tool made, `link` moves
+  untracked files of yours to the sidecar's `.state/moved/`, so move them out
+  first.
 - **A clone that 0.2.0 or an earlier version linked** still hides all of
   `.codex/`, a draft of yours included, which a pull may then overwrite;
   `doctor` says so. Run `oss-sidecar unlink` in it and then, in the sidecar,
-  `oss-sidecar link <checkout>`, once, with this version. If `unlink` says that
-  `/.codex/` stays in `.git/info/exclude`, take that line out before you `link`.
-  Use none of the earlier ones from then on: their `unlink` cannot finish what
-  this version linked.
+  `oss-sidecar link <checkout>`, with this version, and both once more if
+  `doctor`, in the checkout, still says so, as when `.codex/` held a file of
+  yours. If `unlink` says that `/.codex/` stays in `.git/info/exclude`, take
+  that line out before you `link`. Use none of the earlier ones from then on:
+  their `unlink` cannot finish what this version linked.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.
@@ -303,9 +307,25 @@ sidecar needs a grant.
   option goes to Codex as it is, but `--help` alone, which describes this
   command. It also refuses while a `.codex/` there holds untracked files other
   than the tool's, and says why, and how to start Codex with the sidecar all the
-  same. To start it by typing `codex`, use a shell alias, not a script named
-  `codex` on your `PATH`: the command would find that script in place of Codex,
-  and the two would call each other without end.
+  same.
+- **To start it by typing `codex`**, add a shell function, in place of any alias
+  of that name. It leaves Codex as it is where nothing is linked and
+  `oss-sidecar codex` would refuse:
+
+  ```sh
+  codex() {
+    if git config --local --get oss-sidecar.store >/dev/null 2>&1; then
+      oss-sidecar codex "$@"
+    else
+      command codex "$@"
+    fi
+  }
+  ```
+
+  For what the command refuses in a linked checkout, such as `login`, and for
+  Codex's own `--help`, type `command codex` in place of `codex`. Do not use a
+  script named `codex` on your `PATH`: the command would find that script in
+  place of Codex, and the two would call each other without end.
 - **`/cd` in Codex takes the grant along** to another checkout. Quit and run
   `oss-sidecar codex` there instead.
 - **A checkout you trust** also grants the sidecar to sessions started without
@@ -350,9 +370,9 @@ head: <full commit id, or unborn before the first commit>
   Fresh means only that it was written at this commit; it can describe
   uncommitted work.
 - **At session start** the agent gets the note's path and verdict.
-- **At the end of a turn** you and the agent are told when the branch or commit
-  moved and the note is now stale or missing, and when another session changed
-  the note since this one last read it.
+- **At the end of a turn** you are told, and the agent at its next one, when the
+  branch or commit moved and the note is now stale or missing, and when another
+  session changed the note since this one last read it.
 - `oss-sidecar handoff check` prints the verdict for the current branch's note.
 - `oss-sidecar handoff lint` checks every note's header, file name and sections.
 - `oss-sidecar doctor` lists notes that no local or remote branch matches.
@@ -396,11 +416,11 @@ rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
 | `oss-sidecar tr prune [--dry-run]` | Deletes translations of deleted branches' sets that other sets make redundant |
 
 `tr status` calls a translation *missing* when there is none, *stale* when one
-exists only for another version of the source, and *modified* when it was edited
-after it was recorded. A set holds one version of each translation, so a
-document can become stale on a branch that never touched it, once the default
-branch has a newer version and its translation; it matches again when the branch
-takes in that change.
+exists only for another version of the source, or in another language or with
+another suffix, and *modified* when it was edited after it was recorded. A set
+holds one version of each translation, so a document can become stale on a
+branch that never touched it, once the default branch has a newer version and
+its translation; it matches again when the branch takes in that change.
 
 After merging a branch, run `tr promote` on the default branch, so its set holds
 the merged translations. Then delete the branch, run `git fetch --prune` so that
@@ -451,7 +471,7 @@ not fetched the public repository, the first push checks the whole history.
 | `oss-sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]` | Adds a manifest to a sidecar you built by hand, and links it (see [More situations](#more-situations)) |
 | `oss-sidecar link [<checkout>] [--allow-name]` | From the sidecar, links the checkout; from a linked checkout, repairs every worktree of the clone. Safe to run again. `--allow-name` lets the guard pass the sidecar's directory name in this clone (see [The guard](#the-guard)) |
 | `oss-sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays. `--dry-run` prints the actions without taking them |
-| `oss-sidecar doctor` | Says what is wrong with the link, the connection and the sidecar; changes nothing |
+| `oss-sidecar doctor` | Says what is wrong with the link, the connection, the sidecar and the guard's hooks in this clone; changes nothing |
 | `oss-sidecar doctor --global` | Checks the hook registration of each agent and of Git, and asks Codex whether it runs the hooks. Codex then writes logs and databases of its own, in its home unless configured otherwise |
 | `oss-sidecar codex [args...]` | Checks `.codex/`, then starts Codex with the sidecar writable (see [Codex](#codex)) |
 | `oss-sidecar handoff check` / `lint` | Checks the current branch's note, or every note (see [Handoff notes](#handoff-notes)) |
@@ -503,10 +523,17 @@ tool's. Changing a template does not change sidecars made from it.
   there too. Translations, hook state, agent trust and Claude Code's saved
   permissions stay per machine.
 - **The sidecar moved.** Run `oss-sidecar link <checkout>` in it, where it is
-  now. Until then agents get nothing from it, and `doctor` says so.
-- **The public repository got another name.** Correct `public` in the manifest
-  and commit it. In a checkout that has no remote yet, also run
-  `oss-sidecar link` there. Until then the guard stops every commit.
+  now. Until then agents get nothing from it, and `doctor` says so; the guard
+  still looks for its old path and name, but not for the new ones or the words
+  in `[guard] forbid`.
+- **The public repository got another name.** Change the remote's URL and
+  `public` in the manifest together, and commit `public`. While no remote
+  matches `public`, the guard stops every commit. In a checkout that has no
+  remote yet, run `oss-sidecar link` there after changing `public`.
+- **From a private repository to the public one.** After you point a remote from
+  the first to the second with `git remote set-url`, run
+  `git fetch --prune <remote>`, naming that remote, before you push. Until then
+  the guard takes what the private one held as published, and does not check it.
 - **A sidecar built by hand.** `oss-sidecar adopt <sidecar> <checkout>` adds a
   manifest and links it. It needs a `config.md` at the sidecar's root, and
   refuses a sidecar whose remote is not private. With `--template <name>` it
@@ -522,11 +549,14 @@ tool's. Changing a template does not change sidecars made from it.
   would delete its index.
 - **Unlinking.** `oss-sidecar unlink` works from any worktree and acts on the
   whole clone. It removes only items that still match what the tool made, and
-  lists the rest. A `GEMINI.md` or `.codex/config.toml` of yours that the tool's
-  pattern hid is in sight of Git afterwards, as an untracked file, unless it
-  leads to the sidecar. Run it in the checkout, not in the sidecar. It keeps the
-  sidecar, the project's `.gitignore`, the global hooks and Codex's trust in the
-  checkout. Open sessions keep the instructions already in their context.
+  lists the rest. While one of them holds the sidecar's path in the index or at
+  HEAD, it changes nothing and says so; it does not look into earlier commits,
+  which the guard no longer checks afterwards. A `GEMINI.md` or
+  `.codex/config.toml` of yours that the tool's pattern hid is in sight of Git
+  afterwards, as an untracked file, unless it leads to the sidecar. Run it in
+  the checkout, not in the sidecar. It keeps the sidecar, the project's
+  `.gitignore`, the global hooks and Codex's trust in the checkout. Open
+  sessions keep the instructions already in their context.
 
 ## Things to know
 
@@ -538,6 +568,10 @@ tool's. Changing a template does not change sidecars made from it.
 - **Antigravity's print mode is not confined to the workspace.** It wrote
   outside it without a prompt. Its interactive mode, the IDE and Antigravity
   2.0 are not measured.
+- **Antigravity shows you no notices.** What the hooks of the others tell you at
+  the end of a turn reaches only the agent there, at its next turn, if anyone. A
+  link that fails its check, or a hook's failure in the log, is told by
+  `oss-sidecar doctor` alone, and a hook that ran out of time nowhere.
 - **A `CLAUDE.local.md` can stop Claude Code from reading the project's
   `AGENTS.md`.** The tool does not use one, and `link` and `doctor` report one
   that points into the sidecar.
