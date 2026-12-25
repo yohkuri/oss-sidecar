@@ -15,7 +15,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
@@ -472,11 +472,8 @@ pub fn is_pending(item: &Entry) -> bool {
 /// in its item. Not the device's number, which changes when a volume is
 /// mounted again.
 pub fn fingerprint(directory: &Dir) -> io::Result<Entry> {
-    let metadata = directory.metadata()?;
-    let mut fingerprint = entry([("ino", metadata.ino().into())]);
-    // An error where the file system does not keep it.
-    let made = metadata.created().ok();
-    if let Some(made) = made.and_then(|made| made.duration_since(UNIX_EPOCH).ok()) {
+    let mut fingerprint = entry([("ino", directory.metadata()?.ino().into())]);
+    if let Some(made) = directory.made() {
         // Not as_secs_f64, which rounds unlike the records that are there.
         let birth = made.as_secs() as f64 + 1e-9 * f64::from(made.subsec_nanos());
         fingerprint.insert("birth".to_owned(), birth.into());
