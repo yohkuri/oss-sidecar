@@ -1905,14 +1905,15 @@ recorded.
   a link exists, it must name that sidecar and pass the check the hooks make
   (see [The link lives in `.git/config`](#the-link-lives-in-gitconfig)); a
   manifest the guard cannot open, as when it is missing, does not stop it, but
-  then it looks for no forbidden word and takes no remote as public. One that
-  does not parse, or whose `[guard]` is invalid, stops the Git command. With no
-  link left, it reads no manifest and checks paths and names only. Where Git
-  finds no working tree, as after `core.bare` was set in a linked clone, it
-  stops the command, since Git can push from there too. It reads objects with
-  replace refs and grafts off, and lets a partial clone fetch missing objects,
-  since refusing would stop every commit that touches one. It catches accidents.
-  Anyone, human or agent, can skip it with `--no-verify`.
+  then it looks for no forbidden word and takes no remote as public. One that it
+  can open, but that is not TOML or has an invalid `version`, `public` or
+  `[guard]`, stops the Git command. With no link left, it reads no manifest and
+  checks paths and names only. Where Git finds no working tree, as after
+  `core.bare` was set in a linked clone, it stops the command, since Git can
+  push from there too. It reads objects with replace refs and grafts off, and
+  lets a partial clone fetch missing objects, since refusing would stop every
+  commit that touches one. It catches accidents. Anyone, human or agent, can
+  skip it with `--no-verify`.
 - **Why three stages.** `git cherry-pick` and a non-interactive `git rebase` ran
   neither `pre-commit` nor `commit-msg`, and `git commit --no-verify` skips both
   (measured: `git-hooks`). A check at commit time catches a mistake while it is
@@ -2028,7 +2029,7 @@ recorded.
     With none of these, the walk goes back to the root. Remote-tracking refs
     fetched before `git remote set-url` stay (measured: `git-guard-edges`) and
     count. A fetch replaces only those whose branch the new repository has too,
-    so run `git fetch --prune` after pointing a remote elsewhere.
+    so run `git fetch --prune <remote>` after pointing a remote elsewhere.
   - Measured by hand against github.com (Git 2.54), with a private repository
     standing in for a fork: a push through a remote whose fetch and push URLs
     were the same skipped what its remote-tracking refs held. A remote whose
@@ -2205,9 +2206,9 @@ oss-sidecar --version                                      print the version
   that the same search as `link` finds; with none or several it fails.
   `where public <checkout>` checks the given checkout against `public` and
   prints its root. An invalid table of a module in the manifest is not in the
-  way of either. Nor is a manifest of a newer version in the sidecar; elsewhere,
-  `where store` and `where public <checkout>` refuse it. The sidecar keeps no
-  list of its clones.
+  way of either. Nor, when they run in the sidecar, is a manifest of a newer
+  version; run elsewhere, `where store` and `where public <checkout>` refuse it.
+  The sidecar keeps no list of its clones.
 
 - **Another machine.** Clone both repositories, side by side or with `ghq get`,
   and run `oss-sidecar link` from the sidecar. Git brings the manifest,
