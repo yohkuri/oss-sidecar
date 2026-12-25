@@ -1,6 +1,6 @@
-//! The Rust implementation of oss-sidecar, ported from the Python one in
-//! `src/oss_sidecar`, which is still the one shipped. What the port keeps of
-//! the Python version is under Implementation in docs/design.md.
+//! oss-sidecar links a public checkout to a private sidecar repository; see
+//! docs/design.md. It was ported from the Python version in
+//! `src/oss_sidecar`, which comments name where the two correspond or differ.
 
 // Hooks fail open and the CLI exits 2 by catching panics, which an aborting
 // build cannot do.

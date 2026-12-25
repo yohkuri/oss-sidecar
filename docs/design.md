@@ -1,10 +1,6 @@
 # oss-sidecar design
 
-- Status: draft. Implementation has started: `new`, `adopt`, `link`, `unlink`,
-  `where`, `setup`, `doctor`, `guard`, `handoff`, `tr` and `codex` exist, and
-  `hook` handles SessionStart, the handoff's notices, the translations' notices
-  and Stop's continuation, worktree self-repair with the restore of `.codex/`,
-  and the warning about a branch that tracks `.codex/`.
+- Status: implemented. Commands and file formats may still change.
 
 Claims about agent behavior carry their source:
 
@@ -25,6 +21,10 @@ Claims about agent behavior carry their source:
   model call; the agent and version are named where the claim is made.
 - **source** or **docs**: read from the agent's source code or documentation,
   not measured.
+
+The sessions and pushes measured with the tool itself ran the Python version,
+whose command was `sidecar` (see [Implementation](#implementation)), except
+where the claim names the Rust one.
 
 ## Goal
 
@@ -79,7 +79,7 @@ public checkout (main and every worktree)        sidecar (private repository)
  ├ .codex/config.toml      grant if trusted      ├ translations/<name>/     ignored, one set per branch
  └ .git/config  oss-sidecar.store=<abs path>     └ .state/                  ignored
                         ▲
- once per machine: a global hook in each agent → sidecar hook <agent> <event>
+ once per machine: a global hook in each agent → oss-sidecar hook <agent> <event>
 ```
 
 ## Lessons from hand-built sidecars
@@ -95,7 +95,7 @@ is a problem such a setup showed, and the design's answer.
 | A generated copy of `settings.local.json` drifts from its template, since Claude Code rewrites the file when you save a permission with "Yes, and don't ask again" (docs) | The tool inserts only the keys it owns and keeps the rest |
 | A translation guard that compares snapshots within a session forgets everything when the session ends | Keep a persistent record, with the digests of both source and translation, and take from the snapshot guard only "check what this session wrote" |
 | A guard hooked into one agent misses writes from the others | All three agents' hooks call the same implementation, and `tr status` finds what changed by hand |
-| Listing sidecars in Codex's user-level `writable_roots` lets every Codex session, in any repository, write each listed sidecar, and every new sidecar needs a global edit | No global edit per sidecar. `sidecar codex` grants a new Codex session the checkout's sidecar with `--add-dir`, and in a trusted checkout the generated `.codex/config.toml` does the same for launches that bypass it. Resumed Codex sessions and Antigravity are not confined this way; see [Codex write access](#codex-write-access) |
+| Listing sidecars in Codex's user-level `writable_roots` lets every Codex session, in any repository, write each listed sidecar, and every new sidecar needs a global edit | No global edit per sidecar. `oss-sidecar codex` grants a new Codex session the checkout's sidecar with `--add-dir`, and in a trusted checkout the generated `.codex/config.toml` does the same for launches that bypass it. Resumed Codex sessions and Antigravity are not confined this way; see [Codex write access](#codex-write-access) |
 | Connection files made by a bootstrap script are missing in a new worktree until the script runs again there | The link lives where all worktrees share it |
 
 ## Manifest
@@ -125,12 +125,10 @@ forbid = ["handoff/"]
   chose, each as its `## ` heading reads: no surrounding space or tab, and no
   closing `#`s. It may also set `max_section_lines`, a positive integer, the
   most lines `handoff lint` allows in a section; without it, sections have no
-  limit, and the built-in template sets none. Older versions of the tool report
-  the key as unknown, and their `new` and `adopt --template` refuse a template
-  that sets it. `[translations]` takes a BCP 47 `lang` and a non-empty `suffix`,
-  inserted before `.md`, with no path separator or control character. The guard
-  runs in every linked clone; `[guard] forbid` only adds words, each a
-  non-empty, one-line, case-sensitive literal.
+  limit, and the built-in template sets none. `[translations]` takes a BCP 47
+  `lang` and a non-empty `suffix`, inserted before `.md`, with no path separator
+  or control character. The guard runs in every linked clone; `[guard] forbid`
+  only adds words, each a non-empty, one-line, case-sensitive literal.
 - **Not in the manifest.** The link, command permissions (see
   [Permissions](#permissions)), which agents to connect, the default branch, and
   the template it came from.
@@ -142,8 +140,8 @@ forbid = ["handoff/"]
   checks the link, runs the guard, and points the agent at `config.md` and the
   branch's note, with its freshness unknown; Codex gets the content of
   `config.md` as under [Injected context](#injected-context). It runs no other
-  module and repairs nothing, `link` and `sidecar codex` refuse, and `doctor`
-  says to upgrade.
+  module and repairs nothing, `link` and `oss-sidecar codex` refuse, and
+  `doctor` says to upgrade.
 - **Invalid content.** Hooks ignore unknown keys, and `doctor` names them; in a
   newer version, it asks for an upgrade instead. An invalid value turns its
   module off in hooks and makes `link` fail. An invalid `[guard]`, or a link the
@@ -201,17 +199,17 @@ The tool records the link as
   paths, with symlinks and `..` resolved, the sidecar must not be the home
   directory or contain it, must not be inside or contain the checkout or any of
   its worktrees, and must be owned by you. Otherwise the hooks inject nothing
-  and repair nothing, and tell you in one line to run `sidecar doctor`, which
-  says why. Hooks repair only toward the sidecar the ownership record names, the
-  one the last explicit `link` verified; a link that names another directory is
-  reported, and only an explicit `link` follows it.
+  and repair nothing, and tell you in one line to run `oss-sidecar doctor`,
+  which says why. Hooks repair only toward the sidecar the ownership record
+  names, the one the last explicit `link` verified; a link that names another
+  directory is reported, and only an explicit `link` follows it.
 
 ### Connection per agent
 
 | | Instructions | Write access to the sidecar |
 | --- | --- | --- |
 | Claude Code | Nothing in the checkout. The global hook injects the paths of `config.md` and the current branch's handoff at SessionStart. Told the path in the wording under [Injected context](#injected-context), the model read `config.md` before its first write and followed a rule written only there, in each of three runs (measured: `claude-pointer-read-strong`; a milder wording also worked: `claude-pointer-read-inject`). It also followed a rule on how each reply ends, in the final reply of the first turn after a request to write a file, in each of three runs (measured: `claude-pointer-read-reply-strong`). A `CLAUDE.local.md` would stop Claude Code from reading the project's `AGENTS.md` under the default Project instructions setting, `claude-md-or-agents-md` (docs; measured: `claude-agents-md-local-user-settings`) | `permissions.additionalDirectories` in `.claude/settings.local.json`. Edits there still follow the permission mode (docs) |
-| Codex | Nothing in the checkout. At SessionStart the global hook injects the branch's handoff path and `config.md` wrapped as Codex wraps `AGENTS.md`. It gives the file's path when the content cannot go inline (see [Injected context](#injected-context)). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the comparison of injection methods | `--add-dir` through `sidecar codex`, and the checkout's `.codex/config.toml` for launches that bypass it when the checkout is trusted. See [Codex write access](#codex-write-access) |
+| Codex | Nothing in the checkout. At SessionStart the global hook injects the branch's handoff path and `config.md` wrapped as Codex wraps `AGENTS.md`. It gives the file's path when the content cannot go inline (see [Injected context](#injected-context)). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the comparison of injection methods | `--add-dir` through `oss-sidecar codex`, and the checkout's `.codex/config.toml` for launches that bypass it when the checkout is trusted. See [Codex write access](#codex-write-access) |
 | Antigravity | An ignored `GEMINI.md`, a symlink to `config.md`. It is read alongside `AGENTS.md`, also as a symlink to a file outside the workspace (measured: `agy-rules-regular`, `agy-rules-symlink`). Asked for work that did not mention it, the model followed a rule written only in `config.md` in each of three runs under each of three conditions: a rule on a greeting's wording, and a rule on how each reply ends, after a request to write a file and after a question (measured in the first turn of a session, with 1.5.23 in eight runs and in one during which it updated itself from 1.5.22: `agy-pointer-read-*-rules`). Antigravity truncates a rule file at 24,000 bytes (docs bundled with 1.5.18), so `doctor` warns about a longer `config.md`. The current branch's handoff path and verdict come by SessionStart injection, once per conversation (see [Event mapping](#event-mapping)) | None needed where measured. In print mode (`agy -p`), the `write_file` tool of 1.5.18 wrote outside the workspace without `--add-dir` or a prompt, both to a directory beside the workspace and to the system temp directory, which is outside `trustedWorkspaces` (measured: `agy-write-*`). Interactive mode, an untrusted launch workspace, the IDE and Antigravity 2.0 are not measured |
 
 Which of the project's instruction files Claude Code reads stays its own choice.
@@ -279,8 +277,8 @@ These are the user's own instructions for this project, from <config.md path> in
   launch: when the worktree's `GEMINI.md` is not a symlink to `config.md`.
 - **Codex** also gets: "Writing the sidecar needs a grant. If a write there
   fails with `operation not permitted`, say so and suggest restarting through
-  `sidecar codex`." The hook cannot tell whether the session has the grant (see
-  [Operation](#operation)).
+  `oss-sidecar codex`." The hook cannot tell whether the session has the grant
+  (see [Operation](#operation)).
 - **Notices for you**, such as uncommitted changes to `config.md`, go through
   the agent's notice channel, not this text (see
   [Event mapping](#event-mapping)). Antigravity has none at SessionStart, so
@@ -314,13 +312,13 @@ These are the user's own instructions for this project, from <config.md path> in
   instead.
 - `git stash --all` and `git clean -fdX` remove ignored connection files as
   well, `settings.local.json` among them. The next session start reports the
-  items the tool had made there, and `sidecar link` makes them again with the
-  Claude Code entries, since hooks never write `settings.local.json` and make
-  again only what the record does not list. `stash pop` puts the symlinks back
-  (measured: `git-ignore`). The stash keeps them as Git objects, symlink targets
-  included, so popping it after `unlink` brings back items the tool no longer
-  records, which new sessions then read. `unlink` lists the stash entries that
-  hold a connection path.
+  items the tool had made there, and `oss-sidecar link` makes them again with
+  the Claude Code entries, since hooks never write `settings.local.json` and
+  make again only what the record does not list. `stash pop` puts the symlinks
+  back (measured: `git-ignore`). The stash keeps them as Git objects, symlink
+  targets included, so popping it after `unlink` brings back items the tool no
+  longer records, which new sessions then read. `unlink` lists the stash entries
+  that hold a connection path.
 
 ### Ownership
 
@@ -354,17 +352,17 @@ These are the user's own instructions for this project, from <config.md path> in
   again. To replace one, it removes the old item and creates the new one without
   overwriting, so what someone puts there in between stays.
 - **Changes after the tool wrote an item.** In a `.codex/` the record shows the
-  tool created, a hook restores only `config.toml`, moving a changed one into
-  the sidecar's `.state/` under a name for the clone and the worktree, and
-  reports any other file there; `sidecar link` moves those. Each goes by one
-  rename into a new directory of its own. When `.state/` is on another file
-  system, the file stays and the tool says so: a copy removed afterwards would
-  lose what was written to the original meanwhile. The tool moves content only
-  into a `.state/` that is ignored and untracked in the sidecar. A replaced
-  `.codex/` directory is reported instead. A missing instruction symlink is
-  reported, and `sidecar link` makes it again; one that leads elsewhere than the
-  record says is foreign. A missing entry in `settings.local.json` is reported;
-  hooks never write that file.
+  tool created, a hook restores only `config.toml`, moving a changed one, or
+  whatever else is there, into the sidecar's `.state/` under a name for the
+  clone and the worktree, and reports any other file there; `oss-sidecar link`
+  moves those. Each goes by one rename into a new directory of its own. When
+  `.state/` is on another file system, the file stays and the tool says so: a
+  copy removed afterwards would lose what was written to the original meanwhile.
+  The tool moves content only into a `.state/` that is ignored and untracked in
+  the sidecar. A replaced `.codex/` directory is reported instead. A missing
+  instruction symlink is reported, and `oss-sidecar link` makes it again; one
+  that leads elsewhere than the record says is foreign. A missing entry in
+  `settings.local.json` is reported; hooks never write that file.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -377,8 +375,8 @@ These are the user's own instructions for this project, from <config.md path> in
   without asking, and the turn ended with no reply (measured:
   `agy-pointer-read-greeting-strong`,
   `agy-pointer-read-greeting-strong-no-add-dir`). `link` and `doctor` also
-  report a hand-built `CLAUDE.local.md` that points into the sidecar, since it
-  can stop Claude Code from reading `AGENTS.md`.
+  report a hand-built `CLAUDE.local.md` or `AGENTS.override.md` that points into
+  the sidecar; the first can stop Claude Code from reading `AGENTS.md`.
 - **Relinking.** When the sidecar moves, `link` replaces, in every worktree it
   can reach, the owned items whose fingerprint names the previous sidecar. It
   puts the new path into the common record last. Until then the record names the
@@ -423,7 +421,7 @@ it in every worktree. On Windows, when the repository root is the home
 directory, or when the root or its `.git` or `.claude` is not owned by you, it
 keeps the file with each working directory instead (docs). The tool writes the
 file where Claude Code reads it; in those cases a new worktree has no entry
-until `sidecar link` runs there. The docs describe saved `allow` rules;
+until `oss-sidecar link` runs there. The docs describe saved `allow` rules;
 `additionalDirectories` in the main checkout's file applied as well, in a
 `git worktree add` worktree and in one `claude --worktree` created (measured:
 `claude-worktree-local-*`). Claude Code applies an untracked file without the
@@ -441,7 +439,7 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
 
 ### Unlinking
 
-- **Scope.** `sidecar unlink` acts on the whole clone, from any of its
+- **Scope.** `oss-sidecar unlink` acts on the whole clone, from any of its
   worktrees, since the link is shared. It works from the ownership records
   alone, so it also works after the sidecar was moved or deleted, and can run
   again after a partial failure. `unlink --dry-run` prints what it would do.
@@ -575,12 +573,12 @@ Each agent's user configuration registers one entry, once per machine:
 - Codex: `~/.codex/hooks.json`
 - Antigravity: a named entry in `~/.gemini/config/hooks.json`
 
-Every entry runs the short shell prelude that `sidecar setup <agent>` prints,
-which calls `sidecar hook <agent> <event>`. Claude Code and Codex register
-SessionStart, UserPromptSubmit, PostToolUse and Stop; Antigravity registers
-SessionStart, PreInvocation, PostToolUse and Stop. The SessionStart entries of
-Claude Code and Codex have no matcher, so they also run on `resume`, `clear`,
-`compact` and `fork` (docs, source).
+Every entry runs the short shell prelude that `oss-sidecar setup <agent>`
+prints, which calls `oss-sidecar hook <agent> <event>`. Claude Code and Codex
+register SessionStart, UserPromptSubmit, PostToolUse and Stop; Antigravity
+registers SessionStart, PreInvocation, PostToolUse and Stop. The SessionStart
+entries of Claude Code and Codex have no matcher, so they also run on `resume`,
+`clear`, `compact` and `fork` (docs, source).
 
 Compared with hooks in each checkout:
 
@@ -597,16 +595,15 @@ It runs `git config --local --get oss-sidecar.store` in its working directory
 and, in Claude Code, also in `CLAUDE_PROJECT_DIR`, since the working directory
 follows the model's `cd` (see [Event mapping](#event-mapping)); when neither has
 a link, it exits 0 without starting the tool. `--local` keeps a value from
-global
-config, the environment or `git -c` from being taken as a link. The prelude runs
-its lookups without the variables `git rev-parse --local-env-vars` lists, such
-as `GIT_DIR`, and the tool clears them for its own Git commands, so that an
-agent started with them reads its workspace and not the repository they name.
-The prelude drops them with `env -u` rather than `unset`, since Codex may run it
-through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks in the
-directory of `hooks.json` and names the workspace only in the payload, so its
-prelude always starts the tool, which reads `cwd` and `workspacePaths` and exits
-early; `python3 -I -S` reading a small JSON object took about 10 ms.
+global config, the environment or `git -c` from being taken as a link. The
+prelude runs its lookups without the variables `git rev-parse --local-env-vars`
+lists, such as `GIT_DIR`, and the tool clears them for its own Git commands, so
+that an agent started with them reads its workspace and not the repository they
+name. The prelude drops them with `env -u` rather than `unset`, since Codex may
+run it through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks
+in the directory of `hooks.json` and names the workspace only in the payload, so
+its prelude always starts the tool, which reads `cwd` and `workspacePaths` and
+exits early.
 
 Codex runs the command through the user's shell with `-c`, not as a login shell,
 so the startup file every shell of that kind reads, such as zsh's `.zshenv`,
@@ -639,13 +636,13 @@ where the two are the same.
   missing objects over the network and writing packs; a command that needs them
   fails instead. Clean filters you configured still run when `git status`
   compares a file. The starting budgets are 5 seconds for SessionStart and Stop,
-  and 2 seconds for PostToolUse and for Antigravity's PreInvocation, which runs
-  before every model call. They are ceilings, to be replaced by measured values;
-  the normal path has to be much faster.
+  and 2 seconds for UserPromptSubmit, PostToolUse and Antigravity's
+  PreInvocation, which runs before every model call. They are ceilings, to be
+  replaced by measured values; the normal path has to be much faster.
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
-  1.5.18). `sidecar setup` sets it 2 seconds above the budget, rounded up, for
-  hangs the dispatcher cannot catch, such as the tool failing to start. The
+  1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, rounded up,
+  for hangs the dispatcher cannot catch, such as the tool failing to start. The
   prelude starts the tool with `exec`, so that timeout reaches the tool and not
   only the shell. Codex hashes the timeout into the hook's identity, so changing
   it later means reviewing the hook again (source).
@@ -653,18 +650,18 @@ where the two are the same.
   dispatcher exits 0 and prints `{}`, or the context prepared so far, such as
   SessionStart's or the notices held for the call (below). When a link exists
   but fails its check, or a call fails, the output also carries one line for
-  you through the agent's notice channel, naming `sidecar doctor`; nothing
-  about the failure reaches the model. An exit code alone is not neutral:
-  exit 2 turns a Codex Stop hook's stderr into a continuation prompt, and plain
-  text on stdout from a SessionStart hook reaches the model in Claude
-  Code and Codex (docs, source). So the prelude exits 0 when the executable is
-  missing, and `setup` refuses a path that is not an executable file. Every
-  released version keeps the `hook` subcommand, so an executable that is there
-  understands the call. Only the dispatcher writes stdout, once, as one JSON
-  object in UTF-8; its fields and values count, not its spacing, key order or
-  escapes. Child output never reaches it. A checkout or sidecar path that is not
-  valid UTF-8 cannot be told to the agent, so the context is dropped. Once the
-  link is verified, and if time remains, the failure is appended to
+  you through the agent's notice channel, naming `oss-sidecar doctor`; nothing
+  about the failure reaches the model. An exit code alone is not neutral: exit 2
+  turns a Codex Stop hook's stderr into a continuation prompt, and plain text on
+  stdout from a SessionStart hook reaches the model in Claude Code and Codex
+  (docs, source). So the prelude exits 0 when the executable is missing, and
+  `setup` refuses a path that is not an executable file. Every released version
+  keeps the `hook` subcommand, so an executable that is there understands the
+  call. Only the dispatcher writes stdout, once, as one JSON object in UTF-8;
+  its fields and values count, not its spacing, key order or escapes. Child
+  output never reaches it. A checkout or sidecar path that is not valid UTF-8
+  cannot be told to the agent, so the context is dropped. Once the link is
+  verified, and if time remains, the failure is appended to
   `.state/hook-errors.log` in the sidecar, when `.state/` is ignored and
   untracked there and neither it nor the log is a symlink, and `doctor` reports
   it.
@@ -677,8 +674,9 @@ where the two are the same.
   context is the only way a session learns of the sidecar (see
   [Connection per agent](#connection-per-agent)).
 - **Heavy work stays out of hooks.** A full scan of the translations belongs to
-  `sidecar tr status` and `doctor`, and a repair that needs more than replacing
-  a small file belongs to `sidecar link`. Hooks start no background process.
+  `oss-sidecar tr status` and `doctor`, and a repair that needs more than
+  replacing a small file belongs to `oss-sidecar link`. Hooks start no
+  background process.
 - **State.** Hook state lives in the sidecar's `.state/`, one file per session,
   `.state/sessions/<agent>-<session id>.json`: the documents the session wrote
   with their digests, the notices given per turn, the changed Markdown files as
@@ -740,7 +738,7 @@ changed, it took about 50 ms with warm caches (measured by hand).
 
 ## Codex write access
 
-**Decision:** `sidecar codex` starts Codex with `--add-dir <sidecar>`, which
+**Decision:** `oss-sidecar codex` starts Codex with `--add-dir <sidecar>`, which
 works without trust. The tool also generates the checkout's
 `.codex/config.toml`, which gives launches that bypass the wrapper the same
 grant, but only in a checkout you have already trusted. The tool never asks you
@@ -754,7 +752,7 @@ there. Writing the handoff or translations needs a grant.
 | Option | What it is | Outcome |
 | --- | --- | --- |
 | 1 | User-level `writable_roots` found by globbing for sidecar manifests | Rejected. Every session could write every sidecar |
-| 2 | Start Codex with `--add-dir <sidecar>` | Always used by `sidecar codex`. It works without trust (measured: `codex-write-add-dir`). Sessions started without the wrapper, such as from the desktop app, miss it |
+| 2 | Start Codex with `--add-dir <sidecar>` | Always used by `oss-sidecar codex`. It works without trust (measured: `codex-write-add-dir`). Sessions started without the wrapper, such as from the desktop app, miss it |
 | 3 | `writable_roots = [<sidecar>]` in the checkout's `.codex/config.toml` | Generated, and in effect only where the checkout is trusted (measured: `codex-project-trust`). It covers launches that bypass the wrapper, the desktop app's included (measured with the app 26.1201.41126) |
 | 4 | No standing grant; `on-request` approval with automatic review of each write | Rejected. Whether a write succeeds depends on each review |
 
@@ -819,16 +817,16 @@ accept it as a repository, as in a broken nested repository, Codex loaded
 neither the `.codex/` in that directory nor the one in the enclosing
 repository's root, though the enclosing one was trusted (measured); from the
 source, Codex takes that directory as the project root, while Git takes the
-enclosing one. `doctor` and `sidecar codex` go by Git there. So `doctor` lists
-that directory's `.codex/` by the trust of the enclosing repository, and
-`sidecar codex` counts from Git's top level: with the default markers, started
-below such a directory, it checks every `.codex/` Codex would load there and
-more (source). A linked worktree has a main checkout's root only while its Git
-metadata leads there and back. The tool tries the same keys in the same order
-and matches them exactly, as on macOS and Linux, without the lowercase try on
-Windows (source); `codex-trust-order` records the level the tool decides beside
-the layers Codex loads, not the key either takes it from. It reads only the
-user's `config.toml`, not `/etc/codex/config.toml`, a profile or managed
+enclosing one. `doctor` and `oss-sidecar codex` go by Git there. So `doctor`
+lists that directory's `.codex/` by the trust of the enclosing repository, and
+`oss-sidecar codex` counts from Git's top level: with the default markers,
+started below such a directory, it checks every `.codex/` Codex would load there
+and more (source). A linked worktree has a main checkout's root only while its
+Git metadata leads there and back. The tool tries the same keys in the same
+order and matches them exactly, as on macOS and Linux, without the lowercase try
+on Windows (source); `codex-trust-order` records the level the tool decides
+beside the layers Codex loads, not the key either takes it from. It reads only
+the user's `config.toml`, not `/etc/codex/config.toml`, a profile or managed
 settings, and when `project_root_markers` is set there, `doctor` says it cannot
 tell and the hooks do not warn.
 
@@ -911,21 +909,21 @@ other keys, another root, `rules/`, a symlink, or any other file.
 - **Hooks.** At session start in every agent, and at Claude Code's PostToolUse
   and Stop, the hook compares `.codex/` with the expected content. When it
   differs in a `.codex/` the record shows the tool created, the hook restores
-  `config.toml` and reports any other foreign file for `sidecar link` to move
-  (see [Ownership](#ownership)); otherwise it only reports. Restoring writes
-  only what the link implies, so it fits invariant 6. In Codex, the session that
-  sees the change has already loaded it; the restore protects the next one. A
-  shell command can change `.codex/` too, so Claude Code's PostToolUse looks
-  after every call of the tools it is registered for, `Write`, `Edit` and
-  `Bash`, not only after a file tool's write; a change through another tool,
-  such as an MCP tool, is restored at Stop. It finds the worktree by looking for
-  `.git` upward, as Git does, and compares the recorded fingerprint and digest
-  with the directory, starting Git and checking the link only when they differ.
-  A problem the hook cannot fix, such as another file in `.codex/`, is told when
-  it first appears, and again only after it cleared; each session start tells
-  them all. In Claude Code 2.1.335, a change made outside any session was
-  restored at the next session start, and the changed file moved to the
-  sidecar's `.state/` (measured).
+  `config.toml` and reports any other foreign file for `oss-sidecar link` to
+  move (see [Ownership](#ownership)); otherwise it only reports. Restoring
+  writes only what the link implies, so it fits invariant 6. In Codex, the
+  session that sees the change has already loaded it; the restore protects the
+  next one. A shell command can change `.codex/` too, so Claude Code's
+  PostToolUse looks after every call of the tools it is registered for, `Write`,
+  `Edit` and `Bash`, not only after a file tool's write; a change through
+  another tool, such as an MCP tool, is restored at Stop. It finds the worktree
+  by looking for `.git` upward, as Git does, and compares the recorded
+  fingerprint and digest with the directory, starting Git and checking the link
+  only when they differ. A problem the hook cannot fix, such as another file in
+  `.codex/`, is told when it first appears, and again only after it cleared;
+  each session start tells them all. In Claude Code 2.1.335, a change made
+  outside any session was restored at the next session start, and the changed
+  file moved to the sidecar's `.state/` (measured).
 - **Branches.** When the current branch tracks `.codex/` and the checkout is
   trusted, the hook and `doctor` warn that Codex loads it. In `doctor` the
   warning does not change the exit status, since a project may keep a `.codex/`
@@ -936,11 +934,11 @@ other keys, another root, `rules/`, a symlink, or any other file.
   the repair, which a file staged unchanged would not stir. It goes by the trust
   of the worktree's root; a tracked `.codex/` below the root in a directory
   trusted on its own is left to `doctor`.
-- **`sidecar codex`** checks `.codex/` before it starts Codex. It checks every
-  `.codex/` from the checkout root down to the directory it starts in, refuses
-  while one holds untracked foreign content, shows it with the reason, and
-  points to `sidecar link`, or to plain `codex` for what the project needs
-  there. It looks at what is on disk, without following symlinks: anything
+- **`oss-sidecar codex`** checks `.codex/` before it starts Codex. It checks
+  every `.codex/` from the checkout root down to the directory it starts in,
+  refuses while one holds untracked foreign content, shows it with the reason,
+  and points to `oss-sidecar link`, or to plain `codex` for what the project
+  needs there. It looks at what is on disk, without following symlinks: anything
   untracked but the tool's own `config.toml` in the root's `.codex/` is foreign,
   an empty directory included, and so is a symlink, tracked or not, since Codex
   loads what it leads to. In a linked worktree it also checks the main
@@ -975,19 +973,20 @@ other keys, another root, `rules/`, a symlink, or any other file.
   that Git ignores, since Codex loads a `.codex/` regardless of ignore rules,
   but not in another repository or worktree below the root, nor one without a
   file in it. A directory that Git may not list is passed over. Files that are
-  not tracked, for which `sidecar codex` refuses to start there, need attention
-  where Codex trusts the `.codex/` and are noted elsewhere, and so are those but
-  the tool's `config.toml` beside what the branch tracks at the root; what the
-  branch tracks is told like the root's. When what Codex trusts is not known, as
-  with `project_root_markers` or a `config.toml` that does not read, `doctor`
-  says so once, which counts as not checked, and notes the untracked ones.
+  not tracked, for which `oss-sidecar codex` refuses to start there, need
+  attention where Codex trusts the `.codex/` and are noted elsewhere, and so are
+  those but the tool's `config.toml` beside what the branch tracks at the root;
+  what the branch tracks is told like the root's. When what Codex trusts is not
+  known, as with `project_root_markers` or a `config.toml` that does not read,
+  `doctor` says so once, which counts as not checked, and notes the untracked
+  ones.
 
 ### Operation
 
 - **`link`** generates `.codex/config.toml`, hides it with `.git/info/exclude`,
   and adds the Claude Code deny entry. The tool does not grant trust (invariant
   5), and does not ask you to.
-- **`sidecar codex [args...]`** checks `.codex/`, then starts Codex with
+- **`oss-sidecar codex [args...]`** checks `.codex/`, then starts Codex with
   `--add-dir <sidecar>` for a new session: no subcommand, or `exec` without
   `resume` or `fork`, whether or not option 3 is in effect. `--add-dir` adds a
   writable root; whether a session writes at all follows its sandbox, so one in
@@ -1043,11 +1042,11 @@ other keys, another root, `rules/`, a symlink, or any other file.
   thread of a worktree it created, the hook created `.codex/` at SessionStart
   and the first turn already had the grant (measured twice, below; why is not
   known). Where the project tracks `.codex/`, it holds only while the tool's
-  file happens to be there. A session started through `sidecar codex` has the
-  grant in each case.
+  file happens to be there. A session started through `oss-sidecar codex` has
+  the grant in each case.
 - **The SessionStart injection** cannot tell whether the session has the grant,
   so it says how to notice: a write refused with `operation not permitted` means
-  no grant, and restarting through `sidecar codex` fixes that (see
+  no grant, and restarting through `oss-sidecar codex` fixes that (see
   [Injected context](#injected-context)).
 - **Launches that bypass the wrapper.** A new session started from the desktop
   app, or by a tool that runs plain `codex`, has the grant only through option
@@ -1069,8 +1068,8 @@ other keys, another root, `rules/`, a symlink, or any other file.
   flags kept a root given by `--add-dir` (measured: `codex-resume-add-dir`).
   Herdr 0.9.5 starts Codex as plain `codex` and restores it with
   `codex resume <id>` and no other flags, also a session started with
-  `sidecar codex`; the TUI so resumed kept a root given by `--add-dir` (measured
-  by hand, under
+  `oss-sidecar codex`; the TUI so resumed kept a root given by `--add-dir`
+  (measured by hand, under
   [What was measured](#what-was-measured-codex-cli-01720-unless-noted)).
 - **A resumed session keeps its grant.** After a session wrote the sidecar,
   deleting `.codex/config.toml` removed the sidecar from the roots of new
@@ -1082,9 +1081,9 @@ other keys, another root, `rules/`, a symlink, or any other file.
   (measured: `agy-write-*`), so it could change `.codex/`, or Codex's user
   configuration, regardless of this design (not tried). Codex does not protect
   `.claude/settings.local.json` (source); hooks report a missing entry of the
-  tool's there, `sidecar link` restores it, and no other key is checked. A
+  tool's there, `oss-sidecar link` restores it, and no other key is checked. A
   change made between two hook events reaches the next Codex launch that
-  bypasses `sidecar codex`.
+  bypasses `oss-sidecar codex`.
 
 ## Codex instructions
 
@@ -1096,8 +1095,8 @@ same path (see [Connection per agent](#connection-per-agent)).
 
 - The hook has no matcher, so it runs for every source: `startup`, `resume`,
   `clear`, `compact` and `fork`.
-- Each time, it looks up `git config --local --get oss-sidecar.store` from the
-  payload's `cwd`. In an unlinked repository it returns nothing; when the link
+- Each time, it looks up `git config --local --get oss-sidecar.store` in its
+  working directory. In an unlinked repository it returns nothing; when the link
   fails its check, it returns no context and gives you the one-line notice (see
   [Deadlines and failures](#deadlines-and-failures)).
 - In a linked one, it returns the text under
@@ -1214,27 +1213,28 @@ same path (see [Connection per agent](#connection-per-agent)).
   `sessionStartSource: "clear"`, the value the protocol offers besides
   `startup`, ran SessionStart in its first turn, and a manual compaction
   (`thread/compact/start`) ran it again at the start of the next turn. The hook
-  there was the one `sidecar setup codex` registers in `~/.codex/hooks.json`,
-  seen in Codex's `hook/started` notifications; the payload's `source` was not
-  seen there (`codex-config-app-*`); the TUI's is below.
-- With codex-cli 0.174.0, in the TUI started with `sidecar codex` in a trusted
-  checkout linked by `sidecar new`, with the same hook and the 7 KB file, twice,
-  by hand: the injection was in the transcript before the first turn. `/compact`
-  added none while it compacted, and the next turn began with the injection
-  again. `/clear` started a new thread, whose first turn began with the
-  injection. Each injection reached the transcript whole, and in each run all
-  three replies ended with the rule's line. In the second run, a SessionStart
-  hook registered last in `~/.codex/hooks.json` for that run, which returned
-  nothing, logged the payloads: `source` was `startup`; then `compact` with the
-  same `session_id`, whose injection came at the start of the next turn; then
-  `clear` with a new one (measured). No scenario reproduces this, so
+  there was the one `oss-sidecar setup codex` registers in
+  `~/.codex/hooks.json`, seen in Codex's `hook/started` notifications; the
+  payload's `source` was not seen there (`codex-config-app-*`); the TUI's is
+  below.
+- With codex-cli 0.174.0, in the TUI started with `oss-sidecar codex` in a
+  trusted checkout linked by `oss-sidecar new`, with the same hook and the 7 KB
+  file, twice, by hand: the injection was in the transcript before the first
+  turn. `/compact` added none while it compacted, and the next turn began with
+  the injection again. `/clear` started a new thread, whose first turn began
+  with the injection. Each injection reached the transcript whole, and in each
+  run all three replies ended with the rule's line. In the second run, a
+  SessionStart hook registered last in `~/.codex/hooks.json` for that run, which
+  returned nothing, logged the payloads: `source` was `startup`; then `compact`
+  with the same `session_id`, whose injection came at the start of the next
+  turn; then `clear` with a new one (measured). No scenario reproduces this, so
   `probes/compare.py status` does not list it; check it again by hand when Codex
   changes.
 - In the desktop app 26.1201.41126, whose bundled Codex is 0.174.0-alpha.17,
   once, by hand, with the same hook and the 7 KB file in a checkout linked by
-  `sidecar new`, added as a project, trusted, and started without the wrapper:
-  the injection was in the transcript before the first turn. Every turn ran with
-  the sidecar among its writable roots, from the checkout's
+  `oss-sidecar new`, added as a project, trusted, and started without the
+  wrapper: the injection was in the transcript before the first turn. Every turn
+  ran with the sidecar among its writable roots, from the checkout's
   `.codex/config.toml`. With `approval_policy` set to `on-request` and
   `approvals_reviewer` to `auto_review`, from the user's configuration, a
   command in the sandbox that did not ask to escalate wrote a file there; no
@@ -1279,33 +1279,34 @@ same path (see [Connection per agent](#connection-per-agent)).
   (measured).
 - With codex-cli 0.174.0 and Herdr 0.9.5, once, by hand, in a separate Herdr
   session, with the same hook and the 7 KB file in checkouts linked by
-  `sidecar new` and trusted at Codex's prompt: `herdr agent start --kind codex`
-  typed plain `codex` at the pane's shell. The injection was in the transcript
-  before the first turn, the sidecar was among the writable roots of every turn
-  from the checkout's `.codex/config.toml`, and a command in the sandbox wrote
-  there without asking. When the Herdr session was stopped and attached again,
-  Herdr ran `codex resume <id>` with no other flags at each Codex pane's shell,
-  the one started with `sidecar codex` included. The thread went on in the same
-  transcript, its next turn began with the injection again, and the sidecar was
-  still among the writable roots. A Codex started as
-  `sidecar codex --add-dir <dir>`, with a directory the checkout's file does not
-  name, still had that directory among its writable roots after the restore, and
-  a command in the sandbox wrote there without asking. The replies in the first
-  checkout all ended with the rule's line; those of the thread started as
-  `sidecar codex --add-dir <dir>`, whose first request wrote in that directory,
-  did not, before or after the restore, though its injection held the rule.
-  Codex's trust prompt offered only `Trust and continue` and a way back to its
-  Agent command center, which started no session in the checkout and saved no
-  decision. Running the tool's SessionStart hook by hand after removing the
-  checkout's `.codex/config.toml`, or after setting its writable roots to none,
-  wrote the original file back, so a restore without option 3 was not set up
-  this way (measured).
+  `oss-sidecar new` and trusted at Codex's prompt:
+  `herdr agent start --kind codex` typed plain `codex` at the pane's shell. The
+  injection was in the transcript before the first turn, the sidecar was among
+  the writable roots of every turn from the checkout's `.codex/config.toml`, and
+  a command in the sandbox wrote there without asking. When the Herdr session
+  was stopped and attached again, Herdr ran `codex resume <id>` with no other
+  flags at each Codex pane's shell, the one started with `oss-sidecar codex`
+  included. The thread went on in the same transcript, its next turn began with
+  the injection again, and the sidecar was still among the writable roots. A
+  Codex started as `oss-sidecar codex --add-dir <dir>`, with a directory the
+  checkout's file does not name, still had that directory among its writable
+  roots after the restore, and a command in the sandbox wrote there without
+  asking. The replies in the first checkout all ended with the rule's line;
+  those of the thread started as `oss-sidecar codex --add-dir <dir>`, whose
+  first request wrote in that directory, did not, before or after the restore,
+  though its injection held the rule. Codex's trust prompt offered only
+  `Trust and continue` and a way back to its Agent command center, which started
+  no session in the checkout and saved no decision. Running the tool's
+  SessionStart hook by hand after removing the checkout's `.codex/config.toml`,
+  or after setting its writable roots to none, wrote the original file back, so
+  a restore without option 3 was not set up this way (measured).
 - With the same versions, hook, and file, once more, by hand, in a new Herdr
-  session: four threads, started with plain `codex`, with `sidecar codex`, with
-  `sidecar codex --add-dir <dir>`, and in the last form with the first request
-  writing in that directory as in the thread that missed, gave nine replies over
-  two or three turns each, and every one ended with the rule's line. The miss
-  did not recur. The Herdr session was not restored this time (measured).
+  session: four threads, started with plain `codex`, with `oss-sidecar codex`,
+  with `oss-sidecar codex --add-dir <dir>`, and in the last form with the first
+  request writing in that directory as in the thread that missed, gave nine
+  replies over two or three turns each, and every one ended with the rule's
+  line. The miss did not recur. The Herdr session was not restored this time
+  (measured).
 - With the same versions, hook, and file, a third time, by hand, in another new
   Herdr session, with the same four forms: two turns in each thread, then the
   Herdr session stopped and attached again, then two more turns in each restored
@@ -1315,9 +1316,9 @@ same path (see [Connection per agent](#connection-per-agent)).
   sandbox wrote in both without asking. All sixteen final replies, eight of them
   after the restore, ended with the rule's line, so the miss did not recur in
   restored threads either. Codex's short progress messages before each final
-  reply ended with it in the three threads started through `sidecar codex`, but
-  not in the one started as plain `codex`; in the second run, those of all four
-  threads had ended with it (measured).
+  reply ended with it in the three threads started through `oss-sidecar codex`,
+  but not in the one started as plain `codex`; in the second run, those of all
+  four threads had ended with it (measured).
 - With codex-cli 0.173.0, the production text and the 7 KB file with its section
   on replies replaced by three rules on the work itself (a given first line in
   every Markdown file, a given command before the first file change of each
@@ -1345,19 +1346,19 @@ same path (see [Connection per agent](#connection-per-agent)).
   Counted this way, the 0.173.0 runs above are judged the same.
 - With codex-cli 0.174.0, the same three rules in the 7 KB file with the five
   more sections in English, 9,248 bytes in all, and the hook
-  `sidecar setup codex` prints, registered in `~/.codex/hooks.json` and trusted,
-  instead of one given per run, in a checkout linked by `sidecar new`: `doctor`
-  reported `path-only`, and the hook-injected message of each turn, both turns
-  of six runs, carried the pointer to the file and none of its content. The
-  model read the file with its first command in eleven of twelve turns; in the
-  other, the next turn of a run that had read it, it did not read it again. It
-  put every script under `tools/` and ran the command before the first write
-  seen in ten turns. The first line was in six of twelve turns. The misses came
-  from three runs: each skipped the line in its first turn, two of them after
-  running the command, and its next turn left `notes.md` without it; one of them
-  also skipped the command in both turns. Given the path through a hook given
-  per run, with codex-cli 0.173.0 above, the first line was in four of six turns
-  (`codex-config-hook-path`).
+  `oss-sidecar setup codex` prints, registered in `~/.codex/hooks.json` and
+  trusted, instead of one given per run, in a checkout linked by
+  `oss-sidecar new`: `doctor` reported `path-only`, and the hook-injected
+  message of each turn, both turns of six runs, carried the pointer to the file
+  and none of its content. The model read the file with its first command in
+  eleven of twelve turns; in the other, the next turn of a run that had read it,
+  it did not read it again. It put every script under `tools/` and ran the
+  command before the first write seen in ten turns. The first line was in six of
+  twelve turns. The misses came from three runs: each skipped the line in its
+  first turn, two of them after running the command, and its next turn left
+  `notes.md` without it; one of them also skipped the command in both turns.
+  Given the path through a hook given per run, with codex-cli 0.173.0 above, the
+  first line was in four of six turns (`codex-config-hook-path`).
 
 ### Rejected alternatives
 
@@ -1707,27 +1708,28 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   the hook cannot tell it from the session's own; one between turns does not,
   and neither does one that leaves the file clean, such as a fast-forward merge,
   a pull or `git reset --hard`. No base is kept on a detached HEAD, past 200
-  changed Markdown files, when `git status` fails, when it and the digests take
-  longer than a second at the turn's start or 1.5 seconds at Stop, or when the
-  turn's start was not seen, and such a turn's Stop finds no change this way. A
-  change Stop finds is lost when that Stop's `git status` or its look at HEAD
-  fails or runs out of time, or when the Stop passes its deadline before saving,
-  since the next turn takes a new base. Where the agent gives turn ids, a turn
-  start with the id of the turn already noted keeps its base, in case a message
-  sent while a turn runs starts one. A document blocks at most once per write:
-  after Stop has blocked on it, it blocks again only once the session writes it
-  again, so a translation deferred on purpose costs one continuation, not one
-  per later turn. After Stop has continued the turn for it, the notice that it
-  still has no matching translation is shown to you but not held for the next
-  turn, since the model already has the translation's path and command from the
-  continuation; in Antigravity, which has no channel to you, it reaches no one,
-  and you see only the model's reply to the continuation. Held and worded as a
-  request, that notice outweighed a request in the next turn to change no file
-  in 1 of 5 runs in the codex-cli 0.174.0 TUI, and in none of 3 in `codex exec`
-  or of 6 in `claude -p` and the Claude Code 2.1.339 TUI (measured by hand). A
-  document Stop could not continue the turn for gets a notice worded as a fact,
-  held for the next turn, where it reaches the model; in Antigravity that is the
-  only place it goes, which is not measured there. Whether that notice leads the
+  changed Markdown files, when the name of one is not UTF-8, when `git status`
+  fails, when it and the digests take longer than a second at the turn's start
+  or 1.5 seconds at Stop, or when the turn's start was not seen, and such a
+  turn's Stop finds no change this way. A change Stop finds is lost when that
+  Stop's `git status` or its look at HEAD fails or runs out of time, or when the
+  Stop passes its deadline before saving, since the next turn takes a new base.
+  Where the agent gives turn ids, a turn start with the id of the turn already
+  noted keeps its base, in case a message sent while a turn runs starts one. A
+  document blocks at most once per write: after Stop has blocked on it, it
+  blocks again only once the session writes it again, so a translation deferred
+  on purpose costs one continuation, not one per later turn. After Stop has
+  continued the turn for it, the notice that it still has no matching
+  translation is shown to you but not held for the next turn, since the model
+  already has the translation's path and command from the continuation; in
+  Antigravity, which has no channel to you, it reaches no one, and you see only
+  the model's reply to the continuation. Held and worded as a request, that
+  notice outweighed a request in the next turn to change no file in 1 of 5 runs
+  in the codex-cli 0.174.0 TUI, and in none of 3 in `codex exec` or of 6 in
+  `claude -p` and the Claude Code 2.1.339 TUI (measured by hand). A document
+  Stop could not continue the turn for gets a notice worded as a fact, held for
+  the next turn, where it reaches the model; in Antigravity that is the only
+  place it goes, which is not measured there. Whether that notice leads the
   model to write against a request is not measured. Other documents without a
   matching translation, changed after the session's write in a way Stop does not
   count as a write, such as by another worktree, or by a checkout, a merge, a
@@ -1737,18 +1739,19 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   translation comes from; missing; stale, when translations exist only for other
   source versions; modified, when a translation changed after its record;
   excluded by `.untranslated`; or unplaceable, with the reason. What it cannot
-  read it reports as unreadable. It lists the candidates for `tr promote` only
-  when it read every record and translation it looked at. The `tr` commands run
-  in a linked checkout, since the worktree's branch picks the set and its files
-  are the sources; `tr record` takes the worktree that holds the document it
-  names (see Recording). `doctor` reports how many documents of the worktree it
-  runs in are missing, stale, modified or unplaceable.
+  read it reports as unreadable; a document whose name is not UTF-8 leaves all
+  the others unlisted. It lists the candidates for `tr promote` only when it
+  read every record and translation it looked at. The `tr` commands run in a
+  linked checkout, since the worktree's branch picks the set and its files are
+  the sources; `tr record` takes the worktree that holds the document it names
+  (see Recording). `doctor` reports how many documents of the worktree it runs
+  in are missing, stale, modified or unplaceable.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 
 ### guard
 
-- `sidecar guard` runs from Git hooks. It checks a clone that has a link, or
+- `oss-sidecar guard` runs from Git hooks. It checks a clone that has a link, or
   ownership records with entries, so a partial `unlink` leaves it on, and takes
   the sidecar's path from the common record (see [Ownership](#ownership)). Where
   a link exists, it must name that sidecar and pass the check the hooks make
@@ -1767,21 +1770,22 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   `hook.<name>.event` and `hook.<name>.command`, which Git runs from 2.54 on.
   They run beside the hooks in the hook directory, and still run where a
   repository sets its own `core.hooksPath`, as husky does (measured:
-  `git-hooks`). `sidecar setup git` prints the snippet, one `oss-sidecar-<hook>`
-  entry per hook, for `git config --global --edit`; the tool does not edit your
-  Git config. The snippet is a POSIX sh prelude that exits 0 without starting
-  the tool in a repository with no link and no ownership record, and otherwise
-  runs `sidecar guard`. A config-based hook whose command was missing stopped a
-  commit in an unlinked repository; with the prelude, the commit passed there
-  and stopped only where a link or a record existed (measured:
-  `git-guard-edges`). In each clone the guard checks, `doctor` asks
-  `git hook list` which entries run there, from every file of the config, and
-  reports a hook missing, disabled, duplicated, with no executable, or different
-  from what `setup git` prints now. A disabled entry beside one that runs is no
-  problem. A script in the hook directory does not count, whatever it runs. Nor
-  does what only the environment sets for Git, as with `GIT_CONFIG_COUNT`, so
-  `doctor` does not see a hook that is off that way. Where worktrees have their
-  own config, it looks at that of the worktree it runs in.
+  `git-hooks`). `oss-sidecar setup git` prints the snippet, one
+  `oss-sidecar-<hook>` entry per hook, for `git config --global --edit`; the
+  tool does not edit your Git config. The snippet is a POSIX sh prelude that
+  exits 0 without starting the tool in a repository with no link and no
+  ownership record, and otherwise runs `oss-sidecar guard`. A config-based hook
+  whose command was missing stopped a commit in an unlinked repository; with the
+  prelude, the commit passed there and stopped only where a link or a record
+  existed (measured: `git-guard-edges`). In each clone the guard checks,
+  `doctor` asks `git hook list` which entries run there, from every file of the
+  config, and reports a hook missing, disabled, duplicated, with no executable,
+  or different from what `setup git` prints now. A disabled entry beside one
+  that runs is no problem. A script in the hook directory does not count,
+  whatever it runs. Nor does what only the environment sets for Git, as with
+  `GIT_CONFIG_COUNT`, so `doctor` does not see a hook that is off that way.
+  Where worktrees have their own config, it looks at that of the worktree it
+  runs in.
 - **Matches.** The sidecar's absolute path and its `~` form, from the home
   directory as given and as its real path, each also as escaped in a JSON or
   TOML string; the same of the sidecars that the clone was linked to before (see
@@ -1886,59 +1890,16 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     no public ref, the walk went through all 65 commits of the project's
     history and stopped on a word the built-in manifest forbids, which this
     project's own files and messages mention.
-  - **The Python guard on long histories.** A long unpublished history is slow
-    to walk. On a clone of git/git's
-    `master`, with the hook run directly against a local repository (Git 2.54,
-    measured by hand), 3,800 commits above a public ref took 200 seconds with no
-    commit-graph. The hook took 29 minutes over 41,289 commits above a public
-    ref with a commit-graph and 58 minutes without one, run one after the other
-    on the same clone. That guard checked each distinct parent after the first
-    of a merge once with `git for-each-ref --contains` against the public refs,
-    9,744 times in that range. Of its 11,623 merges, 200 were sampled and the
-    check timed alone on the second parent of each: it averaged 4 ms of user
-    time with the commit-graph and 182 ms without one, and without one the
-    averages rose toward the newer part of the sample. Extrapolated, the checks'
-    user time grows by about 29 minutes without the commit-graph, while the
-    hook's user time grew by about 30 minutes; with the commit-graph, the checks
-    are estimated at under a minute of the hook's 11 minutes of user time. With
-    that commit-graph, which Git's automatic maintenance had written once
-    commits were made in the clone, the whole history of 83,252 commits, with no
-    public ref, took about an hour, and a branch of 6 commits above the public
-    ref, 3 of them merges of `master`, took under 2 seconds.
-  - The Python guard asks which merge parents are published with at most one
-    `git rev-list` after the walk. A parent the walk reached is not published,
-    since the walk stops at what is; one it did not reach is held by something
-    the walk stops at, which may be a destination ref rather than a public one,
-    so only those parents go to `git rev-list`, against the public refs. If it
-    fails, each of them is checked on its own with
-    `git for-each-ref --contains`, as at commit time, where `MERGE_HEAD` may
-    name an annotated tag rather than its commit. Like the walk, `git rev-list`
-    trusts commit dates to stop, so in a history whose committer dates run
-    backwards it can take a published parent for one that is not, which only
-    checks more. Run by hand on the same clone, without the guard, one
-    `git rev-list` over all 9,744 parents of the 41,289-commit range took 0.29
-    seconds of user time without the commit-graph and named the same parents
-    published as the checks one by one, run with the commit-graph. So did a
-    made-up chain of 1,949 merges above a public ref, where a destination ref
-    held 490 parents that no public ref held. With this check, the hook over the
-    same 41,289 commits took 29 minutes both with the commit-graph and without
-    one, once each, run one after the other on the same clone on a later day;
-    without one, its user time fell from 41 minutes to 11.
-  - Timed by hand on the same clone and range with the commit-graph, nearly all
-    of the hook's 27 minutes (1,581 of 1,596 seconds) passed in the 136,230 Git
-    processes it started, about 3.3 a commit at 11.6 ms each, timed around each
-    call, and the time per commit hardly changed along the walk. Diffing each
-    commit against its first parent, with `--raw` and then, where that found an
-    entry added or changed, `--numstat`, took 16 minutes. Since the tool had
-    created `.codex/` in that worktree, the guard also checked the type and size
-    of the blobs of the regular files each commit added or changed and read the
-    small ones, to find copies of its items, which took 10 minutes together. The
-    Python guard does this for each batch of up to 256 commits at once, 1,024
-    blobs at a time. Run once more with the batches but before that limit, the
-    hook took 17 minutes with 83,013 Git processes, nearly all of it in the
-    diffs. Apart from the hook, four commands started 300 times each through
-    macOS's `/usr/bin/git`, which looks up the developer tools' Git, took 3.6 to
-    4.7 ms longer on average than when started as that Git directly.
+  - **Long histories.** The guard starts two Git commands for each commit it
+    checks: `git cat-file` for the commit and `git diff-tree` for what it adds.
+    For a merge that adds a match, it also asks with
+    `git rev-list -n1 <parent> --not <public refs>` whether each other parent is
+    published, and compares the merge with those that are. Like the walk,
+    `git rev-list` trusts commit dates to stop, so in a history whose committer
+    dates run backwards it can take a published parent for one that is not,
+    which only checks more. On a clone of git/git, the Rust hook took 70 seconds
+    over 3,800 commits above a public ref, 1,008 of them merges (Git 2.54, on an
+    Apple M4, with a commit-graph, measured by hand once).
   - `--not --remotes` would be wrong: it skips a commit that exists only on
     another remote, such as a private one (measured: `git-hooks`).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
@@ -1954,28 +1915,25 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
 
 ## CLI
 
-The commands below use the installed name `sidecar`; the Rust build is named
-`oss-sidecar`.
-
 ```text
-sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]
-                                                       create a sidecar from the template and link it
-                                                       (--remote creates it private and verifies that before pushing)
-sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]
-                                                       add a manifest to an existing sidecar and link it
-sidecar link [<checkout>] [--allow-name]               create or repair the connection (idempotent)
-sidecar unlink [--dry-run]                             remove the clone's link and the items the tool owns
-sidecar doctor [--global]                              check the manifest, link, ignore rules, ownership records,
-                                                       unfinished unlinks, the sidecar's own ignore rules and visibility,
-                                                       hook registration, Codex write access, handoff and translations
-sidecar hook <agent> <event>                           entrypoint for the hooks
-sidecar handoff check|lint
-sidecar tr status [<src>...] | record <src> --source-sha <sha> | promote [<src>...] [--dry-run] | prune [--dry-run]
-sidecar guard <git-hook> [args...]                     entrypoint for the Git hooks
-sidecar where public [<checkout>]|store                print either path, for scripts in the sidecar
-sidecar codex [args...]                                check .codex/, then start Codex with --add-dir <sidecar>
-sidecar setup <agent>|git [--exe <path>]               print the global hook snippet, or the Git config one
-sidecar --version                                      print the version
+oss-sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]
+                                                           create a sidecar from the template and link it
+                                                           (--remote creates it private and verifies that before pushing)
+oss-sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]
+                                                           add a manifest to an existing sidecar and link it
+oss-sidecar link [<checkout>] [--allow-name]               create or repair the connection (idempotent)
+oss-sidecar unlink [--dry-run]                             remove the clone's link and the items the tool owns
+oss-sidecar doctor [--global]                              check the manifest, link, ignore rules, ownership records,
+                                                           unfinished unlinks, the sidecar's own ignore rules and visibility,
+                                                           hook registration, Codex write access, handoff and translations
+oss-sidecar hook <agent> <event>                           entrypoint for the hooks
+oss-sidecar handoff check|lint
+oss-sidecar tr status [<src>...] | record <src> --source-sha <sha> | promote [<src>...] [--dry-run] | prune [--dry-run]
+oss-sidecar guard <git-hook> [args...]                     entrypoint for the Git hooks
+oss-sidecar where public [<checkout>]|store                print either path, for scripts in the sidecar
+oss-sidecar codex [args...]                                check .codex/, then start Codex with --add-dir <sidecar>
+oss-sidecar setup <agent>|git [--exe <path>]               print the global hook snippet, or the Git config one
+oss-sidecar --version                                      print the version
 ```
 
 - **Where `new` puts the sidecar.** In the main checkout's parent directory,
@@ -2029,7 +1987,7 @@ sidecar --version                                      print the version
   nothing else. With `--remote`, publication comes next, before the link.
 
   It then links as `link` does, under the clone's lock. If linking fails, the
-  sidecar stays, and `sidecar link <checkout>` run from it resumes. `new`,
+  sidecar stays, and `oss-sidecar link <checkout>` run from it resumes. `new`,
   `adopt` and `link` run Git without the variables that select another
   repository, such as `GIT_DIR`.
 
@@ -2068,9 +2026,9 @@ sidecar --version                                      print the version
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry
   for Antigravity. `setup git` prints the [guard](#guard)'s entries for your
   global Git config instead. Each command runs the prelude and then the
-  executable that `--exe` names, or else the `sidecar` on `PATH`, written from
-  `"$HOME"` when it is under the home directory, so the snippet suits any user
-  name. Applying it is yours (invariant 5).
+  executable that `--exe` names, or else the `oss-sidecar` on `PATH`, written
+  from `"$HOME"` when it is under the home directory, so the snippet suits any
+  user name. Applying it is yours (invariant 5).
 
 - **`where`** serves scripts in the sidecar. `where store` prints the sidecar's
   root, from the sidecar or from a linked checkout. `where public` prints the
@@ -2080,13 +2038,13 @@ sidecar --version                                      print the version
   prints its root. The sidecar keeps no list of its clones.
 
 - **Another machine.** Clone both repositories, side by side or with `ghq get`,
-  and run `sidecar link` from the sidecar. Git brings the manifest, `config.md`
-  and the handoff notes, and `link` rebuilds the connection items and their
-  records. Translations, their records and `.state/` are ignored in the sidecar
-  and stay on each machine: a new machine starts with no translations,
-  `tr status` lists every document, and a lost machine takes its translations
-  with it. Hook registration, agent trust and Claude Code's saved permissions
-  are per machine as well.
+  and run `oss-sidecar link` from the sidecar. Git brings the manifest,
+  `config.md` and the handoff notes, and `link` rebuilds the connection items
+  and their records. Translations, their records and `.state/` are ignored in
+  the sidecar and stay on each machine: a new machine starts with no
+  translations, `tr status` lists every document, and a lost machine takes its
+  translations with it. Hook registration, agent trust and Claude Code's saved
+  permissions are per machine as well.
 
 - **`new --remote`** also creates the sidecar's own repository on a GitHub host,
   private, and pushes the first commit to it. Before `new` writes anything, it
@@ -2299,210 +2257,71 @@ sidecar --version                                      print the version
 
 ## Adopting a hand-built sidecar
 
-1. `sidecar adopt` adds a manifest with `version` and `public`, found as `new`
-   finds it. Only the guard is then on. With `--template <name>`, the manifest
-   also takes the template's module tables; nothing else of the template is
-   copied. It needs the sidecar's own `config.md`, and refuses when a manifest
-   already exists, since `sidecar link` is then the command, while `.state/` or
-   `translations/` is tracked in the sidecar, or while something else, such as a
-   symlink, is where it needs one of these directories, `.sidecar/` or
-   `.gitignore`. Like `new`, it also refuses, before any writes, what would stop
-   the link, and the visibility rules under [CLI](#cli) apply then. It appends
-   `/.state/`, `/translations/` and `__pycache__/` to the sidecar's root
-   `.gitignore` where it does not ignore those paths yet, and checks that Git
-   then does. It writes the manifest last, so that after a failure `adopt` can
-   run again, and commits nothing: a hand-built sidecar may hold other
-   uncommitted work, so it lists the files to commit. Allow rules already in the
-   checkout's `settings.local.json` stay there, under Claude Code's own
-   management. Existing connection symlinks and settings entries are used but
-   not recorded, so `unlink` leaves them; a `GEMINI.md` symlink counts as used
-   only when it names the sidecar's `config.md` by the absolute path `link`
-   writes, so replace a relative one by hand. State files of a hand-built guard
-   are not read. Existing notes need the header and file name under
-   [handoff](#handoff), and existing translations go into the branch's set,
-   `translations/<name>/`; with no persistent record yet, they need `tr record`
-   before `tr status` treats them as matching.
+1. `oss-sidecar adopt` adds a manifest with `version` and `public`, found as
+   `new` finds it. Only the guard is then on. With `--template <name>`, the
+   manifest also takes the template's module tables; nothing else of the
+   template is copied. It needs the sidecar's own `config.md`, and refuses when
+   a manifest already exists, since `oss-sidecar link` is then the command,
+   while `.state/` or `translations/` is tracked in the sidecar, or while
+   something else, such as a symlink, is where it needs one of these
+   directories, `.sidecar/` or `.gitignore`. Like `new`, it also refuses, before
+   any writes, what would stop the link, and the visibility rules under
+   [CLI](#cli) apply then. It appends `/.state/`, `/translations/` and
+   `__pycache__/` to the sidecar's root `.gitignore` where it does not ignore
+   those paths yet, and checks that Git then does. It writes the manifest last,
+   so that after a failure `adopt` can run again, and commits nothing: a
+   hand-built sidecar may hold other uncommitted work, so it lists the files to
+   commit. Allow rules already in the checkout's `settings.local.json` stay
+   there, under Claude Code's own management. Existing connection symlinks and
+   settings entries are used but not recorded, so `unlink` leaves them; a
+   `GEMINI.md` symlink counts as used only when it names the sidecar's
+   `config.md` by the absolute path `link` writes, so replace a relative one by
+   hand. State files of a hand-built guard are not read. Existing notes need the
+   header and file name under [handoff](#handoff), and existing translations go
+   into the branch's set, `translations/<name>/`; with no persistent record yet,
+   they need `tr record` before `tr status` treats them as matching.
 2. Hooks move from the checkout's `settings.local.json` to the global
    dispatcher.
 3. `link` creates `.codex/config.toml` and the Claude Code deny entry for
    `.codex/` where `.codex/` is absent. A hand-built `.codex/` that differs from
    the tool's file, even by a comment, is foreign: `link` reports it, and
-   `sidecar codex` refuses to start until you remove it after review and run
-   `sidecar link`. The tool does not add trust; a checkout that already has it
-   also gets the grant on launches that bypass `sidecar codex`.
+   `oss-sidecar codex` refuses to start until you remove it after review and run
+   `oss-sidecar link`. The tool does not add trust; a checkout that already has
+   it also gets the grant on launches that bypass `oss-sidecar codex`.
 4. Once the dispatcher's injection reaches Claude Code and Codex in that
    checkout, remove the old `CLAUDE.local.md` and `AGENTS.override.md` by hand.
    Until then, `CLAUDE.local.md` can keep Claude Code from reading the project's
    `AGENTS.md`. The tool does not guess which files a hand-built setup
    generated.
-5. Once Codex sessions in linked checkouts get their grant from `sidecar codex`
-   or option 3, remove the sidecars from the user-level `writable_roots`,
-   keeping any other entries, so new Codex sessions in unlinked repositories are
-   no longer granted any sidecar. Codex sessions started before the change keep
-   their grant when resumed.
+5. Once Codex sessions in linked checkouts get their grant from
+   `oss-sidecar codex` or option 3, remove the sidecars from the user-level
+   `writable_roots`, keeping any other entries, so new Codex sessions in
+   unlinked repositories are no longer granted any sidecar. Codex sessions
+   started before the change keep their grant when resumed.
 
 ## Implementation
 
-- **Language**: the shipped version is Python 3.14 or later, with the
-  standard library only, to keep hook startup light; this also avoids the
-  startup cost of `uv run`. Installed with `uv tool install` as
-  `~/.local/bin/sidecar`. The hooks' prelude is shell, so in Claude Code and
-  Codex an unlinked repository never starts the tool.
-- **The Rust version** is replacing the Python one (see
-  [CONTRIBUTING.md](../CONTRIBUTING.md#setup)). What matters in it is its own
-  ease of use and the simplicity of its design and implementation. Full
-  compatibility with the Python version and extreme inputs are not goals, and
-  its tests and reviews follow the same priority. It keeps the decisions that
-  fail safe; what agents, scripts and you can observe, such as outputs, what
-  messages tell you and exit codes; and the files both versions read and write,
-  such as `owned.json`, session state, hook logs and translation records, so
-  that either version can follow the other during the switch. Where the two
-  differ, this document describes the Rust version.
-- **Differences in the shipped version.** The Python `link` also lets the
-  sidecar's name pass by itself when the files tracked at `HEAD` hold it, asks
-  for the checkout when the search does not settle it and there is a terminal,
-  copies what it moves aside when `.state/` is on another file system, puts the
-  new path into the common record before it writes the items, keeps recorded
-  what it could not write, does not follow a checkout that moved, and runs Git
-  with the variables that select another repository. Neither the Python `link`
-  nor its guard knows the sidecars linked before. The Python `unlink` keeps the
-  block's markers while lines of others are left in it, forgets the
-  `info/exclude` entry while the markers stay, and names the exclude file where
-  the checkout was when it was linked. The Python repair in hooks leaves a
-  `config.toml` that is not a file for `link`, where the Rust one moves it aside
-  like a changed file. The Python guard skips the contents of a file with a NUL
-  byte among its first 8000 bytes, and reads again as text a file the diff takes
-  for binary only through attributes or `core.bigFileThreshold`. It finds a
-  remote's remote-tracking refs through its fetch refspecs, under
-  `refs/remotes/` only. It also stops a staged entry that matches an item in the
-  worktree's ownership record by mode and content, checks comment lines of a
-  commit message for the sidecar's path, takes no line for a comment under
-  `auto`, and decodes a message in `i18n.commitEncoding` when that names a text
-  encoding. The Python `tr status` lists candidates for `tr promote` while
-  another set's record cannot be read, the Python `tr record` takes the worktree
-  from the directory it runs in, and an unexpected error in the Python version
-  prints a traceback. The Python `tr promote` moves a translation aside into a
-  directory named after the time and random digits rather than the first free
-  number, checks the branch before it copies rather than just before it saves
-  the record, and says where former translations are kept only when the record
-  could not be saved. The Python `tr prune` moves a translation aside and checks
-  both copies again before it deletes it, and reports an unreadable copy
-  elsewhere as unchecked. The Python `new` and `adopt` ask which repository is
-  public when the remotes name several and there is a terminal, and pass over a
-  remote whose ID the manifest cannot hold. The Python `new` also takes an
-  existing link to the same real path for no other link. It refuses a template
-  manifest that starts with a byte order mark, copies a template's empty
-  directories, takes those names in a template in another case, such as `.GIT`,
-  for ordinary ones, and asks Git about each private directory alone when asking
-  about them together fails. The Python `adopt` stops when a `.gitignore`
-  appears while it runs, where the Rust one adds the rules to it. The Python
-  visibility check shows a push URL that it does not read, from which it removes
-  credentials only up to the first `@`, and up to two later lines of `gh`. The
-  Python `new --remote` adds `origin` before the push, so a failed push leaves
-  it, and then changes it to the SSH URL; an unexpected SSH URL needs attention
-  there. It prints no line while it works, shows up to three of GitHub's reasons
-  and two later lines of `gh`, limits the time of local Git commands too,
-  reports what it could not set after the push as `not-published`, and gives
-  longer steps to finish by hand, which push the recorded commit. The Python
-  `doctor` and `tr prune` follow fetch refspecs back to the remote's branches,
-  `refs/remotes/` or not, and apply those that leave some out. The Python hooks
-  wait until the agent's timeout for a write of their output that does not
-  finish, tell a sidecar path that is not valid UTF-8 with a notice and give
-  Codex the pointer for a checkout path that is not, write such a path in a
-  notice with escapes where the Rust hooks write U+FFFD, take a branch that Git
-  could not name for a detached HEAD, and log a failure with the name of its
-  exception. They also check the translations of a worktree with a Markdown file
-  whose name is not valid UTF-8, where the Rust hooks tell that they could not
-  be checked and, while such a file is changed, keep no record of the turn's
-  start for Stop. The Python `codex` reads arguments by the tables of codex-cli
-  0.173.0, takes `-i<file>` for the start of more values, and puts `--add-dir`
-  after `exec`. It warns once for each other version of Codex, remembering the
-  last one in the sidecar's `.state/`, and every time when it cannot read the
-  version or remember it. It passes over a `.codex` symlink that leads to no
-  directory, tells of a tracked `config.toml` also when it is what the tool
-  would write, does not start a `codex` script without a `#!` line, and leaves
-  SIGPIPE and SIGCHLD to Codex as it has them. The Python `doctor --global` asks
-  Codex for its hooks only with `--codex-live`, in a new temporary directory,
-  and otherwise looks for a trust record of each. It reads `features.hooks` from
-  `codex features list`, or else from `config.toml`, notes when it cannot tell,
-  and then still checks each hook. It shows only the warnings of Codex that name
-  the hook's file, says nothing of Codex's version, takes a hook of Claude Code
-  outside a matcher group for a registered one and a settings file that is a
-  broken symlink for a missing one, and runs `$SHELL -c true` without a hook of
-  Codex too. In a checkout, the Python `doctor` checks the repository and the
-  hooks that `GIT_DIR` and the like name. It counts a script in the hook
-  directory that runs the guard, notes a disabled entry beside one that runs,
-  and tells of an entry with the snippet's name that does not run the guard as
-  outdated rather than unregistered. It names the worktrees with records that an
-  unfinished `unlink` left, and notes an `oss-sidecar.allowName` that names
-  another directory. Of a sidecar whose manifest does not read, it checks only
-  what it pushes to, it takes one that is no repository for one that does not
-  ignore its directories, and it takes a checkout whose Git config does not read
-  for one that is not linked. It notes connection files that only `info/exclude`
-  hides, takes any tracked path that its record lists for a leak but no path
-  that only starts with the sidecar's, and says that `link` adds a rule to
-  `info/exclude` also where a later one there outranks it. Of a link that `link`
-  has not verified, it does not say that the guard stops commits. It tells an
-  item or entry that is gone from one never made, reports each record that a
-  worktree out of reach keeps or that cannot be read there, checks the guard's
-  hooks in every worktree with a config of its own, and notes an
-  `oss-sidecar.public` that a remote has replaced. When a record cannot be read,
-  it checks nothing of the sidecar but what that pushes to. It counts a document
-  whose translations changed in two sets twice, and lists a note that a branch's
-  name opens under another spelling, too. Like its `link`, it tells for each
-  worktree apart whether Codex trusts it, and also whether the grant in its
-  `.codex/config.toml` is in effect, without regard to `default_permissions`,
-  and names the user-level writable roots that the file takes the place of. A
-  `.codex/` of the branch's in a trusted checkout needs attention there. It
-  walks the directories itself for those below the root, so it also lists an
-  empty one, stops where Codex would take another project root, and reports a
-  directory it may not read as unchecked. The Python version takes Git 2.45 or
-  later. Before 2.54 its `setup git` prints hook scripts for your global
-  `core.hooksPath` instead, and how to run a hook already there from them; a
-  repository's own `core.hooksPath` replaces them, which its `doctor` reports.
-- **Python layout**, under `src/oss_sidecar/`:
-  - `manifest.py` and `public.py`: the manifest, and matching `public` against
-    remotes
-  - `link.py`, `unlink.py` and `connection.py`: git config, connection files,
-    ignore checks
-  - `ownership.py`: ownership records and the clone-wide lock
-  - `items.py`: what a worktree's `GEMINI.md` and `.codex/` are, and whether
-    they are the tool's, for both `link` and `doctor`
-  - `codex_access.py`: what Codex trusts and grants in a checkout, read from the
-    user's Codex configuration, for `link`, `doctor` and the hooks
-  - `codex_launch.py`: `sidecar codex`, its reading of Codex's arguments and its
-    check of `.codex/`
-  - `codex_live.py`: asks `codex app-server` which hooks Codex runs, for
-    `doctor --global --codex-live`
-  - `repair.py`: worktree self-repair and the restore of `.codex/` in hooks
-  - `item_writes.py`: writes and ownership records for connection items, shared
-    by `link` and the repair hooks
-  - `locate.py` and `where.py`: finding the checkout from the sidecar, for
-    `link` and `where`
-  - `create.py` and `template.py`: `new` and `adopt`, and the templates they
-    read
-  - `github.py`: GitHub repository identity and shared `gh` calls
-  - `remote.py`: publication for `new --remote`
-  - `visibility.py`: the visibility check, for `adopt` and `doctor`
-  - `prelude.py`: the shell preludes of registered hook commands
-  - `entry.py`: the executable, which routes `sidecar hook` before importing the
-    rest, since Antigravity starts it for every model call
-  - `hook.py`, `deadline.py` and `session_start.py`: the dispatcher, the
-    per-call deadline, and the SessionStart injection
-  - `hook_workspace.py`: finding the linked worktree for a hook call and
-    checking its link
-  - `state_paths.py`, `session.py` and `events.py`: the sidecar's `.state/`, the
-    state file per session, and PostToolUse, Stop and the next turn's context
-  - `translation_hooks.py`: the translations module in hooks, the record kept
-    after a write, the changed Markdown files a turn began with, Stop's
-    continuation and its notices
-  - `doctor.py`: the checks behind `sidecar doctor`
-  - `markdown.py`: what the tool reads of Markdown, for `handoff lint` and
-    translations
-  - `agents/{claude,codex,antigravity}.py`: payload translation, whether the
-    pointer or the content of `config.md` and a grant sentence are injected,
-    output, the `setup` snippet
-  - `modules/{handoff,translations,guard}.py`
+- **Language**: Rust, built into one executable that needs nothing installed
+  beside it but Git, to keep hook startup light. `rust-toolchain.toml` pins the
+  toolchain, the only one CI builds with. The hooks' prelude is shell, so in
+  Claude Code and Codex an unlinked repository never starts the tool.
+- **Releases** hold an executable for macOS on Apple silicon and for Linux on
+  x86-64 and arm64. The Linux ones are linked statically with musl, so they run
+  whatever C library the system has. musl looks up a home directory, for `~user`
+  in `--exe` or when `HOME` is unset, in `/etc/passwd` and through a running
+  `nscd` (source), so without `nscd` it does not find a user that only another
+  source, such as LDAP, knows.
+- **Priorities**: what matters is the tool's own ease of use and the simplicity
+  of its design and implementation. Extreme inputs are not a goal, and tests and
+  reviews follow the same priority. Decisions that fail safe are kept, and so is
+  what agents, scripts and you can observe, such as outputs, what messages tell
+  you and exit codes.
+- **The Python version** came first; its last state is at the tag
+  `python-final`. Full compatibility with it is not a goal. The files both read
+  and write, such as `owned.json`, session state, hook logs and translation
+  records, keep their form, so that either can follow the other on a machine.
+- **Layout**: the comment at the head of each module under `src/` says what it
+  holds.
 - **Git**: 2.54 or later, the first to run hooks named in its config, as the
   guard's are (see [guard](#guard)); an older one passes over them without a
   word. The tool's commands, `setup git` included, refuse an older Git, except
@@ -2523,15 +2342,15 @@ sidecar --version                                      print the version
   - unit tests with fixtures shaped like the payloads the probes captured,
     filled with synthetic values. Raw captures hold absolute paths and prompts,
     so they are never committed
-  - an integration test that runs new, link and guard in throwaway repositories.
-    How to run the tests and the checks is in
+  - tests that run the commands, the hooks and the guard in throwaway
+    repositories. How to run the tests and the checks is in
     [CONTRIBUTING.md](../CONTRIBUTING.md)
   - `probes/run.py` stays as the check that new sessions really load what the
     tool sets up. When an agent's version changes, `probes/compare.py status`
     lists the scenarios to run again; see
     [Running the probes](#running-the-probes).
   - `probes/codex_args.py` lists what an installed Codex's `--help` shows and
-    the argument tables of the Rust `sidecar codex`, `src/codex/codex-args.json`,
+    the argument tables of `oss-sidecar codex`, `src/codex/codex-args.json`,
     lack or read with another number of values. Run it when Codex is updated,
     then update the file, its version included, from the help and the source.
 

@@ -1,6 +1,4 @@
 //! One line per finding, starting with its state: Python's `report.Report`.
-//!
-//! `print_messages` comes with the commands that use it.
 
 use std::fmt;
 
