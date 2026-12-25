@@ -819,11 +819,12 @@ fn tr_status_follows_a_translation() {
     let digest = sha256(GUIDE.as_bytes());
     let run = to_record(GUIDE, "docs/guide.md");
     let missing = format!("missing docs/guide.md: no translation of source {digest}");
-    fx.says(1, &[&format!("{missing}; write {own} and run {run}")]);
+    fx.says(1, &[&format!("{missing}; write {own}, then run {run}")]);
 
     // A translation counts once it is recorded.
     put(&own, GUIDE_JA);
-    fx.guide_is("missing");
+    let there = format!("{own} is there but not recorded as it is now; once it is right");
+    fx.says(1, &[&format!("{missing}; {there}, run {run}")]);
     fx.record("main", GUIDE, GUIDE_JA);
     fx.says(0, &[&format!("matching docs/guide.md: {own}")]);
     fx.write("README.md", "# r\n");
@@ -845,7 +846,7 @@ fn tr_status_follows_a_translation() {
     let run = to_record("# New\n", "docs/guide.md");
     let stale =
         "stale docs/guide.md: translations exist only for another version, language or suffix";
-    let stale = format!("{stale}, such as {own}; update {own} and run {run}");
+    let stale = format!("{stale}, such as {own}; update {own}, then run {run}");
     fx.says(1, &[&stale]);
 
     // A change to it is told beside the state.
@@ -964,6 +965,12 @@ fn tr_status_uses_another_sets_translation() {
     let edited = format!("modified docs/guide.md: {own} changed after its record");
     let applies = format!("{edited}, so the translation in main applies");
     fx.says(1, &[&matching, &applies]);
+    // Made for this version, it can be recorded again.
+    fx.record("topic", GUIDE, GUIDE_JA);
+    put(&own, "# 旧い\n");
+    let run = to_record(GUIDE, "docs/guide.md");
+    let again = format!("{applies}; to use the changed one, run {run}");
+    fx.says(1, &[&matching, &again]);
     // Nor is one that cannot be read passed over, though no record names it.
     std::fs::remove_dir_all(fx.set("topic", "")).unwrap();
     std::fs::create_dir_all(&own).unwrap();
@@ -1055,7 +1062,10 @@ fn tr_status_takes_paths_from_where_it_runs() {
     };
     let ends = |(code, lines): (Option<i32>, Vec<String>), run: &str| {
         assert_eq!((code, lines.len()), (Some(1), 1), "{lines:?}");
-        assert!(lines[0].ends_with(&format!(" and run {run}")), "{lines:?}");
+        assert!(
+            lines[0].ends_with(&format!(", then run {run}")),
+            "{lines:?}"
+        );
     };
     ends(
         status("foo", &["-a b.md"]),
@@ -1119,7 +1129,7 @@ fn tr_status_reports_what_it_cannot_read() {
     starts(&[], 2, &[&odd, "missing "]);
     starts(&["nope.md"], 2, &[&unknown, &odd]);
     put(&record, "{}");
-    let odd = format!("unreadable {record}: not a record this tool wrote; its ");
+    let odd = format!("unreadable {record}: not a record this tool wrote; remove it and ");
     starts(&[], 2, &[&odd, "missing "]);
     std::fs::remove_dir_all(fx.set("odd", "")).unwrap();
 

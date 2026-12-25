@@ -233,10 +233,7 @@ impl Catalog {
             if changed && own == Some(set.as_str()) {
                 edited = Some(path.clone());
             }
-            if entry.source_sha256 != digest
-                || entry.lang != settings.lang
-                || entry.suffix != settings.suffix
-            {
+            if !entry.is_for(digest, settings) {
                 stale.get_or_insert(path);
             } else if changed {
                 modified.get_or_insert_with(|| set.clone());

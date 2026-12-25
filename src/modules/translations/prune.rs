@@ -1,6 +1,7 @@
 //! `tr prune`: deletes the translations of the sets that no branch of the
-//! clone derives, where another set keeps an identical copy, and lists the
-//! rest.
+//! clone derives, where another set keeps an identical copy, or, for one of
+//! another version of its source, the translation of the worktree's version.
+//! It lists the rest.
 //!
 //! What it checked is not checked again just before it deletes, so an edit
 //! made meanwhile may be lost: a translation can be made again from its
@@ -10,17 +11,23 @@ use std::collections::HashSet;
 use std::io;
 
 use super::record::{self, DIR, Entry, RECORD, Record, set_dir, set_path};
-use super::translation_name;
 use super::write::{Error, refuse_unusable, writing};
-use crate::base::digest::sha256;
-use crate::fsx::{self, Component, Dir, FileType};
+use super::{catalog, translation_name};
+use crate::fsx::{Component, Dir, FileType};
 use crate::git::Git;
+use crate::manifest::Translations;
 use crate::modules::handoff;
 use crate::report::{Action, Report};
 
 /// `tr prune` in the clone of the worktree at `top`. A dry run takes no lock
 /// and changes nothing.
-pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(), Error> {
+pub fn prune(
+    git: &Git,
+    top: &str,
+    store: &str,
+    settings: &Translations,
+    report: &mut Report,
+) -> Result<(), Error> {
     let _lock = if report.dry_run {
         refuse_unusable(git, store)?;
         None
@@ -56,7 +63,9 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
     records.extend(to_prune);
     for (i, (name, record)) in records.iter().enumerate().skip(first) {
         let pruning = Pruning {
+            top,
             store,
+            settings,
             kept: &records[..i],
         };
         pruning.set(name, record, report)?;
@@ -66,7 +75,10 @@ pub fn prune(git: &Git, top: &str, store: &str, report: &mut Report) -> Result<(
 
 /// What `tr prune` knows while it prunes a set.
 struct Pruning<'r> {
+    /// The worktree whose documents tell which version is the current one.
+    top: &'r str,
     store: &'r str,
+    settings: &'r Translations,
     /// The sets whose copies count, with their records: the live ones,
     /// then those pruned before.
     kept: &'r [(&'r str, Record)],
@@ -77,6 +89,11 @@ impl Pruning<'_> {
     fn set(&self, name: &str, record: &Record, report: &mut Report) -> Result<(), Error> {
         let store = self.store;
         let target = |(source, entry): (&String, &Entry)| translation_name(source, &entry.suffix);
+        let keep = |path: &str, why: &str, report: &mut Report| {
+            let shown = set_path(store, name, path);
+            let then = "remove it by hand if you do not need it";
+            report.problem("kept", format!("{shown}: {why}; {then}"));
+        };
         // The sources whose translation goes, also in a dry run.
         let mut removed = HashSet::new();
         for (source, entry) in &record.entries {
@@ -96,12 +113,11 @@ impl Pruning<'_> {
                 continue;
             };
             if there != entry.translation_sha256 {
-                report.problem("kept", format!("{shown}: changed after its record"));
+                keep(&target, "changed after its record", report);
                 continue;
             }
-            let Some(keeper) = self.keeper(source, entry, &target) else {
-                let why = "no other set keeps this translation";
-                report.problem("kept", format!("{shown}: {why}"));
+            let Some(why) = self.redundant(source, entry) else {
+                keep(&target, "no other set keeps this translation", report);
                 continue;
             };
             if !report.dry_run
@@ -111,7 +127,7 @@ impl Pruning<'_> {
                 report.problem("kept", format!("{shown}: {e}"));
                 continue;
             }
-            report.did(Action::Removed, format!("{shown}, which {keeper} keeps"));
+            report.did(Action::Removed, format!("{shown}, {why}"));
             removed.insert(source);
         }
         let shown = set_dir(store, name);
@@ -133,14 +149,13 @@ impl Pruning<'_> {
         }
         for path in found.files.iter().filter(|path| *path != RECORD) {
             if !recorded.contains(path) {
-                let why = "not in the set's record";
-                report.problem("kept", format!("{}: {why}", set_path(store, name, path)));
+                keep(path, "not in the set's record", report);
                 left = true;
             }
         }
         for path in &found.odd {
             let why = "not a regular file or directory, or could not be read";
-            report.problem("kept", format!("{}: {why}", set_path(store, name, path)));
+            keep(path, why, report);
             left = true;
         }
         if !left {
@@ -161,17 +176,35 @@ impl Pruning<'_> {
         record::save(store, name, &saved).map_err(Error::Refused)
     }
 
-    /// The first set of those whose copies count whose record holds
-    /// `entry` for `source`, and whose translation at `target` is still what
-    /// the entry says.
-    fn keeper(&self, source: &str, entry: &Entry, target: &str) -> Option<&str> {
-        let candidates = self.kept.iter();
-        let candidates = candidates.filter(|(_, record)| record.entries.get(source) == Some(entry));
-        candidates.map(|(other, _)| *other).find(|other| {
-            let path = format!("{DIR}/{other}/{target}");
-            fsx::read_settled(self.store, &path)
-                .is_some_and(|data| sha256(&data) == entry.translation_sha256)
-        })
+    /// Why the translation of `source` that `entry` records may go: a set
+    /// whose copies count keeps the same one, or, when `entry` is for another
+    /// version than the worktree's, language or suffix, one that matches there.
+    fn redundant(&self, source: &str, entry: &Entry) -> Option<String> {
+        if let Some(set) = self.keeper(source, |other| other == entry) {
+            return Some(format!("which {set} keeps"));
+        }
+        let now = catalog::digest(self.top, source)?.ok()?;
+        if entry.is_for(&now, self.settings) {
+            return None;
+        }
+        let set = self.keeper(source, |other| other.is_for(&now, self.settings))?;
+        Some(format!("since {set} has the current version's"))
+    }
+
+    /// The first set of those whose copies count whose record has an entry for
+    /// `source` that is `wanted`, and whose translation is still what that
+    /// entry says.
+    fn keeper(&self, source: &str, wanted: impl Fn(&Entry) -> bool) -> Option<&str> {
+        let mut kept = self.kept.iter();
+        let found = kept.find(|(set, record)| {
+            record.entries.get(source).is_some_and(|entry| {
+                let path = translation_name(source, &entry.suffix);
+                wanted(entry)
+                    && record::digest(self.store, set, &path)
+                        .is_ok_and(|there| there.as_ref() == Some(&entry.translation_sha256))
+            })
+        });
+        found.map(|(set, _)| *set)
     }
 }
 

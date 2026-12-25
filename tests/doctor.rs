@@ -1676,7 +1676,8 @@ fn translations_to_make_and_sets_that_no_branch_has_are_told() {
     tx.write("a.md", "new\n");
     put(&tx.set("old", "a-ja.md"), "changed\n");
     set("old", &entry("a.md", "new\n", "A\n"));
-    let old = format!("unmatched: {kept}/old/: no branch of this clone has this set");
+    let old = "no branch of this clone has this set, as after refs/heads/old was renamed";
+    let old = format!("unmatched: {kept}/old/: {old}");
     finds(fx, 1, &[&needed("1 modified"), &old]);
     tx.write("a.md", "a\n");
     tx.write("b.md", "changed\n");

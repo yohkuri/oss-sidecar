@@ -138,21 +138,18 @@ pub fn read_header(path: &str) -> io::Result<Option<Header>> {
     Ok(Some(header))
 }
 
-/// How the note's header stands against the branch `full_ref` at `head`,
-/// None for an unborn one.
-pub fn compare(header: Option<&Header>, full_ref: &str, head: Option<&str>) -> Verdict {
+/// How the note's header stands against the branch `full_ref` at `head`, a
+/// commit id or [`UNBORN`].
+pub fn compare(header: Option<&Header>, full_ref: &str, head: &str) -> Verdict {
     let Some(header) = header else {
         return Verdict::Missing;
     };
-    if header.branch.as_deref() != Some(full_ref)
-        || header.head.as_deref() != Some(head.unwrap_or(UNBORN))
-    {
-        return Verdict::Stale;
-    }
-    if head.is_some() {
-        Verdict::Fresh
-    } else {
+    if header.branch.as_deref() != Some(full_ref) || header.head.as_deref() != Some(head) {
+        Verdict::Stale
+    } else if head == UNBORN {
         Verdict::Unknown
+    } else {
+        Verdict::Fresh
     }
 }
 
@@ -231,10 +228,7 @@ pub fn verdict(
     }
     Ok(match read_head()? {
         None => Verdict::Unknown,
-        Some(head) => {
-            let head = (head != UNBORN).then_some(head.as_str());
-            compare(Some(&header), full_ref, head)
-        }
+        Some(head) => compare(Some(&header), full_ref, &head),
     })
 }
 
@@ -366,18 +360,19 @@ pub fn check(
     };
     let branch = header.as_ref().and_then(|h| h.branch.as_deref());
     let same_branch = branch == Some(&full_ref);
-    let head = if same_branch {
+    // Neither read nor shown for a note of another branch.
+    let mut head = UNBORN.to_owned();
+    if same_branch {
         match head_commit(git, worktree) {
-            Ok(head) => head,
+            Ok(Some(commit)) => head = commit,
+            Ok(None) => {}
             Err(e) => {
                 report.unchecked("no-head", e.to_string());
                 return Ok(());
             }
         }
-    } else {
-        None
-    };
-    let verdict = compare(header.as_ref(), &full_ref, head.as_deref());
+    }
+    let verdict = compare(header.as_ref(), &full_ref, &head);
     let state = verdict.as_str();
     match verdict {
         Verdict::Fresh => report.add(state, path),
@@ -394,7 +389,7 @@ pub fn check(
                 format!("{path}: written for {branch} at {written}; the worktree is on {full_ref}");
             if same_branch {
                 message += " at ";
-                message += head.as_deref().unwrap_or(UNBORN);
+                message += &head;
             }
             report.problem(state, message);
         }
@@ -507,7 +502,9 @@ fn lint_header<'a>(path: &str, lines: &mut impl Iterator<Item = &'a str>, report
         let value = lines
             .next()
             .and_then(|line| line.strip_prefix(key)?.strip_prefix(": "))
-            .filter(|value| !value.trim().is_empty());
+            // As [`field`] reads it.
+            .map(|value| value.trim_matches([' ', '\t']))
+            .filter(|value| !value.is_empty());
         if value.is_none() {
             report.problem("header", format!("{path}: line {n} must be `{key}: ...`"));
         }
@@ -848,28 +845,19 @@ mod tests {
     fn compare_the_header_with_the_branch_and_head() {
         let (r, head) = ("refs/heads/main", HEAD);
         let b = "b".repeat(40);
-        assert_eq!(compare(None, r, Some(head)), Verdict::Missing);
+        assert_eq!(compare(None, r, head), Verdict::Missing);
+        assert_eq!(compare(fields(r, head).as_ref(), r, head), Verdict::Fresh);
+        assert_eq!(compare(fields(r, &b).as_ref(), r, head), Verdict::Stale);
         assert_eq!(
-            compare(fields(r, head).as_ref(), r, Some(head)),
-            Verdict::Fresh
-        );
-        assert_eq!(
-            compare(fields(r, &b).as_ref(), r, Some(head)),
+            compare(fields("refs/heads/x", head).as_ref(), r, head),
             Verdict::Stale
         );
+        assert_eq!(compare(Some(&Header::default()), r, head), Verdict::Stale);
         assert_eq!(
-            compare(fields("refs/heads/x", head).as_ref(), r, Some(head)),
-            Verdict::Stale
-        );
-        assert_eq!(
-            compare(Some(&Header::default()), r, Some(head)),
-            Verdict::Stale
-        );
-        assert_eq!(
-            compare(fields(r, UNBORN).as_ref(), r, None),
+            compare(fields(r, UNBORN).as_ref(), r, UNBORN),
             Verdict::Unknown
         );
-        assert_eq!(compare(fields(r, head).as_ref(), r, None), Verdict::Stale);
+        assert_eq!(compare(fields(r, head).as_ref(), r, UNBORN), Verdict::Stale);
     }
 
     // --- the branch and HEAD ------------------------------------------------
@@ -1100,6 +1088,11 @@ mod tests {
             let report = case.main(plain_note(branch, HEAD));
             assert_eq!(found(&report, "header").len(), 1, "{branch}");
         }
+        // Spaces and tabs around a value count for nothing, as in the verdict.
+        let report = case.main(format!(
+            "branch: refs/heads/main  \nhead: {HEAD} \t\n\n## Next\n"
+        ));
+        assert_eq!(states(&report), ["ok"]);
         for text in ["branch:refs/heads/main\n", "branch:  \n"] {
             let report = case.main(text);
             assert_eq!(

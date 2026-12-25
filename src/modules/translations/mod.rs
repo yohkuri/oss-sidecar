@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, HashSet};
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
 use crate::connection::standing::{STATE, Standing, TRANSLATIONS, each};
+use crate::fsx;
 use crate::git::{self, Git};
 use crate::manifest::Translations;
 use crate::report::Report;
@@ -80,6 +81,32 @@ pub fn record_command(digest: &str, path: &str) -> String {
     )
 }
 
+/// What to do for the document `source`, whose translation stands as `status`
+/// and matches in no set: write or update the one in the own set `own`, or
+/// check what is there when no record holds it, and then run `command`.
+pub fn next_step(
+    store: &str,
+    own: &str,
+    suffix: &str,
+    source: &str,
+    status: &Status,
+    command: &str,
+) -> String {
+    let target = set_path(store, own, &translation_name(source, suffix));
+    match status {
+        Status::Stale { other } if *other == target => {
+            format!("update {target}, then run {command}")
+        }
+        // As when only `tr record` was denied, or after a later change.
+        _ if fsx::path_kind(&target).is_ok_and(|kind| kind.is_some()) => {
+            format!(
+                "{target} is there but not recorded as it is now; once it is right, run {command}"
+            )
+        }
+        _ => format!("write {target}, then run {command}"),
+    }
+}
+
 /// `tr status` for the worktree at `top`, run in `cwd`: a line for each
 /// document, or for each of `wanted`, paths from `top`, when there are any.
 pub fn status(
@@ -113,7 +140,7 @@ pub fn status(
         top,
         cwd,
         store,
-        suffix: &settings.suffix,
+        settings,
         named: !wanted.is_empty(),
     };
     for doc in &catalog.docs {
@@ -210,11 +237,17 @@ pub fn check(
         report.add("ok", format!("{top}: {why}"));
     }
     let Some(live) = live else { return };
-    let names = catalog.sets.iter().map(|(name, _)| name);
-    for name in names.filter(|name| !live.contains(*name)) {
-        let why = "no branch of this clone has this set, as after one was renamed or deleted";
-        let then = "tr prune removes what other sets keep, and lists the rest";
-        let why = format!("{}/: {why}; {} {then}", set_dir(store, name), crate::NAME);
+    for (name, record) in catalog.sets.iter().filter(|(name, _)| !live.contains(name)) {
+        // As the record names it, since the set's name may hold only a part.
+        let full_ref = record.as_ref().ok().and_then(|r| r.full_ref.as_deref());
+        let branch = full_ref.unwrap_or("one");
+        let why = "no branch of this clone has this set, as after";
+        let then = "tr prune removes what other sets make redundant, and lists the rest";
+        let why = format!(
+            "{}/: {why} {branch} was renamed or deleted; {} {then}",
+            set_dir(store, name),
+            crate::NAME
+        );
         report.problem("unmatched", why);
     }
 }
@@ -225,7 +258,7 @@ struct Shown<'a> {
     top: &'a str,
     cwd: &'a str,
     store: &'a str,
-    suffix: &'a str,
+    settings: &'a Translations,
     /// The command named its documents, whose digests are then shown.
     named: bool,
 }
@@ -248,11 +281,12 @@ impl Shown<'_> {
         };
         // The set that takes a translation, which is none when its record
         // cannot be used: what is written there could not be recorded.
-        let own = self.catalog.own_record().ok().map(|(own, _)| own);
-        let path = |set: &str| set_path(self.store, set, &translation_name(source, self.suffix));
+        let own = self.catalog.own_record().ok();
+        let suffix = &self.settings.suffix;
+        let path = |set: &str| set_path(self.store, set, &translation_name(source, suffix));
         let record = || record_command(digest, &self.argument(source));
-        let place = |verb: &str| match (own, &self.catalog.own) {
-            (Some(own), _) => format!("{verb} {} and run {}", path(own), record()),
+        let next = || match (own, &self.catalog.own) {
+            (Some((own, _)), _) => next_step(self.store, own, suffix, source, status, &record()),
             (None, Some(own)) => {
                 format!("the set {own} takes no translation until its record can be used")
             }
@@ -263,21 +297,16 @@ impl Shown<'_> {
             Status::Excluded => format!("listed in {UNTRANSLATED}"),
             Status::Modified { set } => {
                 let mut line = format!("{} changed after its record", path(set));
-                if own == Some(set) {
+                if own.is_some_and(|(own, _)| own == set) {
                     line += &format!("; once it is right, run {}", record());
                 }
                 line
             }
             Status::Stale { other } => {
                 let why = "translations exist only for another version, language or suffix";
-                // The own set's comes first, and is there to be updated.
-                let verb = match own {
-                    Some(own) if path(own) == *other => "update",
-                    _ => "write",
-                };
-                format!("{why}, such as {other}; {}", place(verb))
+                format!("{why}, such as {other}; {}", next())
             }
-            Status::Missing => format!("no translation of source {digest}; {}", place("write")),
+            Status::Missing => format!("no translation of source {digest}; {}", next()),
         };
         let state = status.name();
         if self.named && !line.contains(digest.as_str()) {
@@ -290,7 +319,14 @@ impl Shown<'_> {
             report.problem(state, line);
         }
         let applies = match status {
-            Status::Matching { set, .. } => format!("so the translation in {set} applies"),
+            Status::Matching { set, .. } => {
+                let mut applies = format!("so the translation in {set} applies");
+                let entry = own.and_then(|(_, record)| record.entries.get(source));
+                if entry.is_some_and(|entry| entry.is_for(digest, self.settings)) {
+                    applies += &format!("; to use the changed one, run {}", record());
+                }
+                applies
+            }
             _ => "and no recorded translation applies; keep its changes when you update it"
                 .to_owned(),
         };

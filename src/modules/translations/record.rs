@@ -9,6 +9,7 @@ use crate::base::digest::sha256;
 use crate::base::json::{self, Value};
 use crate::base::posix_path::join;
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
+use crate::manifest::Translations;
 
 /// The sidecar's directory of sets.
 pub(super) const DIR: &str = "translations";
@@ -35,6 +36,12 @@ impl Entry {
             lang: text("lang")?,
             suffix: text("suffix")?,
         })
+    }
+
+    /// Whether it records a translation for the version of the source with
+    /// the SHA-256 `digest`, in the manifest's current language and suffix.
+    pub fn is_for(&self, digest: &str, settings: &Translations) -> bool {
+        self.source_sha256 == digest && self.lang == settings.lang && self.suffix == settings.suffix
     }
 }
 
@@ -149,8 +156,9 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
         return Ok(Record::default());
     };
     let shown = set_path(store, set, RECORD);
-    let value = json::loads_bytes(&data).map_err(|e| format!("{shown}: not JSON: {e}"))?;
-    Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote"))
+    let then = "remove it and record its translations again";
+    let value = json::loads_bytes(&data).map_err(|e| format!("{shown}: not JSON: {e}; {then}"))?;
+    Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote; {then}"))
 }
 
 /// Writes the set's record in place of the one there, by one rename. The

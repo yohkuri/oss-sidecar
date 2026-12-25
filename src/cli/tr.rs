@@ -1,5 +1,7 @@
 //! `tr`: the translations of the public documents.
 
+use std::path::Path;
+
 use super::roots::{Place, checked_link, place};
 use super::{Printed, Result, module, with_git, with_git_writing};
 use crate::base::posix_path::{below, join, realpath, split};
@@ -27,7 +29,11 @@ pub(super) fn status(paths: &[&str]) -> Result<Report> {
 pub(super) fn record(path: &str, source_sha: &str) -> Result<Report> {
     with_git_writing(|git, cwd| {
         let full = join(cwd, path);
-        let (top, store, settings) = linked(git, split(&full).0)?;
+        let dir = split(&full).0;
+        if !Path::new(dir).is_dir() {
+            return Err(format!("{path}: no such document, as seen from {cwd}").into());
+        }
+        let (top, store, settings) = linked(git, dir)?;
         let source = source(&top, cwd, path)?;
         let line = translations::record(git, &top, &store, &settings, &source, source_sha)?;
         let mut report = Report::new();
@@ -55,15 +61,15 @@ pub(super) fn promote(paths: &[&str], dry_run: bool) -> Result<Printed> {
 }
 
 /// `tr prune`: deletes the translations of the sets that no branch of the
-/// clone derives, where another set keeps an identical copy.
+/// clone derives, where another set makes them redundant.
 pub(super) fn prune(dry_run: bool) -> Result<Printed> {
     with_git_writing(|git, cwd| {
-        let (top, store, _) = linked(git, cwd)?;
+        let (top, store, settings) = linked(git, cwd)?;
         let mut report = Report {
             dry_run,
             ..Report::new()
         };
-        match translations::prune(git, &top, &store, &mut report) {
+        match translations::prune(git, &top, &store, &settings, &mut report) {
             Ok(()) => Ok(report.into()),
             // After what was done until then.
             Err(why) => Ok(Printed::failed("tr", report, &why)),

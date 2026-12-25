@@ -614,6 +614,43 @@ fn stop_continues_the_turn_once() {
 }
 
 #[test]
+fn stop_says_where_an_earlier_translation_is() {
+    // In the own set, it is there to be updated.
+    let tx = Tx::new();
+    tx.translate();
+    tx.edit("# foo\n\nMore.\n");
+    let (own, command) = (tx.target(), tx.record_command());
+    let asks = format!("- {}: update {own}, then run {command}", tx.readme());
+    let told = reason(&tx.stop(false));
+    assert!(told.contains(&asks), "{told}");
+    // Changed since, but not recorded for the version it was made for.
+    let tx = Tx::new();
+    tx.edit("# foo\n\nMore.\n");
+    put(&tx.target(), "# foo（日本語訳）\n");
+    let there = format!(
+        "- {}: {} is there but not recorded",
+        tx.readme(),
+        tx.target()
+    );
+    let told = reason(&tx.stop(false));
+    assert!(told.contains(&there), "{told}");
+    // In another branch's set, it is named beside where the new one goes.
+    let tx = Tx::new();
+    tx.translate();
+    tx.git(&["-C", "foo", "switch", "-q", "-c", "topic"]);
+    tx.edit("# foo\n\nMore.\n");
+    let own = tx.at("foo-local/translations/topic/README-ja.md");
+    let asks = format!(
+        "- {}: a translation of another version is at {}; write {own}, then run {}",
+        tx.readme(),
+        tx.target(),
+        tx.record_command()
+    );
+    let told = reason(&tx.stop(false));
+    assert!(told.contains(&asks), "{told}");
+}
+
+#[test]
 fn after_another_hook_continued_only_a_notice() {
     let tx = Tx::new();
     tx.edit("# foo\n\nMore.\n");
