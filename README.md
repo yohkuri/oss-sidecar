@@ -405,8 +405,11 @@ After merging a branch, run `tr promote` on the default branch, so its set holds
 the merged translations. Then delete the branch, run `git fetch --prune` so that
 no remote-tracking ref keeps it, and run `tr prune`. `prune` deletes a
 translation that another set still keeps, and one for another version of a
-document than the checkout has, when another set has the translation of that
-one. It lists the rest, for you to remove by hand if you do not need it.
+document than the checkout has, or another language or suffix than the
+manifest's, when another set has the translation that matches there. That can be
+the only copy of a translation, as of a version on a branch you have not
+fetched; an agent can make it again from the source. `prune` lists the rest, for
+you to remove by hand if you do not need it.
 
 ## The guard
 

@@ -1655,7 +1655,7 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   of the translation itself, and the `lang` and `suffix` it was made with. It
   says which source version a translation belongs to, not that you reviewed it.
   The tool does not write over a record it cannot read; the way back is to
-  remove it and record the set's translations again.
+  remove it and record the set's translations again on its branch.
 - **Which translation applies**: one whose record has the worktree's source path
   and source digest and the manifest's current `lang` and `suffix`, and whose
   file still matches its own digest. The worktree's own branch's set comes
@@ -1667,9 +1667,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   recorded version. A set holds one version of each document, so that can be one
   the branch never touched: once the default branch has a newer version and its
   set the translation of that, the branch's older one is stale until the branch
-  takes in the change. `tr promote` run on the branch before that keeps the
-  former translation in its own set, where it goes on matching. A translation
-  edited after its record is reported.
+  takes in the change. `tr promote` run on the branch while the default branch's
+  set still has the former translation keeps that in the branch's own set, where
+  it goes on matching. A translation edited after its record is reported.
 - **Promotion**: `tr promote` copies a matching translation from another set
   into the current branch's set, for example into the default branch's set after
   a merge, so that each set holds what its branch reads. It copies rather than
@@ -1721,11 +1721,11 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   - **Stop continues the turn once** for a document still without a matching
     translation (see Blocking scope). It names the translation to write and the
     `tr record` command with the source digest, and, when only another set has a
-    translation of another version, where that one is. One in the own set is
-    named to be updated, or, when no record holds it as it is now, to be recorded
-    once it is right. Without the rule in `config.md`, a turn that writes such a
-    document thus costs a continuation, which the TUIs show (see Keep the turn
-    going in [Event mapping](#event-mapping)).
+    translation of another version, language or suffix, where that one is. One
+    in the own set is named to be updated, or, when no record holds it as it is
+    now, to be recorded once it is right. Without the rule in `config.md`, a
+    turn that writes such a document thus costs a continuation, which the TUIs
+    show (see Keep the turn going in [Event mapping](#event-mapping)).
   - **Where Stop cannot continue the turn**, because another Stop hook continued
     it first, the agent gave no loop guard, or, in Antigravity, the turn did not
     end with `NO_TOOL_CALL`, the document gets a notice and waits for a later

@@ -193,7 +193,7 @@ fn command() -> Command {
         )
         .subcommand(
             Command::new("prune")
-                .about("Remove the translations of sets that no branch derives where another set keeps them")
+                .about("Remove from the sets that no branch derives what other sets make redundant")
                 .arg(dry_run),
         );
     // For the help: `run` takes all else before the parser.

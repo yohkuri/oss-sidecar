@@ -631,10 +631,10 @@ pub fn at_stop(
         let target = tr::set_path(store, own, &translation_name(rel, &settings.suffix));
         let command = format!("`{}`", tr::record_command(digest, &shown));
         if stop.as_deref() != Some(BLOCKED) && continued == Some(false) {
-            let step = tr::next_step(store, own, &settings.suffix, rel, status, &command);
+            let step = tr::next_step(&catalog, store, &settings.suffix, rel, &command);
             let former = match status {
                 Status::Stale { other } if *other != target => {
-                    format!("a translation of another version is at {other}; ")
+                    format!("one of another version, language or suffix is at {other}; ")
                 }
                 _ => String::new(),
             };

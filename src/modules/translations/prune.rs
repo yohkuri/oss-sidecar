@@ -177,18 +177,19 @@ impl Pruning<'_> {
     }
 
     /// Why the translation of `source` that `entry` records may go: a set
-    /// whose copies count keeps the same one, or, when `entry` is for another
-    /// version than the worktree's, language or suffix, one that matches there.
+    /// whose copies count has one that matches in the worktree, where `entry`
+    /// is for another version, language or suffix, or it keeps the same one.
+    /// The first is asked first, since a dry run still finds the copies that
+    /// it removes from other pruned sets.
     fn redundant(&self, source: &str, entry: &Entry) -> Option<String> {
-        if let Some(set) = self.keeper(source, |other| other == entry) {
-            return Some(format!("which {set} keeps"));
+        if let Some(Ok(now)) = catalog::digest(self.top, source)
+            && !entry.is_for(&now, self.settings)
+            && let Some(set) = self.keeper(source, |other| other.is_for(&now, self.settings))
+        {
+            return Some(format!("since {set} has the current version's"));
         }
-        let now = catalog::digest(self.top, source)?.ok()?;
-        if entry.is_for(&now, self.settings) {
-            return None;
-        }
-        let set = self.keeper(source, |other| other.is_for(&now, self.settings))?;
-        Some(format!("since {set} has the current version's"))
+        let set = self.keeper(source, |other| other == entry)?;
+        Some(format!("which {set} keeps"))
     }
 
     /// The first set of those whose copies count whose record has an entry for

@@ -212,7 +212,7 @@ fn tr_record_leaves_a_record_it_cannot_read_as_it_is() {
     fx.refused("docs/guide.md", "not JSON");
     fx.refused(
         "docs/guide.md",
-        "; remove it and record its translations again",
+        "; remove it and record its translations again on its branch",
     );
     assert_eq!(fs::read_to_string(&record).unwrap(), "{");
     fs::remove_file(&record).unwrap();
@@ -589,12 +589,19 @@ fn tr_prune_removes_a_translation_of_a_former_version() {
     let fx = with_doc();
     fx.write("docs/guide.md", DOC_NEW);
     fx.record("main", DOC_NEW, DOC_JA_NEW);
-    let former = fx.record("gone", DOC, DOC_JA);
-    let removed = format!("removed {former}, since main has the current version's");
-    let set = format!("removed {}", fx.set("gone", ""));
-    let (code, out, err) = fx.prune(&[]);
-    let want = vec![removed, set];
-    assert_eq!((code, lines(&out), err.as_str()), (Some(0), want, ""));
+    // `zz` has the same, which a dry run does not take for kept by `gone`.
+    for (args, did) in [(&["--dry-run"][..], "would-remove"), (&[], "removed")] {
+        let mut want = Vec::new();
+        for set in ["gone", "zz"] {
+            let former = fx.record(set, DOC, DOC_JA);
+            want.push(format!(
+                "{did} {former}, since main has the current version's"
+            ));
+            want.push(format!("{did} {}", fx.set(set, "")));
+        }
+        let (code, out, err) = fx.prune(args);
+        assert_eq!((code, lines(&out), err.as_str()), (Some(0), want, ""));
+    }
 
     // One stays that is for the current version but another text, or while no
     // other set has the current version's, or the document is gone.
@@ -696,6 +703,19 @@ fn tr_prune_keeps_what_it_cannot_vouch_for() {
         "{out}"
     );
     assert_eq!(fs::read_to_string(&guide).unwrap(), DOC_JA);
+
+    // Nor does one that changed after its record, or is gone.
+    for text in [Some("edited\n"), None] {
+        let fx = pruned();
+        let guide = fx.set("gone", "docs/guide-ja.md");
+        let kept = fx.set("main", "docs/guide-ja.md");
+        match text {
+            Some(text) => put(&kept, text),
+            None => fs::remove_file(&kept).unwrap(),
+        }
+        assert_eq!(fx.prune(&[]).0, Some(1));
+        assert_eq!(fs::read_to_string(&guide).unwrap(), DOC_JA);
+    }
 
     // A directory of the set is a symlink, which is not followed.
     let fx = pruned();

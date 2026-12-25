@@ -854,6 +854,10 @@ fn tr_status_follows_a_translation() {
     let changed = format!(
         "{changed}, and no recorded translation applies; keep its changes when you update it"
     );
+    let stale = stale.replace(
+        &format!("update {own}, then run"),
+        &format!("{own} is there but not recorded as it is now; once it is right, run"),
+    );
     fx.says(1, &[&stale, &changed]);
 }
 
@@ -1131,6 +1135,9 @@ fn tr_status_reports_what_it_cannot_read() {
     put(&record, "{}");
     let odd = format!("unreadable {record}: not a record this tool wrote; remove it and ");
     starts(&[], 2, &[&odd, "missing "]);
+    let (_, lines) = fx.status(&[]);
+    let end = "; its translations were not checked";
+    assert!(lines[0].ends_with(end), "{lines:?}");
     std::fs::remove_dir_all(fx.set("odd", "")).unwrap();
 
     // A match elsewhere does not hide what cannot be read.

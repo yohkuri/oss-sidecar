@@ -156,7 +156,7 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
         return Ok(Record::default());
     };
     let shown = set_path(store, set, RECORD);
-    let then = "remove it and record its translations again";
+    let then = "remove it and record its translations again on its branch";
     let value = json::loads_bytes(&data).map_err(|e| format!("{shown}: not JSON: {e}; {then}"))?;
     Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote; {then}"))
 }

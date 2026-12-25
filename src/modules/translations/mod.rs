@@ -32,7 +32,6 @@ use std::collections::{BTreeMap, HashSet};
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
 use crate::connection::standing::{STATE, Standing, TRANSLATIONS, each};
-use crate::fsx;
 use crate::git::{self, Git};
 use crate::manifest::Translations;
 use crate::report::Report;
@@ -81,29 +80,35 @@ pub fn record_command(digest: &str, path: &str) -> String {
     )
 }
 
-/// What to do for the document `source`, whose translation stands as `status`
-/// and matches in no set: write or update the one in the own set `own`, or
-/// check what is there when no record holds it, and then run `command`.
+/// What to do for the document `source`, which no translation matches: write
+/// the one in the own set, update the one there, or check it when that set's
+/// record does not hold it as it is, and then run `command`; or why the own
+/// set takes none.
 pub fn next_step(
+    catalog: &Catalog,
     store: &str,
-    own: &str,
     suffix: &str,
     source: &str,
-    status: &Status,
     command: &str,
 ) -> String {
-    let target = set_path(store, own, &translation_name(source, suffix));
-    match status {
-        Status::Stale { other } if *other == target => {
+    let (own, record) = match (catalog.own_record(), &catalog.own) {
+        (Ok(found), _) => found,
+        (_, Some(own)) => {
+            return format!("the set {own} takes no translation until its record can be used");
+        }
+        (_, None) => return DETACHED.to_owned(),
+    };
+    let name = translation_name(source, suffix);
+    let target = set_path(store, own, &name);
+    match record::digest(store, own, &name) {
+        Ok(None) => format!("write {target}, then run {command}"),
+        Ok(Some(there)) if record.holds(&name, &there) => {
             format!("update {target}, then run {command}")
         }
         // As when only `tr record` was denied, or after a later change.
-        _ if fsx::path_kind(&target).is_ok_and(|kind| kind.is_some()) => {
-            format!(
-                "{target} is there but not recorded as it is now; once it is right, run {command}"
-            )
-        }
-        _ => format!("write {target}, then run {command}"),
+        _ => format!(
+            "{target} is there but not recorded as it is now; once it is right, run {command}"
+        ),
     }
 }
 
@@ -285,13 +290,7 @@ impl Shown<'_> {
         let suffix = &self.settings.suffix;
         let path = |set: &str| set_path(self.store, set, &translation_name(source, suffix));
         let record = || record_command(digest, &self.argument(source));
-        let next = || match (own, &self.catalog.own) {
-            (Some((own, _)), _) => next_step(self.store, own, suffix, source, status, &record()),
-            (None, Some(own)) => {
-                format!("the set {own} takes no translation until its record can be used")
-            }
-            (None, None) => DETACHED.to_owned(),
-        };
+        let next = || next_step(self.catalog, self.store, suffix, source, &record());
         let mut line = match status {
             Status::Matching { set, .. } => path(set),
             Status::Excluded => format!("listed in {UNTRANSLATED}"),

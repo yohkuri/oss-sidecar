@@ -634,6 +634,25 @@ fn stop_says_where_an_earlier_translation_is() {
     );
     let told = reason(&tx.stop(false));
     assert!(told.contains(&there), "{told}");
+    // Still as recorded, it is not taken for unrecorded where another set has
+    // one for this version that changed after its record.
+    let tx = Tx::new();
+    tx.translate();
+    tx.edit("# foo\n\nMore.\n");
+    let record = json!({
+        "version": 1, "ref": "refs/heads/topic", "translations": {"README.md": {
+            "source_sha256": tx.digest(), "translation_sha256": "0".repeat(64),
+            "lang": "ja", "suffix": "-ja",
+        }},
+    });
+    let theirs = tx.at("foo-local/translations/topic");
+    put(&format!("{theirs}/.record.json"), record.to_string());
+    put(&format!("{theirs}/README-ja.md"), "changed\n");
+    let told = reason(&tx.stop(false));
+    assert!(
+        told.contains(&format!(": update {}, then", tx.target())),
+        "{told}"
+    );
     // In another branch's set, it is named beside where the new one goes.
     let tx = Tx::new();
     tx.translate();
@@ -641,7 +660,7 @@ fn stop_says_where_an_earlier_translation_is() {
     tx.edit("# foo\n\nMore.\n");
     let own = tx.at("foo-local/translations/topic/README-ja.md");
     let asks = format!(
-        "- {}: a translation of another version is at {}; write {own}, then run {}",
+        "- {}: one of another version, language or suffix is at {}; write {own}, then run {}",
         tx.readme(),
         tx.target(),
         tx.record_command()
