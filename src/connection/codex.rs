@@ -12,6 +12,7 @@ use crate::base::digest::sha256;
 use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, FileType, Found, path_kind, read_regular};
+use crate::git::Git;
 use crate::ownership::{
     Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
 };
@@ -85,10 +86,11 @@ impl Ours {
         })
     }
 
-    /// Moves `name` out of the directory, and returns its new path.
-    pub fn move_aside(&self, name: &str, aside: &Aside) -> io::Result<String> {
+    /// Moves `name` out of the directory, into the sidecar at `store`, and
+    /// returns its new path.
+    pub fn move_aside(&self, git: &Git, store: &str, name: &str) -> io::Result<String> {
         let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
-        aside.take(&self.dir, name)
+        Aside::open(git, store)?.take(&self.dir, name)
     }
 
     /// Removes `config.toml`, if it is still as the tool wrote it.

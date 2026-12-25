@@ -285,10 +285,11 @@ impl Unlinking<'_> {
 
     /// Whether the tool may remove its item at `path`, which stands as `found`,
     /// as Git was asked just now; otherwise it says why not. One that Git no
-    /// longer ignores goes too: it is the likeliest to be committed.
+    /// longer ignores goes too: it is the likeliest to be committed. So does
+    /// what an earlier version wrote in a repository of its own.
     fn may_remove(&mut self, path: &str, found: std::result::Result<Standing, git::Error>) -> bool {
         let why = match found {
-            Ok(Standing::Ignored | Standing::Shown) => return true,
+            Ok(Standing::Ignored | Standing::Shown | Standing::Apart) => return true,
             Ok(Standing::Tracked) => IN_PLACE,
             Ok(Standing::Blocked) => "something else is in the way now",
             Err(e) => return self.failed(path, e),
@@ -488,9 +489,7 @@ impl Unlinking<'_> {
         if changed.is_empty() && !changed.deleted {
             return Ok(owned.released(deny, &changed));
         }
-        // One in a repository of its own, which an earlier version wrote in.
-        let apart = matches!(found, Ok(Standing::Blocked));
-        if !apart && !self.may_remove(path, found) {
+        if !self.may_remove(path, found) {
             return Ok(Some(entry.clone()));
         }
         let changed = if self.report.dry_run {
@@ -625,21 +624,24 @@ impl Unlinking<'_> {
             self.report.add("left", format!("{config}: {why}"));
         }
         for path in present.into_iter().filter(|path| !tracked.contains(path)) {
-            let owned = kept.is_some_and(|kept| kept.contains(path));
+            if kept.is_some_and(|kept| kept.contains(path)) {
+                still.insert(path);
+                continue;
+            }
             let leads = names_sidecar(&tree.top, path, &stores);
             // Git overwrites a file that it ignores without asking.
-            if owned || leads || path == settings::PATH {
+            if leads || path == settings::PATH {
                 still.insert(path);
             }
             // A dry run finds the tool's own entries still in the settings.
-            let told = path != settings::PATH || (leads && !self.report.dry_run);
-            if !owned && told {
-                let at = join(&tree.top, path);
-                // The guard no longer looks for it.
-                let leads = if leads { LEADS } else { "" };
-                let why = format!("{at}: not the tool's; unlink leaves it{leads}");
-                self.report.add("left", why);
+            if path == settings::PATH && (!leads || self.report.dry_run) {
+                continue;
             }
+            let at = join(&tree.top, path);
+            // The guard no longer looks for it.
+            let leads = if leads { LEADS } else { "" };
+            let why = format!("{at}: not the tool's; unlink leaves it{leads}");
+            self.report.add("left", why);
         }
     }
 }

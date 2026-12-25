@@ -11,9 +11,10 @@ use std::path::Path;
 use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
 use crate::base::posix_path::{basename, join, realpath, split};
 use crate::base::shlex::quote;
-use crate::connection::aside::Aside;
 use crate::connection::settings::{self, Changed, Deny, Owned, Settings};
-use crate::connection::standing::{self, Paths, Standing, Standings, standing, standings};
+use crate::connection::standing::{
+    self, Paths, Standing, Standings, in_repository, standing, standings,
+};
 use crate::connection::{self, codex, exclude, gemini};
 use crate::fsx::{FileType, Found, contains, path_kind, read_regular};
 use crate::git::{self, Git, NoWorktree, holds};
@@ -49,8 +50,7 @@ pub(crate) const IN_PLACE: &str = "the project tracks it, but what the tool wrot
 /// What to add on something of the user's that leads to the sidecar.
 pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to Git";
 
-/// Why the tool writes no settings where [`Settings::open`] goes through a
-/// `.claude` that stands as [`Standing::Blocked`].
+/// Why the tool writes no settings that stand as [`Standing::Apart`].
 pub(crate) const APART: &str = "in a repository of its own, whose Git would show the sidecar's \
                                 path there; nothing is written, so add the sidecar with \
                                 /add-dir or --add-dir. What an earlier version wrote there goes \
@@ -341,7 +341,7 @@ fn config_beside_theirs(
 ) -> std::result::Result<bool, git::Error> {
     // Of what is in a submodule, the clone's patterns hide nothing, and Git
     // fails when asked from outside.
-    let submodule = path_kind(&join(top, ".codex/.git")).is_ok_and(|kind| kind.is_some());
+    let submodule = in_repository(&join(top, codex::NAME)).unwrap_or(false);
     if submodule || !codex::has_config(top) || names_sidecar(top, codex::PATH, stores) {
         return Ok(false);
     }
@@ -356,8 +356,8 @@ pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
         codex::PATH => codex::CONFIG_PATH,
         path => path,
     };
-    if is_symlink(top, file) {
-        let at = join(top, file);
+    let at = join(top, file);
+    if Path::new(&at).is_symlink() {
         // By its path too, since Git would take the symlink of a sidecar that
         // is gone all the same.
         let target = realpath(&at).unwrap_or_default();
@@ -367,10 +367,6 @@ pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
     }
     let found = read_regular(top, file);
     matches!(found, Ok(Found::File(data)) if stores.iter().any(|store| holds(&data, store)))
-}
-
-fn is_symlink(top: &str, path: &str) -> bool {
-    path_kind(&join(top, path)).is_ok_and(|kind| kind == Some(FileType::Symlink))
 }
 
 /// What to tell of the item with these paths in the worktree, which stands as
@@ -384,12 +380,13 @@ pub(crate) fn foreign(
     block: &[String],
     then: &str,
 ) -> String {
+    let path = join(&tree.top, paths.item);
     let leads = names_sidecar(&tree.top, paths.item, &[store]);
     let mut more = if leads { LEADS } else { "" }.to_owned();
     let (it, losable) = match paths.item {
         codex::PATH => ("its config.toml", codex::has_config(&tree.top)),
         // Nothing is lost with a symlink to the sidecar.
-        path => ("it", !leads || !is_symlink(&tree.top, path)),
+        _ => ("it", !leads || !Path::new(&path).is_symlink()),
     };
     if standing == Standing::Ignored && hidden(block, paths) && losable {
         more += &format!(
@@ -399,7 +396,6 @@ pub(crate) fn foreign(
             more += ": to have the project track it, git add -f it";
         }
     }
-    let path = join(&tree.top, paths.item);
     format!("{path}: not the tool's; left alone{then}{more}. Once it is gone, link makes its own")
 }
 
@@ -654,7 +650,7 @@ impl Connection<'_> {
         let (state, why) = match (standing, self.unhidden.get(paths.item)) {
             (Standing::Ignored, _) => return true,
             (Standing::Tracked, _) => ("skipped", TRACKED.to_owned()),
-            (Standing::Blocked, _) if paths.item == settings::PATH => ("skipped", APART.to_owned()),
+            (Standing::Apart, _) => ("skipped", APART.to_owned()),
             (Standing::Blocked, _) => {
                 let why = "not a directory the tool made; left alone";
                 ("foreign", why.to_owned())
@@ -953,8 +949,7 @@ impl Connection<'_> {
     /// and returns whether it did.
     fn move_aside(&mut self, path: &str, ours: &codex::Ours, name: &str) -> bool {
         let from = join(path, name);
-        let aside = Aside::open(self.git, self.store);
-        match aside.and_then(|aside| ours.move_aside(name, &aside)) {
+        match ours.move_aside(self.git, self.store, name) {
             Err(e) => {
                 let why = format!("{from}: not the tool's, and cannot be moved aside: {e}");
                 self.report.problem("foreign", why);

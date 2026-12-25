@@ -4,7 +4,7 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 use support::executable;
 use support::fresh::Ran;
@@ -347,13 +347,12 @@ fn a_failed_commit_removes_only_what_it_made() {
 #[test]
 fn a_place_it_cannot_write_is_named() {
     let fx = checkout();
-    if fs::metadata(fx.at("foo")).unwrap().uid() == 0 {
+    if fx.as_root() {
         return; // Root writes there all the same.
     }
-    let chmod = |mode| fs::set_permissions(fx.at("."), fs::Permissions::from_mode(mode)).unwrap();
-    chmod(0o555);
+    fx.chmod(".", 0o555);
     let ran = new(&fx, &["foo"]);
-    chmod(0o755);
+    fx.chmod(".", 0o755);
     failed_without_sidecar(&fx, &ran, &format!("{}: ", fx.at("foo-local")));
 }
 

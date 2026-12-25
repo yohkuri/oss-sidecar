@@ -106,7 +106,7 @@ fn ssh_host(git: &Git, destination: &Destination) -> Result<String, &'static str
     let (user, host, port) = destination;
     match git.ssh_destination(user.as_deref(), host, *port, SSH_TIMEOUT) {
         Err(Expired) => Err(LATE),
-        Ok(Some((host, port))) => github::over_ssh(host.to_lowercase(), port)
+        Ok(Some((host, port))) => github::over_ssh(&host, port)
             .ok_or("ssh takes it to a port that the check does not know"),
         Ok(None) => Err("ssh names no host for it"),
     }

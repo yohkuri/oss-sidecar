@@ -13,10 +13,11 @@ pub enum Standing {
     /// The project has it, or something below it, in the index or at HEAD.
     Tracked,
     /// Something else is where the path needs a directory, such as a
-    /// symlink, beyond which Git does not look; for the settings, also a
-    /// `.claude` that is a repository of its own, whose Git goes by its own
-    /// rules.
+    /// symlink, beyond which Git does not look.
     Blocked,
+    /// The settings are in a `.claude` that is a repository of its own, whose
+    /// Git goes by its own rules.
+    Apart,
     /// Git would show it to the user as a new file.
     Shown,
     /// The tool may write there.
@@ -113,12 +114,13 @@ pub(crate) fn each<const N: usize>(
     let mut found = [Standing::Shown; N];
     let mut asked = Vec::new();
     for (standing, paths) in found.iter_mut().zip(items) {
+        let directory = join(top, dirname(paths.item));
         if tracked.contains(&paths.item) {
             *standing = Standing::Tracked;
-        } else if blocks(&join(top, dirname(paths.item)))?
-            || paths.item == settings::PATH && in_repository(top)?
-        {
+        } else if blocks(&directory)? {
             *standing = Standing::Blocked;
+        } else if paths.item == settings::PATH && in_repository(&directory)? {
+            *standing = Standing::Apart;
         } else {
             asked.push(paths.written);
         }
@@ -137,11 +139,10 @@ fn blocks(directory: &str) -> Result<bool, git::Error> {
     Ok(kind_of(directory)?.is_some_and(|kind| kind != FileType::Directory))
 }
 
-/// Whether the `.claude` in the worktree at `top` is a repository of its
-/// own, such as a submodule.
-pub(crate) fn in_repository(top: &str) -> Result<bool, git::Error> {
-    let git = join(&join(top, dirname(settings::PATH)), ".git");
-    Ok(kind_of(&git)?.is_some())
+/// Whether `directory`, one in a worktree, is a repository of its own, such
+/// as a submodule.
+pub(crate) fn in_repository(directory: &str) -> Result<bool, git::Error> {
+    Ok(kind_of(&join(directory, ".git"))?.is_some())
 }
 
 fn kind_of(path: &str) -> Result<Option<FileType>, git::Error> {

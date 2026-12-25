@@ -2,6 +2,7 @@
 //! with the real Git.
 
 use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 
 use oss_sidecar::base::json::{self, Value};
@@ -94,6 +95,16 @@ impl Linked {
 
     pub fn at(&self, name: &str) -> String {
         format!("{}/{name}", self.root)
+    }
+
+    /// Whether the tests run as root, whom permissions do not stop.
+    pub fn as_root(&self) -> bool {
+        std::fs::metadata(self.at("foo")).unwrap().uid() == 0
+    }
+
+    pub fn chmod(&self, path: &str, mode: u32) {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(self.at(path), mode).unwrap();
     }
 
     pub fn link(&self, store: &str) {

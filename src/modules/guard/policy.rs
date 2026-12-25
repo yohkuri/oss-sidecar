@@ -168,10 +168,10 @@ fn verified(
     Ok(Some(manifest))
 }
 
-/// `path` as the tool or a person may write it: as it is, from `~`, `$HOME`
-/// and each of `homes`, the home directory as given and as its real path, and each
-/// escaped as in the JSON and TOML strings the tool writes. Some may be the
-/// same.
+/// `path` as the tool or a person may write it: as it is, and from `~`,
+/// `$HOME`, `${HOME}` and each of `homes`, the home directory as given and as
+/// its real path; and each form also escaped as in the JSON and TOML strings
+/// the tool writes. Some may be the same.
 fn path_forms(path: &str, homes: &[&str]) -> Vec<String> {
     let mut forms = vec![path.to_owned()];
     let homes = homes.iter().map(|home| home.trim_end_matches('/'));

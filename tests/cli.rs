@@ -1019,9 +1019,8 @@ fn tr_status_uses_another_sets_translation() {
     }
     // A change in another set is not ours to record.
     put(&theirs, "# 変\n");
-    let digest = sha256(GUIDE.as_bytes());
+    let record = to_record(GUIDE, "docs/guide.md");
     let changed = |then: &str| {
-        let record = format!("oss-sidecar tr record --source-sha {digest} -- docs/guide.md");
         format!("modified docs/guide.md: {theirs} changed after its record; {then} {record}")
     };
     let write = format!("write {own}, then run");

@@ -49,11 +49,6 @@ impl Stat {
         Mode::from_raw_mode(self.0.st_mode)
     }
 
-    /// The inode.
-    pub fn ino(&self) -> u64 {
-        self.0.st_ino
-    }
-
     /// Python's `os.path.samestat`: the same device and inode.
     pub fn same_file(&self, other: &Stat) -> bool {
         self.0.st_dev == other.0.st_dev && self.0.st_ino == other.0.st_ino

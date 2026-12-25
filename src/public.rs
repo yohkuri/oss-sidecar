@@ -183,7 +183,7 @@ fn resolved_alias(
     host: &str,
     resolve_ssh: &mut impl FnMut(&str) -> Resolved,
 ) -> Result<Option<String>, Expired> {
-    Ok(resolve_ssh(host)?.and_then(|(host, port)| github::over_ssh(host, port)))
+    Ok(resolve_ssh(host)?.and_then(|(host, port)| github::over_ssh(&host, port)))
 }
 
 /// The public ID that a fetch URL names, preferring the host an SSH alias
@@ -224,7 +224,7 @@ pub fn matches(
         return Ok(false);
     }
     let real = resolved_alias(&remote.host, &mut resolve_ssh)?;
-    Ok(real.is_some_and(|host| host.to_lowercase() == key.0))
+    Ok(real.is_some_and(|host| host == key.0))
 }
 
 /// Whether the fetch URL of any of the remotes `names` names `public`.
@@ -449,10 +449,9 @@ mod tests {
             id("gh:example/foo.git").as_deref(),
             Some("github.com/example/foo")
         );
-        assert_eq!(
-            id("gh-443:example/foo.git").as_deref(),
-            Some("github.com/example/foo")
-        );
+        for url in ["gh-upper:example/foo", "gh-443:example/foo.git"] {
+            assert_eq!(id(url).as_deref(), Some("github.com/example/foo"), "{url}");
+        }
         assert_eq!(
             id("gh-alt:example/foo").as_deref(),
             Some("gh-alt/example/foo")
@@ -509,14 +508,15 @@ mod tests {
 
     #[test]
     fn a_checkout_whose_remotes_git_cannot_list_is_an_error() {
-        let fx = Fixture::new();
+        let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
         let check = mismatch(&fx.git(), &foo(), fx.path());
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }
 
     #[test]
     fn a_checkout_whose_binding_git_cannot_read_is_an_error() {
-        let fx = Fixture::with_program("git", Some(UNREADABLE_CONFIG));
+        // Outside a repository Git lists no remote, and has no config of its own.
+        let fx = Fixture::new();
         let check = mismatch(&fx.git(), &foo(), fx.path());
         assert!(matches!(check, Err(git::Error::Failed(_))), "{check:?}");
     }

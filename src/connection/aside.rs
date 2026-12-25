@@ -31,7 +31,9 @@ impl Aside {
             Standing::Ignored => None,
             Standing::Shown => Some("does not ignore /.state/; add that to its .gitignore"),
             Standing::Tracked => Some("tracks files in .state/"),
-            Standing::Blocked => Some("has something else at .state than a directory"),
+            Standing::Blocked | Standing::Apart => {
+                Some("has something else at .state than a directory")
+            }
         };
         if let Some(why) = why {
             return Err(io::Error::other(format!("the sidecar {store} {why}")));
@@ -85,7 +87,7 @@ impl Aside {
 pub fn moved(store: &str) -> io::Result<Vec<String>> {
     let below = |path: &str| match Dir::open(path).and_then(|dir| dir.names()) {
         Ok(names) => Ok(names.iter().map(|name| join(path, name)).collect()),
-        // Nothing of the tool's, such as a .DS_Store.
+        // Nothing was moved yet, or this is not the tool's, such as a .DS_Store.
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(Vec::new()),
         Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
     };

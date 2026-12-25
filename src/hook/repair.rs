@@ -12,8 +12,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use crate::NAME;
-use crate::base::posix_path::{self, join};
-use crate::connection::aside::Aside;
+use crate::base::posix_path::{self, dirname, join};
 use crate::connection::codex::{self, Config, Ours};
 use crate::connection::gemini;
 use crate::connection::settings::{self, CODEX_DENY, Settings};
@@ -155,13 +154,11 @@ struct Repair<'r> {
 
 /// Whether Claude Code is kept from editing the tool's `.codex/`.
 enum Deny {
-    /// It is not known which settings Claude Code reads here.
-    Unknown,
+    /// It is not known to be, for this reason, which `link` and `doctor`
+    /// tell, not a session's start.
+    Untold(String),
     /// The settings at this path lack the rule.
     Lacking(String),
-    /// So do these, but `link` writes nothing there, since `.claude` is a
-    /// repository of its own.
-    Apart(String),
     /// The settings cannot be read, for this reason.
     Unreadable(String),
     Held,
@@ -171,13 +168,8 @@ impl Deny {
     /// Why the hook may not make the tool's `.codex/` take effect, or None.
     fn why_not(&self) -> Option<String> {
         match self {
-            Deny::Unknown => Some(
-                "the hook cannot tell which settings.local.json Claude Code reads here".to_owned(),
-            ),
+            Deny::Untold(why) => Some(why.clone()),
             Deny::Lacking(settings) => Some(format!("{settings} lacks {CODEX_DENY}")),
-            Deny::Apart(settings) => Some(format!(
-                "{settings} lacks {CODEX_DENY}, and is in a repository of its own, where the tool writes nothing"
-            )),
             Deny::Unreadable(why) => Some(format!("the hook cannot read the settings ({why})")),
             Deny::Held => None,
         }
@@ -188,7 +180,7 @@ impl Deny {
     fn next(&self) -> &'static str {
         match self {
             Deny::Unreadable(_) => "doctor",
-            Deny::Unknown | Deny::Lacking(_) | Deny::Apart(_) | Deny::Held => "link",
+            Deny::Untold(_) | Deny::Lacking(_) | Deny::Held => "link",
         }
     }
 }
@@ -318,7 +310,7 @@ impl<'r> Repair<'r> {
             }
             Standing::Tracked if recorded => return self.tracked_codex(git_dir, records),
             // `link` and `doctor` report it.
-            Standing::Tracked | Standing::Shown => return Ok(()),
+            Standing::Tracked | Standing::Shown | Standing::Apart => return Ok(()),
         };
         let ours = match state {
             codex::State::Absent if recorded => {
@@ -432,8 +424,7 @@ impl<'r> Repair<'r> {
         let config = join(path, codex::CONFIG.as_str());
         let state = ours.config()?;
         if state == Config::Changed {
-            let aside = Aside::open(self.git, self.store());
-            match aside.and_then(|aside| ours.move_aside(codex::CONFIG.as_str(), &aside)) {
+            match ours.move_aside(self.git, self.store(), codex::CONFIG.as_str()) {
                 Err(e) => {
                     let problem = format!(
                         "{config} is not what the tool writes, and cannot be moved aside: {e}."
@@ -460,20 +451,23 @@ impl<'r> Repair<'r> {
     }
 
     fn deny(&self) -> Deny {
-        let Some(main) = self.linked.main.as_deref() else {
-            return Deny::Unknown;
+        let main = self.linked.main.as_deref();
+        let shared = |main: &&str| !settings::per_worktree(main, self.home).unwrap_or(true);
+        let Some(main) = main.filter(shared) else {
+            let why = "the hook cannot tell which settings.local.json Claude Code reads here";
+            return Deny::Untold(why.to_owned());
         };
-        if settings::per_worktree(main, self.home).unwrap_or(true) {
-            return Deny::Unknown;
-        }
         let settings = match Settings::open(main) {
             Err(e) => return Deny::Unreadable(e.to_string()),
             Ok(settings) => settings,
         };
         match settings.has_codex_deny() {
             Ok(true) => Deny::Held,
-            Ok(false) if in_repository(main).unwrap_or(false) => {
-                Deny::Apart(settings.path().to_owned())
+            Ok(false) if in_repository(dirname(settings.path())).unwrap_or(false) => {
+                Deny::Untold(format!(
+                    "{} lacks {CODEX_DENY}, and is in a repository of its own, where the tool writes nothing",
+                    settings.path()
+                ))
             }
             Ok(false) => Deny::Lacking(settings.path().to_owned()),
             Err(e) => Deny::Unreadable(e.to_string()),
@@ -493,8 +487,7 @@ impl<'r> Repair<'r> {
             Deny::Unreadable(why) => format!(
                 "the hook cannot read the settings ({why}) to see that Claude Code may not edit the tool's {codex}; run `{NAME} doctor`."
             ),
-            // `link` and `doctor` tell of the settings that stand apart.
-            Deny::Unknown | Deny::Apart(_) | Deny::Held => return,
+            Deny::Untold(_) | Deny::Held => return,
         };
         self.found.start_problems.push(problem);
     }

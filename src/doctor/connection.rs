@@ -366,7 +366,7 @@ impl Items<'_> {
                 .problem("tracked", format!("{}: {why}", settings.path()));
             return Ok(());
         }
-        if standing == Standing::Blocked {
+        if standing == Standing::Apart {
             self.report
                 .problem("skipped", format!("{}: {APART}", settings.path()));
             return Ok(());

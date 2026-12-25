@@ -324,12 +324,11 @@ impl Event<'_> {
             Some(tracked) => session::fresh_notices(state, TRACKED_TOLD, self.top, tracked),
             None => Vec::new(),
         };
-        let mut user = Vec::new();
-        if matches!(self.handoff, Handoff::On(_)) {
-            let (note, changed) = self.handoff_at_stop(state)?;
-            user.extend(note);
-            notices.extend(changed);
-        }
+        let (note, changed) = match self.handoff {
+            Handoff::On(_) => self.handoff_at_stop(state)?,
+            _ => (None, None),
+        };
+        notices.extend(changed);
         notices.extend(self.uncommitted(state)?);
         // Last, so that the documents are read as close to the decision as
         // can be.
@@ -348,7 +347,7 @@ impl Event<'_> {
         };
         notices.extend(stopped.held);
         hold(state, NEXT_TURN, &notices);
-        notices.extend(user);
+        notices.extend(note);
         notices.extend(stopped.user);
         Ok((notices, stopped.reason))
     }
@@ -406,11 +405,10 @@ impl Event<'_> {
     /// differ from those at the previous such notice; a clean sidecar
     /// starts over.
     fn uncommitted(&self, state: &mut State) -> Result<Vec<String>> {
-        let timeout = time_for(self.git, STATUS_LIMIT, STOP_RESERVE);
-        if timeout.is_zero() {
+        let Some(timeout) = time_for(self.git, STATUS_LIMIT, STOP_RESERVE) else {
             // The next Stop looks again.
             return Ok(Vec::new());
-        }
+        };
         let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
         let call = GitCall {
             timeout: Some(timeout),

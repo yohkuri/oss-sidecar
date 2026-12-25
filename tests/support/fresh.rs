@@ -1,7 +1,6 @@
 //! A checkout and its sidecar, for the tests of `link` and `unlink`.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 
 use oss_sidecar::base::json::Value;
@@ -98,11 +97,6 @@ impl Fresh {
         Ran::of(&mut self.link_command(cwd, args))
     }
 
-    /// Whether the tests run as root, whom permissions do not stop.
-    pub fn as_root(&self) -> bool {
-        fs::metadata(self.at("foo")).unwrap().uid() == 0
-    }
-
     /// Asserts that nothing the tool makes is in `worktree`.
     pub fn clean(&self, worktree: &str) {
         for name in ["GEMINI.md", ".codex", ".claude"] {
@@ -122,10 +116,6 @@ impl Fresh {
             fs::write(&path, "# theirs\n").unwrap();
         }
         self.git(&[&["-C", worktree, "add", "-f"], &items[..]].concat());
-    }
-
-    pub fn chmod(&self, path: &str, mode: u32) {
-        fs::set_permissions(self.at(path), fs::Permissions::from_mode(mode)).unwrap();
     }
 
     /// Runs `link` in `cwd` with a Git that first runs the shell line `first`.
