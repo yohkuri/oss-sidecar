@@ -530,8 +530,10 @@ is tracked or `.claude` is a symlink (docs); `link` reports a symlinked
 Where `.claude` is a repository of its own, such as a submodule, the clone's
 ignore rules do not count in it, and a `git add` there would take the file with
 the sidecar's path. `link` then writes no settings and says so, as `doctor`
-does. Where the submodule is not initialized, Git does not answer what it
-ignores there, and `link` fails (seen with Git 2.54).
+does; a hook asks for no rule there either. Where the submodule is not
+initialized, as in each worktree that `git worktree add` makes, Git does not
+answer what it ignores there, and `link` fails for the whole clone (seen with
+Git 2.54).
 
 ```json
 {
@@ -583,7 +585,8 @@ ignores there, and `link` fails (seen with Git 2.54).
      left as it is, and its entry closes, unless it holds the sidecar's path.
      The deny for `.codex/` stays while that `.codex/` remains.
   4. The `info/exclude` block goes last, except the patterns that still hide an
-     item of the tool's that stays, something that leads to the sidecar, or a
+     item of the tool's that stays, something that leads to the sidecar, by a
+     symlink or by holding its path, also once the sidecar is gone, or a
      `settings.local.json`. That of any other `GEMINI.md` or `config.toml` goes,
      so that Git shows the file: it overwrites one that it ignores without
      asking, as on a pull. A tracked file counts as nothing left behind, since
@@ -2485,7 +2488,8 @@ oss-sidecar --version                                      print the version
   choice.
 - **Not supported**: a bare repository with worktrees, which has no main
   checkout root for `settings.local.json`. A clone where `core.bare` was set by
-  mistake looks the same; the commands name the setting that ends it.
+  mistake looks the same; the guard, and a command run in a linked worktree,
+  name the setting that ends it.
 - **Tests**:
   - unit tests with fixtures shaped like the payloads the probes captured,
     filled with synthetic values. Raw captures hold absolute paths and prompts,

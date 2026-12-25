@@ -17,7 +17,7 @@ use crate::connection::aside::Aside;
 use crate::connection::codex::{self, Config, Ours};
 use crate::connection::gemini;
 use crate::connection::settings::{self, CODEX_DENY, Settings};
-use crate::connection::standing::{Standing, Standings, standings};
+use crate::connection::standing::{Standing, Standings, in_repository, standings};
 use crate::git::{self, Git};
 use crate::link::connect::{AmongTheirs, among_theirs};
 use crate::link::{self, Linked};
@@ -159,6 +159,9 @@ enum Deny {
     Unknown,
     /// The settings at this path lack the rule.
     Lacking(String),
+    /// So do these, but `link` writes nothing there, since `.claude` is a
+    /// repository of its own.
+    Apart(String),
     /// The settings cannot be read, for this reason.
     Unreadable(String),
     Held,
@@ -172,6 +175,9 @@ impl Deny {
                 "the hook cannot tell which settings.local.json Claude Code reads here".to_owned(),
             ),
             Deny::Lacking(settings) => Some(format!("{settings} lacks {CODEX_DENY}")),
+            Deny::Apart(settings) => Some(format!(
+                "{settings} lacks {CODEX_DENY}, and is in a repository of its own, where the tool writes nothing"
+            )),
             Deny::Unreadable(why) => Some(format!("the hook cannot read the settings ({why})")),
             Deny::Held => None,
         }
@@ -182,7 +188,7 @@ impl Deny {
     fn next(&self) -> &'static str {
         match self {
             Deny::Unreadable(_) => "doctor",
-            Deny::Unknown | Deny::Lacking(_) | Deny::Held => "link",
+            Deny::Unknown | Deny::Lacking(_) | Deny::Apart(_) | Deny::Held => "link",
         }
     }
 }
@@ -466,6 +472,9 @@ impl<'r> Repair<'r> {
         };
         match settings.has_codex_deny() {
             Ok(true) => Deny::Held,
+            Ok(false) if in_repository(main).unwrap_or(false) => {
+                Deny::Apart(settings.path().to_owned())
+            }
             Ok(false) => Deny::Lacking(settings.path().to_owned()),
             Err(e) => Deny::Unreadable(e.to_string()),
         }
@@ -484,7 +493,8 @@ impl<'r> Repair<'r> {
             Deny::Unreadable(why) => format!(
                 "the hook cannot read the settings ({why}) to see that Claude Code may not edit the tool's {codex}; run `{NAME} doctor`."
             ),
-            Deny::Unknown | Deny::Held => return,
+            // `link` and `doctor` tell of the settings that stand apart.
+            Deny::Unknown | Deny::Apart(_) | Deny::Held => return,
         };
         self.found.start_problems.push(problem);
     }

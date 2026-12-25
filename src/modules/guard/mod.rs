@@ -92,7 +92,10 @@ impl Repo {
             "--git-dir",
             "--git-common-dir",
         ];
-        let paths = git.out(&args, cwd, Call::CHECKED)?;
+        let paths = git.out(&args, cwd, Call::CHECKED).map_err(|e| {
+            let mend = "if core.bare was set by mistake, git config core.bare false mends it";
+            Stop(format!("{e}; {mend}"))
+        })?;
         let paths: Vec<&str> = paths.split('\n').collect();
         let [top, git_dir, common_dir] = paths[..] else {
             let why = "cannot read the repository's paths; does one hold a line break?";

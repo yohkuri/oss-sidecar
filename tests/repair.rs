@@ -376,6 +376,25 @@ fn other_files_are_left_for_link() {
 }
 
 #[test]
+fn a_deny_that_link_does_not_write_is_not_asked_for() {
+    let fx = new_worktree();
+    without_deny(&fx);
+    fx.git(&["-C", "foo/.claude", "init", "-q"]);
+    let found = repair(&fx, "wt", When::SessionStart);
+    assert_eq!(
+        lines(&fx, &found.start_problems),
+        [
+            "/wt/.codex/ was not created, since /foo/.claude/settings.local.json lacks Edit(/.codex/**), and is in a repository of its own, where the tool writes nothing; run `oss-sidecar link`."
+        ]
+    );
+    // As that says, and from then on nothing is left to say.
+    fx.link("foo", &[]);
+    assert!(fx.exists("wt/.codex/config.toml"));
+    let found = repair(&fx, "wt", When::SessionStart);
+    assert!(found.start_problems.is_empty(), "{found:?}");
+}
+
+#[test]
 fn a_missing_deny_is_told_where_the_tool_owns_codex() {
     let fx = repaired();
     without_deny(&fx);

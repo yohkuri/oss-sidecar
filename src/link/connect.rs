@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
-use crate::base::posix_path::{basename, join, split};
+use crate::base::posix_path::{basename, join, realpath, split};
 use crate::base::shlex::quote;
 use crate::connection::aside::Aside;
 use crate::connection::settings::{self, Changed, Deny, Owned, Settings};
@@ -53,7 +53,8 @@ pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to G
 /// `.claude` that stands as [`Standing::Blocked`].
 pub(crate) const APART: &str = "in a repository of its own, whose Git would show the sidecar's \
                                 path there; nothing is written, so add the sidecar with \
-                                /add-dir or --add-dir";
+                                /add-dir or --add-dir. What an earlier version wrote there goes \
+                                with unlink";
 
 /// Why Git shows an item that would be the tool's, because of what is at
 /// `theirs`.
@@ -351,18 +352,25 @@ fn config_beside_theirs(
 /// the tool's, leads to one of the sidecars at `stores`, as one made by hand
 /// does.
 pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
-    if path == gemini::PATH {
-        let at = join(top, path);
-        let symlink = path_kind(&at).is_ok_and(|kind| kind == Some(FileType::Symlink));
-        let leads = |store: &&str| contains(store, &at).unwrap_or(false);
-        return symlink && stores.iter().any(leads);
-    }
     let file = match path {
         codex::PATH => codex::CONFIG_PATH,
         path => path,
     };
+    if is_symlink(top, file) {
+        let at = join(top, file);
+        // By its path too, since Git would take the symlink of a sidecar that
+        // is gone all the same.
+        let target = realpath(&at).unwrap_or_default();
+        let leads =
+            |store: &&str| holds(target.as_bytes(), store) || contains(store, &at).unwrap_or(false);
+        return stores.iter().any(leads);
+    }
     let found = read_regular(top, file);
     matches!(found, Ok(Found::File(data)) if stores.iter().any(|store| holds(&data, store)))
+}
+
+fn is_symlink(top: &str, path: &str) -> bool {
+    path_kind(&join(top, path)).is_ok_and(|kind| kind == Some(FileType::Symlink))
 }
 
 /// What to tell of the item with these paths in the worktree, which stands as
@@ -381,7 +389,7 @@ pub(crate) fn foreign(
     let (it, losable) = match paths.item {
         codex::PATH => ("its config.toml", codex::has_config(&tree.top)),
         // Nothing is lost with a symlink to the sidecar.
-        _ => ("it", !leads),
+        path => ("it", !leads || !is_symlink(&tree.top, path)),
     };
     if standing == Standing::Ignored && hidden(block, paths) && losable {
         more += &format!(

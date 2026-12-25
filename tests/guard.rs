@@ -710,7 +710,11 @@ fn without_a_working_tree_it_stops() {
     fx.commit("a.txt", &fx.store());
     fx.git(&["config", "core.bare", "true"]);
     let said = fx.said(&mut fx.push(&ORIGIN, &["HEAD refs/heads/main 0"]));
-    assert!(said[0].contains("cannot check it"), "{said:?}");
+    let mend = "git config core.bare false mends it";
+    assert!(
+        said[0].contains("cannot check it") && said[0].contains(mend),
+        "{said:?}"
+    );
 }
 
 #[test]

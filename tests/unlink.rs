@@ -611,6 +611,7 @@ fn what_leads_to_the_sidecar_and_stays_is_told() {
     let told = "do not add it to Git";
     ran.says("left", &[".codex/: ", told]);
     ran.says("left", &["GEMINI.md: ", told]);
+    assert_eq!(fx.untracked("foo"), ".codex/.DS_Store");
     assert_eq!(fx.read("foo/.codex/config.toml"), config);
 
     // Also beside files of the project's.
@@ -618,6 +619,41 @@ fn what_leads_to_the_sidecar_and_stays_is_told() {
     assert_eq!(fx.link("foo-local", &[]).code, Some(1));
     fx.unlink("foo", &[])
         .says("left", &[".codex/config.toml: ", told]);
+}
+
+/// Git, asked to add everything once the guard is gone, must not take these.
+#[test]
+fn what_leads_to_the_sidecar_stays_hidden_however_it_does() {
+    let store = |fx: &Fresh| fx.at("foo-local");
+    let made: [&dyn Fn(&Fresh); 4] = [
+        &|fx| symlink(store(fx) + "/config.md", fx.at("foo/GEMINI.md")).unwrap(),
+        &|fx| symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap(),
+        &|fx| {
+            put(
+                &fx.at("foo/GEMINI.md"),
+                format!("@{}/config.md\n", store(fx)),
+            )
+        },
+        &|fx| {
+            fs::create_dir(fx.at("foo/.codex")).unwrap();
+            symlink(store(fx) + "/x.toml", fx.at("foo/.codex/config.toml")).unwrap();
+        },
+    ];
+    for (n, make) in made.iter().enumerate() {
+        for gone in [false, true] {
+            let fx = Fresh::new();
+            put(&fx.at("foo-local/x.toml"), "");
+            make(&fx);
+            fx.link("foo-local", &[]);
+            if gone {
+                fs::rename(store(&fx), fx.at("away")).unwrap();
+            }
+            let ran = fx.unlink("foo", &[]);
+            assert_eq!(ran.code, Some(0), "{n} {gone}: {ran:?}");
+            ran.says("left", &["do not add it to Git"]);
+            assert_eq!(fx.untracked("foo"), "", "{n} {gone}");
+        }
+    }
 }
 
 #[test]

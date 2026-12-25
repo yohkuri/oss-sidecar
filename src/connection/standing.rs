@@ -139,7 +139,7 @@ fn blocks(directory: &str) -> Result<bool, git::Error> {
 
 /// Whether the `.claude` in the worktree at `top` is a repository of its
 /// own, such as a submodule.
-fn in_repository(top: &str) -> Result<bool, git::Error> {
+pub(crate) fn in_repository(top: &str) -> Result<bool, git::Error> {
     let git = join(&join(top, dirname(settings::PATH)), ".git");
     Ok(kind_of(&git)?.is_some())
 }
