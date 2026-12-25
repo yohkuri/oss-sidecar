@@ -3,7 +3,10 @@
 //! overwritten or copied: a copy removed afterwards would lose what was
 //! written to the original meanwhile.
 
-use std::io;
+use std::io::{
+    self,
+    ErrorKind::{NotADirectory, NotFound},
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::standing::{STATE, Standing, standing};
@@ -48,7 +51,7 @@ impl Aside {
     /// returns its new path. When it cannot be moved, it stays.
     ///
     /// The directory's number starts from the time, so that a path that the
-    /// record of a clone still names is not used again once it was deleted.
+    /// user was told of is not used again once it was deleted.
     pub fn take(&self, from: &Dir, name: Component) -> io::Result<String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let mut n = now.map_or(1, |now| now.as_secs());
@@ -75,6 +78,22 @@ impl Aside {
         }
         Ok(join(&join(&self.path, &number), name.as_str()))
     }
+}
+
+/// What was moved into the sidecar at `store` and is still there, whichever
+/// clone it is from.
+pub fn moved(store: &str) -> io::Result<Vec<String>> {
+    let below = |path: &str| match Dir::open(path).and_then(|dir| dir.names()) {
+        Ok(names) => Ok(names.iter().map(|name| join(path, name)).collect()),
+        // Nothing of the tool's, such as a .DS_Store.
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(Vec::new()),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
+    };
+    let mut found = Vec::new();
+    for number in below(&join(store, ".state/moved"))? {
+        found.extend(below(&number)?);
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -109,7 +128,7 @@ mod tests {
         });
         assert_ne!(moved[0], moved[1]);
         assert!(moved[0].starts_with(&fx.dir.at(".state/moved/")));
-        // Nor of one that was deleted since, whose path a record may name.
+        // Nor of one that was deleted since, whose path the user was told.
         assert!(!fs::exists(fx.dir.at(".state/moved/1")).unwrap());
         assert_eq!(fs::read(&moved[0]).unwrap(), b"one");
         assert_eq!(fs::read(&moved[1]).unwrap(), b"two");
@@ -120,6 +139,14 @@ mod tests {
         let rules = aside.take(&from, Component::of("rules")).unwrap();
         assert_eq!(names(&rules), ["x"]);
         assert!(names(&fx.dir.at("from")).is_empty());
+
+        fs::write(fx.dir.at(".state/moved/.DS_Store"), "").unwrap();
+        let mut held = super::moved(fx.path()).unwrap();
+        held.sort();
+        let mut want = [&moved[..], &[rules]].concat();
+        want.sort();
+        assert_eq!(held, want);
+        assert!(super::moved(&fx.dir.at("gone")).unwrap().is_empty());
     }
 
     #[test]

@@ -11,6 +11,7 @@ use super::roots::{Place, checked_link, place};
 use super::{Printed, Result, line, told, with_git};
 use crate::NAME;
 use crate::base::posix_path::{below, utf8};
+use crate::base::shlex::quote;
 use crate::base::which::which;
 use crate::codex::args::{self, Launch};
 use crate::codex::layers::{self, Loaded};
@@ -27,7 +28,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Printed> {
     let launch = args::parse(&words)?;
     let (store, loaded) = with_git(|git, cwd| check(git, cwd, &launch))?;
     if !loaded.foreign.is_empty() {
-        return Ok(refused(&loaded.foreign));
+        return Ok(refused(&loaded.foreign, &store));
     }
     let codex = which("codex", None).ok_or("codex is not on PATH")?;
     if !loaded.tracked.is_empty() {
@@ -98,8 +99,9 @@ fn check_markers(launch: &Launch) -> Result<()> {
     })
 }
 
-/// Says what is `foreign` in `.codex/`, a line each.
-fn refused(foreign: &[String]) -> Printed {
+/// Says what is `foreign` in `.codex/`, a line each, and how to start Codex
+/// with it and the sidecar at `store`.
+fn refused(foreign: &[String], store: &str) -> Printed {
     let mut stderr = line(&format!(
         "{NAME} codex: the tool did not write all there is in .codex/, which Codex may load:"
     ));
@@ -108,7 +110,8 @@ fn refused(foreign: &[String]) -> Printed {
     }
     stderr += &line(&format!(
         "Move it out, which {NAME} link does in the tool's own .codex/, \
-         or run codex directly if the project needs it there"
+         or run codex --add-dir {} directly if the project needs it there",
+        quote(store)
     ));
     Printed {
         stderr,

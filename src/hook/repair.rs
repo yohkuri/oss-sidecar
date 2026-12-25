@@ -436,11 +436,9 @@ impl<'r> Repair<'r> {
                     return Ok(());
                 }
                 Ok(to) => {
-                    // Told before it is recorded, which may fail.
                     let done =
                         format!("moved {config}, which is not what the tool writes, to {to}.");
                     self.found.done.push(done);
-                    records.change_common(|record| record.add_moved(&to))?;
                 }
             }
         }

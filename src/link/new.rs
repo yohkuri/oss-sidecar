@@ -136,7 +136,8 @@ pub fn new(
 
     let parent = Dir::open(&parent)?;
     let making = interrupt::hold();
-    let made = parent.make(component, Mode::from(0o777))?;
+    let made = parent.make(component, Mode::from(0o777));
+    let made = made.map_err(|e| format!("{real}: {e}"))?;
     let identity = fstat(&made)?;
     if let Err(why) = build(git, &real, &made, files) {
         drop(made);
@@ -149,7 +150,7 @@ pub fn new(
     report.add(
         "created",
         format!(
-            "{real}, from the {} template, with its first commit",
+            "{real}, for {public}, from the {} template, with its first commit",
             template.name
         ),
     );
@@ -191,6 +192,10 @@ pub(super) fn link_first(
 pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, bool)> {
     let public = given
         .map(|given| match parse_public(given) {
+            // As at the end of a URL; no remote would match it.
+            Some(_) if given.ends_with(".git") => {
+                Err("the ID given as --public ends in .git, which is not part of the name")
+            }
             Some(public) => Ok((given, public)),
             // Not shown: it may be a remote's URL with a password.
             None => Err("the ID given as --public is not host/owner/name"),

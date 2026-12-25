@@ -15,7 +15,7 @@ use std::io::{self, Read};
 use serde_json::{Map, Value};
 
 use crate::agents::Agent;
-use crate::base::json::loads_payload;
+use crate::base::json::loads_bytes;
 use crate::base::posix_path;
 use crate::connection::standing::{self, Standing, standing};
 use crate::fsx::{self, Component, Dir, FileType, Mode, lock_exclusive};
@@ -194,7 +194,7 @@ fn lock(dir: &Dir, name: Component) -> io::Result<File> {
 fn read(mut file: &File) -> io::Result<State> {
     let mut data = Vec::new();
     file.read_to_end(&mut data)?;
-    Ok(match loads_payload(&data) {
+    Ok(match loads_bytes(&data) {
         Ok(Value::Object(state)) => state,
         _ => State::new(),
     })

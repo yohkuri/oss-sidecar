@@ -168,8 +168,8 @@ fn verified(
     Ok(Some(manifest))
 }
 
-/// `path` as the tool or a person may write it: as it is, from `~` and from
-/// each of `homes`, the home directory as given and as its real path, and each
+/// `path` as the tool or a person may write it: as it is, from `~`, `$HOME`
+/// and each of `homes`, the home directory as given and as its real path, and each
 /// escaped as in the JSON and TOML strings the tool writes. Some may be the
 /// same.
 fn path_forms(path: &str, homes: &[&str]) -> Vec<String> {
@@ -177,7 +177,9 @@ fn path_forms(path: &str, homes: &[&str]) -> Vec<String> {
     let homes = homes.iter().map(|home| home.trim_end_matches('/'));
     let homes: Vec<&str> = homes.filter(|home| !home.is_empty()).collect();
     for rest in homes.iter().filter_map(|home| below(path, home)) {
-        let from = ["~"].into_iter().chain(homes.iter().copied());
+        let from = ["~", "$HOME", "${HOME}"]
+            .into_iter()
+            .chain(homes.iter().copied());
         forms.extend(from.map(|home| format!("{home}/{rest}")));
     }
     let escaped = |form: &String| {
@@ -200,7 +202,16 @@ mod tests {
         forms.dedup();
         assert_eq!(
             forms,
-            ["/home/u/a\"b", "/home/u/a\\\"b", "~/a\"b", "~/a\\\"b"]
+            [
+                "$HOME/a\"b",
+                "$HOME/a\\\"b",
+                "${HOME}/a\"b",
+                "${HOME}/a\\\"b",
+                "/home/u/a\"b",
+                "/home/u/a\\\"b",
+                "~/a\"b",
+                "~/a\\\"b"
+            ]
         );
         assert!(!path_forms("/home/user2/foo-local", &["/home/u"]).contains(&"~".to_owned()));
         assert!(path_forms("/foo", &["/"]).iter().all(|form| form == "/foo"));

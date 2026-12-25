@@ -49,6 +49,12 @@ pub(crate) const IN_PLACE: &str = "the project tracks it, but what the tool wrot
 /// What to add on something of the user's that leads to the sidecar.
 pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to Git";
 
+/// Why the tool writes no settings where [`Settings::open`] goes through a
+/// `.claude` that stands as [`Standing::Blocked`].
+pub(crate) const APART: &str = "in a repository of its own, whose Git would show the sidecar's \
+                                path there; nothing is written, so add the sidecar with \
+                                /add-dir or --add-dir";
+
 /// Why Git shows an item that would be the tool's, because of what is at
 /// `theirs`.
 pub(crate) fn shown_for(theirs: &[String]) -> String {
@@ -490,14 +496,18 @@ pub(super) fn remove_codex(ours: &codex::Ours, top: &str, report: &mut Report) -
             remove_config(ours, top, report)?;
         }
         codex::Config::Changed => {
-            let why = "changed since the tool wrote it; left alone";
+            let why = "changed since the tool wrote it; left alone; to keep it, move it out until \
+                       the tool's .codex/ is gone";
             report.problem("changed", format!("{config}: {why}"));
             return Ok(false);
         }
     }
     let extra = ours.extra()?;
     if !extra.is_empty() {
-        let why = format!("holds files the tool did not write ({})", extra.join(", "));
+        let why = format!(
+            "holds files the tool did not write ({}); to keep them, move them out until it is gone",
+            extra.join(", ")
+        );
         report.problem("kept", format!("{path}: {why}"));
         return Ok(false);
     }
@@ -636,6 +646,7 @@ impl Connection<'_> {
         let (state, why) = match (standing, self.unhidden.get(paths.item)) {
             (Standing::Ignored, _) => return true,
             (Standing::Tracked, _) => ("skipped", TRACKED.to_owned()),
+            (Standing::Blocked, _) if paths.item == settings::PATH => ("skipped", APART.to_owned()),
             (Standing::Blocked, _) => {
                 let why = "not a directory the tool made; left alone";
                 ("foreign", why.to_owned())
@@ -911,7 +922,7 @@ impl Connection<'_> {
         ours: &codex::Ours,
     ) -> std::result::Result<(), connection::Error> {
         for name in ours.extra()? {
-            self.move_aside(path, ours, &name)?;
+            self.move_aside(path, ours, &name);
         }
         // Only now: where the file system ignores case, one of those may
         // have been config.toml in another spelling.
@@ -919,7 +930,7 @@ impl Connection<'_> {
         let name = codex::CONFIG.as_str();
         match config {
             codex::Config::Current => self.report.add("ok", path),
-            codex::Config::Changed if !self.move_aside(path, ours, name)? => return Ok(()),
+            codex::Config::Changed if !self.move_aside(path, ours, name) => return Ok(()),
             _ => {
                 ours.write()?;
                 let new = config == codex::Config::Missing;
@@ -932,25 +943,18 @@ impl Connection<'_> {
 
     /// Moves `name` out of the tool's `.codex/` at `path` into the sidecar,
     /// and returns whether it did.
-    fn move_aside(
-        &mut self,
-        path: &str,
-        ours: &codex::Ours,
-        name: &str,
-    ) -> std::result::Result<bool, ownership::Error> {
+    fn move_aside(&mut self, path: &str, ours: &codex::Ours, name: &str) -> bool {
         let from = join(path, name);
         let aside = Aside::open(self.git, self.store);
         match aside.and_then(|aside| ours.move_aside(name, &aside)) {
             Err(e) => {
                 let why = format!("{from}: not the tool's, and cannot be moved aside: {e}");
                 self.report.problem("foreign", why);
-                Ok(false)
+                false
             }
             Ok(to) => {
-                // Told before it is recorded, which may fail.
                 self.report.add("moved", format!("{from} -> {to}"));
-                self.records.change_common(|record| record.add_moved(&to))?;
-                Ok(true)
+                true
             }
         }
     }

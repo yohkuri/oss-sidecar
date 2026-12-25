@@ -14,11 +14,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
-use std::time::{Duration, Instant};
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
-use crate::fsx::{self, Stat};
+use crate::fsx::{self, Dir};
 use crate::prelude::RECORD_PATH;
 use crate::rt::proc::pause_until;
 
@@ -177,20 +178,10 @@ impl Record {
         }
     }
 
-    /// Forgets the sidecar, the earlier ones, and what was moved into them.
+    /// Forgets the sidecar and the earlier ones.
     fn close(&mut self) {
         self.0.shift_remove("store");
         self.0.shift_remove(EARLIER);
-        self.0.shift_remove("moved");
-    }
-
-    /// Where `link` moved content it did not write, in the sidecar.
-    pub fn moved(&self) -> impl Iterator<Item = &str> {
-        self.list("moved").iter().filter_map(Value::as_str)
-    }
-
-    pub fn add_moved(&mut self, path: &str) {
-        self.list_mut("moved").push(path.into());
     }
 
     /// The items the tool created in the worktree.
@@ -358,9 +349,6 @@ fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
     if !record.get("store").is_none_or(Value::is_string) {
         return Some("store is not a path");
     }
-    if !record.get("moved").is_none_or(strings) {
-        return Some("moved is not a list of paths");
-    }
     if !record.get(EARLIER).is_none_or(strings) {
         return Some("earlier is not a list of paths");
     }
@@ -442,10 +430,10 @@ impl Records {
         self.common.is_empty() && self.worktrees.values().flatten().all(Record::is_empty)
     }
 
-    /// Forgets the sidecars, the earlier ones and what was moved into them,
-    /// once no record lists anything of the tool's. Until then what is left
-    /// may name them, so the guard looks for their paths. Only `unlink`
-    /// loads the records of every worktree, as this needs.
+    /// Forgets the sidecar and the earlier ones, once no record lists
+    /// anything of the tool's. Until then what is left may name them, so the
+    /// guard looks for their paths. Only `unlink` loads the records of every
+    /// worktree, as this needs.
     pub fn close(&mut self) -> Result<(), Error> {
         let mut worktrees = self.worktrees.values().flatten();
         if self.common.has_entries() || worktrees.any(Record::has_entries) {
@@ -481,16 +469,19 @@ pub fn is_pending(item: &Entry) -> bool {
 }
 
 /// What tells a directory from another made later in its place, to be kept
-/// in its item.
-pub fn fingerprint(directory: &Stat) -> Entry {
-    let mut fingerprint = entry([
-        ("dev", directory.dev().into()),
-        ("ino", directory.ino().into()),
-    ]);
-    if let Some(birth) = directory.birth() {
+/// in its item. Not the device's number, which changes when a volume is
+/// mounted again.
+pub fn fingerprint(directory: &Dir) -> io::Result<Entry> {
+    let metadata = directory.metadata()?;
+    let mut fingerprint = entry([("ino", metadata.ino().into())]);
+    // An error where the file system does not keep it.
+    let made = metadata.created().ok();
+    if let Some(made) = made.and_then(|made| made.duration_since(UNIX_EPOCH).ok()) {
+        // Not as_secs_f64, which rounds unlike the records that are there.
+        let birth = made.as_secs() as f64 + 1e-9 * f64::from(made.subsec_nanos());
         fingerprint.insert("birth".to_owned(), birth.into());
     }
-    fingerprint
+    Ok(fingerprint)
 }
 
 /// Whether `item` says which directory it was recorded for.
@@ -499,10 +490,11 @@ pub fn has_fingerprint(item: &Entry) -> bool {
 }
 
 /// Whether `item` was recorded for this very directory.
-pub fn fingerprint_matches(directory: &Stat, item: &Entry) -> bool {
-    fingerprint(directory)
+pub fn fingerprint_matches(directory: &Dir, item: &Entry) -> io::Result<bool> {
+    let found = fingerprint(directory)?;
+    Ok(found
         .iter()
-        .all(|(key, value)| item.get(key) == Some(value))
+        .all(|(key, value)| item.get(key) == Some(value)))
 }
 
 /// The clone's lock, held until it is dropped. What was read before it was
@@ -669,7 +661,8 @@ mod tests {
         assert!(any(dir.path()).unwrap());
     }
 
-    /// A record as the Python version wrote it, with a key no version knows.
+    /// A record as the Python version wrote it, with keys that this version
+    /// does not know, of which `moved` and `dev` are of earlier ones.
     const PYTHON: &str = r#"{
   "items": [
     {
@@ -723,7 +716,6 @@ mod tests {
     fn a_change_keeps_everything_else_in_the_record() {
         let dir = git_dir(PYTHON);
         let mut record = Record::load(dir.path()).unwrap();
-        assert_eq!(record.moved().count(), 1);
         record.put_item(
             "GEMINI.md",
             object(json!({"kind": "symlink", "state": "pending"})),
@@ -733,15 +725,12 @@ mod tests {
             object(json!({"kind": "symlink", "state": "done"})),
         );
         record.put_shared("exclude", object(json!({"patterns": ["/.codex/"]})));
-        record.add_moved("/s/foo-local/.state/moved/x");
         record.save(dir.path()).unwrap();
 
         let mut want = json::loads_text(PYTHON.as_bytes()).unwrap();
         let item = json!({"path": "GEMINI.md", "kind": "symlink", "state": "done"});
         want["items"].as_array_mut().unwrap().push(item);
         want["shared"] = json!([{"id": "exclude", "patterns": ["/.codex/"]}]);
-        let moved = json!("/s/foo-local/.state/moved/x");
-        want["moved"].as_array_mut().unwrap().push(moved);
         assert_eq!(written(&dir), want);
         let left = fs::read_dir(dir.at("oss-sidecar")).unwrap().count();
         assert_eq!(left, 1);
@@ -801,8 +790,6 @@ mod tests {
         assert!(keeps(|record| record.put_shared("a", Entry::new())));
         assert!(keeps(|record| record.set_store("/s")));
         assert!(keeps(|record| record.plan_store("/s")));
-        // What was moved aside is the user's, not the tool's.
-        assert!(!keeps(|record| record.add_moved("/s/x")));
     }
 
     #[test]
@@ -890,12 +877,11 @@ mod tests {
                 "shared is not",
             ),
             (json!({"store": 1}), "store is not"),
-            (json!({"moved": [1]}), "moved is not"),
         ] {
             assert!(problem(record).contains(why), "{why}");
         }
         // Lists that hold nothing are as good as none.
-        let dir = git_dir(r#"{"items": [], "shared": [], "moved": []}"#);
+        let dir = git_dir(r#"{"items": [], "shared": []}"#);
         assert!(Record::load(dir.path()).unwrap().is_empty());
     }
 
@@ -988,25 +974,28 @@ mod tests {
     #[test]
     fn a_fingerprint_is_of_one_directory() {
         let dir = TestDir::new();
-        let stat = |name: &str| {
+        let made = |name: &str| {
             fs::create_dir(dir.at(name)).unwrap();
-            fsx::fstat(&fsx::Dir::open(&dir.at(name)).unwrap()).unwrap()
+            Dir::open(&dir.at(name)).unwrap()
         };
-        let (one, other) = (stat("one"), stat("other"));
+        let (one, other) = (made("one"), made("other"));
+        let matches = |made: &Dir, item: &Entry| fingerprint_matches(made, item).unwrap();
         let mut record = Record::empty();
-        record.put_item(".codex", fingerprint(&one));
+        record.put_item(".codex", fingerprint(&one).unwrap());
         record.save(dir.path()).unwrap();
         let record = Record::load(dir.path()).unwrap();
         let item = record.item(".codex").unwrap();
-        assert!(fingerprint_matches(&one, item));
-        assert!(!fingerprint_matches(&other, item));
-        assert!(!fingerprint_matches(&one, &Entry::new()));
-        // Elsewhere the file system may give the inode to the next one made.
-        if cfg!(target_os = "macos") {
-            let mut later = item.clone();
-            later.insert("birth".into(), json!(1765432109.5));
-            assert!(!fingerprint_matches(&one, &later));
-        }
+        assert!(matches(&one, item));
+        assert!(!matches(&other, item));
+        assert!(!matches(&one, &Entry::new()));
+        // The file system may give the inode to the next one made.
+        let mut later = item.clone();
+        later.insert("birth".into(), json!(1765432109.5));
+        assert!(!matches(&one, &later));
+        // One that an earlier version recorded, on a volume mounted again.
+        let mut mounted = item.clone();
+        mounted.insert("dev".into(), json!(1));
+        assert!(matches(&one, &mounted));
     }
 
     #[test]

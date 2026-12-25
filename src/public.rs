@@ -10,6 +10,7 @@
 use std::fmt;
 
 use crate::git::{self, Git, SSH_PORT};
+use crate::github;
 use crate::rt::Expired;
 
 /// Where an explicit `link` records the planned `public` of a checkout
@@ -177,14 +178,12 @@ fn without_user(authority: &str) -> Option<&str> {
 }
 
 /// The host that `ssh -G` names for the host alias `host`, if it resolves
-/// to the default port.
+/// to one as [`github::over_ssh`] has it.
 fn resolved_alias(
     host: &str,
     resolve_ssh: &mut impl FnMut(&str) -> Resolved,
 ) -> Result<Option<String>, Expired> {
-    Ok(resolve_ssh(host)?
-        .filter(|&(_, port)| port == SSH_PORT)
-        .map(|(host, _)| host))
+    Ok(resolve_ssh(host)?.and_then(|(host, port)| github::over_ssh(host, port)))
 }
 
 /// The public ID that a fetch URL names, preferring the host an SSH alias
@@ -283,12 +282,13 @@ mod tests {
         Ok(None)
     }
 
-    /// `gh` and `gh-upper` are aliases of github.com, `gh-alt` of its port
-    /// 2222, and `gl` of gitlab.com.
+    /// `gh` and `gh-upper` are aliases of github.com, `gh-443` of its route
+    /// over the HTTPS port, `gh-alt` of its port 2222, and `gl` of gitlab.com.
     fn aliases(host: &str) -> Resolved {
         Ok(match host {
             "gh" => Some(("github.com".to_owned(), 22)),
             "gh-upper" => Some(("GitHub.com".to_owned(), 22)),
+            "gh-443" => Some(("ssh.github.com".to_owned(), 443)),
             "gl" => Some(("gitlab.com".to_owned(), 22)),
             "gh-alt" => Some(("github.com".to_owned(), 2222)),
             _ => None,
@@ -447,6 +447,10 @@ mod tests {
         let id = |url| portable_id(url, aliases).unwrap().map(|id| id.to_string());
         assert_eq!(
             id("gh:example/foo.git").as_deref(),
+            Some("github.com/example/foo")
+        );
+        assert_eq!(
+            id("gh-443:example/foo.git").as_deref(),
             Some("github.com/example/foo")
         );
         assert_eq!(

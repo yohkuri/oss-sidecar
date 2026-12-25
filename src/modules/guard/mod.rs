@@ -82,8 +82,9 @@ struct Repo {
 }
 
 impl Repo {
-    /// None in a bare repository, where nothing is committed.
-    fn find(git: &Git, cwd: &str) -> Result<Option<Repo>> {
+    /// Where there is no working tree, as with `core.bare`, it stops: Git can
+    /// push from there too.
+    fn find(git: &Git, cwd: &str) -> Result<Repo> {
         let args = [
             "rev-parse",
             "--path-format=absolute",
@@ -91,26 +92,17 @@ impl Repo {
             "--git-dir",
             "--git-common-dir",
         ];
-        let paths = match git.out(&args, cwd, Call::CHECKED) {
-            Ok(paths) => paths,
-            Err(e) => {
-                let args = ["rev-parse", "--is-bare-repository"];
-                return match git.out(&args, cwd, Call::CHECKED) {
-                    Ok(bare) if bare == "true" => Ok(None),
-                    _ => Err(e.into()),
-                };
-            }
-        };
+        let paths = git.out(&args, cwd, Call::CHECKED)?;
         let paths: Vec<&str> = paths.split('\n').collect();
         let [top, git_dir, common_dir] = paths[..] else {
             let why = "cannot read the repository's paths; does one hold a line break?";
             return Err(Stop::new(why));
         };
-        Ok(Some(Repo {
+        Ok(Repo {
             top: top.to_owned(),
             git_dir: git_dir.to_owned(),
             common_dir: common_dir.to_owned(),
-        }))
+        })
     }
 }
 
@@ -130,9 +122,7 @@ pub fn run(
         // Nothing is published, whatever the state of the link.
         return Ok(Vec::new());
     }
-    let Some(repo) = Repo::find(git, cwd)? else {
-        return Ok(Vec::new());
-    };
+    let repo = Repo::find(git, cwd)?;
     let Some(policy) = Policy::read(git, home, &repo)? else {
         return Ok(Vec::new());
     };

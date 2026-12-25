@@ -19,8 +19,9 @@ pub enum Found<T = Vec<u8>> {
 }
 
 /// Reads the regular file at `path`, written with slashes, below the
-/// directory `root`. An error is one that leaves what is there unknown, such
-/// as a directory that cannot be searched, or a file that cannot be read.
+/// directory `root`, which may be a symlink to one. An error is one that
+/// leaves what is there unknown, such as a directory that cannot be
+/// searched, or a file that cannot be read.
 pub fn read_regular(root: &str, path: &str) -> io::Result<Found> {
     contents(found(open(root, path))?)
 }
@@ -60,7 +61,9 @@ pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
 fn open(root: &str, path: &str) -> Option<io::Result<File>> {
     let parts = parts(path)?;
     let (name, parents) = parts.split_last()?;
-    Some(Dir::open_under(root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
+    // With the slash, a symlink at the root itself is followed.
+    let root = format!("{root}/");
+    Some(Dir::open_under(&root, parents, None).and_then(|dir| dir.read_nofollow(*name)))
 }
 
 /// The names in `path`, written with slashes; None when one is no plain
@@ -129,6 +132,9 @@ mod tests {
         fifo(&dir.at("fifo"));
         let read = |path: &str| read_regular(dir.path(), path).unwrap();
         assert!(matches!(read("sub/file"), Found::File(data) if data == b"text"));
+        // As where a worktree was moved and its old place leads to it.
+        let through = read_regular(&dir.at("linked"), "file").unwrap();
+        assert!(matches!(through, Found::File(data) if data == b"text"));
         for path in ["missing", "missing/file", "sub/missing"] {
             assert!(matches!(read(path), Found::Missing), "{path}");
         }

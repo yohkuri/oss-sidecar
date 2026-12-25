@@ -594,10 +594,7 @@ forbid = ["notes/"]
     fn a_parse_error_is_one_line_with_its_place() {
         for (text, place) in [
             ("version = 1\nx = \"日本\" y", "(at line 2, column 10)"),
-            (
-                "version =",
-                "unexpected end of the file (at line 1, column 10)",
-            ),
+            ("version =", "(at line 1, column 10)"),
         ] {
             let Err(Error::Invalid(message)) = parse(text, "m.toml") else {
                 panic!("{text:?} was read");

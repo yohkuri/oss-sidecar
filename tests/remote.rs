@@ -548,7 +548,9 @@ fn a_creation_that_failed() {
         let unknown = format!("whether {NAME} was created is unknown: ");
         let by_hand = format!(
             "run git -C {0} remote add origin <its URL>, then oss-sidecar doctor in {0} to \
-             see that it is private, then git -C {0} push -u origin main",
+             see that it is private, then git -C {0} push -u origin main; or, if the one there is \
+             already this project's sidecar, run oss-sidecar unlink in the checkout, clone that \
+             sidecar and link to it instead",
             fx.at("foo-local")
         );
         fx.not_published(

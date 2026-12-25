@@ -304,8 +304,10 @@ impl Publication<'_> {
             format!(
                 "whether {repository} was created is unknown: {why}; make sure that an \
                  empty private repository is there for it, under another name if this one is \
-                 taken, then {}",
-                self.by_hand("<its URL>", branch)
+                 taken, then {}; or, if the one there is already this project's sidecar, run {} \
+                 unlink in the checkout, clone that sidecar and link to it instead",
+                self.by_hand("<its URL>", branch),
+                crate::NAME
             )
         };
         let output = github::run(self.gh, host, &args, GH_TIMEOUT)

@@ -307,10 +307,6 @@ fn a_changed_config_is_moved_aside_and_restored_after_a_tool() {
     assert!(moved.starts_with("/foo-local/.state/moved/"), "{moved}");
     assert_eq!(done[1], "restored /wt/.codex/config.toml.");
     fx.connected("wt", "foo-local");
-    assert_eq!(
-        fx.record()["moved"],
-        json!([fx.at(moved.trim_start_matches('/'))])
-    );
     assert!(!repair::codex_drifted(
         &fx.at("wt"),
         Some(&fx.at("foo-local"))

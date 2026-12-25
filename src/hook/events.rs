@@ -312,8 +312,9 @@ impl Event<'_> {
 
     /// At Stop: the tracked `.codex/` when its warning is new, the note's
     /// freshness, the sidecar's uncommitted changes and the translations of
-    /// the documents the session wrote, held for the next turn too unless
-    /// the turn went on for them; and why the turn goes on, if it does.
+    /// the documents the session wrote, held for the next turn too, but for
+    /// the freshness and what the turn went on for; and why the turn goes
+    /// on, if it does.
     fn stop(
         &self,
         state: &mut State,
@@ -323,8 +324,11 @@ impl Event<'_> {
             Some(tracked) => session::fresh_notices(state, TRACKED_TOLD, self.top, tracked),
             None => Vec::new(),
         };
+        let mut user = Vec::new();
         if matches!(self.handoff, Handoff::On(_)) {
-            notices.extend(self.handoff_at_stop(state)?);
+            let (note, changed) = self.handoff_at_stop(state)?;
+            user.extend(note);
+            notices.extend(changed);
         }
         notices.extend(self.uncommitted(state)?);
         // Last, so that the documents are read as close to the decision as
@@ -344,23 +348,26 @@ impl Event<'_> {
         };
         notices.extend(stopped.held);
         hold(state, NEXT_TURN, &notices);
+        notices.extend(user);
         notices.extend(stopped.user);
         Ok((notices, stopped.reason))
     }
 
     /// When the branch or HEAD changed since the session started, a note
-    /// that is missing or stale, once for each branch, HEAD and verdict;
-    /// and a note that changed since the session last read or wrote it.
-    fn handoff_at_stop(&self, state: &mut State) -> Result<Vec<String>> {
+    /// that is missing or stale, once for each branch, HEAD and verdict,
+    /// for the user alone: the next turn's context tells the model how the
+    /// note is by then. And a note that changed since the session last read
+    /// or wrote it, for both.
+    fn handoff_at_stop(&self, state: &mut State) -> Result<(Option<String>, Option<String>)> {
         let Told::Branch {
             full_ref,
             note: path,
         } = Told::current(self.git, self.store, self.top)?
         else {
             // The next turn's context says HEAD is detached.
-            return Ok(Vec::new());
+            return Ok((None, None));
         };
-        let mut messages = Vec::new();
+        let mut note = None;
         let head = handoff::head_snapshot(self.git, self.top)?;
         let moved = handoff::start_point(state).map(|start| {
             start[0] != full_ref.as_str()
@@ -374,33 +381,39 @@ impl Event<'_> {
                 if matches!(found, Verdict::Missing | Verdict::Stale) {
                     let key = json!([full_ref, head, found.as_str()]);
                     if state.get("noticed") != Some(&key) {
-                        messages.push(format!(
+                        note = Some(format!(
                             "{PREFIX}the branch or HEAD changed in this session, and the \
                              handoff note for {} is {}: {path}.",
                             handoff::branch_name(&full_ref),
                             found.as_str()
                         ));
                         state.insert("noticed".into(), key);
+                        handoff::forget_note(state);
                     }
                 }
             }
         }
-        if handoff::update_seen_version(state, &path) {
-            messages.push(format!(
+        let changed = handoff::update_seen_version(state, &path).then(|| {
+            format!(
                 "{PREFIX}the handoff note {path} changed since this session last read or wrote \
                  it; re-read it before rewriting it."
-            ));
-        }
-        Ok(messages)
+            )
+        });
+        Ok((note, changed))
     }
 
     /// A notice when the sidecar's uncommitted changes, by path and state,
     /// differ from those at the previous such notice; a clean sidecar
     /// starts over.
     fn uncommitted(&self, state: &mut State) -> Result<Vec<String>> {
+        let timeout = time_for(self.git, STATUS_LIMIT, STOP_RESERVE);
+        if timeout.is_zero() {
+            // The next Stop looks again.
+            return Ok(Vec::new());
+        }
         let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
         let call = GitCall {
-            timeout: Some(time_for(self.git, STATUS_LIMIT, STOP_RESERVE)),
+            timeout: Some(timeout),
             ..GitCall::UNCHECKED
         };
         let output = match self.git.run(&args, self.store, call) {

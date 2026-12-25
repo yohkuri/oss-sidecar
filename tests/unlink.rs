@@ -6,6 +6,7 @@ mod support;
 use std::fs;
 use std::os::unix::fs::symlink;
 
+use oss_sidecar::connection::aside::moved;
 use serde_json::json;
 use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere};
 use support::linked::{IDENTITY, put};
@@ -471,7 +472,9 @@ fn settings_entries_that_were_there_before_stay() {
     put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
     fx.link("foo-local", &[]);
     assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
-    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &[SETTINGS, "it leads to the sidecar"]);
     assert_eq!(fx.settings(), theirs);
 }
 
@@ -682,6 +685,8 @@ fn what_someone_put_in_an_items_place_is_let_go() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     ran.says("left", &["GEMINI.md", "not the tool's"]);
     ran.says("left", &[".codex/", "not the tool's"]);
+    // Git, which would overwrite them unasked while it ignored them, shows them.
+    assert_eq!(fx.untracked("foo").lines().count(), 2);
     assert_eq!(fx.read("foo/GEMINI.md"), "mine\n");
     assert!(!fx.exists("foo/.claude") && !fx.has_record());
 }
@@ -706,12 +711,16 @@ fn only_what_is_still_moved_aside_is_told() {
         put(&fx.at(&format!("foo/.codex/{name}")), "x");
     }
     fx.link("foo", &[]);
-    let record = fx.record();
-    let [gone, there] = [0, 1].map(|n| record["moved"][n].as_str().unwrap().to_owned());
-    fs::remove_file(&gone).unwrap();
+    // Where the sidecar is by then.
+    let store = fx.move_sidecar("elsewhere");
+    fx.link("elsewhere", &["../foo"]);
+    let [gone, there] = &moved(&store).unwrap()[..] else {
+        panic!("not both are there");
+    };
+    fs::remove_file(gone).unwrap();
     let ran = fx.unlink("foo", &[]);
-    ran.says("note", &["still in the sidecar", &there]);
-    assert!(!ran.lines.iter().any(|(_, line)| line.contains(&gone)));
+    ran.says("note", &["still in the sidecar", there]);
+    assert!(!ran.lines.iter().any(|(_, line)| line.contains(gone)));
 }
 
 // --- what is not the tool's to touch --------------------------------------------

@@ -1,7 +1,7 @@
 //! Open directories and the names in them.
 
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -102,6 +102,12 @@ impl Dir {
     pub fn make(&self, name: Component, mode: Mode) -> io::Result<Dir> {
         mkdirat(self, name.0, mode)?;
         self.child(name, None)
+    }
+
+    /// What the directory is, with the time it was made, which `fstat` does
+    /// not give on Linux.
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        File::from(self.0.try_clone()?).metadata()
     }
 
     /// The names in this directory, in order. One that is not UTF-8 is an

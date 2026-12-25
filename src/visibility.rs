@@ -6,15 +6,12 @@
 
 use std::time::Duration;
 
-use crate::git::{Git, SSH_PORT, SSH_TIMEOUT};
+use crate::git::{Git, SSH_TIMEOUT};
 use crate::github::{self, LATE, Repository, is_host, is_word, redact};
 use crate::rt::{Deadline, Expired};
 
 /// The time the whole check may take.
 const TIMEOUT: Duration = Duration::from_secs(45);
-
-/// GitHub's documented SSH route over the HTTPS port.
-const SSH_OVER_HTTPS: (&str, u16) = ("ssh.github.com", 443);
 
 /// What the check found of one push URL, or why it could not look.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,16 +106,8 @@ fn ssh_host(git: &Git, destination: &Destination) -> Result<String, &'static str
     let (user, host, port) = destination;
     match git.ssh_destination(user.as_deref(), host, *port, SSH_TIMEOUT) {
         Err(Expired) => Err(LATE),
-        Ok(Some((host, port))) => {
-            let host = host.to_lowercase();
-            if (host.as_str(), port) == SSH_OVER_HTTPS {
-                Ok(github::HOST.to_owned())
-            } else if port == SSH_PORT {
-                Ok(host)
-            } else {
-                Err("ssh takes it to a port that the check does not know")
-            }
-        }
+        Ok(Some((host, port))) => github::over_ssh(host.to_lowercase(), port)
+            .ok_or("ssh takes it to a port that the check does not know"),
         Ok(None) => Err("ssh names no host for it"),
     }
 }
@@ -530,10 +519,12 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_without_a_url_is_unchecked() {
-        let sidecar = Sidecar::new(&[]);
-        let fetch = "+refs/heads/*:refs/remotes/ghost/*";
-        sidecar.0.setup(&["config", "remote.ghost.fetch", fetch]);
+    fn a_remote_that_only_the_users_config_names_is_unchecked() {
+        let mut sidecar = Sidecar::new(&[]);
+        let global = sidecar.0.dir.at("global");
+        let key = "remote.ghost.url";
+        sidecar.0.setup(&["config", "--file", &global, key, URL]);
+        sidecar.0.set_env("GIT_CONFIG_GLOBAL", global);
         let message = sidecar.unchecked();
         assert!(message.contains("remote ghost"), "{message}");
     }

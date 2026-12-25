@@ -699,12 +699,18 @@ fn a_checkout_path_with_a_line_break_stops() {
 }
 
 #[test]
-fn a_bare_repository_passes_and_no_repository_stops() {
+fn without_a_working_tree_it_stops() {
     let fx = Guarded::new();
-    fx.git(&["clone", "-q", "--bare", ".", "../bare.git"]);
-    let guard = ["guard", "pre-commit"];
-    assert!(fx.said(&mut fx.0.command("bare.git", &guard)).is_empty());
-    assert_eq!(fx.said(&mut fx.0.command("home", &guard)).len(), 1);
+    assert_eq!(
+        fx.said(&mut fx.0.command("home", &["guard", "pre-commit"]))
+            .len(),
+        1
+    );
+    // Git pushes from there all the same.
+    fx.commit("a.txt", &fx.store());
+    fx.git(&["config", "core.bare", "true"]);
+    let said = fx.said(&mut fx.push(&ORIGIN, &["HEAD refs/heads/main 0"]));
+    assert!(said[0].contains("cannot check it"), "{said:?}");
 }
 
 #[test]

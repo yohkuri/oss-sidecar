@@ -7,10 +7,22 @@ use std::io;
 use std::time::Duration;
 
 use crate::base::json::{self, Value};
-use crate::git::Git;
+use crate::git::{Git, SSH_PORT};
 use crate::rt::proc::{self, Options, Output};
 
 pub const HOST: &str = "github.com";
+
+/// GitHub's documented SSH route over the HTTPS port.
+const SSH_OVER_HTTPS: (&str, u16) = ("ssh.github.com", 443);
+
+/// The host whose repositories ssh reaches at `host` and `port`; None at a
+/// port that the tool does not know.
+pub fn over_ssh(host: String, port: u16) -> Option<String> {
+    if (host.to_lowercase().as_str(), port) == SSH_OVER_HTTPS {
+        return Some(HOST.to_owned());
+    }
+    (port == SSH_PORT).then_some(host)
+}
 
 /// The time a call of `gh` that only looks something up may take.
 pub const TIMEOUT: Duration = Duration::from_secs(15);

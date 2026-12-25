@@ -2,6 +2,7 @@
 //! `git.remotes`, `remote_fetch_url`, `ssh_hostname` and the calls about
 //! the repository's own config.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::run::{Call, Error, Git};
@@ -15,17 +16,24 @@ pub const SSH_PORT: u16 = 22;
 pub const SSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Git<'_> {
-    /// The names of the repository's remotes, as `git remote` lists them.
-    /// Unlike Python, a failure is an error, never a repository without
-    /// remotes.
+    /// The names of the repository's remotes that have a URL, in order. Not
+    /// as `git remote` lists them: it takes any key for a remote, such as a
+    /// `remote.origin.prune` in the user's own config. A failure is an error,
+    /// never a repository without remotes.
     pub fn remotes(&self, cwd: &str) -> Result<Vec<String>, Error> {
-        let names = self.out(&["remote"], cwd, Call::CHECKED)?;
-        // A name may hold U+2028, so split on line feeds only.
-        Ok(names
-            .split('\n')
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect())
+        let pattern = r"^remote\..*\.(push)?url$";
+        let args = ["config", "-z", "--name-only", "--get-regexp", pattern];
+        let Some(output) = self.ask(&args, cwd)? else {
+            return Ok(Vec::new());
+        };
+        let mut names = BTreeSet::new();
+        for key in super::decode(&output.stdout)?.split_terminator('\0') {
+            let name = key
+                .strip_prefix("remote.")
+                .and_then(|key| key.rsplit_once('.'));
+            names.extend(name.map(|(name, _)| name.to_owned()));
+        }
+        Ok(names.into_iter().collect())
     }
 
     /// The remote's first fetch URL, with `url.<base>.insteadOf` applied;
@@ -166,8 +174,21 @@ mod tests {
     }
 
     #[test]
-    fn remotes_outside_a_repository_are_an_error() {
-        let fx = Fixture::new();
+    fn what_has_no_url_is_no_remote() {
+        let mut fx = Fixture::repo();
+        let global = join(fx.path(), "global");
+        fx.setup(&["config", "--file", &global, "remote.origin.prune", "true"]);
+        let url = "remote.a.b\u{2028}.pushUrl";
+        fx.setup(&["config", "--file", &global, url, "https://h.example/o/n"]);
+        fx.set_env("GIT_CONFIG_GLOBAL", global);
+        fx.setup(&["config", "remote.origin.fetch", "+refs/heads/*:refs/x/*"]);
+        assert_eq!(fx.git().remotes(fx.path()).unwrap(), ["a.b\u{2028}"]);
+    }
+
+    #[test]
+    fn remotes_that_cannot_be_read_are_an_error() {
+        let fx = Fixture::repo();
+        fs::write(join(fx.path(), ".git/config"), "[broken\n").unwrap();
         let listed = fx.git().remotes(fx.path());
         assert!(matches!(listed, Err(Error::Failed(_))), "{listed:?}");
     }

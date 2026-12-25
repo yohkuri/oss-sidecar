@@ -11,15 +11,8 @@ pub fn parse(text: &str) -> Result<Table, String> {
 /// column. The parser's own display quotes the line, which hook output and
 /// later readers of other files should not repeat.
 fn message(text: &str, error: &toml::de::Error) -> String {
-    let lines: Vec<&str> = error.message().lines().map(str::trim).collect();
-    let span = error.span();
-    let message = match (lines.is_empty(), &span) {
-        (false, _) => lines.join("; "),
-        // The parser gives no message when the text ends where it wants a value.
-        (true, Some(span)) if span.start >= text.len() => "unexpected end of the file".to_owned(),
-        (true, _) => "invalid TOML".to_owned(),
-    };
-    let Some(span) = span else {
+    let message = error.message().replace('\n', "; ");
+    let Some(span) = error.span() else {
         return message;
     };
     let before = text.get(..span.start).unwrap_or(text);

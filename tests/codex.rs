@@ -191,7 +191,8 @@ fn what_the_tool_did_not_write_is_refused() {
     put(&fx.at(OWN), &own);
     put(&fx.at("foo/.codex/sub/config.toml"), &own);
     let err = foreign(&fx, "foo", "foo/.codex/sub/config.toml", "not written by");
-    for way in ["oss-sidecar link", "run codex directly"] {
+    let directly = format!("run codex --add-dir {} directly", fx.at("foo-local"));
+    for way in ["oss-sidecar link", &directly] {
         assert!(err.contains(way), "{err}");
     }
 }
@@ -350,6 +351,15 @@ fn a_config_that_does_not_read_is_refused() {
     assert!(err.contains(&bad) && err.contains("cannot tell whether it sets project_root_markers"));
     let config = user_file(&fx, "config.toml", "model = [\n");
     assert!(refused(&fx, "foo", &[]).contains(&config));
+}
+
+#[test]
+fn a_config_in_the_newer_toml_that_codex_reads_is_read() {
+    let fx = ready();
+    codex(&fx, "");
+    let inline = "[mcp_servers.x]\nenv = {\n  A = \"1\",\n  B = \"2\",\n}\n";
+    user_file(&fx, "config.toml", inline);
+    starts(&fx, "foo", &[]);
 }
 
 #[test]

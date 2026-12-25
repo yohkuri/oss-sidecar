@@ -246,12 +246,13 @@ pub fn check(
         // As the record names it, since the set's name may hold only a part.
         let full_ref = record.as_ref().ok().and_then(|r| r.full_ref.as_deref());
         let branch = full_ref.unwrap_or("one");
-        let why = "no branch of this clone has this set, as after";
-        let then = "tr prune removes what other sets make redundant, and lists the rest";
+        let why = "no branch of this clone has this set, which may be another clone's, or left";
+        let tool = crate::NAME;
         let why = format!(
-            "{}/: {why} {branch} was renamed or deleted; {} {then}",
+            "{}/: {why} after {branch} was renamed or deleted; after a merge, run {tool} tr \
+             promote on the branch it went into; then {tool} tr prune removes what other sets make \
+             redundant, and lists the rest",
             set_dir(store, name),
-            crate::NAME
         );
         report.problem("unmatched", why);
     }
@@ -295,11 +296,11 @@ impl Shown<'_> {
             Status::Matching { set, .. } => path(set),
             Status::Excluded => format!("listed in {UNTRANSLATED}"),
             Status::Modified { set } => {
-                let mut line = format!("{} changed after its record", path(set));
-                if own.is_some_and(|(own, _)| own == set) {
-                    line += &format!("; once it is right, run {}", record());
-                }
-                line
+                let then = match own.is_some_and(|(own, _)| own == set) {
+                    true => format!("once it is right, run {}", record()),
+                    false => next(),
+                };
+                format!("{} changed after its record; {then}", path(set))
             }
             Status::Stale { other } => {
                 let why = "translations exist only for another version, language or suffix";
