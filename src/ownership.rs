@@ -6,7 +6,7 @@
 //! last `link` verified. A record left with nothing to keep is deleted. See
 //! "Ownership" in docs/design.md.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
@@ -74,10 +74,10 @@ pub struct Record {
     /// could not write an item left their paths in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier: Vec<String>,
-    /// Whether the tool's block in `info/exclude` was made under this record.
-    /// Once the record is lost, nothing says all that the block hides.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub block: bool,
+    /// The patterns that the tool put in its block in `info/exclude`. Once the
+    /// record is lost, nothing says all that those there hide.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub exclude: BTreeSet<String>,
 }
 
 /// The tool's `GEMINI.md`, or the one that a call was about to make.
@@ -137,7 +137,7 @@ impl Record {
             settings: None,
             store: None,
             earlier: Vec::new(),
-            block: false,
+            exclude: BTreeSet::new(),
         }
     }
 
@@ -246,9 +246,9 @@ impl Record {
         }
     }
 
-    /// Forgets the sidecar, the earlier ones and the block.
+    /// Forgets the sidecar, the earlier ones and the patterns.
     fn close(&mut self) {
-        self.block = false;
+        self.exclude.clear();
         self.store = None;
         self.earlier.clear();
     }

@@ -1058,9 +1058,8 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     fx.chmod("foo/.git/info", 0o755);
     assert_eq!(ran.code, Some(2));
     assert!(ran.err.contains("info/exclude"), "{}", ran.err);
-    // Only the sidecar it was writing for, which the next link takes out, and
-    // that a block made from now on is under this record.
-    let record = json!({"version": 2, "earlier": [fx.at("foo-local")], "block": true});
+    // Only the sidecar it was writing for, which the next link takes out.
+    let record = json!({"version": 2, "earlier": [fx.at("foo-local")]});
     assert_eq!(fx.record(), record);
 
     fs::create_dir(fx.at("foo/.claude")).unwrap();

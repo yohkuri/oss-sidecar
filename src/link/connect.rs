@@ -164,7 +164,7 @@ pub fn link(
     // Also on the first link: one cut off midway may leave items that an
     // unlink cannot take, and that still name this sidecar after a link to
     // another. After the link, which makes the guard stop until a link is
-    // done, so that a link that could not set it leaves nothing.
+    // done, so that a first link that could not set it leaves nothing.
     if !verified {
         records.change_common(|record| record.plan_store(store))?;
     }
@@ -580,12 +580,18 @@ impl Connection<'_> {
         if missing.is_empty() {
             return Ok(false);
         }
+        let before = self.records.common().exclude.clone();
+        self.records
+            .change_common(|record| record.exclude.extend(missing.iter().cloned()))?;
         let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
         let file = exclude::path(self.common_dir);
-        if self.block.is_empty() {
-            self.records.change_common(|record| record.block = true)?;
+        let added = exclude::add(self.common_dir, &missing);
+        if added.is_err() {
+            // One that comes to be there later is not the tool's.
+            self.records
+                .change_common(|record| record.exclude = before)?;
         }
-        for pattern in exclude::add(self.common_dir, &missing)? {
+        for pattern in added? {
             self.report.add("added", format!("{pattern} to {file}"));
             self.block.push(pattern.to_owned());
         }

@@ -66,7 +66,9 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             return Err(why.into());
         }
         let stores = records.common().stores().chain(linked.as_deref());
-        if leaked(git, &trees, &stores.collect::<Vec<_>>(), report) {
+        let stores: Vec<String> = stores.map(str::to_owned).collect();
+        let stores: Vec<&str> = stores.iter().map(String::as_str).collect();
+        if leaked(git, &trees, &stores, report) {
             let why = "nothing was changed, so the guard still checks the clone; settle that, \
                        then unlink again";
             report.problem("kept", format!("{top}: {why}"));
@@ -94,6 +96,7 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             common_dir: &checkout.common_dir,
             trees,
             records,
+            stores: &stores,
             report,
             kept: BTreeMap::new(),
             gone: BTreeSet::new(),
@@ -102,20 +105,14 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         unlinking.items()?;
         unlinking.settings(per_worktree)?;
         let hidden = unlinking.exclude();
-        let stores: Vec<String> = unlinking
-            .records
-            .common()
-            .stores()
-            .map(str::to_owned)
-            .collect();
         match hidden {
             // The record stays, so that a later unlink goes on with it.
             Err(e) => unlinking.report.unchecked("error", e.to_string()),
             Ok(()) if unlinking.report.dry_run => {}
             Ok(()) => unlinking.records.close()?,
         }
-        for store in stores {
-            for path in aside::moved(&store)? {
+        for store in &stores {
+            for path in aside::moved(store)? {
                 let note = format!("moved aside earlier, still in the sidecar: {path}");
                 unlinking.report.add("note", note);
             }
@@ -127,8 +124,8 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
     Ok(())
 }
 
-/// Tells of the tool's block in the clone's exclude file where it was not made
-/// under the record, as after that was moved away, and returns whether it did.
+/// Tells of the tool's block in the clone's exclude file where no record lists
+/// what is in it, as after that was moved away, and returns whether it did.
 fn unrecorded(common_dir: &str, report: &mut Report) -> io::Result<bool> {
     let left = !exclude::read(common_dir)?.is_empty();
     if left {
@@ -199,6 +196,8 @@ struct Unlinking<'a> {
     common_dir: &'a str,
     trees: Vec<Tree>,
     records: Records,
+    /// The sidecars that what the tool made may lead to.
+    stores: &'a [&'a str],
     report: &'a mut Report,
     /// The items left, and the settings that keep entries of the tool's,
     /// each by its own path, by the Git directory of their worktree.
@@ -266,8 +265,9 @@ impl Unlinking<'_> {
             format!("{git_dir}: {why}; its record keeps what the tool made there"),
         );
         // With an item of the tool's there, any may hold the sidecar's path,
-        // also one that the user made. With the settings alone, the project has
-        // both of the others.
+        // also one that the user made. With the settings alone, the others are
+        // most likely the project's, and their patterns could hide a draft in
+        // another worktree.
         let items = record.gemini.is_some() || record.codex.is_some();
         for paths in standing::ITEMS {
             if items || paths.item == settings::PATH {
@@ -345,24 +345,19 @@ impl Unlinking<'_> {
             return true;
         };
         let gone = match standing(self.git, top, standing::CODEX) {
-            Ok(Standing::Tracked) => {
-                let stores: Vec<&str> = self.records.common().stores().collect();
-                match among_theirs(self.git, top, &found, &stores) {
-                    Err(e) => return self.failed(&path, e),
-                    Ok(AmongTheirs::Nothing) => return true,
-                    Ok(AmongTheirs::Left(why)) => {
-                        self.report
-                            .problem("kept", format!("{why}; then unlink again"));
-                        return false;
-                    }
-                    Ok(AmongTheirs::Config(ours)) => {
-                        remove_config(ours, top, self.report).map(|()| {
-                            self.gone.insert(join(top, codex::CONFIG_PATH));
-                            true
-                        })
-                    }
+            Ok(Standing::Tracked) => match among_theirs(self.git, top, &found, self.stores) {
+                Err(e) => return self.failed(&path, e),
+                Ok(AmongTheirs::Nothing) => return true,
+                Ok(AmongTheirs::Left(why)) => {
+                    self.report
+                        .problem("kept", format!("{why}; then unlink again"));
+                    return false;
                 }
-            }
+                Ok(AmongTheirs::Config(ours)) => remove_config(ours, top, self.report).map(|()| {
+                    self.gone.insert(join(top, codex::CONFIG_PATH));
+                    true
+                }),
+            },
             found => {
                 if !self.may_remove(&path, found) {
                     return false;
@@ -431,8 +426,7 @@ impl Unlinking<'_> {
         if matches!(found, Ok(Standing::Tracked)) {
             // The project's own, a rule against editing `.codex/` included,
             // but for the sidecar's path. The user's entries may be in it too.
-            let stores: Vec<&str> = self.records.common().stores().collect();
-            if names_sidecar(top, settings::PATH, &stores) {
+            if names_sidecar(top, settings::PATH, self.stores) {
                 let why = "the project tracks it, and it holds the sidecar's path in the worktree, \
                            though not in Git; take that out of it, and leave your own entries \
                            there, then unlink again";
@@ -464,26 +458,26 @@ impl Unlinking<'_> {
     /// Takes the tool's patterns out of the clone's exclude file, but those
     /// that still hide something of the tool's, what leads to the sidecar or
     /// the settings. When nothing of the tool's is left, the block's marks go,
-    /// and the lines left in it are the user's. A block that was not made under
-    /// the record stays as it is.
+    /// and the lines left in it are the user's. A pattern that the record does
+    /// not list stays, and the marks with it.
     fn exclude(&mut self) -> io::Result<()> {
         let mut still: BTreeSet<&str> = self.kept.values().flatten().copied().collect();
         for index in 0..self.trees.len() {
             self.left_behind(index, &mut still);
         }
-        if !self.records.common().block {
-            unrecorded(self.common_dir, self.report)?;
-            return Ok(());
-        }
         let block = exclude::read(self.common_dir)?;
-        let ours = standing::ITEMS
+        let there = standing::ITEMS
             .into_iter()
             .filter(|paths| hidden(&block, *paths));
-        let (remaining, ours): (Vec<Paths>, Vec<Paths>) =
-            ours.partition(|paths| still.contains(paths.item));
+        let listed = &self.records.common().exclude;
+        let (ours, lost): (Vec<Paths>, Vec<Paths>) =
+            there.partition(|paths| listed.contains(&paths.pattern()));
+        let (remaining, ours): (Vec<Paths>, Vec<Paths>) = ours
+            .into_iter()
+            .partition(|paths| still.contains(paths.item));
         let ours: Vec<String> = ours.into_iter().map(Paths::pattern).collect();
         let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
-        let open = !self.kept.is_empty();
+        let open = !self.kept.is_empty() || !lost.is_empty();
         let marks = if open {
             exclude::Marks::Keep
         } else {
@@ -498,6 +492,9 @@ impl Unlinking<'_> {
         for pattern in removed {
             self.report
                 .did(Action::Dropped, format!("{pattern} from {file}"));
+        }
+        if !lost.is_empty() {
+            unrecorded(self.common_dir, self.report)?;
         }
         if !open {
             for pattern in remaining.into_iter().map(Paths::pattern) {
@@ -541,13 +538,12 @@ impl Unlinking<'_> {
             }
         };
         let kept = self.kept.get(&tree.git_dir);
-        let stores: Vec<&str> = self.records.common().stores().collect();
         // Beside files of the project's, where only the file may be the user's.
         let config = join(&tree.top, codex::CONFIG_PATH);
         if tracked.contains(&codex::PATH)
             && !self.gone.contains(&config)
             && !kept.is_some_and(|kept| kept.contains(codex::PATH))
-            && names_sidecar(&tree.top, codex::PATH, &stores)
+            && names_sidecar(&tree.top, codex::PATH, self.stores)
         {
             let found = standing(self.git, &tree.top, standing::CODEX_CONFIG);
             let why = if matches!(found, Ok(Standing::Tracked)) {
@@ -565,7 +561,7 @@ impl Unlinking<'_> {
                 still.insert(path);
                 continue;
             }
-            let leads = names_sidecar(&tree.top, path, &stores);
+            let leads = names_sidecar(&tree.top, path, self.stores);
             // Git overwrites a file that it ignores without asking.
             if leads || path == settings::PATH {
                 still.insert(path);

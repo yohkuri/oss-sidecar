@@ -704,7 +704,13 @@ fn what_a_lost_record_cannot_tell_of_stays_hidden() {
     fx.worktree("wt");
     assert_eq!(fx.link("foo-local", &["../foo"]).code, Some(0));
     fs::remove_file(fx.at("meta/oss-sidecar/owned.json")).unwrap();
-    fx.unlink("wt", &[]);
+    let unlinked = |worktree: &str, fx: &Fresh| {
+        let ran = fx.unlink(worktree, &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        ran.says("unset", &["oss-sidecar.store"]);
+        ran.says("left", &["info/exclude", "no record"]);
+    };
+    unlinked("wt", &fx);
     assert!(fx.exists("foo/GEMINI.md"));
     assert_eq!(fx.untracked("foo"), "");
 
@@ -713,22 +719,60 @@ fn what_a_lost_record_cannot_tell_of_stays_hidden() {
         return; // Root writes and reads it all the same.
     }
     // What could not follow a sidecar that moved.
-    fx.move_sidecar("elsewhere");
+    let old = fx.at("foo-local/config.md");
+    let store = fx.move_sidecar("elsewhere");
     fx.chmod("foo", 0o555);
     fx.link("elsewhere", &["../foo"]);
     fx.chmod("foo", 0o755);
     fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
-    fx.unlink("foo", &[]);
-    assert!(fs::symlink_metadata(fx.at("foo/GEMINI.md")).is_ok());
+    let linked = fx.git(&["-C", "foo", "config", "oss-sidecar.store"]);
+    assert_eq!(linked.trim(), store);
+    unlinked("foo", &fx);
+    let left = fs::read_link(fx.at("foo/GEMINI.md")).unwrap();
+    assert_eq!(left.to_str(), Some(old.as_str()));
     assert_eq!(fx.untracked("foo"), "");
 
     // What cannot be read.
     let fx = Fresh::linked();
     fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
     fx.chmod("foo/.codex/config.toml", 0);
-    fx.unlink("foo", &[]);
+    unlinked("foo", &fx);
     fx.chmod("foo/.codex/config.toml", 0o600);
     assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn a_pattern_added_after_the_record_was_lost_goes() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/GEMINI.md"), "mine\n");
+    fx.link("foo-local", &[]);
+    let before = fx.excluded();
+    assert!(!before.contains(&"/GEMINI.md".to_owned()));
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    assert!(fx.excluded().contains(&"/GEMINI.md".to_owned()));
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/GEMINI.md"), "draft\n");
+    fx.unlink("foo", &[]);
+    // Git would overwrite, as on a pull, a draft that it ignores.
+    assert_eq!(fx.untracked("foo"), "GEMINI.md");
+    assert_eq!(fx.excluded(), before);
+}
+
+#[test]
+fn a_dry_run_knows_the_sidecar_that_only_the_link_names() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/.codex/rules"), "theirs\n");
+    fx.git(&["-C", "foo", "add", ".codex/rules"]);
+    fx.commit("track");
+    let store = fx.at("elsewhere");
+    fx.git(&["-C", "foo", "config", "oss-sidecar.store", &store]);
+    put(&fx.at("foo/.codex/config.toml"), format!("# {store}\n"));
+    for args in [&["--dry-run"][..], &[]] {
+        let ran = fx.unlink("foo", args);
+        ran.says("left", &[".codex/config.toml", "it leads to the sidecar"]);
+    }
 }
 
 #[test]

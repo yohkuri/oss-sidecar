@@ -129,8 +129,9 @@ oss-sidecar doctor --global
 From 0.2.0 or an earlier version, first run `oss-sidecar unlink` in each linked
 checkout, settling what it reports, until it exits 0. Only then install the new
 version, and run `oss-sidecar link <checkout>` in each sidecar. The versions do
-not read each other's records: `link`, `unlink` and the guard stop there, and
-the error says how to start over.
+not read each other's records: `link`, `unlink` and the guard stop there. The
+new version's error says how to start over; the old one's only asks you to
+upgrade.
 
 Run the same commands as for the installation. Then run the `setup` commands
 again and merge what changed: `doctor --global` reports a registered hook that
