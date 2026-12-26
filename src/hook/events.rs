@@ -98,7 +98,7 @@ pub(super) fn run(
             return Ok(());
         }
     }
-    let Some((top, linked)) = find_link(git, &candidates)? else {
+    let Some((top, common_dir, linked)) = find_link(git, &candidates)? else {
         return Ok(());
     };
     call.linked = true;
@@ -122,7 +122,7 @@ pub(super) fn run(
         return Ok(());
     }
     let home = home(env)?;
-    let Some(linked) = verify(call, git, &home, &linked, &top)? else {
+    let Some(linked) = verify(call, git, &home, &linked, &top, common_dir)? else {
         return Ok(());
     };
     // An empty list clears earlier problems once the watched .codex/ settled.

@@ -74,13 +74,13 @@ pub(super) fn run(
     cwd: &str,
 ) -> Result<()> {
     let candidates = call.agent.workspaces(payload, env, cwd);
-    let Some((top, linked)) = find_link(git, &candidates)? else {
+    let Some((top, common_dir, linked)) = find_link(git, &candidates)? else {
         return Ok(());
     };
     call.linked = true;
     call.publish();
     let home = home(env)?;
-    let Some(linked) = verify(call, git, &home, &linked, &top)? else {
+    let Some(linked) = verify(call, git, &home, &linked, &top, common_dir)? else {
         return Ok(());
     };
     let session_id = call.agent.session_id(payload);

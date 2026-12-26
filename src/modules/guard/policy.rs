@@ -69,7 +69,7 @@ impl Policy {
     /// public. So it is too when the manifest cannot be read.
     pub fn read(git: &Git, home: &str, repo: &Repo) -> Result<Option<Policy>> {
         let name = crate::NAME;
-        let linked = git.config_get(&repo.top, STORE_KEY)?;
+        let [linked, allowed] = git.config_values(&repo.top, [STORE_KEY, ALLOW_KEY])?;
         let common = &repo.common_dir;
         let record = Record::load(common).map_err(|e| Stop::new(e.to_string()))?;
         let Some(current) = record.store() else {
@@ -86,7 +86,7 @@ impl Policy {
             return Ok(None);
         };
         let manifest = match &linked {
-            Some(linked) => verified(git, home, &repo.top, linked, current)?,
+            Some(linked) => verified(git, home, repo, linked, current)?,
             None => None,
         };
 
@@ -120,7 +120,6 @@ impl Policy {
         for word in manifest.iter().flat_map(|m| &m.guard_forbid) {
             add(Kind::Forbidden, word.clone());
         }
-        let allowed = git.config_get(&repo.top, ALLOW_KEY)?;
         for path in &paths {
             let directory = directory_name(path);
             if allowed.as_deref() != Some(directory) {
@@ -147,7 +146,7 @@ pub fn directory_name(path: &str) -> &str {
 fn verified(
     git: &Git,
     home: &str,
-    top: &str,
+    repo: &Repo,
     linked: &str,
     store: &str,
 ) -> Result<Option<Manifest>> {
@@ -158,7 +157,7 @@ fn verified(
             "the link names {linked}, but {name} link verified {store}; run {name} link"
         )));
     }
-    let manifest = match link::resolve(git, home, linked, top) {
+    let manifest = match link::resolve(git, home, linked, &repo.top, repo.common_dir.clone()) {
         Ok(target) => target.manifest,
         Err(link::Error::Manifest(manifest::Error::Unreadable(_))) => return Ok(None),
         Err(link::Error::Git(e)) => return Err(e.into()),

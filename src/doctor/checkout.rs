@@ -22,7 +22,11 @@ pub fn check(
     home: &str,
     report: &mut Report,
 ) {
-    let link::Target { store, manifest } = match link::resolve(git, home, linked, top) {
+    let link::Target { store, manifest } = match git
+        .common_dir(top)
+        .map_err(link::Error::Git)
+        .and_then(|common| link::resolve(git, home, linked, top, common))
+    {
         Ok(found) => found,
         Err(why) => {
             // The guard goes on without a sidecar that is not there.

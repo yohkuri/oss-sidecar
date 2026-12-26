@@ -63,6 +63,30 @@ impl Git<'_> {
         self.ask_text(&args, cwd)
     }
 
+    /// The values of `keys` as [`Git::config_get`] gives them, in one call.
+    /// The last value of a key counts.
+    pub fn config_values<const N: usize>(
+        &self,
+        cwd: &str,
+        keys: [&str; N],
+    ) -> Result<[Option<String>; N], Error> {
+        let pattern = format!("^({})$", keys.join("|").replace('.', r"\.").to_lowercase());
+        let args = ["config", "--local", "-z", "--get-regexp", &pattern];
+        let mut values = [const { None }; N];
+        let Some(output) = self.ask(&args, cwd)? else {
+            return Ok(values);
+        };
+        for entry in super::decode(&output.stdout)?.split_terminator('\0') {
+            // Git gives the name in lower case, and no line feed for a key
+            // without a value.
+            let (name, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            if let Some(at) = keys.iter().position(|key| key.eq_ignore_ascii_case(name)) {
+                values[at] = Some(value.to_owned());
+            }
+        }
+        Ok(values)
+    }
+
     /// Sets `key` in the repository's own config, in place of any value it
     /// has there.
     pub fn config_set(&self, cwd: &str, key: &str, value: &str) -> Result<(), Error> {
@@ -239,6 +263,40 @@ mod tests {
         let get = |key| git.config_get(fx.path(), key).unwrap();
         assert_eq!(get("oss-sidecar.public").as_deref(), Some("h.example/o/n"));
         assert_eq!(get("oss-sidecar.other"), None);
+    }
+
+    #[test]
+    fn several_values_are_what_config_get_gives_for_each() {
+        let mut fx = Fixture::repo();
+        let global = join(fx.path(), "global");
+        let keys = ["oss-sidecar.store", "oss-sidecar.allowName"];
+        let same = |fx: &Fixture, want: [Option<&str>; 2]| {
+            let git = fx.git();
+            let got = git.config_values(fx.path(), keys).unwrap();
+            assert_eq!(got.each_ref().map(Option::as_deref), want);
+            assert_eq!(got, keys.map(|key| git.config_get(fx.path(), key).unwrap()));
+        };
+        fx.setup(&["config", "--file", &global, keys[0], "global"]);
+        fx.set_env("GIT_CONFIG_GLOBAL", global);
+        for other in [
+            "oss-sidecar.allowNames",
+            "oss-sidecar.x.store",
+            "oss-sidecarx.store",
+        ] {
+            fx.setup(&["config", other, "other"]);
+        }
+        same(&fx, [None, None]);
+        for value in ["/a", "/b = c"] {
+            fx.setup(&["config", "--add", keys[0], value]);
+        }
+        same(&fx, [Some("/b = c"), None]);
+        let config = join(fx.path(), ".git/config");
+        let mut file = fs::OpenOptions::new().append(true).open(&config).unwrap();
+        file.write_all(b"[OSS-Sidecar]\n\tALLOWNAME\n").unwrap();
+        same(&fx, [Some("/b = c"), Some("")]);
+        file.write_all(b"[broken\n").unwrap();
+        let got = fx.git().config_values(fx.path(), keys);
+        assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");
     }
 
     #[test]

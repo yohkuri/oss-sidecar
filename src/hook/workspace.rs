@@ -24,15 +24,19 @@ pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
 }
 
 /// The first of `candidates` inside a worktree whose clone has a link of
-/// its own: the worktree's root and the link. The link is read first, so
-/// that an unlinked directory costs one Git command.
-pub(super) fn find_link(git: &Git, candidates: &[String]) -> Result<Option<(String, String)>> {
+/// its own: the worktree's root, the clone's common Git directory and the
+/// link. The link is read first, so that an unlinked directory costs one Git
+/// command.
+pub(super) fn find_link(
+    git: &Git,
+    candidates: &[String],
+) -> Result<Option<(String, String, String)>> {
     for directory in candidates {
         let Some(linked) = link_in(git, directory)? else {
             continue;
         };
-        if let Some(top) = git.find_toplevel(directory)? {
-            return Ok(Some((top, linked)));
+        if let Some((top, common_dir)) = git.find_worktree(directory)? {
+            return Ok(Some((top, common_dir, linked)));
         }
     }
     Ok(None)
@@ -69,8 +73,9 @@ pub(super) fn verify(
     home: &str,
     linked: &str,
     top: &str,
+    common_dir: String,
 ) -> Result<Option<Linked>> {
-    match link::resolve_linked(git, home, linked, top) {
+    match link::resolve_linked(git, home, linked, top, common_dir) {
         Ok(linked) => {
             call.store = Some(linked.target.store.clone());
             Ok(Some(linked))
