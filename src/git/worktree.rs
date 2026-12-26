@@ -58,11 +58,9 @@ impl Git<'_> {
     }
 
     /// [`Git::find_toplevel`] with [`Git::common_dir`], in one call.
-    pub fn find_worktree(&self, cwd: &str) -> Result<Option<(String, String)>, Error> {
+    pub fn find_worktree(&self, cwd: &str) -> Result<Option<[String; 2]>, Error> {
         let found = self.find_paths(["--show-toplevel", "--git-common-dir"], cwd)?;
-        Ok(found
-            .map(|[top, common_dir]| (top, common_dir))
-            .filter(|(top, _)| !top.is_empty()))
+        Ok(found.filter(|[top, _]| !top.is_empty()))
     }
 
     /// What `git rev-parse` gives for `options`, each an absolute path, or
@@ -73,10 +71,9 @@ impl Git<'_> {
         cwd: &str,
     ) -> Result<Option<[String; N]>, Error> {
         let args = [&["rev-parse", "--path-format=absolute"], &options[..]].concat();
-        let Some(output) = self.find(&args, cwd)? else {
+        let Some(text) = self.find_text(&args, cwd)? else {
             return Ok(None);
         };
-        let text = stdout_text(output.stdout)?;
         let paths: Vec<String> = text.split('\n').map(str::to_owned).collect();
         match paths.try_into() {
             Ok(paths) => Ok(Some(paths)),
@@ -242,7 +239,7 @@ mod tests {
             fs::create_dir(&sub).unwrap();
             for cwd in [&tree, &sub] {
                 let found = git.find_worktree(cwd).unwrap();
-                assert_eq!(found, Some((tree.clone(), format!("{top}/.git"))));
+                assert_eq!(found, Some([tree.clone(), format!("{top}/.git")]));
             }
         }
         assert_eq!(git.find_worktree(&format!("{top}/.git")).unwrap(), None);

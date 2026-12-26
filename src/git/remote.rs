@@ -73,10 +73,10 @@ impl Git<'_> {
         let pattern = format!("^({})$", keys.join("|").replace('.', r"\.").to_lowercase());
         let args = ["config", "--local", "-z", "--get-regexp", &pattern];
         let mut values = [const { None }; N];
-        let Some(output) = self.ask(&args, cwd)? else {
+        let Some(text) = self.ask_text(&args, cwd)? else {
             return Ok(values);
         };
-        for entry in super::decode(&output.stdout)?.split_terminator('\0') {
+        for entry in text.split_terminator('\0') {
             // Git gives the name in lower case, and no line feed for a key
             // without a value.
             let (name, value) = entry.split_once('\n').unwrap_or((entry, ""));

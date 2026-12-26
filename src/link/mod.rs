@@ -124,7 +124,7 @@ pub fn resolve(
     home: &str,
     linked: &str,
     top: &str,
-    common_dir: Option<String>,
+    common_dir: Option<&str>,
 ) -> Result<Target, Error> {
     resolve_linked(git, home, linked, top, common_dir).map(|linked| linked.target)
 }
@@ -145,11 +145,11 @@ pub fn resolve_linked(
     home: &str,
     linked: &str,
     top: &str,
-    common_dir: Option<String>,
+    common_dir: Option<&str>,
 ) -> Result<Linked, Error> {
     let target = sidecar(linked)?;
     let checkout = match common_dir {
-        Some(common_dir) => Checkout::with(git, top, common_dir)?,
+        Some(common_dir) => Checkout::with(git, top, common_dir.to_owned())?,
         None => Checkout::find(git, top)?,
     };
     if let Some(why) = public::mismatch(git, &target.manifest.public, top)? {

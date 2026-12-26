@@ -23,20 +23,29 @@ pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
     Ok(posix_path::home(var(env, "HOME"))?)
 }
 
+/// The link of a clone, unchecked, and the worktree it was found from.
+pub(super) struct Found {
+    /// The worktree's root.
+    pub top: String,
+    /// The clone's common Git directory.
+    common_dir: String,
+    pub linked: String,
+}
+
 /// The first of `candidates` inside a worktree whose clone has a link of
-/// its own: the worktree's root, the clone's common Git directory and the
-/// link. The link is read first, so that an unlinked directory costs one Git
-/// command.
-pub(super) fn find_link(
-    git: &Git,
-    candidates: &[String],
-) -> Result<Option<(String, String, String)>> {
+/// its own. The link is read first, so that an unlinked directory costs one
+/// Git command.
+pub(super) fn find_link(git: &Git, candidates: &[String]) -> Result<Option<Found>> {
     for directory in candidates {
         let Some(linked) = link_in(git, directory)? else {
             continue;
         };
-        if let Some((top, common_dir)) = git.find_worktree(directory)? {
-            return Ok(Some((top, common_dir, linked)));
+        if let Some([top, common_dir]) = git.find_worktree(directory)? {
+            return Ok(Some(Found {
+                top,
+                common_dir,
+                linked,
+            }));
         }
     }
     Ok(None)
@@ -65,17 +74,16 @@ fn link_in(git: &Git, directory: &str) -> Result<Option<String>> {
     Ok(git.find_text(&args, directory)?)
 }
 
-/// The link `linked` of the worktree `top`, checked; None, with a notice,
-/// when it does not check out. The sidecar then takes the call's failures.
+/// The link `found`, checked; None, with a notice, when it does not check
+/// out. The sidecar then takes the call's failures.
 pub(super) fn verify(
     call: &mut Call,
     git: &Git,
     home: &str,
-    linked: &str,
-    top: &str,
-    common_dir: String,
+    found: &Found,
 ) -> Result<Option<Linked>> {
-    match link::resolve_linked(git, home, linked, top, Some(common_dir)) {
+    let common_dir = Some(found.common_dir.as_str());
+    match link::resolve_linked(git, home, &found.linked, &found.top, common_dir) {
         Ok(linked) => {
             call.store = Some(linked.target.store.clone());
             Ok(Some(linked))
