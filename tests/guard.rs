@@ -574,6 +574,16 @@ fn a_merge_answers_for_what_is_not_published() {
     fx.passes(&merge);
 }
 
+/// Starting Git is most of the time the guard takes.
+#[test]
+fn one_call_finds_the_paths_and_one_reads_the_config() {
+    let fx = Guarded::new();
+    let calls = fx.0.git_calls(&mut fx.guard(&["pre-commit"]), "$*");
+    for asked in [" rev-parse ", " config --local "] {
+        assert_eq!(calls.matches(asked).count(), 1, "{asked}: {calls}");
+    }
+}
+
 #[test]
 fn a_merge_without_a_trace_asks_nothing_about_its_parents() {
     let fx = Guarded::new();

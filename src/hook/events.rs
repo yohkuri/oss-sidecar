@@ -98,36 +98,39 @@ pub(super) fn run(
             return Ok(());
         }
     }
-    let Some((top, linked)) = find_link(git, &candidates)? else {
+    let Some(found) = find_link(git, &candidates)? else {
         return Ok(());
     };
+    let top = &found.top;
     call.linked = true;
     call.publish();
     // Without starting Git: the link names the sidecar whose content
     // .codex/ should hold.
     let drifted = watch && {
-        let store = isabs(&linked).then(|| realpath(&linked)).transpose()?;
-        repair::codex_drifted(&top, store.as_deref())
+        let store = isabs(&found.linked)
+            .then(|| realpath(&found.linked))
+            .transpose()?;
+        repair::codex_drifted(top, store.as_deref())
     };
-    let mut notes = handoff::written_notes(&written, &linked)?;
-    let root = realpath(&top)?;
+    let mut notes = handoff::written_notes(&written, &found.linked)?;
+    let root = realpath(top)?;
     let (mut docs, mut set_files) = if written.is_empty() {
         Default::default()
     } else {
-        translations::written_paths(&written, &root, &linked)?
+        translations::written_paths(&written, &root, &found.linked)?
     };
     let documents = !docs.is_empty() || !set_files.is_empty();
-    if post_tool && !drifted && notes.is_empty() && !(documents && translations_on(&linked)) {
+    if post_tool && !drifted && notes.is_empty() && !(documents && translations_on(&found.linked)) {
         // Neither a watched write nor a repair: no link check.
         return Ok(());
     }
     let home = home(env)?;
-    let Some(linked) = verify(call, git, &home, &linked, &top)? else {
+    let Some(linked) = verify(call, git, &home, &found)? else {
         return Ok(());
     };
     // An empty list clears earlier problems once the watched .codex/ settled.
     let problems = if drifted {
-        let found = repair::run(git, &home, &linked, &top, When::AfterTool);
+        let found = repair::run(git, &home, &linked, top, When::AfterTool);
         git.deadline().check()?;
         found.map(|found| {
             // What was restored stays told, whatever follows.
@@ -155,7 +158,7 @@ pub(super) fn run(
     }
     // A branch switched within the turn shows here, whatever repair saw.
     let tracked = if stop {
-        tracked_warning(git, &top, env)?
+        tracked_warning(git, top, env)?
     } else {
         None
     };
@@ -169,14 +172,14 @@ pub(super) fn run(
     // context is not lost to a slow `git status`.
     let track_start = turn_start && settings.is_some();
     let found = if track_start {
-        translations::scan_at_turn_start(git, &top)
+        translations::scan_at_turn_start(git, top)
     } else {
         None
     };
     let at = Event {
         git,
         store,
-        top: &top,
+        top,
         root: &root,
         handoff: &linked.target.manifest.handoff,
         settings,
@@ -200,7 +203,7 @@ pub(super) fn run(
         if let Some(problems) = &problems {
             // Problems a repair leaves are told when they change. Stop looks
             // every turn, so one that cleared is told again later.
-            notices.extend(session::fresh_notices(state, repair::TOLD, &top, problems));
+            notices.extend(session::fresh_notices(state, repair::TOLD, top, problems));
         }
         given = Some(call.give_saved(context, notices, block));
         Ok(())

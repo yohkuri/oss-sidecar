@@ -57,6 +57,32 @@ impl Git<'_> {
         Ok(Some(stdout_text(output.stdout)?).filter(|top| !top.is_empty()))
     }
 
+    /// [`Git::find_toplevel`] with [`Git::common_dir`], in one call.
+    pub fn find_worktree(&self, cwd: &str) -> Result<Option<[String; 2]>, Error> {
+        let found = self.find_paths(["--show-toplevel", "--git-common-dir"], cwd)?;
+        Ok(found.filter(|[top, _]| !top.is_empty()))
+    }
+
+    /// What `git rev-parse` gives for `options`, each an absolute path, or
+    /// None when it finds no repository at `cwd` that has them all.
+    fn find_paths<const N: usize>(
+        &self,
+        options: [&str; N],
+        cwd: &str,
+    ) -> Result<Option<[String; N]>, Error> {
+        let args = [&["rev-parse", "--path-format=absolute"], &options[..]].concat();
+        let Some(text) = self.find_text(&args, cwd)? else {
+            return Ok(None);
+        };
+        let paths: Vec<String> = text.split('\n').map(str::to_owned).collect();
+        match paths.try_into() {
+            Ok(paths) => Ok(Some(paths)),
+            Err(_) => Err(Error::Failed(format!(
+                "{cwd}: a Git path holds a line feed"
+            ))),
+        }
+    }
+
     /// [`Git::find_toplevel`], but a config that Git cannot read is an error, not
     /// the lack of a worktree.
     pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
@@ -116,32 +142,19 @@ impl Git<'_> {
         if !Path::new(path).is_dir() {
             return Ok(Err(NoWorktree::Missing));
         }
-        let args = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-common-dir",
-            "--git-dir",
-        ];
-        let Some(output) = self.find(&args, path)? else {
+        let options = ["--show-toplevel", "--git-common-dir", "--git-dir"];
+        let Some([top, common_dir, found]) = self.find_paths(options, path)? else {
             return Ok(Err(NoWorktree::NotARoot));
         };
-        let text = stdout_text(output.stdout)?;
-        let Ok([top, common_dir, found]) = <[&str; 3]>::try_from(text.lines().collect::<Vec<_>>())
-        else {
-            return Err(Error::Failed(format!(
-                "{path}: a Git path holds a line feed"
-            )));
-        };
-        if !same(top, path)? {
+        if !same(&top, path)? {
             return Ok(Err(NoWorktree::NotARoot));
         }
-        if !same(common_dir, common)? {
+        if !same(&common_dir, common)? {
             return Ok(Err(NoWorktree::OtherRepository));
         }
         match git_dir {
-            Some(git_dir) if !same(found, git_dir)? => Ok(Err(NoWorktree::OtherWorktree)),
-            _ => Ok(Ok(found.to_owned())),
+            Some(git_dir) if !same(&found, git_dir)? => Ok(Err(NoWorktree::OtherWorktree)),
+            _ => Ok(Ok(found)),
         }
     }
 
@@ -213,6 +226,26 @@ mod tests {
         let fx = Fixture::with_program("git", Some("#!/bin/sh\nkill -KILL $$\n"));
         let killed = fx.git().find_toplevel(fx.path());
         assert!(matches!(killed, Err(Error::Failed(_))), "{killed:?}");
+    }
+
+    #[test]
+    fn a_worktree_and_the_common_dir_are_found_in_one_call() {
+        let fx = Fixture::repo_with_commit();
+        fx.setup(&["worktree", "add", "-q", "--detach", "one two"]);
+        let top = root(&fx);
+        let git = fx.git();
+        for tree in [top.clone(), format!("{top}/one two")] {
+            let sub = format!("{tree}/sub");
+            fs::create_dir(&sub).unwrap();
+            for cwd in [&tree, &sub] {
+                let found = git.find_worktree(cwd).unwrap();
+                assert_eq!(found, Some([tree.clone(), format!("{top}/.git")]));
+            }
+        }
+        assert_eq!(git.find_worktree(&format!("{top}/.git")).unwrap(), None);
+        fx.setup(&["init", "-q", "a\nb"]);
+        let odd = git.find_worktree(&format!("{top}/a\nb"));
+        assert!(matches!(odd, Err(Error::Failed(_))), "{odd:?}");
     }
 
     #[test]

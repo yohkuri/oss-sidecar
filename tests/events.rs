@@ -122,6 +122,18 @@ fn claude_with(fx: &Fx, event: &str, first: &str, budget: &str) -> Out {
     fx.call_with("claude", event, &payload, first, budget)
 }
 
+/// Starting Git is most of the time a hook takes.
+#[test]
+fn one_call_finds_the_worktree_and_the_common_dir() {
+    let fx = Fx::new();
+    let (out, calls) = git_calls(&fx, "claude", "SessionStart", json!({}));
+    assert!(out.context().contains(&fx.pointer()), "{}", out.json);
+    let asked = calls
+        .iter()
+        .filter(|call| call.contains("--show-toplevel") || call.contains("--git-common-dir"));
+    assert_eq!(asked.count(), 1, "{calls:?}");
+}
+
 // --- Session state -----------------------------------------------------------
 
 #[test]
