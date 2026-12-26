@@ -157,7 +157,8 @@ fn verified(
             "the link names {linked}, but {name} link verified {store}; run {name} link"
         )));
     }
-    let manifest = match link::resolve(git, home, linked, &repo.top, repo.common_dir.clone()) {
+    let manifest = match link::resolve(git, home, linked, &repo.top, Some(repo.common_dir.clone()))
+    {
         Ok(target) => target.manifest,
         Err(link::Error::Manifest(manifest::Error::Unreadable(_))) => return Ok(None),
         Err(link::Error::Git(e)) => return Err(e.into()),

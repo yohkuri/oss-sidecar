@@ -31,8 +31,7 @@ fn linked(fx: &Fresh, worktree: &str) -> Linked {
     let deadline = Deadline::unarmed();
     let git = Git::new(&deadline, &env);
     let top = fx.at(worktree);
-    let common = git.common_dir(&top).unwrap();
-    link::resolve_linked(&git, &fx.at("home"), &fx.at("foo-local"), &top, common).unwrap()
+    link::resolve_linked(&git, &fx.at("home"), &fx.at("foo-local"), &top, None).unwrap()
 }
 
 /// Repairs `worktree` at `when` toward `linked`, with `home` as the home

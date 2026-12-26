@@ -64,7 +64,7 @@ impl Git<'_> {
     }
 
     /// The values of `keys` as [`Git::config_get`] gives them, in one call.
-    /// The last value of a key counts.
+    /// None of the keys may have a subsection, whose case would count.
     pub fn config_values<const N: usize>(
         &self,
         cwd: &str,
@@ -80,6 +80,7 @@ impl Git<'_> {
             // Git gives the name in lower case, and no line feed for a key
             // without a value.
             let (name, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            let value = value.trim_end_matches('\n');
             if let Some(at) = keys.iter().position(|key| key.eq_ignore_ascii_case(name)) {
                 values[at] = Some(value.to_owned());
             }
@@ -286,14 +287,14 @@ mod tests {
             fx.setup(&["config", other, "other"]);
         }
         same(&fx, [None, None]);
-        for value in ["/a", "/b = c"] {
+        for value in ["/a", "/b\n= c\n\n"] {
             fx.setup(&["config", "--add", keys[0], value]);
         }
-        same(&fx, [Some("/b = c"), None]);
+        same(&fx, [Some("/b\n= c"), None]);
         let config = join(fx.path(), ".git/config");
         let mut file = fs::OpenOptions::new().append(true).open(&config).unwrap();
         file.write_all(b"[OSS-Sidecar]\n\tALLOWNAME\n").unwrap();
-        same(&fx, [Some("/b = c"), Some("")]);
+        same(&fx, [Some("/b\n= c"), Some("")]);
         file.write_all(b"[broken\n").unwrap();
         let got = fx.git().config_values(fx.path(), keys);
         assert!(matches!(got, Err(Error::Failed(_))), "{got:?}");

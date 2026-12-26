@@ -117,8 +117,7 @@ pub(super) fn place(git: &Git, cwd: &str) -> Result<Place> {
 /// The checked link of the worktree at `top`.
 pub(super) fn checked_link(git: &Git, linked: &str, top: &str) -> Result<link::Linked> {
     let home = posix_path::home(env::var_os("HOME").as_deref())?;
-    let common_dir = git.common_dir(top)?;
-    link::resolve_linked(git, &home, linked, top, common_dir).map_err(|e| match e {
+    link::resolve_linked(git, &home, linked, top, None).map_err(|e| match e {
         link::Error::Git(e) => e.into(),
         e => link::broken(&e.to_string()).into(),
     })

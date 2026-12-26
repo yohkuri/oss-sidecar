@@ -75,7 +75,7 @@ pub(super) fn verify(
     top: &str,
     common_dir: String,
 ) -> Result<Option<Linked>> {
-    match link::resolve_linked(git, home, linked, top, common_dir) {
+    match link::resolve_linked(git, home, linked, top, Some(common_dir)) {
         Ok(linked) => {
             call.store = Some(linked.target.store.clone());
             Ok(Some(linked))

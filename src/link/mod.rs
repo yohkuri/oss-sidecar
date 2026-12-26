@@ -111,7 +111,7 @@ pub fn broken(why: &str) -> String {
 /// Checks the link `linked` of the worktree whose root is `top`: that it
 /// names a sidecar whose `public` is this checkout, in a place and of an
 /// owner that keep it private. `home` is the user's home directory, and
-/// `common_dir` the clone's common Git directory.
+/// `common_dir` the clone's common Git directory, if it is known already.
 ///
 /// The manifest may be newer than this tool or hold an invalid module's
 /// table ([`Manifest::problems`]), which each caller weighs for itself.
@@ -124,7 +124,7 @@ pub fn resolve(
     home: &str,
     linked: &str,
     top: &str,
-    common_dir: String,
+    common_dir: Option<String>,
 ) -> Result<Target, Error> {
     resolve_linked(git, home, linked, top, common_dir).map(|linked| linked.target)
 }
@@ -145,10 +145,13 @@ pub fn resolve_linked(
     home: &str,
     linked: &str,
     top: &str,
-    common_dir: String,
+    common_dir: Option<String>,
 ) -> Result<Linked, Error> {
     let target = sidecar(linked)?;
-    let checkout = Checkout::with(git, top, common_dir)?;
+    let checkout = match common_dir {
+        Some(common_dir) => Checkout::with(git, top, common_dir)?,
+        None => Checkout::find(git, top)?,
+    };
     if let Some(why) = public::mismatch(git, &target.manifest.public, top)? {
         return Err(Error::Mismatch(format!("{top}: {why}")));
     }
@@ -422,8 +425,7 @@ mod tests {
 
         fn resolve_from(&self, store: &str, checkout: &str) -> Result<Target, Error> {
             let (home, top) = (self.at("home"), self.at(checkout));
-            let git = self.fx.git();
-            resolve(&git, &home, store, &top, git.common_dir(&top)?)
+            resolve(&self.fx.git(), &home, store, &top, None)
         }
 
         fn resolve(&self, store: &str) -> Result<Target, Error> {
