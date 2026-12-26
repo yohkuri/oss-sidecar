@@ -141,6 +141,9 @@ pub fn link(
     // read stops the command first.
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
     let mut records = Records::load(&checkout.common_dir, git_dirs)?;
+    if let Some(linked) = &linked {
+        records.assume(linked);
+    }
 
     let store = target.store.as_str();
     let old = records.common().store();

@@ -42,9 +42,9 @@ impl Error {
         let name = crate::NAME;
         Error(format!(
             "{path}: {why}; to start over, move this file away and run {name} link: it then takes \
-             what the tool made before for yours, so a later {name} unlink leaves that for you to \
-             remove: GEMINI.md and .codex/ in each worktree, and the sidecar and \
-             Edit(/.codex/**) in .claude/settings.local.json"
+             what the tool made in that worktree for yours, so a later {name} unlink leaves that \
+             for you to remove: GEMINI.md, .codex/, and the sidecar and Edit(/.codex/**) in \
+             .claude/settings.local.json"
         ))
     }
 }
@@ -287,6 +287,15 @@ impl Records {
 
     pub fn common(&self) -> &Record {
         &self.common
+    }
+
+    /// Has the common record name the sidecar at `linked`, which the clone's
+    /// Git config names, where it names none, as after it was moved away: what
+    /// the tool made then may lead there. The next change writes it.
+    pub fn assume(&mut self, linked: &str) {
+        if self.common.stores().next().is_none() {
+            self.common.plan_store(linked);
+        }
     }
 
     /// Changes the common record and writes it.

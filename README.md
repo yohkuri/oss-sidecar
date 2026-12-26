@@ -126,13 +126,19 @@ oss-sidecar doctor --global
 
 ### Upgrading
 
+From 0.2.0 or an earlier version, first run `oss-sidecar unlink` in each linked
+checkout, and once the new version is installed, `oss-sidecar link <checkout>`
+in its sidecar. The versions do not read each other's records: `link`, `unlink`
+and the guard stop there, and the error says how to start over.
+
 Run the same commands as for the installation. Then run the `setup` commands
 again and merge what changed: `doctor --global` reports a registered hook that
 differs from what `setup` prints now, and notes one that runs another
 `oss-sidecar` than the one you call.
 
 The commands that install a release keep the executable they replace with
-another version. To go back to it:
+another version. To go back to it, to 0.2.0 only after `oss-sidecar unlink` in
+each linked checkout:
 
 ```sh
 mv -f ~/.local/share/oss-sidecar/oss-sidecar.old ~/.local/bin/oss-sidecar
@@ -257,11 +263,6 @@ tracked:
   so; `git add -f` takes it in. In a `.codex/` that the tool made, `link` moves
   untracked files of yours to the sidecar's `.state/moved/`, so move them out
   first.
-- **A clone that 0.2.0 or an earlier version linked** has a record that this
-  version does not read: `link`, `unlink` and the guard stop at it. Run
-  `oss-sidecar unlink` in the clone before you update, and
-  `oss-sidecar link <checkout>` in the sidecar once you have. After an update
-  without that, the error says how to start over.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.

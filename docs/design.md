@@ -387,12 +387,12 @@ These are the user's own instructions for this project, from <config.md path> in
   `info/exclude` are in no record: the marks around the tool's block there say
   whose they are. A command that finds a record it cannot read as one, or that
   an earlier version wrote, stops, and says how to start over: with that file
-  moved away, `link` runs again and takes what is there for someone else's, so
-  what the tool made before is yours to remove, the entries in
-  `settings.local.json` included. `unlink`, run before that `link`, touches
-  nothing of it, and names it as long as the block is there. Git never pushes
-  these directories, and removing or pruning a linked worktree deletes its
-  record with it.
+  moved away, `link` runs again and takes what it listed for someone else's, so
+  what the tool made in that worktree before is yours to remove, the entries in
+  `settings.local.json` included. Where the common record names no sidecar,
+  `link` and `unlink` take the one in the Git config for an earlier one, so that
+  the guard still knows its path. Git never pushes these directories, and
+  removing or pruning a linked worktree deletes its record with it.
 - **What is the tool's.** An item is the tool's only if the record lists it and
   it still matches its fingerprint. A `.codex/` that the record lists is the
   tool's in another directory, too, while it holds the `config.toml` that the
@@ -404,17 +404,17 @@ These are the user's own instructions for this project, from <config.md path> in
   it.
 - **Writing.** The tool creates an item without overwriting, so creation fails
   if the path appears meanwhile, and never writes through a symlinked parent
-  directory. It records an item before creating it, and that it is done after,
-  so an item left by a call cut off at its deadline is still recognized as the
-  tool's; an identical item made by hand in that moment would be taken too. The
-  fingerprint of a `.codex/` is recorded once the directory is there, before its
-  `config.toml` is written, so a file written in part is moved aside, as one
-  that was changed, and made again. When the sidecar moves before the record
-  says that the file is done, `link` does the same. Entries in
-  `settings.local.json` that could not be written leave the record as it was
-  before. It replaces, moves or removes only an owned item, after checking the
-  fingerprint again. To replace one, it removes the old item and creates the new
-  one without overwriting, so what someone puts there in between stays.
+  directory. It records an item before creating it, so an item left by a call
+  cut off at its deadline is still recognized as the tool's; an identical item
+  made by hand in that moment would be taken too. The fingerprint of a `.codex/`
+  is recorded once the directory is there, before its `config.toml` is written,
+  so a file written in part is moved aside, as one that was changed, and made
+  again. When the sidecar moves before the record says that the file is done,
+  `link` does the same. Entries in `settings.local.json` that could not be
+  written leave the record as it was before. It replaces, moves or removes only
+  an owned item, after checking the fingerprint again. To replace one, it
+  removes the old item and creates the new one without overwriting, so what
+  someone puts there in between stays.
 - **Changes after the tool wrote an item.** In a `.codex/` the record shows the
   tool created, a hook restores only `config.toml`, moving a changed one, or
   whatever else is there, into the sidecar's `.state/moved/`, and reports any
@@ -539,12 +539,12 @@ Git 2.54).
 ### Unlinking
 
 - **Scope.** `oss-sidecar unlink` acts on the whole clone, from any of its
-  worktrees, since the link is shared. It works from the ownership records
-  alone, so it also works after the sidecar was moved or deleted, and can run
-  again after a partial failure. `unlink --dry-run` prints what it would do. In
-  a clone with no link and no records, it says so, or names the tool's block in
-  `info/exclude` if one is left there, writes nothing and exits 0; in a sidecar,
-  it exits 2, since the link is in the checkout.
+  worktrees, since the link is shared. It works from the ownership records and
+  the marks in `info/exclude`, so it also works after the sidecar was moved or
+  deleted, and can run again after a partial failure. `unlink --dry-run` prints
+  what it would do. In a clone with no link and no records, it says so, or names
+  the tool's block in `info/exclude` if one is left there, writes nothing and
+  exits 0; in a sidecar, it exits 2, since the link is in the checkout.
 - **Lock.** `link`, `unlink` and hooks that write a connection item take an
   `flock` on `oss-sidecar/lock` in the common Git directory, and re-read the
   link once they hold it. A hook waits at most one second for the lock, and less
@@ -561,9 +561,9 @@ Git 2.54).
      may have let go of it on another branch than the one that holds the path.
      Of the changes, the link and the clone's other `oss-sidecar.*` keys go
      first, so hooks stop injecting and repairing. If that fails, nothing else
-     changes. The sidecar's path stays in the common record until its last entry
-     closes, so the guard keeps its names. `git config --unset` leaves no empty
-     section (measured: `git-worktree`).
+     changes. The sidecar's path stays in the common record until nothing of the
+     tool's is left, so the guard keeps its names. `git config --unset` leaves
+     no empty section (measured: `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project

@@ -176,6 +176,20 @@ fn the_guard_still_stops_what_could_not_follow_the_sidecar() {
 }
 
 #[test]
+fn the_guard_knows_the_place_a_lost_record_named() {
+    let fx = Fresh::linked();
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    fx.move_sidecar("elsewhere");
+    fx.link("elsewhere", &["../foo"])
+        .says("foreign", &["GEMINI.md"]);
+    fx.git(&["-C", "foo", "add", "-f", "GEMINI.md"]);
+    let (code, _, err) = fx.run("foo", &["guard", "pre-commit"]);
+    assert_eq!(code, Some(1), "{err}");
+    let why = format!("the sidecar's earlier path '{}'", fx.at("foo-local"));
+    assert!(err.contains(&why), "{err}");
+}
+
+#[test]
 fn the_guard_knows_a_sidecar_that_a_link_cut_off_was_writing_for() {
     let fx = Fresh::moved();
     fx.link_cut_before_settings("elsewhere", &["../foo"]);
@@ -1303,6 +1317,23 @@ fn an_entry_someone_else_adds_right_before_the_write_is_theirs() {
         record["settings"],
         json!({"added": added, "created": false})
     );
+}
+
+#[test]
+fn nothing_is_made_that_could_not_be_recorded_first() {
+    for path in ["GEMINI.md", ".codex/config.toml", SETTINGS] {
+        let fx = Fresh::new();
+        if fx.as_root() {
+            return; // Root writes it all the same.
+        }
+        let first = before_writing(path, "chmod 555 .git/oss-sidecar");
+        let ran = fx.link_with("foo-local", &[], &first);
+        fx.chmod("foo/.git/oss-sidecar", 0o755);
+        assert_eq!(ran.code, Some(2), "{path}: {ran:?}");
+        assert!(ran.err.contains("owned.json"), "{path}: {}", ran.err);
+        let (item, _) = path.split_once('/').unwrap_or((path, ""));
+        assert!(!fx.exists(&format!("foo/{item}")), "{path}");
+    }
 }
 
 #[test]

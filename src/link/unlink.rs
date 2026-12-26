@@ -1,5 +1,5 @@
 //! `unlink`: takes the link away, and with it what the tool made in every
-//! worktree of the clone, from the ownership records alone, so that it also
+//! worktree of the clone. The clone alone says what that is, so that it also
 //! works after the sidecar moved or was deleted, and again after it was cut
 //! off. See "Unlinking" in docs/design.md.
 
@@ -18,7 +18,8 @@ use crate::connection::standing::{self, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::fsx::{path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
-use crate::ownership::{self, Codex, Gemini, Records};
+use crate::ownership::{self, Codex, Gemini, Record, Records};
+use crate::prelude::STORE_KEY;
 use crate::report::{Action, Report};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -58,7 +59,10 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         let checkout = Checkout::with(git, top, common_dir)?;
         // All of them before anything is changed, so that one that cannot
         // be read stops the command first.
-        let records = all_records(&checkout.common_dir)?;
+        let mut records = all_records(&checkout.common_dir)?;
+        if let Some(linked) = git.config_get(top, STORE_KEY)? {
+            records.assume(&linked);
+        }
         let trees = reachable(git, &checkout, &records, report)?;
         if let Some(why) = astray(top, trees.iter().map(|tree| tree.top.as_str())) {
             return Err(why.into());
@@ -215,7 +219,7 @@ impl Unlinking<'_> {
                 continue;
             }
             let Some(tree) = self.trees.iter().find(|tree| tree.git_dir == git_dir) else {
-                self.unreachable(&git_dir, record.count());
+                self.unreachable(&git_dir, &record);
                 continue;
             };
             let top = tree.top.clone();
@@ -239,9 +243,8 @@ impl Unlinking<'_> {
         Ok(())
     }
 
-    /// Keeps what the record of a worktree that cannot be reached lists,
-    /// `count` items, with all that may hide them.
-    fn unreachable(&mut self, git_dir: &str, count: usize) {
+    /// Keeps what `record`, that of a worktree that cannot be reached, lists.
+    fn unreachable(&mut self, git_dir: &str, record: &Record) {
         let why = match (git_dir == self.common_dir, self.main_known) {
             (true, false) => {
                 "the main worktree is not known from here, as with a separate Git directory, \
@@ -255,10 +258,17 @@ impl Unlinking<'_> {
                  directory; and then unlink again"
             }
         };
-        let what = format!("its record keeps {count} item(s)");
+        let what = format!("its record keeps {} item(s)", record.count());
         self.report
             .problem("kept", format!("{git_dir}: {why}; {what}"));
-        self.keep_all(git_dir);
+        let listed = [
+            (record.gemini.is_some(), gemini::PATH),
+            (record.codex.is_some(), codex::PATH),
+            (record.settings.is_some(), settings::PATH),
+        ];
+        for (_, path) in listed.into_iter().filter(|(listed, _)| *listed) {
+            self.keep(git_dir, path);
+        }
     }
 
     fn keep(&mut self, git_dir: &str, path: &'static str) {
@@ -268,17 +278,10 @@ impl Unlinking<'_> {
             .insert(path);
     }
 
-    fn keep_all(&mut self, git_dir: &str) {
-        self.kept
-            .entry(git_dir.to_owned())
-            .or_default()
-            .extend(standing::ITEMS.map(|paths| paths.item));
-    }
-
     /// Whether the tool may remove its item at `path`, which stands as `found`,
     /// as Git was asked just now; otherwise it says why not. One that Git no
     /// longer ignores goes too: it is the likeliest to be committed. So does
-    /// what an earlier version wrote in a repository of its own.
+    /// what the tool wrote before in what is a repository of its own by now.
     fn may_remove(&mut self, path: &str, found: std::result::Result<Standing, git::Error>) -> bool {
         let why = match found {
             Ok(Standing::Ignored | Standing::Shown | Standing::Apart) => return true,
@@ -485,13 +488,12 @@ impl Unlinking<'_> {
             exclude::remove(self.common_dir, &ours, marks)?
         };
         let file = exclude::path(self.common_dir);
-        for pattern in &removed.patterns {
+        for pattern in removed {
             self.report
                 .did(Action::Dropped, format!("{pattern} from {file}"));
         }
         if !open {
-            let left = |pattern: &&&str| removed.left.iter().any(|line| line == **pattern);
-            for pattern in remaining.iter().filter(left) {
+            for pattern in remaining {
                 let why = "outside the tool's block, since it hides a file left behind";
                 self.report
                     .add("note", format!("{pattern} stays in {file}, {why}"));
