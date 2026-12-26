@@ -74,8 +74,8 @@ pub struct Record {
     /// could not write an item left their paths in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier: Vec<String>,
-    /// The patterns in the tool's block in `info/exclude` that it put there,
-    /// None where the block, if any, is of a record that was lost: nothing
+    /// The patterns in the tool's block in `info/exclude` that it put there.
+    /// None where there is no block, or one of a record that was lost: nothing
     /// says all that it hides then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclude: Option<BTreeSet<String>>,

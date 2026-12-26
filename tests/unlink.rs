@@ -770,12 +770,57 @@ fn a_pattern_that_comes_back_after_unlink_took_it_is_not_the_tools() {
     fx.chmod("wt", 0o555);
     assert_eq!(fx.unlink("wt", &[]).code, Some(2));
     fx.chmod("wt", 0o755);
-    assert_ne!(fx.read("meta/info/exclude"), exclude);
+    let record = fx.json("meta/oss-sidecar/owned.json");
+    assert_eq!(record["exclude"], json!(["/GEMINI.md"]));
     put(&fx.at("meta/info/exclude"), &exclude);
     let config = fx.codex(&fx.at("foo-local"));
     put(&fx.at("foo/.codex/config.toml"), config);
     assert_eq!(fx.unlink("wt", &[]).code, Some(0));
     assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn a_block_that_comes_back_after_its_marks_went_is_not_the_tools() {
+    let fx = Fresh::separate_git_dir();
+    if fx.as_root() {
+        return; // Root writes it all the same.
+    }
+    fx.worktree("wt");
+    // The main worktree is not known from this one.
+    fx.link("foo-local", &["../wt"]);
+    let exclude = fx.read("meta/info/exclude");
+    // Only the GEMINI.md cannot go, and its line is gone before.
+    put(
+        &fx.at("meta/info/exclude"),
+        exclude.replace("/GEMINI.md\n", ""),
+    );
+    fs::remove_dir_all(fx.at("wt/.codex")).unwrap();
+    fx.chmod("wt", 0o555);
+    assert_eq!(fx.unlink("wt", &[]).code, Some(2));
+    fx.chmod("wt", 0o755);
+    assert!(!fx.read("meta/info/exclude").contains(BEGIN));
+    put(&fx.at("meta/info/exclude"), &exclude);
+    symlink(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    assert_eq!(fx.unlink("wt", &[]).code, Some(0));
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn a_block_that_comes_back_during_a_link_is_not_the_tools() {
+    let fx = Fresh::linked();
+    let exclude = fx.at("foo/.git/info/exclude");
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    // One of the user's beside the project's, which link asks Git about
+    // between reading the file and adding to it.
+    put(&fx.at("foo/.codex/rules"), "theirs\n");
+    fx.git(&["-C", "foo", "add", ".codex/rules"]);
+    put(&fx.at("foo/.codex/config.toml"), "theirs = true\n");
+    fs::rename(&exclude, fx.at("away")).unwrap();
+    let back = format!("cp {} {exclude}", fx.at("away"));
+    let back = before_writing(".codex/config.toml", &back);
+    fx.link_with("foo-local", &[], &back);
+    assert_eq!(fx.record()["exclude"], json!([]));
 }
 
 #[test]
@@ -799,6 +844,7 @@ fn a_pattern_added_after_the_record_was_lost_goes() {
         assert!(exclude.lines().any(|line| line == pattern), "{exclude}");
         ran.says("note", &[pattern, "stays in"]);
     }
+    assert!(!exclude.contains("oss-sidecar"), "{exclude}");
     // Nor is the draft named for removal.
     let told = |(_, line): &(String, String)| line.contains("for you to remove");
     assert!(!ran.lines.iter().any(told), "{ran:?}");

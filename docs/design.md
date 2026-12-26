@@ -384,19 +384,20 @@ These are the user's own instructions for this project, from <config.md path> in
   volume is mounted again. The sidecar's real path that `link` verified, and
   those of the sidecars linked before it, go in the same file under the common
   Git directory; in the main worktree the two are one file. The common record
-  also lists the patterns that the tool put in its block in `info/exclude`. A
-  command that finds a record it cannot read as one, or that an earlier version
-  wrote, stops, and says how to start over: with that file moved away, `link`
-  runs again and takes what it listed for someone else's, so what the tool made
-  in that worktree before is yours to remove, the entries in
-  `settings.local.json` included. Before `link` or `unlink` changes the link, it
-  lists the sidecar that the link named in the common record, unless that has
-  it, so that the guard still knows its path where the record was lost. But
-  nothing then says all that the block in `info/exclude` hides, such as an item
-  that could not follow a sidecar that moved. So `unlink` leaves the patterns
-  there that the record does not list, for you to remove, also after another
-  `link`. Git never pushes these directories, and removing or pruning a linked
-  worktree deletes its record with it.
+  also lists the patterns that the tool put in its block in `info/exclude`, as
+  long as the block's markers are there. A command that finds a record it cannot
+  read as one, or that an earlier version wrote, stops, and says how to start
+  over: with that file moved away, `link` runs again and takes what it listed
+  for someone else's, so what the tool made in that worktree before is yours to
+  remove, the entries in `settings.local.json` included. Before `link` or
+  `unlink` changes the link, it lists the sidecar that the link named in the
+  common record, unless that has it, so that the guard still knows its path
+  where the record was lost. But nothing then says all that the block in
+  `info/exclude` hides, such as an item that could not follow a sidecar that
+  moved. So `unlink` leaves the patterns there that the record does not list,
+  for you to remove, also after another `link`. Git never pushes these
+  directories, and removing or pruning a linked worktree deletes its record with
+  it.
 - **What is the tool's.** An item is the tool's only if the record lists it and
   it still matches its fingerprint. A `.codex/` that the record lists is the
   tool's in another directory, too, while it holds the `config.toml` that the
@@ -593,9 +594,10 @@ Git 2.54).
      lists. When nothing of the tool's is left open, `unlink` removes the
      block's markers and keeps the remaining lines, which from then on are yours
      and still hide those files; it names those that are patterns of the tool's.
-     Until then the markers stay while there is a line between them. Where the
-     record lists no patterns since it was lost, `unlink` only names the block,
-     which stays, markers and all, for you to remove (see
+     Until then the markers stay while there is a line between them, also when
+     the list in the record is empty by now. Where the record has no list at
+     all, as after it was lost, `unlink` writes nothing there: it only names a
+     block that has lines, which stays, markers and all, for you to remove (see
      [Ownership](#ownership)).
   5. A record entry is closed only when its item is gone, was confirmed absent,
      or gave way to something that is not the tool's. A worktree whose directory

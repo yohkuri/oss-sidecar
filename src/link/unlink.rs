@@ -133,8 +133,8 @@ fn unrecorded(common_dir: &str, report: &mut Report) -> io::Result<bool> {
     if left {
         let file = exclude::path(common_dir);
         let why = "no record says all that the tool's block there hides, so it is for you to \
-                   remove, as are GEMINI.md, .codex/ and the tool's entries in \
-                   .claude/settings.local.json, if they are still there";
+                   remove, as are GEMINI.md and .codex/, where they lead to the sidecar, and the \
+                   tool's entries in .claude/settings.local.json";
         report.add("left", format!("{file}: {why}"));
     }
     Ok(left)
@@ -460,8 +460,8 @@ impl Unlinking<'_> {
     /// Takes the tool's patterns out of the clone's exclude file, but those
     /// that still hide something of the tool's, what leads to the sidecar or
     /// the settings. When nothing of the tool's is left, the block's marks go,
-    /// and the lines left in it are the user's. A block of a record that was
-    /// lost stays as it is, and nothing is written.
+    /// and the lines left in it are the user's. Where the record has no list of
+    /// patterns, as after the one that had it was lost, nothing is written.
     fn exclude(&mut self) -> Result<()> {
         let mut still: BTreeSet<&str> = self.kept.values().flatten().copied().collect();
         for index in 0..self.trees.len() {
@@ -506,10 +506,12 @@ impl Unlinking<'_> {
             }
         }
         if !self.report.dry_run {
-            // One that comes to be there again is not the tool's.
-            let remaining = listed.intersection(&needed).cloned().collect();
+            // What comes to be there again is not the tool's: neither a line nor,
+            // once its marks are gone, a whole block.
+            let marked = open && !exclude::read(self.common_dir)?.is_empty();
+            let remaining = marked.then(|| listed.intersection(&needed).cloned().collect());
             self.records
-                .change_common(|record| record.exclude = Some(remaining))?;
+                .change_common(|record| record.exclude = remaining)?;
         }
         Ok(())
     }
