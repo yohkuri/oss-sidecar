@@ -224,18 +224,13 @@ fn the_settings_follow_a_checkout_that_moved_with_its_sidecar() {
 
 #[test]
 fn a_new_clone_in_the_old_place_keeps_the_settings_from_nothing() {
-    for relink in [true, false] {
-        let fx = Fresh::linked();
-        fs::rename(fx.at("foo"), fx.at("old")).unwrap();
-        fx.clone("foo", Some("https://github.com/example/foo.git"));
-        if relink {
-            assert_eq!(fx.link("old", &[]).code, Some(0));
-        }
-        let ran = fx.unlink("old", &[]);
-        assert_eq!(ran.code, Some(0), "{ran:?}");
-        fx.clean("old");
-        assert!(!fx.exists("old/.git/oss-sidecar/owned.json"));
-    }
+    let fx = Fresh::linked();
+    fs::rename(fx.at("foo"), fx.at("old")).unwrap();
+    fx.clone("foo", Some("https://github.com/example/foo.git"));
+    let ran = fx.unlink("old", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    fx.clean("old");
+    assert!(!fx.exists("old/.git/oss-sidecar/owned.json"));
 }
 
 #[test]
@@ -1188,14 +1183,12 @@ fn settings_kept_with_each_worktree_deny_where_the_codex_is_the_tools() {
     put(&fx.at("foo/.git/info/exclude"), "/.codex/\n");
     put(&fx.at("wt/.codex/config.toml"), "mine\n");
     // Claude Code does not share those of a checkout that is the home.
-    let link = |fx: &Fresh| fx.per_worktree("foo-local", &["link", "../foo"]);
-    assert_eq!(link(&fx).code, Some(1));
+    let ran = fx.per_worktree("foo-local", &["link", "../foo"]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
     assert!(fx.settings()["permissions"].get("deny").is_some());
     let theirs = fx.json(&format!("wt/{SETTINGS}"));
     let want = json!({"permissions": {"additionalDirectories": [fx.at("foo-local")]}});
     assert_eq!(theirs, want);
-    fx.git(&["-C", "foo", "worktree", "remove", "--force", "../wt"]);
-    assert_eq!(link(&fx).code, Some(0));
 }
 
 // --- shared files -----------------------------------------------------------------

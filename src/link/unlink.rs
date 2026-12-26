@@ -8,13 +8,13 @@ use std::fmt;
 use std::io;
 
 use super::connect::{
-    AmongTheirs, IN_PLACE, LEADS, among_theirs, gives_away, names_sidecar, remove_codex,
+    AmongTheirs, IN_PLACE, LEADS, among_theirs, gives_away, hidden, names_sidecar, remove_codex,
     remove_config, report_settings, settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
 use crate::connection::settings::{self, Owned, Settings};
-use crate::connection::standing::{self, Standing, standing};
+use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::fsx::{path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
@@ -72,6 +72,10 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
                        then unlink again";
             report.problem("kept", format!("{top}: {why}"));
             return Ok(());
+        }
+        // Before the config no longer names it.
+        if !report.dry_run {
+            records.keep()?;
         }
         // First of the changes, so that the hooks stop injecting and repairing.
         for key in git.config_names(top, KEYS)? {
@@ -215,7 +219,7 @@ impl Unlinking<'_> {
         let git_dirs: Vec<String> = self.records.git_dirs().map(str::to_owned).collect();
         for git_dir in git_dirs {
             let record = self.records.worktree(&git_dir).clone();
-            if record.count() == 0 {
+            if !record.has_items() {
                 continue;
             }
             let Some(tree) = self.trees.iter().find(|tree| tree.git_dir == git_dir) else {
@@ -258,15 +262,16 @@ impl Unlinking<'_> {
                  directory; and then unlink again"
             }
         };
-        let what = format!("its record keeps {} item(s)", record.count());
+        let listed = [
+            record.gemini.as_ref().map(|_| gemini::PATH),
+            record.codex.as_ref().map(|_| codex::PATH),
+            record.settings.as_ref().map(|_| settings::PATH),
+        ];
+        let listed: Vec<&str> = listed.into_iter().flatten().collect();
+        let what = format!("its record keeps {} item(s)", listed.len());
         self.report
             .problem("kept", format!("{git_dir}: {why}; {what}"));
-        let listed = [
-            (record.gemini.is_some(), gemini::PATH),
-            (record.codex.is_some(), codex::PATH),
-            (record.settings.is_some(), settings::PATH),
-        ];
-        for (_, path) in listed.into_iter().filter(|(listed, _)| *listed) {
+        for path in listed {
             self.keep(git_dir, path);
         }
     }
@@ -470,12 +475,13 @@ impl Unlinking<'_> {
             return Ok(());
         }
         let block = exclude::read(self.common_dir)?;
-        let ours = block.iter().map(String::as_str);
-        let ours = ours.filter(|pattern| standing::ITEMS.iter().any(|p| p.hidden_by(pattern)));
-        let (remaining, ours): (Vec<&str>, Vec<&str>) = ours.partition(|pattern| {
-            let mut items = standing::ITEMS.iter();
-            items.any(|paths| paths.hidden_by(pattern) && still.contains(paths.item))
-        });
+        let ours = standing::ITEMS
+            .into_iter()
+            .filter(|paths| hidden(&block, *paths));
+        let (remaining, ours): (Vec<Paths>, Vec<Paths>) =
+            ours.partition(|paths| still.contains(paths.item));
+        let ours: Vec<String> = ours.into_iter().map(Paths::pattern).collect();
+        let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
         let open = !self.kept.is_empty();
         let marks = if open {
             exclude::Marks::Keep
@@ -493,7 +499,7 @@ impl Unlinking<'_> {
                 .did(Action::Dropped, format!("{pattern} from {file}"));
         }
         if !open {
-            for pattern in remaining {
+            for pattern in remaining.into_iter().map(Paths::pattern) {
                 let why = "outside the tool's block, since it hides a file left behind";
                 self.report
                     .add("note", format!("{pattern} stays in {file}, {why}"));

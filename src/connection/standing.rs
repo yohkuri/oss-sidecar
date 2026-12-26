@@ -57,11 +57,6 @@ impl Paths {
     pub(crate) fn pattern(self) -> String {
         format!("/{}", self.written)
     }
-
-    /// Whether `pattern` is the one that `link` adds for the item.
-    pub(crate) fn hidden_by(self, pattern: &str) -> bool {
-        pattern.strip_prefix('/') == Some(self.written)
-    }
 }
 
 pub(crate) const GEMINI: Paths = Paths::only(gemini::PATH);

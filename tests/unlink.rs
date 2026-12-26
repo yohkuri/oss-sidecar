@@ -1005,6 +1005,21 @@ fn a_worktree_out_of_reach_keeps_its_items_and_the_guard() {
 }
 
 #[test]
+fn a_sidecar_that_only_the_link_named_stays_known() {
+    let fx = Fresh::linked();
+    fx.worktree("wt");
+    fx.link("wt", &[]);
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    fs::rename(fx.at("wt"), fx.at("away")).unwrap();
+    assert_eq!(fx.unlink("foo", &[]).code, Some(1));
+    // The link is gone by now, but not what the worktree's items lead to.
+    assert_eq!(fx.record()["earlier"], json!([fx.at("foo-local")]));
+    fs::rename(fx.at("away"), fx.at("wt")).unwrap();
+    fx.git(&["-C", "wt", "add", "-f", "GEMINI.md"]);
+    fx.unlink("foo", &[]).says("tracked", &["wt/GEMINI.md"]);
+}
+
+#[test]
 fn a_worktree_out_of_reach_hides_only_what_its_record_lists() {
     let fx = Fresh::new();
     fx.worktree("wt");

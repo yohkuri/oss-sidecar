@@ -201,7 +201,7 @@ impl<'r> Repair<'r> {
         };
         let record = records.worktree(&git_dir);
         let gemini = record.gemini.as_ref();
-        let gemini_done = gemini.is_some_and(|item| item.previous.is_none())
+        let gemini_done = gemini == Some(&gemini::done(self.store()))
             && matches!(
                 gemini::inspect(self.top, gemini, self.store()),
                 Ok(gemini::State::Ours)

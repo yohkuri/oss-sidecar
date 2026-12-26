@@ -200,10 +200,15 @@ impl Owned {
     /// The record before the file is changed as `changed` says, with all the
     /// tool has added so far and is to add.
     pub fn planned(&self, changed: &Changed) -> Owned {
-        Owned {
-            added: self.added_with(changed),
-            created: self.created || !changed.existed && !changed.added.is_empty(),
+        let mut planned = self.clone();
+        for (list, entries) in &changed.added {
+            let there = planned.added.entry(list.clone()).or_default();
+            there.extend(entries.iter().cloned());
+            there.sort();
+            there.dedup();
         }
+        planned.created |= !changed.existed && !changed.added.is_empty();
+        planned
     }
 
     /// The record once the file was changed as `changed` says, by
@@ -221,17 +226,6 @@ impl Owned {
         }
         done.added.retain(|_, entries| !entries.is_empty());
         (!done.added.is_empty()).then_some(done)
-    }
-
-    fn added_with(&self, changed: &Changed) -> Entries {
-        let mut added = self.added.clone();
-        for (list, entries) in &changed.added {
-            let there = added.entry(list.clone()).or_default();
-            there.extend(entries.iter().cloned());
-            there.sort();
-            there.dedup();
-        }
-        added
     }
 }
 

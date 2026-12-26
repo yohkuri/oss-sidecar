@@ -333,7 +333,7 @@ pub(crate) fn unhidden(
 
 /// Whether one of the patterns `block` hides the item with these paths.
 pub(crate) fn hidden(block: &[String], paths: Paths) -> bool {
-    block.iter().any(|pattern| paths.hidden_by(pattern))
+    block.contains(&paths.pattern())
 }
 
 /// Whether Git shows a `config.toml` of the user's in the `.codex/` of the

@@ -116,18 +116,12 @@ impl Ours {
     /// Records the directory as the tool's, with the `config.toml` that it
     /// writes there now, in the record of the worktree with `git_dir`.
     pub fn record_done(&self, git_dir: &str, records: &mut Records) -> Result<(), Error> {
-        let done = self.done()?;
-        records.change_worktree(git_dir, |record| record.codex = Some(done))?;
-        Ok(())
-    }
-
-    /// What the record says of the directory, with the `config.toml` that
-    /// the tool writes there now.
-    fn done(&self) -> io::Result<Codex> {
-        Ok(Codex {
+        let done = Codex {
             directory: Some(Fingerprint::of(&self.dir)?),
             sha256: Some(sha256(self.want.as_bytes())),
-        })
+        };
+        records.change_worktree(git_dir, |record| record.codex = Some(done))?;
+        Ok(())
     }
 }
 

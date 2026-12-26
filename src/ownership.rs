@@ -62,13 +62,13 @@ impl std::error::Error for Error {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     version: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gemini: Option<Gemini>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<Codex>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     store: Option<String>,
     /// The sidecars that the clone was linked to before, since a `link` that
     /// could not write an item left their paths in it.
@@ -82,7 +82,7 @@ pub struct Gemini {
     pub target: String,
     /// Where the symlink points that this one takes the place of, until that
     /// is done.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
 }
 
@@ -90,10 +90,10 @@ pub struct Gemini {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Codex {
     /// Which directory it is, once that is there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub directory: Option<Fingerprint>,
     /// The digest of its `config.toml`, once that is written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
 }
 
@@ -102,7 +102,7 @@ pub struct Codex {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint {
     ino: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     made: Option<Duration>,
 }
 
@@ -201,14 +201,9 @@ impl Record {
         *self == Record::empty()
     }
 
-    /// How many things the tool has in the worktree.
-    pub fn count(&self) -> usize {
-        let there = [
-            self.gemini.is_some(),
-            self.codex.is_some(),
-            self.settings.is_some(),
-        ];
-        there.into_iter().filter(|there| *there).count()
+    /// Whether anything of the tool's is in the worktree.
+    pub fn has_items(&self) -> bool {
+        self.gemini.is_some() || self.codex.is_some() || self.settings.is_some()
     }
 
     /// The real path of the sidecar that the last `link` verified.
@@ -291,11 +286,18 @@ impl Records {
 
     /// Has the common record name the sidecar at `linked`, which the clone's
     /// Git config names, where it names none, as after it was moved away: what
-    /// the tool made then may lead there. The next change writes it.
+    /// the tool made then may lead there. It is written with the next change,
+    /// or by [`Records::keep`].
     pub fn assume(&mut self, linked: &str) {
         if self.common.stores().next().is_none() {
             self.common.plan_store(linked);
         }
+    }
+
+    /// Writes the common record as it is, before what [`Records::assume`] took
+    /// from the Git config is gone from there.
+    pub fn keep(&self) -> Result<(), Error> {
+        self.common.save(&self.common_dir)
     }
 
     /// Changes the common record and writes it.
@@ -320,7 +322,7 @@ impl Records {
     /// worktree, as this needs.
     pub fn close(&mut self) -> Result<(), Error> {
         let mut worktrees = self.worktrees.values().flatten();
-        if self.common.count() > 0 || worktrees.any(|record| record.count() > 0) {
+        if self.common.has_items() || worktrees.any(Record::has_items) {
             return Ok(());
         }
         self.change_common(Record::close)
@@ -587,7 +589,8 @@ mod tests {
         let put = |record: &mut Record| record.settings = Some(Settings::default());
         records.change_common(put).unwrap();
         let again = load(&dir);
-        assert_eq!((again.count(), again.gemini), (2, None));
+        assert!(again.settings.is_some() && again.codex.is_some());
+        assert_eq!(again.gemini, None);
     }
 
     #[test]
@@ -621,7 +624,7 @@ mod tests {
         assert_eq!(again.common().gemini, gemini("/main"));
         assert_eq!(again.common().codex, None);
         assert_eq!(again.worktree(&linked).gemini, gemini("/linked"));
-        assert_eq!(again.worktree(&linked).count(), 1);
+        assert_eq!(again.worktree(&linked).codex, None);
     }
 
     #[test]
