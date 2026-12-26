@@ -126,7 +126,8 @@ fn claude_with(fx: &Fx, event: &str, first: &str, budget: &str) -> Out {
 #[test]
 fn one_call_finds_the_worktree_and_the_common_dir() {
     let fx = Fx::new();
-    let (_, calls) = git_calls(&fx, "claude", "SessionStart", json!({}));
+    let (out, calls) = git_calls(&fx, "claude", "SessionStart", json!({}));
+    assert!(out.context().contains(&fx.pointer()), "{}", out.json);
     let asked = calls
         .iter()
         .filter(|call| call.contains("--show-toplevel") || call.contains("--git-common-dir"));
