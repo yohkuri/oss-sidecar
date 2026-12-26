@@ -9,9 +9,7 @@ use std::process::Command;
 
 use oss_sidecar::connection::aside::moved;
 use serde_json::json;
-use support::fresh::{
-    DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere, shared,
-};
+use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere};
 use support::linked::{IDENTITY, project, put};
 use support::mode;
 
@@ -37,9 +35,9 @@ fn from_the_sidecar_it_connects_the_checkout_beside_it() {
     let record = fx.record();
     assert_eq!(record["store"], json!(store));
     assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
-    let items = record["items"].as_array().unwrap();
-    assert!(items.iter().all(|item| item["state"] == "done"));
-    assert_eq!(shared(&record, &fx.at("foo/.git"))["added"], permissions);
+    assert!(record["gemini"].get("previous").is_none());
+    assert!(record["codex"]["sha256"].is_string());
+    assert_eq!(record["settings"]["added"], permissions);
 }
 
 #[test]
@@ -157,7 +155,7 @@ fn the_items_follow_a_sidecar_that_moved() {
     assert_eq!(directories, &json!([store]));
     let record = fx.record();
     assert_eq!(record["store"], json!(store));
-    let added = &shared(&record, &fx.at("foo/.git"))["added"]["additionalDirectories"];
+    let added = &record["settings"]["added"]["additionalDirectories"];
     assert_eq!(added, &json!([store]));
     // Only the guard still has to know the old place.
     assert_eq!(record["earlier"], json!([fx.at("foo-local")]));
@@ -207,10 +205,7 @@ fn the_settings_follow_a_checkout_that_moved_with_its_sidecar() {
     let settings = fx.json(&format!("new/foo/{SETTINGS}"));
     assert_eq!(settings, json!({"permissions": permissions}));
     let record = fx.json("new/foo/.git/oss-sidecar/owned.json");
-    assert_eq!(record["shared"].as_array().unwrap().len(), 2, "{record}");
-    let entry = shared(&record, &fx.at("new/foo/.git"));
-    assert_eq!(entry["added"], permissions);
-    assert_eq!(entry["file"], json!(fx.at(&format!("new/foo/{SETTINGS}"))));
+    assert_eq!(record["settings"]["added"], permissions);
 }
 
 #[test]
@@ -221,9 +216,6 @@ fn a_new_clone_in_the_old_place_keeps_the_settings_from_nothing() {
         fx.clone("foo", Some("https://github.com/example/foo.git"));
         if relink {
             assert_eq!(fx.link("old", &[]).code, Some(0));
-            let record = fx.json("old/.git/oss-sidecar/owned.json");
-            let entry = shared(&record, &fx.at("old/.git"));
-            assert_eq!(entry["file"], json!(fx.at(&format!("old/{SETTINGS}"))));
         }
         let ran = fx.unlink("old", &[]);
         assert_eq!(ran.code, Some(0), "{ran:?}");
@@ -247,7 +239,7 @@ fn a_checkout_without_a_remote_is_bound_by_its_path() {
 }
 
 #[test]
-fn the_name_is_let_pass_only_when_asked() {
+fn the_name_is_let_pass_once_asked() {
     let fx = Fresh::new();
     let allowed = || fx.config().contains("oss-sidecar.allowname=foo-local");
     // Also when the project has the name already.
@@ -261,13 +253,12 @@ fn the_name_is_let_pass_only_when_asked() {
         ran.says(state, &["allowName = foo-local"]);
         assert!(allowed());
     }
-    let ran = fx.link("foo", &[]);
-    ran.says(
-        "unset",
-        &["checks the name foo-local again", "--allow-name"],
-    );
+    // Until the clone is unlinked.
+    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    assert!(allowed());
+    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+    fx.link("foo-local", &[]);
     assert!(!allowed());
-    assert!(!fx.link("foo", &[]).states().contains(&"unset"));
 }
 
 #[test]
@@ -452,7 +443,7 @@ fn what_the_project_took_over_leaves_the_record_and_the_deny() {
     let directories = json!({"additionalDirectories": [fx.at("foo-local")]});
     assert_eq!(fx.settings(), json!({"permissions": directories}));
     let record = fx.record();
-    assert_eq!(shared(&record, &fx.at("foo/.git"))["added"], directories);
+    assert_eq!(record["settings"]["added"], directories);
     assert_eq!(fx.link("foo", &[]).states(), ["note", "note", "ok"]);
     let (code, out, _) = fx.run("foo", &["doctor"]);
     assert!(!out.contains("stale"), "{code:?} {out}");
@@ -914,34 +905,6 @@ fn a_codex_of_the_users_without_a_config_is_in_nothings_way() {
     fx.connected("wt", "foo-local");
 }
 
-/// As an earlier version linked it, which hid the whole `.codex/`.
-fn linked_by_an_earlier_version() -> Fresh {
-    let fx = Fresh::linked();
-    fx.hide_all_of_codex();
-    fx
-}
-
-#[test]
-fn what_an_earlier_version_hid_comes_into_sight_with_unlink_and_link() {
-    let fx = linked_by_an_earlier_version();
-    put(&fx.at("foo/.codex/skills/a"), "theirs\n");
-    fx.git(&["-C", "foo", "add", "-f", ".codex/skills"]);
-    put(&fx.at("foo/.codex/skills/b"), "draft\n");
-    assert_eq!(fx.untracked("foo"), "");
-    let ran = fx.unlink("foo", &[]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    ran.says("dropped", &["/.codex/ from"]);
-    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
-    assert_eq!(fx.untracked("foo"), ".codex/skills/b");
-
-    // But the pattern stays while it hides what unlink leaves.
-    let fx = linked_by_an_earlier_version();
-    put(&fx.at("foo/.codex/config.toml"), "model = 'x'\n");
-    let ran = fx.unlink("foo", &[]);
-    assert_eq!(ran.code, Some(1), "{ran:?}");
-    assert!(fx.excluded().contains(&"/.codex/".to_owned()));
-}
-
 #[test]
 fn a_file_of_the_users_that_the_tools_pattern_hides_is_told() {
     let fx = Fresh::linked();
@@ -969,9 +932,7 @@ fn what_is_as_the_tool_makes_it_is_used_but_not_its_own() {
     ran.says("used", &[".codex/"]);
     assert!(fx.recorded().is_empty());
     assert_eq!(fx.settings(), theirs);
-    let record = fx.record();
-    let shared = record["shared"].as_array().unwrap();
-    assert_eq!(shared.len(), 1, "{record}");
+    assert!(fx.record().get("settings").is_none());
 }
 
 #[test]
@@ -1074,7 +1035,7 @@ fn settings_that_do_not_read_are_left_alone() {
     assert_eq!(ran.code, Some(1));
     ran.says("skipped", &[SETTINGS, "invalid JSON"]);
     assert_eq!(fx.read(&format!("foo/{SETTINGS}")), "{bad");
-    assert!(!fx.record().to_string().contains("settings:"));
+    assert!(fx.record().get("settings").is_none());
 }
 
 #[test]
@@ -1089,7 +1050,7 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     assert_eq!(ran.code, Some(2));
     assert!(ran.err.contains("info/exclude"), "{}", ran.err);
     // Only the sidecar it was writing for, which the next link takes out.
-    let record = json!({"version": 1, "items": [], "earlier": [fx.at("foo-local")], "shared": []});
+    let record = json!({"version": 2, "earlier": [fx.at("foo-local")]});
     assert_eq!(fx.record(), record);
 
     fs::create_dir(fx.at("foo/.claude")).unwrap();
@@ -1098,14 +1059,14 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     fx.chmod("foo/.claude", 0o755);
     assert_eq!(ran.code, Some(2));
     ran.says("error", &[SETTINGS]);
-    assert!(!fx.record().to_string().contains("settings:"));
+    assert!(fx.record().get("settings").is_none());
     // So what the user puts there meanwhile is the user's.
     let theirs = json!({"permissions": {"deny": [DENY]}});
     put(&fx.at(&format!("foo/{SETTINGS}")), theirs.to_string());
     assert_eq!(fx.link("foo", &[]).code, Some(0));
     let added = json!({"additionalDirectories": [fx.at("foo-local")]});
     let before = fx.record();
-    assert_eq!(shared(&before, &fx.at("foo/.git"))["added"], added);
+    assert_eq!(before["settings"]["added"], added);
     // And a record that was there before stays as it was.
     let settings = fx.at(&format!("foo/{SETTINGS}"));
     put(&settings, "{}\n");
@@ -1219,12 +1180,8 @@ fn settings_kept_with_each_worktree_deny_where_the_codex_is_the_tools() {
     let theirs = fx.json(&format!("wt/{SETTINGS}"));
     let want = json!({"permissions": {"additionalDirectories": [fx.at("foo-local")]}});
     assert_eq!(theirs, want);
-    // With the worktree goes what the record says of its settings.
-    let entries = |fx: &Fresh| fx.record()["shared"].as_array().unwrap().len();
-    assert_eq!(entries(&fx), 3);
     fx.git(&["-C", "foo", "worktree", "remove", "--force", "../wt"]);
     assert_eq!(link(&fx).code, Some(0));
-    assert_eq!(entries(&fx), 2);
 }
 
 // --- shared files -----------------------------------------------------------------
@@ -1341,10 +1298,11 @@ fn an_entry_someone_else_adds_right_before_the_write_is_theirs() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     assert_eq!(fx.settings()["model"], "x");
     let record = fx.record();
-    let entry = shared(&record, &fx.at("foo/.git"));
     let added = json!({"additionalDirectories": [fx.at("foo-local")]});
-    assert_eq!(entry["added"], added);
-    assert_eq!(entry.get("created_file"), None);
+    assert_eq!(
+        record["settings"],
+        json!({"added": added, "created": false})
+    );
 }
 
 #[test]
@@ -1374,11 +1332,8 @@ fn the_link_is_read_again_under_the_lock() {
 #[test]
 fn a_pending_record_takes_nothing_of_others() {
     let fx = Fresh::new();
-    let items = json!([
-        {"path": ".codex", "kind": "codex", "state": "pending"},
-        {"path": "GEMINI.md", "kind": "symlink", "target": "x", "state": "pending"},
-    ]);
-    fx.set_record(&json!({"version": 1, "items": items}));
+    let gemini = json!({"target": "x"});
+    fx.set_record(&json!({"version": 2, "gemini": gemini, "codex": {}}));
     put(&fx.at("foo/.codex/config.toml"), "model = 'mine'\n");
     symlink("/elsewhere", fx.at("foo/GEMINI.md")).unwrap();
     let ran = fx.link("foo-local", &[]);
@@ -1395,10 +1350,7 @@ fn items_left_pending_follow_a_sidecar_that_moved() {
     let fx = Fresh::linked();
     // As a link cut off once it had made them leaves the record.
     let mut record = fx.record();
-    for item in record["items"].as_array_mut().unwrap() {
-        item["state"] = "pending".into();
-        item.as_object_mut().unwrap().remove("sha256");
-    }
+    record["codex"].as_object_mut().unwrap().remove("sha256");
     fx.set_record(&record);
     fx.move_sidecar("elsewhere");
     let ran = fx.link("elsewhere", &["../foo"]);
@@ -1424,14 +1376,10 @@ fn a_config_written_in_part_is_made_again() {
     let ran = Ran::of(fx.isolated(command).current_dir(fx.at("foo-local")));
     assert_eq!(ran.code, Some(2), "{ran:?}");
     ran.says("error", &[".codex/", "Permission denied"]);
-    // Pending until the file is there, but known by the directory.
-    let record = fx.record();
-    let codex = support::fresh::item(&record, ".codex").as_object().unwrap();
-    assert_eq!(codex["state"], "pending");
-    assert!(
-        codex.contains_key("ino") && !codex.contains_key("sha256"),
-        "{codex:?}"
-    );
+    // Without a digest until the file is there, but known by the directory.
+    let codex = &fx.record()["codex"];
+    assert!(codex["directory"]["ino"].is_number(), "{codex}");
+    assert!(codex.get("sha256").is_none(), "{codex}");
     // The directory is the tool's, and so is the rule that guards it.
     assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
     fx.chmod(&format!("foo/{SETTINGS}"), 0o644);
@@ -1474,7 +1422,7 @@ fn cut_off(first: usize, step: usize) -> usize {
         let guard = fx.run("foo", &["guard", "pre-commit"]);
         assert_eq!(guard.0, Some(0), "cut off at {at}: {guard:?}");
         let record = fx.record();
-        let added = &shared(&record, &fx.at("foo/.git"))["added"];
+        let added = &record["settings"]["added"];
         let want = json!({"additionalDirectories": [fx.at(new)], "deny": [DENY]});
         assert_eq!(added, &want, "cut off at {at}");
         names = [new, old];

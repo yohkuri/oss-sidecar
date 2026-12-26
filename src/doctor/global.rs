@@ -168,7 +168,7 @@ fn load(path: &str) -> Result<Value, String> {
     let Some(data) = read_file(path).map_err(|e| e.to_string())? else {
         return Ok(json!({}));
     };
-    let data = json::loads_text(&data).map_err(|e| e.to_string())?;
+    let data = json::loads_bytes(&data).map_err(|e| e.to_string())?;
     match data.is_object() {
         true => Ok(data),
         false => Err("not a JSON object".to_owned()),

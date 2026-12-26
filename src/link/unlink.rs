@@ -8,8 +8,8 @@ use std::fmt;
 use std::io;
 
 use super::connect::{
-    AmongTheirs, Gone, IN_PLACE, LEADS, among_theirs, gives_away, names_sidecar, remove_codex,
-    remove_config, report_settings, settings_failed, settings_gone,
+    AmongTheirs, IN_PLACE, LEADS, among_theirs, gives_away, names_sidecar, remove_codex,
+    remove_config, report_settings, settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::base::posix_path::join;
@@ -18,7 +18,7 @@ use crate::connection::standing::{self, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::fsx::{path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
-use crate::ownership::{self, Entry, Records, text};
+use crate::ownership::{self, Codex, Gemini, Records};
 use crate::report::{Action, Report};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -92,15 +92,18 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         };
         unlinking.items()?;
         unlinking.settings(per_worktree)?;
-        unlinking.exclude()?;
+        let hidden = unlinking.exclude();
         let stores: Vec<String> = unlinking
             .records
             .common()
             .stores()
             .map(str::to_owned)
             .collect();
-        if !unlinking.report.dry_run {
-            unlinking.records.close()?;
+        match hidden {
+            // The record stays, so that a later unlink goes on with it.
+            Err(e) => unlinking.report.unchecked("error", e.to_string()),
+            Ok(()) if unlinking.report.dry_run => {}
+            Ok(()) => unlinking.records.close()?,
         }
         for store in stores {
             for path in aside::moved(&store)? {
@@ -116,14 +119,15 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
 }
 
 /// Tells of the tool's block in the clone's exclude file where no record
-/// lists it, as after a record was moved away, and returns whether it did.
+/// names a sidecar that what it hides may lead to, as after a record was
+/// moved away, and returns whether it did.
 fn unrecorded(common_dir: &str, report: &mut Report) -> io::Result<bool> {
     let left = !exclude::read(common_dir)?.is_empty();
     if left {
         let file = exclude::path(common_dir);
-        let why = "no record lists the tool's block there, so it is for you to remove, as are \
-                   GEMINI.md, .codex/ and the tool's entries in .claude/settings.local.json, if \
-                   they are there";
+        let why = "no record says what of the tool's is left, so its block there is for you to \
+                   remove, as are GEMINI.md, .codex/ and the tool's entries in \
+                   .claude/settings.local.json, if they are there";
         report.add("left", format!("{file}: {why}"));
     }
     Ok(left)
@@ -182,15 +186,6 @@ fn leaked(git: &Git, trees: &[Tree], records: &Records, report: &mut Report) -> 
     leaked
 }
 
-/// Where a settings entry of the record is.
-enum Place {
-    /// In the worktree `trees[index]`.
-    In(usize),
-    /// Its worktree was removed, and the file with it.
-    Removed,
-    Unknown,
-}
-
 /// What `unlink` takes away, once everything has been read.
 struct Unlinking<'a> {
     git: &'a Git<'a>,
@@ -215,32 +210,29 @@ impl Unlinking<'_> {
         let store = self.records.common().store().unwrap_or_default().to_owned();
         let git_dirs: Vec<String> = self.records.git_dirs().map(str::to_owned).collect();
         for git_dir in git_dirs {
-            let items: Vec<Entry> = self.records.worktree(&git_dir).items().cloned().collect();
-            if items.is_empty() {
+            let record = self.records.worktree(&git_dir).clone();
+            if record.count() == 0 {
                 continue;
             }
             let Some(tree) = self.trees.iter().find(|tree| tree.git_dir == git_dir) else {
-                self.unreachable(&git_dir, items.len());
+                self.unreachable(&git_dir, record.count());
                 continue;
             };
             let top = tree.top.clone();
-            for item in &items {
-                let name = text(item, "path").unwrap_or_default();
-                let (path, gone) = match name {
-                    gemini::PATH => (gemini::PATH, self.gemini(&top, item, &store)),
-                    codex::NAME => (codex::PATH, self.codex(&top, item, &store)),
-                    _ => {
-                        let why = "an item this version does not know; its record keeps it";
-                        self.report.problem("kept", format!("{top}: {name}: {why}"));
-                        self.keep_all(&git_dir);
-                        continue;
-                    }
-                };
-                if !gone {
-                    self.keep(&git_dir, path);
+            if let Some(item) = &record.gemini {
+                if !self.gemini(&top, item, &store) {
+                    self.keep(&git_dir, gemini::PATH);
                 } else if !self.report.dry_run {
                     self.records
-                        .change_worktree(&git_dir, |record| record.drop_item(name))?;
+                        .change_worktree(&git_dir, |record| record.gemini = None)?;
+                }
+            }
+            if let Some(item) = &record.codex {
+                if !self.codex(&top, item, &store) {
+                    self.keep(&git_dir, codex::PATH);
+                } else if !self.report.dry_run {
+                    self.records
+                        .change_worktree(&git_dir, |record| record.codex = None)?;
                 }
             }
         }
@@ -308,7 +300,7 @@ impl Unlinking<'_> {
     /// Removes the tool's `GEMINI.md` in the worktree at `top`, and returns
     /// whether it is gone. Something else in its place is not the tool's, so
     /// [`Unlinking::left_behind`] tells of it.
-    fn gemini(&mut self, top: &str, item: &Entry, store: &str) -> bool {
+    fn gemini(&mut self, top: &str, item: &Gemini, store: &str) -> bool {
         let path = join(top, gemini::PATH);
         let found = match gemini::inspect(top, Some(item), store) {
             Err(e) => return self.failed(&path, e),
@@ -335,7 +327,7 @@ impl Unlinking<'_> {
     /// `config.toml` where others put files beside it, and returns whether
     /// the directory is gone, or no longer the tool's, as
     /// [`Unlinking::gemini`] does.
-    fn codex(&mut self, top: &str, item: &Entry, store: &str) -> bool {
+    fn codex(&mut self, top: &str, item: &Codex, store: &str) -> bool {
         let path = join(top, codex::PATH);
         let found = match codex::inspect(top, Some(item), store) {
             Err(e) => return self.failed(&path, e),
@@ -377,84 +369,41 @@ impl Unlinking<'_> {
         gone.unwrap_or_else(|e| self.failed(&path, e))
     }
 
-    /// Takes the tool's entries out of each settings file it edited. The
-    /// deny for `.codex/` stays while a `.codex/` of the tool's that Claude
-    /// Code may edit by that file stays.
+    /// Takes the tool's entries out of each settings file it edited in a
+    /// worktree that can be reached. The deny for `.codex/` stays while a
+    /// `.codex/` of the tool's that Claude Code may edit by that file stays.
     fn settings(&mut self, per_worktree: bool) -> Result<()> {
-        let entries = self.records.common().shared();
-        let entries = entries.filter(|entry| text(entry, "kind") == Some("settings"));
-        let entries: Vec<Entry> = entries.cloned().collect();
-        for entry in entries {
-            let id = text(&entry, "id").unwrap_or_default();
-            let index = match self.place(&entry) {
-                Place::In(index) => index,
-                Place::Removed => {
-                    if !self.report.dry_run {
-                        self.records
-                            .change_common(|record| record.drop_shared(id))?;
-                    }
-                    continue;
-                }
-                Place::Unknown => {
-                    let file = text(&entry, "file").unwrap_or(settings::PATH);
-                    let why = "its worktree cannot be reached; the record keeps the entries";
-                    self.report.problem("kept", format!("{file}: {why}"));
-                    self.keep(text(&entry, "git_dir").unwrap_or_default(), settings::PATH);
-                    continue;
-                }
-            };
+        for index in 0..self.trees.len() {
             let Tree { top, git_dir } = &self.trees[index];
             let (top, git_dir) = (top.clone(), git_dir.clone());
+            let Some(owned) = self.records.worktree(&git_dir).settings.clone() else {
+                continue;
+            };
             let codex_kept = |kept: &BTreeSet<&str>| kept.contains(codex::PATH);
             let deny = if per_worktree {
                 self.kept.get(&git_dir).is_some_and(codex_kept)
             } else {
                 self.kept.values().any(codex_kept)
             };
-            let left = self.clean_settings(&top, &entry, deny);
+            let left = self.clean_settings(&top, &owned, deny);
             if left.is_some() {
                 self.keep(&git_dir, settings::PATH);
             }
             if !self.report.dry_run {
-                self.records.change_common(|record| match left {
-                    Some(left) => record.put_shared(id, left),
-                    None => record.drop_shared(id),
-                })?;
+                self.records
+                    .change_worktree(&git_dir, |record| record.settings = left)?;
             }
         }
         Ok(())
     }
 
-    /// The worktree whose settings the entry is of, as [`settings_gone`] has
-    /// it where none has that Git directory.
-    fn place(&self, entry: &Entry) -> Place {
-        let Some(git_dir) = text(entry, "git_dir") else {
-            return Place::Unknown;
-        };
-        let same = |tree: &Tree| same_path(&tree.git_dir, git_dir).unwrap_or(false);
-        if let Some(index) = self.trees.iter().position(same) {
-            return Place::In(index);
-        }
-        match settings_gone(entry, self.common_dir) {
-            None => Place::Unknown,
-            Some(Gone::Removed) => Place::Removed,
-            Some(Gone::Moved) => {
-                let main = self
-                    .trees
-                    .iter()
-                    .position(|tree| tree.git_dir == self.common_dir);
-                main.map_or(Place::Unknown, Place::In)
-            }
-        }
-    }
-
     /// Takes the tool's entries out of the settings of the worktree at
     /// `top`, but with `deny` the rule against editing `.codex/`, and
-    /// returns what the record is to keep of `entry`.
-    fn clean_settings(&mut self, top: &str, entry: &Entry, deny: bool) -> Option<Entry> {
-        self.release(top, entry, deny).unwrap_or_else(|e| {
+    /// returns what the record is to keep of `owned`.
+    fn clean_settings(&mut self, top: &str, owned: &Owned, deny: bool) -> Option<Owned> {
+        self.release(top, owned, deny).unwrap_or_else(|e| {
             settings_failed(self.report, &e);
-            Some(entry.clone())
+            Some(owned.clone())
         })
     }
 
@@ -463,10 +412,9 @@ impl Unlinking<'_> {
     fn release(
         &mut self,
         top: &str,
-        entry: &Entry,
+        owned: &Owned,
         deny: bool,
-    ) -> std::result::Result<Option<Entry>, settings::Error> {
-        let owned = Owned::of(entry);
+    ) -> std::result::Result<Option<Owned>, settings::Error> {
         let settings = Settings::open(top)?;
         let path = settings.path();
         let change = owned.release(deny);
@@ -481,7 +429,7 @@ impl Unlinking<'_> {
                            though not in Git; take that out of it, and leave your own entries \
                            there, then unlink again";
                 self.report.problem("kept", format!("{path}: {why}"));
-                return Ok(Some(entry.clone()));
+                return Ok(Some(owned.clone()));
             }
             // Nothing of the tool's is in it, so the record lets go of it.
             return Ok(None);
@@ -490,7 +438,7 @@ impl Unlinking<'_> {
             return Ok(owned.released(deny, &changed));
         }
         if !self.may_remove(path, found) {
-            return Ok(Some(entry.clone()));
+            return Ok(Some(owned.clone()));
         }
         let changed = if self.report.dry_run {
             changed
@@ -509,20 +457,22 @@ impl Unlinking<'_> {
     /// that still hide something of the tool's, what leads to the sidecar or
     /// the settings. When nothing of the tool's is left, the block's marks go,
     /// and the lines left in it are the user's.
-    fn exclude(&mut self) -> Result<()> {
+    fn exclude(&mut self) -> io::Result<()> {
         let mut still: BTreeSet<&str> = self.kept.values().flatten().copied().collect();
         for index in 0..self.trees.len() {
             self.left_behind(index, &mut still);
         }
-        let Some(mut entry) = self.records.common().shared_entry("exclude").cloned() else {
+        if self.records.common().stores().next().is_none() {
             unrecorded(self.common_dir, self.report)?;
             return Ok(());
-        };
-        let (remaining, ours): (Vec<&str>, Vec<&str>) =
-            exclude::recorded(&entry).partition(|pattern| {
-                let mut items = standing::ITEMS.iter();
-                items.any(|paths| paths.hidden_by(pattern) && still.contains(paths.item))
-            });
+        }
+        let block = exclude::read(self.common_dir)?;
+        let ours = block.iter().map(String::as_str);
+        let ours = ours.filter(|pattern| standing::ITEMS.iter().any(|p| p.hidden_by(pattern)));
+        let (remaining, ours): (Vec<&str>, Vec<&str>) = ours.partition(|pattern| {
+            let mut items = standing::ITEMS.iter();
+            items.any(|paths| paths.hidden_by(pattern) && still.contains(paths.item))
+        });
         let open = !self.kept.is_empty();
         let marks = if open {
             exclude::Marks::Keep
@@ -530,16 +480,9 @@ impl Unlinking<'_> {
             exclude::Marks::Drop
         };
         let removed = if self.report.dry_run {
-            exclude::preview_remove(self.common_dir, &ours, marks)
+            exclude::preview_remove(self.common_dir, &ours, marks)?
         } else {
-            exclude::remove(self.common_dir, &ours, marks)
-        };
-        let removed = match removed {
-            Err(e) => {
-                self.report.unchecked("error", e.to_string());
-                return Ok(());
-            }
-            Ok(removed) => removed,
+            exclude::remove(self.common_dir, &ours, marks)?
         };
         let file = exclude::path(self.common_dir);
         for pattern in &removed.patterns {
@@ -554,21 +497,6 @@ impl Unlinking<'_> {
                     .add("note", format!("{pattern} stays in {file}, {why}"));
             }
         }
-        if self.report.dry_run {
-            return Ok(());
-        }
-        // While the marks stay, so does the entry, by which a later unlink
-        // takes them off.
-        if !removed.marked {
-            self.records
-                .change_common(|record| record.drop_shared("exclude"))?;
-            return Ok(());
-        }
-        let remaining: Vec<String> = remaining.into_iter().map(str::to_owned).collect();
-        entry.insert("file".to_owned(), file.into());
-        entry.insert("patterns".to_owned(), remaining.into());
-        self.records
-            .change_common(|record| record.put_shared("exclude", entry))?;
         Ok(())
     }
 

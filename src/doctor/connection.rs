@@ -7,8 +7,7 @@ use std::io;
 
 use crate::NAME;
 use crate::base::posix_path::{basename, isabs, join};
-use crate::base::shlex::quote;
-use crate::connection::settings::{self, DENY, Deny, Entries, Owned, Settings};
+use crate::connection::settings::{self, DENY, Deny, Entries, Settings};
 use crate::connection::standing::{self, Paths, Standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::git::{Git, IgnoreRule};
@@ -51,18 +50,6 @@ pub fn check(
         report.problem("unverified", why);
     }
     let block = exclude::read(&checkout.common_dir)?;
-    if block.contains(&format!("/{}", codex::PATH)) {
-        let file = exclude::path(&checkout.common_dir);
-        let why = format!(
-            "/{} in {file}: from an earlier version, it hides your own files there too, which Git \
-             may then overwrite, as on a pull; run {NAME} unlink and then, in the sidecar, {NAME} \
-             link {}, and both once more if {NAME} doctor in the checkout still says this. If \
-             unlink says that the pattern stays, take that line out of the file before you link",
-            codex::PATH,
-            quote(top)
-        );
-        report.problem("stale", why);
-    }
     let mut items = Items {
         git,
         store,
@@ -245,7 +232,7 @@ impl Items<'_> {
 
     fn gemini(&mut self, tree: &Worktree) -> Result<()> {
         let path = join(&tree.top, gemini::PATH);
-        let item = self.records.worktree(&tree.git_dir).item(gemini::PATH);
+        let item = self.records.worktree(&tree.git_dir).gemini.as_ref();
         let found = gemini::inspect(&tree.top, item, self.store);
         if tree.standings.gemini == Standing::Tracked {
             match found {
@@ -280,7 +267,7 @@ impl Items<'_> {
     /// once `link` makes it, which then also needs its rule in the settings.
     fn codex(&mut self, tree: &Worktree) -> Result<bool> {
         let path = join(&tree.top, codex::PATH);
-        let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
+        let item = self.records.worktree(&tree.git_dir).codex.as_ref();
         let found = codex::inspect(&tree.top, item, self.store);
         if tree.standings.codex == Standing::Tracked {
             let Ok(found) = found else {
@@ -374,7 +361,8 @@ impl Items<'_> {
         if self.shown(tree, standing::SETTINGS, standing, false)? {
             return Ok(());
         }
-        let owned = Owned::new(self.records.common(), &tree.git_dir);
+        let owned = &self.records.worktree(&tree.git_dir).settings;
+        let owned = owned.clone().unwrap_or_default();
         let changed = match settings.preview(&owned.change(self.store, deny)) {
             Err(e) => {
                 settings_failed(self.report, &e);

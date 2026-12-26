@@ -13,7 +13,7 @@ use oss_sidecar::link::{self, Linked};
 use oss_sidecar::ownership;
 use oss_sidecar::rt::Deadline;
 use serde_json::json;
-use support::fresh::{Fresh, SETTINGS, item};
+use support::fresh::{Fresh, SETTINGS};
 use support::linked::put;
 use support::names;
 
@@ -92,12 +92,19 @@ fn without_deny(fx: &Fresh) -> String {
     before
 }
 
-/// Changes the item at `path` in the record of `wt` as `edit` does.
-fn edit_item(fx: &Fresh, path: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+/// Changes the record of `wt` as `edit` does.
+fn edit_record(fx: &Fresh, edit: impl FnOnce(&mut serde_json::Value)) {
     let mut record = fx.json(WT_RECORD);
-    let items = record["items"].as_array_mut().unwrap();
-    edit(items.iter_mut().find(|item| item["path"] == path).unwrap());
+    edit(&mut record);
     put(&fx.at(WT_RECORD), record.to_string());
+}
+
+/// Has the record of `wt` as a `link` cut off while it wrote `config.toml`
+/// leaves it.
+fn unfinished(fx: &Fresh) {
+    edit_record(fx, |record| {
+        record["codex"].as_object_mut().unwrap().remove("sha256");
+    });
 }
 
 /// Counts the calls to Git while `f` runs with Git from the directory it is
@@ -127,13 +134,12 @@ fn a_new_worktree_gets_its_items_at_session_start() {
     );
     fx.connected("wt", "foo-local");
     let record = fx.json(WT_RECORD);
-    let states: Vec<_> = record["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| &item["state"])
-        .collect();
-    assert_eq!(states, ["done", "done"]);
+    let store = fx.at("foo-local");
+    assert_eq!(
+        record["gemini"],
+        json!({"target": format!("{store}/config.md")})
+    );
+    assert!(record["codex"]["sha256"].is_string());
 }
 
 #[test]
@@ -431,7 +437,7 @@ fn a_stale_gemini_is_told() {
     let old = fx.at("old/config.md");
     fs::remove_file(fx.at("wt/GEMINI.md")).unwrap();
     symlink(&old, fx.at("wt/GEMINI.md")).unwrap();
-    edit_item(&fx, "GEMINI.md", |item| item["target"] = json!(old));
+    edit_record(&fx, |record| record["gemini"]["target"] = json!(old));
     let found = repair(&fx, "wt", When::SessionStart);
     assert_eq!(
         lines(&fx, &found.start_problems),
@@ -528,12 +534,12 @@ fn a_tracked_codex_is_left_alone() {
 }
 
 #[test]
-fn a_made_but_unrecorded_gemini_is_recorded() {
+fn a_replaced_but_unrecorded_gemini_is_recorded() {
     let fx = repaired();
-    edit_item(&fx, "GEMINI.md", |item| item["state"] = json!("pending"));
+    edit_record(&fx, |record| record["gemini"]["previous"] = json!("/old"));
     let found = repair(&fx, "wt", When::SessionStart);
     assert_eq!(found, Found::default());
-    assert_eq!(item(&fx.json(WT_RECORD), "GEMINI.md")["state"], "done");
+    assert!(fx.json(WT_RECORD)["gemini"].get("previous").is_none());
     // Settled from then on.
     let calls = git_calls(&fx, |git| {
         repair_with(&fx, "wt", When::SessionStart, &fx.at("home"), git);
@@ -544,11 +550,7 @@ fn a_made_but_unrecorded_gemini_is_recorded() {
 #[test]
 fn an_unfinished_codex_is_completed_only_behind_the_deny() {
     let fx = repaired();
-    // As a `link` cut off while it wrote the file leaves it.
-    edit_item(&fx, ".codex", |item| {
-        item["state"] = json!("pending");
-        item.as_object_mut().unwrap().remove("sha256");
-    });
+    unfinished(&fx);
     put(&fx.at("wt/.codex/config.toml"), "[sandbox_wo");
     put(&fx.at("wt/.codex/rules"), "mine\n");
     let settings = without_deny(&fx);
@@ -570,23 +572,17 @@ fn an_unfinished_codex_is_completed_only_behind_the_deny() {
         lines(&fx, &found.done)[1],
         "restored /wt/.codex/config.toml."
     );
-    assert_eq!(item(&fx.json(WT_RECORD), ".codex")["state"], "done");
+    assert!(fx.json(WT_RECORD)["codex"]["sha256"].is_string());
     fx.connected("wt", "foo-local");
 }
 
 #[test]
 fn a_written_but_unrecorded_config_is_recorded() {
     let fx = repaired();
-    edit_item(&fx, ".codex", |item| {
-        item["state"] = json!("pending");
-        item.as_object_mut().unwrap().remove("sha256");
-    });
+    unfinished(&fx);
     let found = repair(&fx, "wt", When::SessionStart);
     assert_eq!(found, Found::default());
-    let record = fx.json(WT_RECORD);
-    let codex = item(&record, ".codex");
-    assert_eq!(codex["state"], "done");
-    assert!(codex["ino"].is_number());
+    assert!(fx.json(WT_RECORD)["codex"]["sha256"].is_string());
 }
 
 #[test]
@@ -609,12 +605,9 @@ fn a_failure_while_repairing_still_tells_what_was_done() {
     if fx.as_root() {
         return; // Root writes all the same.
     }
-    let mut record = fx.json(WT_RECORD);
-    record["items"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|item| item["path"] != "GEMINI.md");
-    put(&fx.at(WT_RECORD), record.to_string());
+    edit_record(&fx, |record| {
+        record.as_object_mut().unwrap().remove("gemini");
+    });
     fs::remove_file(fx.at("wt/GEMINI.md")).unwrap();
     fs::remove_file(fx.at("wt/.codex/config.toml")).unwrap();
     fx.chmod("wt/.codex", 0o555);

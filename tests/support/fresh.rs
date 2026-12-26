@@ -3,8 +3,6 @@
 use std::fs;
 use std::process::Command;
 
-use oss_sidecar::base::json::Value;
-
 pub use super::linked::SETTINGS;
 use super::linked::{Linked, put, told};
 use super::names;
@@ -154,12 +152,9 @@ impl Fresh {
     /// The paths of the items in the main worktree's record.
     pub fn recorded(&self) -> Vec<String> {
         let record = self.record();
-        let paths = record["items"].as_array().unwrap().iter();
-        let mut paths: Vec<_> = paths
-            .map(|item| item["path"].as_str().unwrap().to_owned())
-            .collect();
-        paths.sort();
-        paths
+        let mut paths = vec![("codex", ".codex"), ("gemini", "GEMINI.md")];
+        paths.retain(|(name, _)| record.get(name).is_some());
+        paths.into_iter().map(|(_, path)| path.to_owned()).collect()
     }
 
     /// The tool's own keys in the clone's config.
@@ -201,21 +196,6 @@ impl Fresh {
         let status = self.git(&["-C", worktree, "status", "--porcelain"]);
         assert_eq!(status, "");
     }
-}
-
-/// The item at `path` in the record `record`.
-pub fn item<'r>(record: &'r Value, path: &str) -> &'r Value {
-    let items = record["items"].as_array().unwrap();
-    items.iter().find(|item| item["path"] == path).unwrap()
-}
-
-/// The entry of the record `record` for the settings of the worktree with
-/// the Git directory `git_dir`.
-pub fn shared<'r>(record: &'r Value, git_dir: &str) -> &'r Value {
-    let id = format!("settings:{git_dir}");
-    let entries = record["shared"].as_array().unwrap();
-    let entry = entries.iter().find(|entry| entry["id"] == id.as_str());
-    entry.unwrap_or_else(|| panic!("no {id} in {record}"))
 }
 
 /// A shell line that runs `script` once, when Git is asked for the last time

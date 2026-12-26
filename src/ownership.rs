@@ -1,14 +1,10 @@
 //! The ownership records, in which the tool keeps what it created in a
-//! clone, and the lock that every change of them is made under: Python's
-//! `ownership`.
+//! clone, and the lock that every change of them is made under.
 //!
-//! Each worktree has a record in its Git directory, which lists the items
-//! the tool created there. The one in the common Git directory also has the
-//! entries in shared files and the sidecar that the last `link` verified. A
-//! record left with nothing to keep is deleted. See "Ownership" in
-//! docs/design.md.
-//!
-//! A clone that the Python version linked has records of the same form.
+//! Each worktree has a record in its Git directory of what the tool made
+//! there. The one in the common Git directory also has the sidecar that the
+//! last `link` verified. A record left with nothing to keep is deleted. See
+//! "Ownership" in docs/design.md.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,14 +13,16 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
-use crate::base::json::{self, Map, Value};
+use serde::{Deserialize, Serialize};
+
+use crate::base::json::Value;
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Dir};
 use crate::prelude::RECORD_PATH;
 use crate::rt::proc::pause_until;
 
-/// The only version of the records so far.
-const VERSION: u64 = 1;
+/// The version of the records that this one reads and writes.
+const VERSION: u64 = 2;
 
 /// The lock's file, under the common Git directory. It is never deleted, so
 /// that two processes cannot lock different files.
@@ -45,8 +43,8 @@ impl Error {
         Error(format!(
             "{path}: {why}; to start over, move this file away and run {name} link: it then takes \
              what the tool made before for yours, so a later {name} unlink leaves that for you to \
-             remove: GEMINI.md and .codex/ in each worktree, the sidecar and Edit(/.codex/**) in \
-             .claude/settings.local.json, and the tool's block in .git/info/exclude"
+             remove: GEMINI.md and .codex/ in each worktree, and the sidecar and \
+             Edit(/.codex/**) in .claude/settings.local.json"
         ))
     }
 }
@@ -59,41 +57,107 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// One thing a record lists: an item or an entry in a shared file.
-pub type Entry = Map<String, Value>;
-
-/// An entry of these fields.
-pub fn entry<const N: usize>(fields: [(&str, Value); N]) -> Entry {
-    let owned = |(key, value): (&str, Value)| (key.to_owned(), value);
-    fields.into_iter().map(owned).collect()
+/// What a record holds: what the tool made in its worktree and, in the common
+/// one, the sidecars.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemini: Option<Gemini>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<Codex>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store: Option<String>,
+    /// The sidecars that the clone was linked to before, since a `link` that
+    /// could not write an item left their paths in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<String>,
 }
 
-/// The text an entry has at `key`, if any.
-pub fn text<'e>(entry: &'e Entry, key: &str) -> Option<&'e str> {
-    entry.get(key)?.as_str()
+/// The tool's `GEMINI.md`, or the one that a call was about to make.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gemini {
+    pub target: String,
+    /// Where the symlink points that this one takes the place of, until that
+    /// is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
 }
 
-/// What a record holds. Keys this version does not know stay as they are.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Record(Map<String, Value>);
+/// The tool's `.codex/`, or the one that a call was about to make.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Codex {
+    /// Which directory it is, once that is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<Fingerprint>,
+    /// The digest of its `config.toml`, once that is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// What tells a directory from another made later in its place. Not the
+/// device's number, which changes when a volume is mounted again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fingerprint {
+    ino: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made: Option<Duration>,
+}
+
+impl Fingerprint {
+    pub fn of(directory: &Dir) -> io::Result<Fingerprint> {
+        Ok(Fingerprint {
+            ino: directory.metadata()?.ino(),
+            made: directory.made(),
+        })
+    }
+}
+
+/// The tool's entries in the worktree's `settings.local.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    /// By the list they are in.
+    pub added: BTreeMap<String, Vec<String>>,
+    /// Whether the tool made the file.
+    pub created: bool,
+}
 
 impl Record {
     fn empty() -> Record {
-        Record(Map::from_iter([
-            ("version".to_owned(), VERSION.into()),
-            (ITEMS.name.to_owned(), Value::Array(Vec::new())),
-        ]))
+        Record {
+            version: VERSION,
+            gemini: None,
+            codex: None,
+            settings: None,
+            store: None,
+            earlier: Vec::new(),
+        }
     }
 
     /// The record in `git_dir`, empty when there is none.
     pub(crate) fn load(git_dir: &str) -> Result<Record, Error> {
         let path = join(git_dir, RECORD_PATH);
-        let Some(data) = read(&path)? else {
+        let Some(data) = fsx::read_file(&path).map_err(|e| Error::new(&path, e))? else {
             return Ok(Record::empty());
         };
-        match shape_problem(&data) {
-            Some(problem) => Err(Error::broken(&path, problem)),
-            None => Ok(Record(data)),
+        let broken = |e: serde_json::Error| Error::broken(&path, e);
+        let data: Value = serde_json::from_slice(&data).map_err(broken)?;
+        // First, since another version may have another shape.
+        match data["version"].as_u64() {
+            Some(VERSION) => serde_json::from_value(data).map_err(broken),
+            Some(newer) if newer > VERSION => {
+                let name = crate::NAME;
+                let why = format!(
+                    "record version {newer} is newer than this tool supports; upgrade {name}"
+                );
+                Err(Error::new(&path, why))
+            }
+            _ => {
+                let why = format!("not an ownership record of version {VERSION}");
+                Err(Error::broken(&path, why))
+            }
         }
     }
 
@@ -110,7 +174,7 @@ impl Record {
             // Not create_dir_all: the Git directory of a worktree that was
             // removed meanwhile is not made again.
             fsx::make_dir(dirname(&path)).and_then(|_| {
-                let text = serde_json::to_string_pretty(&self.0)? + "\n";
+                let text = serde_json::to_string_pretty(self)? + "\n";
                 fsx::replace_file(&path, text.as_bytes())
             })
         };
@@ -134,225 +198,59 @@ impl Record {
     /// Whether nothing of the tool's is left, nor a sidecar that what is
     /// left in another worktree may name.
     pub fn is_empty(&self) -> bool {
-        !self.has_entries() && self.store().is_none() && self.list(EARLIER).is_empty()
+        *self == Record::empty()
     }
 
-    /// Whether the record lists an item or an entry in a shared file.
-    fn has_entries(&self) -> bool {
-        self.items().next().is_some() || self.shared().next().is_some()
+    /// How many things the tool has in the worktree.
+    pub fn count(&self) -> usize {
+        let there = [
+            self.gemini.is_some(),
+            self.codex.is_some(),
+            self.settings.is_some(),
+        ];
+        there.into_iter().filter(|there| *there).count()
     }
 
     /// The real path of the sidecar that the last `link` verified.
     pub fn store(&self) -> Option<&str> {
-        self.0.get("store")?.as_str()
+        self.store.as_deref()
+    }
+
+    /// The real paths of the sidecars that the clone was linked to before,
+    /// which what was left then may still name.
+    pub fn earlier(&self) -> &[String] {
+        &self.earlier
     }
 
     /// The real paths of the sidecar, if any, and of those before it: what
     /// the tool made names one of them.
     pub fn stores(&self) -> impl Iterator<Item = &str> {
-        let earlier = self.list(EARLIER).iter().filter_map(Value::as_str);
-        self.store().into_iter().chain(earlier)
+        self.store.iter().chain(&self.earlier).map(String::as_str)
     }
 
     /// Names the sidecar that a `link` verified. The one it takes the place
     /// of stays as an earlier one.
     pub fn set_store(&mut self, store: &str) {
-        let previous = self.0.insert("store".to_owned(), store.into());
-        let mut earlier = self.list(EARLIER).to_vec();
-        earlier.retain(|path| path != store && previous.as_ref() != Some(path));
-        earlier.extend(previous.filter(|path| path != store));
-        if earlier.is_empty() {
-            self.0.shift_remove(EARLIER);
-        } else {
-            self.0.insert(EARLIER.to_owned(), earlier.into());
-        }
+        let previous = self.store.replace(store.to_owned());
+        self.earlier
+            .retain(|path| path != store && previous.as_ref() != Some(path));
+        self.earlier.extend(previous.filter(|path| path != store));
     }
 
     /// Lists `store` among the earlier sidecars while a `link` writes for
     /// it, so that one cut off midway leaves its path known even after the
     /// sidecar moves on; [`Record::set_store`] takes it out again.
     pub fn plan_store(&mut self, store: &str) {
-        let earlier = self.list_mut(EARLIER);
-        if !earlier.iter().any(|path| path == store) {
-            earlier.push(store.into());
+        if !self.earlier.iter().any(|path| path == store) {
+            self.earlier.push(store.to_owned());
         }
     }
 
     /// Forgets the sidecar and the earlier ones.
     fn close(&mut self) {
-        self.0.shift_remove("store");
-        self.0.shift_remove(EARLIER);
+        self.store = None;
+        self.earlier.clear();
     }
-
-    /// The items the tool created in the worktree.
-    pub fn items(&self) -> impl Iterator<Item = &Entry> {
-        self.entries(ITEMS)
-    }
-
-    /// The item at `path`, relative to the worktree's root.
-    pub fn item(&self, path: &str) -> Option<&Entry> {
-        self.items().find(|item| ITEMS.names(item, path))
-    }
-
-    /// Puts `item` at `path`, in place of the one there.
-    pub fn put_item(&mut self, path: &str, item: Entry) {
-        self.put(ITEMS, path, item);
-    }
-
-    pub fn drop_item(&mut self, path: &str) {
-        self.drop(ITEMS, path);
-    }
-
-    /// The tool's entries in files it shares with others.
-    pub fn shared(&self) -> impl Iterator<Item = &Entry> {
-        self.entries(SHARED)
-    }
-
-    /// The entry `id`, such as `exclude` or `settings:<Git directory>`.
-    pub fn shared_entry(&self, id: &str) -> Option<&Entry> {
-        self.shared().find(|entry| SHARED.names(entry, id))
-    }
-
-    /// Puts `entry` as `id`, in place of the one there.
-    pub fn put_shared(&mut self, id: &str, entry: Entry) {
-        self.put(SHARED, id, entry);
-    }
-
-    pub fn drop_shared(&mut self, id: &str) {
-        self.drop(SHARED, id);
-    }
-
-    fn list(&self, name: &str) -> &[Value] {
-        self.0
-            .get(name)
-            .and_then(Value::as_array)
-            .map_or(&[], Vec::as_slice)
-    }
-
-    fn list_mut(&mut self, name: &str) -> &mut Vec<Value> {
-        self.0
-            .entry(name)
-            .or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut()
-            .expect("a list, as load checked")
-    }
-
-    fn entries(&self, list: List) -> impl Iterator<Item = &Entry> {
-        self.list(list.name).iter().filter_map(Value::as_object)
-    }
-
-    fn put(&mut self, list: List, id: &str, mut entry: Entry) {
-        entry.insert(list.key.to_owned(), id.into());
-        let entry = Value::Object(entry);
-        let entries = self.list_mut(list.name);
-        match entries.iter_mut().find(|entry| list.holds(entry, id)) {
-            Some(there) => *there = entry,
-            None => entries.push(entry),
-        }
-    }
-
-    fn drop(&mut self, list: List, id: &str) {
-        self.list_mut(list.name)
-            .retain(|entry| !list.holds(entry, id));
-    }
-}
-
-/// A list of entries in a record, and the key that tells them apart.
-#[derive(Clone, Copy)]
-struct List {
-    name: &'static str,
-    key: &'static str,
-}
-
-const ITEMS: List = List {
-    name: "items",
-    key: "path",
-};
-const SHARED: List = List {
-    name: "shared",
-    key: "id",
-};
-
-impl List {
-    fn names(self, entry: &Entry, id: &str) -> bool {
-        text(entry, self.key) == Some(id)
-    }
-
-    fn holds(self, value: &Value, id: &str) -> bool {
-        value.as_object().is_some_and(|entry| self.names(entry, id))
-    }
-}
-
-/// The object in the record at `path`, of a version this one knows; None
-/// when there is no record.
-fn read(path: &str) -> Result<Option<Map<String, Value>>, Error> {
-    let Some(data) = fsx::read_file(path).map_err(|e| Error::new(path, e))? else {
-        return Ok(None);
-    };
-    let unknown = || Error::broken(path, "not an ownership record");
-    let Value::Object(record) = json::loads_text(&data).map_err(|e| Error::broken(path, e))? else {
-        return Err(unknown());
-    };
-    match record.get("version").map_or(Some(VERSION), Value::as_u64) {
-        Some(VERSION) => Ok(Some(record)),
-        None | Some(0) => Err(unknown()),
-        Some(newer) => {
-            let name = crate::NAME;
-            let why =
-                format!("record version {newer} is newer than this tool supports; upgrade {name}");
-            Err(Error::new(path, why))
-        }
-    }
-}
-
-/// Where the common record keeps the sidecars that the clone was linked to
-/// before, since a `link` that could not write an item left their paths in
-/// it.
-const EARLIER: &str = "earlier";
-
-/// Whether `value`, where there is one, is a list whose every element is
-/// `valid`.
-fn list_of(value: Option<&Value>, valid: impl Fn(&Value) -> bool) -> bool {
-    value.is_none_or(|list| list.as_array().is_some_and(|all| all.iter().all(valid)))
-}
-
-fn strings(value: &Value) -> bool {
-    list_of(Some(value), Value::is_string)
-}
-
-/// Why a record is not one that the tool wrote, so that nothing it lists is
-/// taken for the tool's.
-fn shape_problem(record: &Map<String, Value>) -> Option<&'static str> {
-    let texts = |entry: &Value, keys: &[&str]| {
-        keys.iter()
-            .all(|key| entry.get(key).is_none_or(Value::is_string))
-    };
-    let item = |item: &Value| {
-        let keys = ["kind", "state", "target", "previous", "sha256"];
-        item[ITEMS.key].is_string() && texts(item, &keys)
-    };
-    if !list_of(record.get(ITEMS.name), item) {
-        return Some("items is not a list of entries with a path");
-    }
-    let shared = |entry: &Value| {
-        entry[SHARED.key].is_string()
-            && texts(entry, &["kind", "file", "git_dir", "rel"])
-            && entry.get("patterns").is_none_or(strings)
-            && entry.get("added").is_none_or(|added| {
-                let added = added.as_object();
-                added.is_some_and(|added| added.values().all(strings))
-            })
-    };
-    if !list_of(record.get(SHARED.name), shared) {
-        return Some("shared is not a list of entries with an id");
-    }
-    if !record.get("store").is_none_or(Value::is_string) {
-        return Some("store is not a path");
-    }
-    if !record.get(EARLIER).is_none_or(strings) {
-        return Some("earlier is not a list of paths");
-    }
-    None
 }
 
 /// The records of a clone: the one in its common Git directory, and those of
@@ -396,29 +294,6 @@ impl Records {
         self.common.change(&self.common_dir, change)
     }
 
-    /// Records `planned` as the shared entry `id` before `write` changes
-    /// the file, so that a call cut off in between leaves what it was to
-    /// add known as the tool's. When `write` fails, having changed nothing,
-    /// the entry is put back as it was, so that an entry the user makes
-    /// later stays the user's. Returns what `write` did.
-    pub fn plan_shared<T, E>(
-        &mut self,
-        id: &str,
-        planned: Entry,
-        write: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Result<T, E>, Error> {
-        let before = self.common.shared_entry(id).cloned();
-        self.change_common(|record| record.put_shared(id, planned))?;
-        let written = write();
-        if written.is_err() {
-            self.change_common(|record| match before {
-                Some(entry) => record.put_shared(id, entry),
-                None => record.drop_shared(id),
-            })?;
-        }
-        Ok(written)
-    }
-
     /// The Git directories whose records were loaded, in order.
     pub fn git_dirs(&self) -> impl Iterator<Item = &str> {
         self.worktrees.keys().map(String::as_str)
@@ -436,7 +311,7 @@ impl Records {
     /// worktree, as this needs.
     pub fn close(&mut self) -> Result<(), Error> {
         let mut worktrees = self.worktrees.values().flatten();
-        if self.common.has_entries() || worktrees.any(Record::has_entries) {
+        if self.common.count() > 0 || worktrees.any(|record| record.count() > 0) {
             return Ok(());
         }
         self.change_common(Record::close)
@@ -460,38 +335,6 @@ impl Records {
             None => self.change_common(change),
         }
     }
-}
-
-/// Whether the call that recorded `item` was cut off before it was done, so
-/// that what it was to leave may be there in part, or not at all.
-pub fn is_pending(item: &Entry) -> bool {
-    text(item, "state") == Some("pending")
-}
-
-/// What tells a directory from another made later in its place, to be kept
-/// in its item. Not the device's number, which changes when a volume is
-/// mounted again.
-pub fn fingerprint(directory: &Dir) -> io::Result<Entry> {
-    let mut fingerprint = entry([("ino", directory.metadata()?.ino().into())]);
-    if let Some(made) = directory.made() {
-        // Not as_secs_f64, which rounds unlike the records that are there.
-        let birth = made.as_secs() as f64 + 1e-9 * f64::from(made.subsec_nanos());
-        fingerprint.insert("birth".to_owned(), birth.into());
-    }
-    Ok(fingerprint)
-}
-
-/// Whether `item` says which directory it was recorded for.
-pub fn has_fingerprint(item: &Entry) -> bool {
-    item.contains_key("ino")
-}
-
-/// Whether `item` was recorded for this very directory.
-pub fn fingerprint_matches(directory: &Dir, item: &Entry) -> io::Result<bool> {
-    let found = fingerprint(directory)?;
-    Ok(found
-        .iter()
-        .all(|(key, value)| item.get(key) == Some(value)))
 }
 
 /// The clone's lock, held until it is dropped. What was read before it was
@@ -530,26 +373,6 @@ fn open_lock(path: &str) -> Result<File, Error> {
             options.write(true).create(true).truncate(false).open(path)
         })
         .map_err(|e| Error::new(path, e))
-}
-
-/// The sidecars of a clone, by their real paths.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Stores {
-    /// The one that the last `link` verified.
-    pub current: String,
-    /// Those linked before it, which what was left then may still name.
-    pub earlier: Vec<String>,
-}
-
-/// The sidecars that the record in the common Git directory `common_dir`
-/// names; None without a record, or when it names no current one.
-pub fn stores(common_dir: &str) -> Result<Option<Stores>, Error> {
-    let record = Record::load(common_dir)?;
-    let earlier = record.list(EARLIER).iter().filter_map(Value::as_str);
-    Ok(record.store().map(|current| Stores {
-        current: current.to_owned(),
-        earlier: earlier.map(str::to_owned).collect(),
-    }))
 }
 
 /// The Git directories of a clone that may hold a record: the common one,
@@ -598,6 +421,7 @@ pub fn any(common_dir: &str) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
     use std::sync::mpsc;
     use std::thread;
 
@@ -606,45 +430,82 @@ mod tests {
     use super::*;
     use crate::base::testdir::TestDir;
 
-    fn read(record: &str) -> Result<Option<String>, String> {
-        let dir = git_dir(record);
-        let path = format!("{}: ", dir.at(RECORD_PATH));
-        let stores = stores(dir.path()).map_err(|e| e.to_string().replace(&path, ""))?;
-        Ok(stores.map(|stores| stores.current))
+    const STORE: &str = r#"{"version": 2, "codex": {}, "store": "/s/foo-local"}"#;
+
+    fn git_dir(record: &str) -> TestDir {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at("oss-sidecar")).unwrap();
+        fs::write(dir.at(RECORD_PATH), record).unwrap();
+        dir
     }
 
-    /// Why the record does not read, before the way out.
-    fn broken(record: &str) -> String {
-        let why = read(record).unwrap_err();
-        let (why, how) = why.split_once("; to start over, ").unwrap();
-        assert!(how.contains("move this file away and run oss-sidecar link"));
-        why.to_owned()
+    fn load(dir: &TestDir) -> Record {
+        Record::load(dir.path()).unwrap()
+    }
+
+    fn gemini(target: &str) -> Option<Gemini> {
+        let (target, previous) = (target.to_owned(), None);
+        Some(Gemini { target, previous })
     }
 
     #[test]
-    fn the_record_names_the_sidecar() {
-        let record = r#"{"items": [], "store": "/s/foo-local", "version": 1}"#;
-        assert_eq!(read(record), Ok(Some("/s/foo-local".to_owned())));
-        assert_eq!(read(r#"{"items": [], "version": 1}"#), Ok(None));
-        assert_eq!(stores(TestDir::new().path()).unwrap(), None);
+    fn a_record_reads_as_it_was_written() {
+        let dir = TestDir::new();
+        assert!(load(&dir).is_empty());
+        fs::create_dir(dir.at(".codex")).unwrap();
+        let mut record = Record::empty();
+        record.set_store("/s/\u{e9}");
+        record.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.at(RECORD_PATH)).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written, json!({"version": 2, "store": "/s/\u{e9}"}));
+
+        record.plan_store("/old");
+        record.gemini = Some(Gemini {
+            target: "/s/config.md".to_owned(),
+            previous: Some("/old/config.md".to_owned()),
+        });
+        record.codex = Some(Codex {
+            directory: Some(Fingerprint::of(&Dir::open(&dir.at(".codex")).unwrap()).unwrap()),
+            sha256: Some("00".to_owned()),
+        });
+        record.settings = Some(Settings {
+            added: BTreeMap::from([("deny".to_owned(), vec!["x".to_owned()])]),
+            created: true,
+        });
+        record.save(dir.path()).unwrap();
+        assert_eq!(load(&dir), record);
+        let left = fs::read_dir(dir.at("oss-sidecar")).unwrap().count();
+        assert_eq!(left, 1);
     }
 
     #[test]
     fn a_record_that_cannot_be_read_is_an_error() {
-        for record in ["[]", r#"{"version": 0}"#, r#"{"version": "1"}"#] {
-            assert_eq!(broken(record), "not an ownership record");
+        let error = |record: &str| {
+            let dir = git_dir(record);
+            let path = format!("{}: ", dir.at(RECORD_PATH));
+            let why = Record::load(dir.path()).unwrap_err().to_string();
+            why.strip_prefix(&path).unwrap().to_owned()
+        };
+        let old = r#"{"version": 1, "items": [], "store": "/s"}"#;
+        for (record, why) in [
+            ("{", "EOF"),
+            ("", "EOF"),
+            ("[]", "not an ownership record of version 2"),
+            ("{}", "not an ownership record of version 2"),
+            (old, "not an ownership record of version 2"),
+            (r#"{"version": 2, "store": 1}"#, "invalid type"),
+            (r#"{"version": 2, "gemini": {}}"#, "missing field `target`"),
+        ] {
+            let found = error(record);
+            assert!(found.starts_with(why), "{found}");
+            assert!(
+                found.contains("; to start over, move this file away and run oss-sidecar link")
+            );
         }
-        assert_eq!(broken(r#"{"store": 1}"#), "store is not a path");
-        assert_eq!(
-            broken(r#"{"store": "/s", "earlier": "/old"}"#),
-            "earlier is not a list of paths"
-        );
-        // One of a newer version is in order.
-        let newer = read(r#"{"version": 2}"#).unwrap_err();
+        // One of a newer version is in order, whatever its shape.
+        let newer = error(r#"{"version": 3, "store": 1}"#);
         assert!(newer.contains("upgrade") && !newer.contains("start over"));
-        for record in ["{", ""] {
-            broken(record);
-        }
     }
 
     #[test]
@@ -658,254 +519,100 @@ mod tests {
         assert!(any(dir.path()).unwrap());
     }
 
-    /// A record as the Python version wrote it, with keys that this version
-    /// does not know, of which `moved` and `dev` are of earlier ones.
-    const PYTHON: &str = r#"{
-  "items": [
-    {
-      "birth": 1765432109.8123457,
-      "dev": 16777234,
-      "ino": 12345678901,
-      "kind": "codex",
-      "path": ".codex",
-      "sha256": "00",
-      "state": "done"
-    }
-  ],
-  "moved": [
-    "/s/foo-local/.state/moved/\u00e9"
-  ],
-  "new": {
-    "b": 1,
-    "a": 2
-  },
-  "shared": [
-    {
-      "file": "/c/.git/info/exclude",
-      "id": "exclude",
-      "kind": "exclude",
-      "patterns": [
-        "/GEMINI.md"
-      ]
-    }
-  ],
-  "store": "/s/foo-local",
-  "version": 1
-}
-"#;
-
-    fn object(fields: Value) -> Entry {
-        fields.as_object().unwrap().clone()
-    }
-
-    fn git_dir(record: &str) -> TestDir {
-        let dir = TestDir::new();
-        fs::create_dir(dir.at("oss-sidecar")).unwrap();
-        fs::write(dir.at(RECORD_PATH), record).unwrap();
-        dir
-    }
-
-    fn written(git_dir: &TestDir) -> Value {
-        json::loads_text(&fs::read(git_dir.at(RECORD_PATH)).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn a_change_keeps_everything_else_in_the_record() {
-        let dir = git_dir(PYTHON);
-        let mut record = Record::load(dir.path()).unwrap();
-        record.put_item(
-            "GEMINI.md",
-            object(json!({"kind": "symlink", "state": "pending"})),
-        );
-        record.put_item(
-            "GEMINI.md",
-            object(json!({"kind": "symlink", "state": "done"})),
-        );
-        record.put_shared("exclude", object(json!({"patterns": ["/.codex/"]})));
-        record.save(dir.path()).unwrap();
-
-        let mut want = json::loads_text(PYTHON.as_bytes()).unwrap();
-        let item = json!({"path": "GEMINI.md", "kind": "symlink", "state": "done"});
-        want["items"].as_array_mut().unwrap().push(item);
-        want["shared"] = json!([{"id": "exclude", "patterns": ["/.codex/"]}]);
-        assert_eq!(written(&dir), want);
-        let left = fs::read_dir(dir.at("oss-sidecar")).unwrap().count();
-        assert_eq!(left, 1);
-    }
-
     #[test]
     fn the_sidecars_linked_before_stay_until_it_is_closed() {
-        let dir = git_dir(PYTHON);
-        let mut record = Record::load(dir.path()).unwrap();
+        let mut record = Record::empty();
         for (store, earlier) in [
-            ("/s/foo-local", ""),
-            ("/b", "/s/foo-local"),
-            ("/c", "/s/foo-local /b"),
-            ("/b", "/s/foo-local /c"),
+            ("/a", ""),
+            ("/a", ""),
+            ("/b", "/a"),
+            ("/c", "/a /b"),
+            ("/b", "/a /c"),
         ] {
             record.plan_store(store);
             record.set_store(store);
-            record.save(dir.path()).unwrap();
-            let named = stores(dir.path()).unwrap().unwrap();
-            assert_eq!(
-                (named.current.as_str(), &*named.earlier.join(" ")),
-                (store, earlier)
-            );
+            assert_eq!(record.store(), Some(store));
+            assert_eq!(record.earlier().join(" "), earlier);
         }
+        assert_eq!(record.stores().collect::<Vec<_>>(), ["/b", "/a", "/c"]);
         record.close();
-        assert!(!record.0.contains_key(EARLIER));
+        assert!(record.is_empty());
     }
 
     #[test]
     fn a_record_with_nothing_left_is_deleted() {
-        let dir = git_dir(PYTHON);
+        let dir = git_dir(STORE);
         let exists = || fs::exists(dir.at(RECORD_PATH)).unwrap();
-        let mut record = Record::load(dir.path()).unwrap();
-        record.drop_item(".codex");
-        record.save(dir.path()).unwrap();
-        record.drop_shared("exclude");
+        let mut record = load(&dir);
+        record.codex = None;
         record.save(dir.path()).unwrap();
         // The guard takes its names from the store until it is closed.
-        let named = stores(dir.path()).unwrap().unwrap();
-        assert_eq!(named.current, "/s/foo-local");
+        assert_eq!(load(&dir).store(), Some("/s/foo-local"));
         record.close();
-        assert!(record.is_empty());
         record.save(dir.path()).unwrap();
         assert!(!exists());
         record.save(dir.path()).unwrap();
-        assert!(Record::load(dir.path()).unwrap().is_empty());
-    }
-
-    #[test]
-    fn an_item_an_entry_or_a_store_alone_keeps_the_record() {
-        let keeps = |change: fn(&mut Record)| {
-            let mut record = Record::empty();
-            change(&mut record);
-            !record.is_empty()
-        };
-        assert!(keeps(|record| record.put_item("a", Entry::new())));
-        assert!(keeps(|record| record.put_shared("a", Entry::new())));
-        assert!(keeps(|record| record.set_store("/s")));
-        assert!(keeps(|record| record.plan_store("/s")));
+        assert!(load(&dir).is_empty());
     }
 
     #[test]
     fn a_record_out_of_reach_is_not_a_missing_one() {
         let dir = TestDir::new();
         fs::create_dir(dir.at("oss-sidecar")).unwrap();
-        std::os::unix::fs::symlink(dir.at("gone"), dir.at(RECORD_PATH)).unwrap();
-        assert!(stores(dir.path()).is_err());
+        symlink(dir.at("gone"), dir.at(RECORD_PATH)).unwrap();
         assert!(Records::load(dir.path(), []).is_err());
         assert!(any(dir.path()).unwrap());
     }
 
     #[test]
     fn a_change_that_was_not_saved_is_not_saved_later() {
-        let dir = git_dir(PYTHON);
+        let dir = git_dir(STORE);
         let mut records = Records::load(dir.path(), [dir.path()]).unwrap();
         // A directory in its place keeps the record from being written.
         fs::remove_file(dir.at(RECORD_PATH)).unwrap();
         fs::create_dir(dir.at(RECORD_PATH)).unwrap();
-        let put =
-            |path: &'static str| move |record: &mut Record| record.put_item(path, Entry::new());
-        assert!(records.change_worktree(dir.path(), put("a")).is_err());
-        assert!(records.common().item("a").is_none());
+        let put = |record: &mut Record| record.gemini = gemini("/a");
+        assert!(records.change_worktree(dir.path(), put).is_err());
+        assert_eq!(records.common().gemini, None);
         fs::remove_dir(dir.at(RECORD_PATH)).unwrap();
-        records.change_common(put("b")).unwrap();
-
-        let again = Records::load(dir.path(), []).unwrap();
-        let paths: Vec<_> = again.common().items().map(|item| &item["path"]).collect();
-        assert_eq!(paths, [".codex", "b"]);
+        let put = |record: &mut Record| record.settings = Some(Settings::default());
+        records.change_common(put).unwrap();
+        let again = load(&dir);
+        assert_eq!((again.count(), again.gemini), (2, None));
     }
 
     #[test]
     fn a_change_to_what_is_there_already_writes_nothing() {
-        let dir = git_dir(PYTHON);
+        let dir = git_dir(STORE);
         let mut records = Records::load(dir.path(), []).unwrap();
-        let codex = records.common().item(".codex").unwrap().clone();
-        records
-            .change_common(|record| record.put_item("a", Entry::new()))
-            .unwrap();
         fs::remove_file(dir.at(RECORD_PATH)).unwrap();
-        records
-            .change_common(|record| record.put_item(".codex", codex))
-            .unwrap();
+        let put = |record: &mut Record| record.codex = Some(Codex::default());
+        records.change_common(put).unwrap();
         assert!(!fs::exists(dir.at(RECORD_PATH)).unwrap());
     }
 
     #[test]
-    fn a_first_record_has_the_version_and_an_empty_list() {
-        let dir = TestDir::new();
-        let mut record = Record::load(dir.path()).unwrap();
-        record.set_store("/s/foo-local");
-        record.save(dir.path()).unwrap();
-        let want = json!({"version": 1, "items": [], "store": "/s/foo-local"});
-        assert_eq!(written(&dir), want);
-    }
-
-    #[test]
-    fn a_record_of_another_shape_is_not_used() {
-        let problem = |record: Value| {
-            let dir = git_dir(&record.to_string());
-            Record::load(dir.path()).unwrap_err().to_string()
-        };
-        for (record, why) in [
-            (json!({"items": {}}), "items is not"),
-            (json!({"items": [null]}), "items is not"),
-            (
-                json!({"items": [{"path": "a"}, {"kind": "codex"}]}),
-                "items is not",
-            ),
-            (
-                json!({"items": [{"path": "a", "target": 1}]}),
-                "items is not",
-            ),
-            (json!({"shared": [{"kind": "exclude"}]}), "shared is not"),
-            (
-                json!({"shared": [{"id": "a", "patterns": [1]}]}),
-                "shared is not",
-            ),
-            (
-                json!({"shared": [{"id": "a", "added": {"deny": "x"}}]}),
-                "shared is not",
-            ),
-            (
-                json!({"shared": [{"id": "a", "added": []}]}),
-                "shared is not",
-            ),
-            (json!({"store": 1}), "store is not"),
-        ] {
-            assert!(problem(record).contains(why), "{why}");
-        }
-        // Lists that hold nothing are as good as none.
-        let dir = git_dir(r#"{"items": [], "shared": []}"#);
-        assert!(Record::load(dir.path()).unwrap().is_empty());
-    }
-
-    #[test]
     fn the_main_worktree_and_the_clone_share_one_record() {
-        let common = git_dir(PYTHON);
+        let common = git_dir(STORE);
         let linked = common.at("worktrees/one");
         fs::create_dir_all(&linked).unwrap();
         let main = format!("{}/.", common.path());
         let mut records = Records::load(common.path(), [main.as_str(), &linked]).unwrap();
-        let put =
-            |path: &'static str| move |record: &mut Record| record.put_item(path, Entry::new());
-        records.change_worktree(&main, put("GEMINI.md")).unwrap();
-        let settings = |record: &mut Record| record.put_shared("settings:x", Entry::new());
-        records.change_common(settings).unwrap();
-        let drop_codex = |record: &mut Record| record.drop_item(".codex");
+        let put = |target| move |record: &mut Record| record.gemini = gemini(target);
+        records.change_worktree(&main, put("/main")).unwrap();
+        records
+            .change_common(|record| record.set_store("/s"))
+            .unwrap();
+        let drop_codex = |record: &mut Record| record.codex = None;
         records.change_worktree(&main, drop_codex).unwrap();
-        records.change_worktree(&linked, put("a")).unwrap();
+        records.change_worktree(&linked, put("/linked")).unwrap();
 
         let again = Records::load(common.path(), [linked.as_str()]).unwrap();
-        assert_eq!(again.common().store(), Some("/s/foo-local"));
-        assert!(again.common().item("GEMINI.md").is_some());
-        assert!(again.common().item(".codex").is_none());
-        assert!(again.common().shared_entry("exclude").is_some());
-        assert!(again.common().shared_entry("settings:x").is_some());
-        assert_eq!(again.worktree(&linked).items().count(), 1);
-        assert!(again.common().item("a").is_none());
+        assert_eq!(again.common().store(), Some("/s"));
+        assert_eq!(again.common().gemini, gemini("/main"));
+        assert_eq!(again.common().codex, None);
+        assert_eq!(again.worktree(&linked).gemini, gemini("/linked"));
+        assert_eq!(again.worktree(&linked).count(), 1);
     }
 
     #[test]
@@ -914,8 +621,8 @@ mod tests {
         let elsewhere = TestDir::new();
         fs::create_dir_all(common.at("worktrees")).unwrap();
         fs::create_dir_all(elsewhere.at("oss-sidecar")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), common.at("worktrees/one")).unwrap();
-        std::os::unix::fs::symlink("nowhere", common.at("worktrees/gone")).unwrap();
+        symlink(elsewhere.path(), common.at("worktrees/one")).unwrap();
+        symlink("nowhere", common.at("worktrees/gone")).unwrap();
         fs::write(common.at("worktrees/.DS_Store"), "").unwrap();
         let found = git_dirs(common.path()).unwrap();
         assert_eq!(
@@ -929,29 +636,18 @@ mod tests {
 
     #[test]
     fn the_sidecars_are_forgotten_once_no_record_lists_anything() {
-        let common = git_dir(PYTHON);
+        // As after a first link cut off: no store, and nothing else but the
+        // sidecar that the worktree's item may name.
+        let common = git_dir(r#"{"version": 2, "earlier": ["/b"]}"#);
         let linked = common.at("worktrees/one");
         fs::create_dir_all(&linked).unwrap();
         let mut records = Records::load(common.path(), [linked.as_str()]).unwrap();
-        records
-            .change_common(|record| record.plan_store("/b"))
-            .unwrap();
-        records
-            .change_worktree(&linked, |record| record.put_item("a", Entry::new()))
-            .unwrap();
-        // As after a first link cut off: no store, and nothing else but the
-        // sidecar that the worktree's item may name.
-        let empty = |record: &mut Record| {
-            record.drop_item(".codex");
-            record.drop_shared("exclude");
-            record.0.shift_remove("store");
-        };
-        records.change_common(empty).unwrap();
+        let put = |record: &mut Record| record.gemini = gemini("/b/config.md");
+        records.change_worktree(&linked, put).unwrap();
         records.close().unwrap();
-        let read = || Record::load(common.path()).unwrap();
-        assert_eq!(read().list(EARLIER), ["/b"]);
+        assert_eq!(load(&common).earlier(), ["/b"]);
         records
-            .change_worktree(&linked, |record| record.drop_item("a"))
+            .change_worktree(&linked, |record| record.gemini = None)
             .unwrap();
         records.close().unwrap();
         assert!(!fs::exists(common.at(RECORD_PATH)).unwrap());
@@ -976,23 +672,15 @@ mod tests {
             Dir::open(&dir.at(name)).unwrap()
         };
         let (one, other) = (made("one"), made("other"));
-        let matches = |made: &Dir, item: &Entry| fingerprint_matches(made, item).unwrap();
-        let mut record = Record::empty();
-        record.put_item(".codex", fingerprint(&one).unwrap());
-        record.save(dir.path()).unwrap();
-        let record = Record::load(dir.path()).unwrap();
-        let item = record.item(".codex").unwrap();
-        assert!(matches(&one, item));
-        assert!(!matches(&other, item));
-        assert!(!matches(&one, &Entry::new()));
+        let of = |made: &Dir| Fingerprint::of(made).unwrap();
+        assert_eq!(of(&one), of(&one));
+        assert_ne!(of(&one), of(&other));
         // The file system may give the inode to the next one made.
-        let mut later = item.clone();
-        later.insert("birth".into(), json!(1765432109.5));
-        assert!(!matches(&one, &later));
-        // One that an earlier version recorded, on a volume mounted again.
-        let mut mounted = item.clone();
-        mounted.insert("dev".into(), json!(1));
-        assert!(matches(&one, &mounted));
+        let later = Fingerprint {
+            made: Some(Duration::new(1_765_432_109, 5)),
+            ..of(&one)
+        };
+        assert_ne!(of(&one), later);
     }
 
     #[test]

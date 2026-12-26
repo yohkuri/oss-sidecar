@@ -169,7 +169,6 @@ fn the_exclude_file_is_named_where_the_checkout_is_now() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let exclude = format!("from {}", fx.at("bar/.git/info/exclude"));
     ran.says("dropped", &["/GEMINI.md", &exclude]);
-    // So are the settings, whose record still names the old place.
     fx.clean("bar");
 }
 
@@ -216,15 +215,12 @@ fn files_of_others_in_the_codex_keep_it_but_not_the_grant() {
     ran.says("kept", &[".codex/", "(extra)"]);
     assert!(!fx.exists("foo/.codex/config.toml"));
     assert_eq!(fx.settings(), json!({"permissions": {"deny": [DENY]}}));
-    // While the marks stay, so does the record of them.
+    // The marks stay as long as something does.
     let exclude = fx.read("foo/.git/info/exclude");
     assert!(
         exclude.contains(&format!("{BEGIN}\n/notes/\n")),
         "{exclude}"
     );
-    let record = fx.record();
-    let entries = record["shared"].as_array().unwrap();
-    assert!(entries.iter().any(|entry| entry["id"] == "exclude"));
 
     fs::remove_file(fx.at("foo/.codex/extra")).unwrap();
     let ran = fx.unlink("foo", &[]);
@@ -674,21 +670,32 @@ fn what_no_record_lists_is_named_for_the_user() {
     // As the error of a broken record says.
     put(&fx.at("foo/.git/oss-sidecar/owned.json"), "{");
     let ran = fx.link("foo", &[]);
-    for left in ["GEMINI.md", ".codex/", SETTINGS, ".git/info/exclude"] {
+    for left in ["GEMINI.md", ".codex/", SETTINGS] {
         assert!(ran.err.contains(left), "{left}: {}", ran.err);
     }
     fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
-    assert_eq!(fx.link("foo", &[]).code, Some(0));
+    let excluded = fx.excluded();
     for _ in 0..2 {
         let ran = fx.unlink("foo", &[]);
         assert_eq!(ran.code, Some(0), "{ran:?}");
         ran.says("left", &["info/exclude", SETTINGS, "no record"]);
-        assert!(
-            !ran.lines
-                .iter()
-                .any(|(_, line)| line.contains("not linked"))
-        );
+        let told = |(_, line): &(String, String)| line.contains("not linked");
+        assert!(!ran.lines.iter().any(told));
+        // What it hides leads to the sidecar.
+        assert_eq!(fx.excluded(), excluded);
     }
+
+    // After a link, unlink knows the sidecar, and each item that leads there.
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    for left in ["GEMINI.md", ".codex/", SETTINGS] {
+        ran.says("left", &[left, "it leads to the sidecar"]);
+    }
+    let exclude = fx.read("foo/.git/info/exclude");
+    assert!(!exclude.contains("oss-sidecar"), "{exclude}");
+    assert_eq!(fx.untracked("foo"), "");
+    fx.unlink("foo", &[]).says("note", &["not linked"]);
 }
 
 #[test]
@@ -936,12 +943,7 @@ fn a_record_that_does_not_read_stops_it_before_it_changes_anything() {
 fn what_a_link_cut_off_left_pending_is_the_tools() {
     let fx = Fresh::linked();
     let mut record = fx.record();
-    for item in record["items"].as_array_mut().unwrap() {
-        if item["path"] == ".codex" {
-            item["state"] = "pending".into();
-            item.as_object_mut().unwrap().remove("sha256");
-        }
-    }
+    record["codex"].as_object_mut().unwrap().remove("sha256");
     fx.set_record(&record);
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
@@ -955,13 +957,8 @@ fn a_replacement_cut_off_before_the_rename_is_still_the_tools() {
     let old = fs::read_link(fx.at("foo/GEMINI.md")).unwrap();
     let store = fx.move_sidecar("elsewhere");
     let mut record = fx.record();
-    for item in record["items"].as_array_mut().unwrap() {
-        if item["path"] == "GEMINI.md" {
-            item["state"] = "pending".into();
-            item["previous"] = old.to_str().unwrap().into();
-            item["target"] = format!("{store}/config.md").into();
-        }
-    }
+    let target = format!("{store}/config.md");
+    record["gemini"] = json!({"target": target, "previous": old.to_str().unwrap()});
     fx.set_record(&record);
     let planned = fx.unlink("foo", &["--dry-run"]);
     assert_eq!(planned.code, Some(0), "{planned:?}");

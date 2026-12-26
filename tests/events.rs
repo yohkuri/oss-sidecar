@@ -972,12 +972,7 @@ fn a_relink_cut_off_is_caught_by_stop() {
     let old = fx.codex("/old-local");
     put(&config(&fx), &old);
     let mut record = fx.record();
-    let items = record["items"].as_array_mut().unwrap();
-    let item = items
-        .iter_mut()
-        .find(|item| item["path"] == ".codex")
-        .unwrap();
-    item["sha256"] = json!(oss_sidecar::base::digest::sha256(old.as_bytes()));
+    record["codex"]["sha256"] = json!(oss_sidecar::base::digest::sha256(old.as_bytes()));
     fx.set_record(&record);
     call(&fx, "claude", "Stop", json!({"stop_hook_active": false}));
     assert_eq!(fx.read("foo/.codex/config.toml"), want(&fx));

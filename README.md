@@ -257,14 +257,11 @@ tracked:
   so; `git add -f` takes it in. In a `.codex/` that the tool made, `link` moves
   untracked files of yours to the sidecar's `.state/moved/`, so move them out
   first.
-- **A clone that 0.2.0 or an earlier version linked** still hides all of
-  `.codex/`, a draft of yours included, which a pull may then overwrite;
-  `doctor` says so. Run `oss-sidecar unlink` in it and then, in the sidecar,
-  `oss-sidecar link <checkout>`, with this version, and both once more if
-  `doctor`, in the checkout, still says so, as when `.codex/` held a file of
-  yours. If `unlink` says that `/.codex/` stays in `.git/info/exclude`, take
-  that line out before you `link`. Use none of the earlier ones from then on:
-  their `unlink` cannot finish what this version linked.
+- **A clone that 0.2.0 or an earlier version linked** has a record that this
+  version does not read: `link`, `unlink` and the guard stop at it. Run
+  `oss-sidecar unlink` in the clone before you update, and
+  `oss-sidecar link <checkout>` in the sidecar once you have. After an update
+  without that, the error says how to start over.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.
@@ -459,9 +456,9 @@ not fetched the public repository, the first push checks the whole history.
   GitHub. An app that brings its own Git older than 2.54, as a graphical client
   may, commits and pushes without it and says nothing.
 - **A name meant to be public.** When the project holds the sidecar's directory
-  name on purpose, `oss-sidecar link --allow-name` lets it pass in that clone. A
-  later `link` without the option checks the name again. For a forbidden word,
-  take it out of `[guard] forbid`; the built-in template puts `handoff/` there.
+  name on purpose, `oss-sidecar link --allow-name` lets it pass in that clone,
+  until `oss-sidecar unlink` there. For a forbidden word, take it out of
+  `[guard] forbid`; the built-in template puts `handoff/` there.
 
 ## Commands
 

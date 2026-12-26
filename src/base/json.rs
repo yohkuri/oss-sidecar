@@ -5,9 +5,8 @@
 //! Reading needs two serde_json features. `preserve_order` keeps keys in the
 //! order of the input, as a Python dict does; a repeated key keeps its first
 //! place and its last value, also as in Python. `float_roundtrip` reads every
-//! number to the nearest float, as Python does; without it, a creation time
-//! in the ownership record can come back one unit in the last place off,
-//! which makes the tool's own directory look foreign.
+//! number to the nearest float; without it, a number of the user's in a file
+//! that the tool writes back can come back one unit in the last place off.
 //!
 //! Inputs the tool and the agents never write are out of scope: `NaN` and
 //! `Infinity`, numbers that overflow a float, integers beyond `u64` and
@@ -22,16 +21,9 @@ pub use serde_json::{Error, Map, Value};
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Reads bytes as `json.loads(bytes)` does: a leading UTF-8 byte order mark
-/// is skipped. For session states, `settings.local.json` and translation
-/// records.
+/// is skipped.
 pub fn loads_bytes(data: &[u8]) -> Result<Value, Error> {
     serde_json::from_slice(data.strip_prefix(BOM).unwrap_or(data))
-}
-
-/// Reads a file opened as UTF-8 text, as `json.load` does: a byte order mark
-/// is an error. For the ownership record.
-pub fn loads_text(data: &[u8]) -> Result<Value, Error> {
-    serde_json::from_slice(data)
 }
 
 /// Reads a hook payload: as [`loads_bytes`], after an escaped lone surrogate
@@ -82,18 +74,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bytes_may_start_with_a_byte_order_mark_and_text_may_not() {
-        let data = b"\xef\xbb\xbf{\"a\": 1}";
-        assert_eq!(loads_bytes(data).unwrap()["a"], 1);
-        assert!(loads_text(data).is_err());
-        assert_eq!(loads_text(&data[3..]).unwrap()["a"], 1);
+    fn bytes_may_start_with_a_byte_order_mark() {
+        assert_eq!(loads_bytes(b"\xef\xbb\xbf{\"a\": 1}").unwrap()["a"], 1);
     }
 
     #[test]
     fn an_escaped_lone_surrogate_makes_a_file_unreadable() {
         for data in [&br#"["\udcff"]"#[..], br#"["\ud800x"]"#, br#"["\uDC80"]"#] {
             assert!(loads_bytes(data).is_err(), "{data:?}");
-            assert!(loads_text(data).is_err(), "{data:?}");
         }
     }
 
@@ -147,7 +135,7 @@ mod tests {
             "1760564859.3188741",
             "1709304625.7382627",
         ] {
-            let value = loads_text(text.as_bytes()).unwrap();
+            let value = loads_bytes(text.as_bytes()).unwrap();
             assert_eq!(value.as_f64(), Some(text.parse().unwrap()), "{text}");
             assert_eq!(value.to_string(), text);
         }

@@ -1042,7 +1042,10 @@ fn what_link_makes_again_is_told() {
 fn what_others_made_is_left() {
     let fx = linked();
     let foo = fx.at("foo");
-    edit_record(&fx, |record| record["items"] = json!([]));
+    edit_record(&fx, |record| {
+        let record = record.as_object_mut().unwrap();
+        record.retain(|key, _| !["gemini", "codex"].contains(&key.as_str()));
+    });
     // The rule against editing a `.codex/` goes with the tool's.
     let deny = "stale: deny Edit(/.codex/**) in";
     let (_, found) = wrong(&fx, "foo");
@@ -1241,25 +1244,6 @@ fn an_item_that_git_shows_is_told_with_what_link_can_do() {
     let want = [adds("GEMINI.md"), adds(config), adds(settings)];
     finds(&fx, 1, &want.each_ref().map(String::as_str));
     link(&fx, "foo-local");
-    finds(&fx, 0, &[]);
-}
-
-#[test]
-fn the_wide_pattern_of_an_earlier_version_is_told_until_it_is_gone() {
-    let fx = linked();
-    fx.hide_all_of_codex();
-    let (exclude, foo) = (fx.at(EXCLUDE), fx.at("foo"));
-    let hides = format!("stale: /.codex/ in {exclude}: from an earlier version, it hides your own");
-    finds(&fx, 1, &[&hides]);
-    // `link` alone keeps it, and what the finding says takes it out.
-    link(&fx, "foo-local");
-    let (_, found) = wrong(&fx, "foo");
-    let how = format!(
-        "oss-sidecar unlink and then, in the sidecar, oss-sidecar link {foo}, and both once more"
-    );
-    assert!(found[0].contains(&how), "{found:?}");
-    assert_eq!(fx.run("foo", &["unlink"]).0, Some(0));
-    assert_eq!(fx.run("foo-local", &["link", &foo]).0, Some(0));
     finds(&fx, 0, &[]);
 }
 

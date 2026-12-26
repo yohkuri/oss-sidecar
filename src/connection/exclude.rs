@@ -2,14 +2,11 @@
 //! in the worktrees: the patterns between two marks. Everything outside the
 //! block, and every line in it that the tool is not asked to remove, stays
 //! byte for byte.
-//!
-//! A clone that the Python version linked has the same block.
 
 use std::io;
 
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Edit};
-use crate::ownership::Entry;
 
 const BEGIN: &str = "# >>> oss-sidecar: connection files >>>";
 const END: &str = "# <<< oss-sidecar <<<";
@@ -59,8 +56,6 @@ pub struct Removed<'p> {
     pub patterns: Vec<&'p str>,
     /// One that is not UTF-8 is left out.
     pub left: Vec<String>,
-    /// Whether the marks stay.
-    pub marked: bool,
 }
 
 /// Takes `patterns` out of the block. A block left without a line goes,
@@ -92,32 +87,15 @@ fn removal<'p>(
     let change = |file: File| {
         let mut removed = patterns.to_vec();
         removed.retain(|pattern| file.holds(pattern));
-        let (content, left, marked) = file.without(&removed, marks);
-        (
-            content,
-            Removed {
-                patterns: removed,
-                left,
-                marked,
-            },
-        )
+        let (content, left) = file.without(&removed, marks);
+        let patterns = removed;
+        (content, Removed { patterns, left })
     };
     if write {
         return edit(&path, change);
     }
     let data = fsx::read_file(&path).map_err(|e| named(&path, e))?;
     Ok(change(File::parse(&data.unwrap_or_default())).1)
-}
-
-/// The patterns that the common record's exclude entry `entry` lists.
-pub fn recorded(entry: &Entry) -> impl Iterator<Item = &str> {
-    let patterns = entry
-        .get("patterns")
-        .and_then(|patterns| patterns.as_array());
-    patterns
-        .into_iter()
-        .flatten()
-        .filter_map(|pattern| pattern.as_str())
 }
 
 /// Edits the file at `path`, to hold the content that `change` gives. A
@@ -199,9 +177,8 @@ impl<'a> File<'a> {
         self.content(added.as_bytes())
     }
 
-    /// The content without `patterns` in the block, the lines left in it,
-    /// and whether the marks stay.
-    fn without(mut self, patterns: &[&str], marks: Marks) -> (Vec<u8>, Vec<String>, bool) {
+    /// The content without `patterns` in the block, and the lines left in it.
+    fn without(mut self, patterns: &[&str], marks: Marks) -> (Vec<u8>, Vec<String>) {
         self.block
             .retain(|line| !patterns.iter().any(|ours| bare(line) == ours.as_bytes()));
         if marks == Marks::Drop || self.block.is_empty() {
@@ -209,7 +186,7 @@ impl<'a> File<'a> {
         }
         let left = self.block.iter().map(|line| bare(line));
         let left = left.filter_map(|line| Some(std::str::from_utf8(line).ok()?.to_owned()));
-        (self.content(&[]), left.collect(), self.begin.is_some())
+        (self.content(&[]), left.collect())
     }
 
     /// All the lines, and `added` at the end of the block.
@@ -278,7 +255,6 @@ mod tests {
         assert_eq!(content(&dir), before);
         let removed = remove(dir.path(), &ours, Marks::Keep).unwrap();
         assert_eq!(removed, previewed);
-        assert!(removed.marked);
         assert_eq!(
             (removed.patterns, removed.left),
             (ours[..3].to_vec(), vec!["mine".to_owned()])
