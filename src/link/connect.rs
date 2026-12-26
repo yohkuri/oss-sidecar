@@ -580,17 +580,20 @@ impl Connection<'_> {
         if missing.is_empty() {
             return Ok(false);
         }
-        let before = self.records.common().exclude.clone();
-        self.records
-            .change_common(|record| record.exclude.extend(missing.iter().cloned()))?;
         let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
         let file = exclude::path(self.common_dir);
+        let before = self.records.common().exclude.clone();
+        let with = |added: &[&str]| {
+            let mut patterns = before.clone().unwrap_or_default();
+            patterns.extend(added.iter().map(|&pattern| pattern.to_owned()));
+            Some(patterns)
+        };
+        self.records
+            .change_common(|record| record.exclude = with(&missing))?;
         let added = exclude::add(self.common_dir, &missing);
-        if added.is_err() {
-            // One that comes to be there later is not the tool's.
-            self.records
-                .change_common(|record| record.exclude = before)?;
-        }
+        // Only those that it did add: any other there is not the tool's.
+        let done = added.as_ref().map_or(before.clone(), |added| with(added));
+        self.records.change_common(|record| record.exclude = done)?;
         for pattern in added? {
             self.report.add("added", format!("{pattern} to {file}"));
             self.block.push(pattern.to_owned());

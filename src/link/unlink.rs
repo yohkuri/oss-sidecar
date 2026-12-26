@@ -65,9 +65,11 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         if let Some(why) = astray(top, trees.iter().map(|tree| tree.top.as_str())) {
             return Err(why.into());
         }
-        let stores = records.common().stores().chain(linked.as_deref());
-        let stores: Vec<String> = stores.map(str::to_owned).collect();
-        let stores: Vec<&str> = stores.iter().map(String::as_str).collect();
+        let mut known = records.common().clone();
+        if let Some(linked) = &linked {
+            known.plan_store(linked);
+        }
+        let stores: Vec<&str> = known.stores().collect();
         if leaked(git, &trees, &stores, report) {
             let why = "nothing was changed, so the guard still checks the clone; settle that, \
                        then unlink again";
@@ -124,8 +126,8 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
     Ok(())
 }
 
-/// Tells of the tool's block in the clone's exclude file where no record lists
-/// what is in it, as after that was moved away, and returns whether it did.
+/// Tells of the tool's block in the clone's exclude file where it is not of
+/// the record, as after that was moved away, and returns whether it did.
 fn unrecorded(common_dir: &str, report: &mut Report) -> io::Result<bool> {
     let left = !exclude::read(common_dir)?.is_empty();
     if left {
@@ -458,26 +460,24 @@ impl Unlinking<'_> {
     /// Takes the tool's patterns out of the clone's exclude file, but those
     /// that still hide something of the tool's, what leads to the sidecar or
     /// the settings. When nothing of the tool's is left, the block's marks go,
-    /// and the lines left in it are the user's. A pattern that the record does
-    /// not list stays, and the marks with it.
-    fn exclude(&mut self) -> io::Result<()> {
+    /// and the lines left in it are the user's. A block of a record that was
+    /// lost stays as it is, and nothing is written.
+    fn exclude(&mut self) -> Result<()> {
         let mut still: BTreeSet<&str> = self.kept.values().flatten().copied().collect();
         for index in 0..self.trees.len() {
             self.left_behind(index, &mut still);
         }
+        let Some(listed) = self.records.common().exclude.clone() else {
+            unrecorded(self.common_dir, self.report)?;
+            return Ok(());
+        };
         let block = exclude::read(self.common_dir)?;
-        let there = standing::ITEMS
+        let needed = standing::ITEMS
             .into_iter()
-            .filter(|paths| hidden(&block, *paths));
-        let listed = &self.records.common().exclude;
-        let (ours, lost): (Vec<Paths>, Vec<Paths>) =
-            there.partition(|paths| listed.contains(&paths.pattern()));
-        let (remaining, ours): (Vec<Paths>, Vec<Paths>) = ours
-            .into_iter()
-            .partition(|paths| still.contains(paths.item));
-        let ours: Vec<String> = ours.into_iter().map(Paths::pattern).collect();
-        let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
-        let open = !self.kept.is_empty() || !lost.is_empty();
+            .filter(|paths| still.contains(paths.item));
+        let needed: BTreeSet<String> = needed.map(Paths::pattern).collect();
+        let ours: Vec<&str> = listed.difference(&needed).map(String::as_str).collect();
+        let open = !self.kept.is_empty();
         let marks = if open {
             exclude::Marks::Keep
         } else {
@@ -493,15 +493,23 @@ impl Unlinking<'_> {
             self.report
                 .did(Action::Dropped, format!("{pattern} from {file}"));
         }
-        if !lost.is_empty() {
-            unrecorded(self.common_dir, self.report)?;
-        }
         if !open {
-            for pattern in remaining.into_iter().map(Paths::pattern) {
-                let why = "outside the tool's block, since it hides a file left behind";
+            let left = standing::ITEMS
+                .into_iter()
+                .filter(|paths| hidden(&block, *paths))
+                .map(Paths::pattern)
+                .filter(|pattern| !ours.contains(&pattern.as_str()));
+            for pattern in left {
+                let why = "outside the tool's block, since it may hide a file left behind";
                 self.report
                     .add("note", format!("{pattern} stays in {file}, {why}"));
             }
+        }
+        if !self.report.dry_run {
+            // One that comes to be there again is not the tool's.
+            let remaining = listed.intersection(&needed).cloned().collect();
+            self.records
+                .change_common(|record| record.exclude = Some(remaining))?;
         }
         Ok(())
     }

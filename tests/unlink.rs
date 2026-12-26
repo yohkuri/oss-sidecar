@@ -739,6 +739,43 @@ fn what_a_lost_record_cannot_tell_of_stays_hidden() {
     unlinked("foo", &fx);
     fx.chmod("foo/.codex/config.toml", 0o600);
     assert_eq!(fx.untracked("foo"), "");
+
+    // Nothing is written then, so it need not be possible.
+    let fx = Fresh::linked();
+    let exclude = fx.read("foo/.git/info/exclude");
+    let lines = exclude.lines().filter(|line| !line.starts_with('/'));
+    let theirs = lines.collect::<Vec<_>>().join("\n") + "\n";
+    let theirs = theirs.replace(BEGIN, &format!("{BEGIN}\n/notes/"));
+    put(&fx.at("foo/.git/info/exclude"), &theirs);
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    fx.chmod("foo/.git/info", 0o555);
+    unlinked("foo", &fx);
+    fx.chmod("foo/.git/info", 0o755);
+    assert_eq!(fx.read("foo/.git/info/exclude"), theirs);
+}
+
+#[test]
+fn a_pattern_that_comes_back_after_unlink_took_it_is_not_the_tools() {
+    let fx = Fresh::separate_git_dir();
+    if fx.as_root() {
+        return; // Root writes it all the same.
+    }
+    fx.worktree("wt");
+    // The main worktree is not known from this one.
+    fx.link("foo-local", &["../wt"])
+        .says("created", &["wt/GEMINI.md"]);
+    let exclude = fx.read("meta/info/exclude");
+    // Only the GEMINI.md cannot go.
+    fs::remove_dir_all(fx.at("wt/.codex")).unwrap();
+    fx.chmod("wt", 0o555);
+    assert_eq!(fx.unlink("wt", &[]).code, Some(2));
+    fx.chmod("wt", 0o755);
+    assert_ne!(fx.read("meta/info/exclude"), exclude);
+    put(&fx.at("meta/info/exclude"), &exclude);
+    let config = fx.codex(&fx.at("foo-local"));
+    put(&fx.at("foo/.codex/config.toml"), config);
+    assert_eq!(fx.unlink("wt", &[]).code, Some(0));
+    assert_eq!(fx.untracked("foo"), "");
 }
 
 #[test]
@@ -754,25 +791,37 @@ fn a_pattern_added_after_the_record_was_lost_goes() {
     assert!(fx.excluded().contains(&"/GEMINI.md".to_owned()));
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     put(&fx.at("foo/GEMINI.md"), "draft\n");
-    fx.unlink("foo", &[]);
+    let ran = fx.unlink("foo", &[]);
     // Git would overwrite, as on a pull, a draft that it ignores.
     assert_eq!(fx.untracked("foo"), "GEMINI.md");
-    assert_eq!(fx.excluded(), before);
+    let exclude = fx.read("foo/.git/info/exclude");
+    for pattern in &before {
+        assert!(exclude.lines().any(|line| line == pattern), "{exclude}");
+        ran.says("note", &[pattern, "stays in"]);
+    }
+    // Nor is the draft named for removal.
+    let told = |(_, line): &(String, String)| line.contains("for you to remove");
+    assert!(!ran.lines.iter().any(told), "{ran:?}");
 }
 
 #[test]
 fn a_dry_run_knows_the_sidecar_that_only_the_link_names() {
-    let fx = Fresh::new();
+    let fx = Fresh::linked();
     put(&fx.at("foo/.codex/rules"), "theirs\n");
     fx.git(&["-C", "foo", "add", ".codex/rules"]);
     fx.commit("track");
-    let store = fx.at("elsewhere");
+    // As a link that was cut off before it recorded the new place.
+    let store = fx.move_sidecar("elsewhere");
     fx.git(&["-C", "foo", "config", "oss-sidecar.store", &store]);
     put(&fx.at("foo/.codex/config.toml"), format!("# {store}\n"));
     for args in [&["--dry-run"][..], &[]] {
         let ran = fx.unlink("foo", args);
-        ran.says("left", &[".codex/config.toml", "it leads to the sidecar"]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("kept", &[".codex/config.toml", "it leads to the sidecar"]);
     }
+    // What guards and hides it stays.
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    assert_eq!(fx.untracked("foo"), "");
 }
 
 #[test]
@@ -851,7 +900,11 @@ fn only_what_is_still_moved_aside_is_told() {
     fs::remove_file(gone).unwrap();
     let ran = fx.unlink("foo", &[]);
     ran.says("note", &["still in the sidecar", there]);
-    assert!(!ran.lines.iter().any(|(_, line)| line.contains(gone)));
+    let told = |path: &str| {
+        let lines = ran.lines.iter();
+        lines.filter(|(_, line)| line.contains(path)).count()
+    };
+    assert_eq!((told(gone), told(there)), (0, 1), "{ran:?}");
 }
 
 // --- what is not the tool's to touch --------------------------------------------

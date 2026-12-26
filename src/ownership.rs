@@ -74,10 +74,11 @@ pub struct Record {
     /// could not write an item left their paths in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier: Vec<String>,
-    /// The patterns that the tool put in its block in `info/exclude`. Once the
-    /// record is lost, nothing says all that those there hide.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub exclude: BTreeSet<String>,
+    /// The patterns in the tool's block in `info/exclude` that it put there,
+    /// None where the block, if any, is of a record that was lost: nothing
+    /// says all that it hides then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<BTreeSet<String>>,
 }
 
 /// The tool's `GEMINI.md`, or the one that a call was about to make.
@@ -137,7 +138,7 @@ impl Record {
             settings: None,
             store: None,
             earlier: Vec::new(),
-            exclude: BTreeSet::new(),
+            exclude: None,
         }
     }
 
@@ -248,7 +249,7 @@ impl Record {
 
     /// Forgets the sidecar, the earlier ones and the patterns.
     fn close(&mut self) {
-        self.exclude.clear();
+        self.exclude = None;
         self.store = None;
         self.earlier.clear();
     }

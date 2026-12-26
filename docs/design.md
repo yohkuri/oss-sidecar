@@ -582,19 +582,21 @@ Git 2.54).
      `.claude` with it if that is then empty. One that the project tracks is
      left as it is, and its entry closes, unless it holds the sidecar's path.
      The deny for `.codex/` stays while that `.codex/` remains.
-  4. The tool's patterns in the `info/exclude` block go last, except those that
-     the common record does not list (see [Ownership](#ownership)) and those
-     that still hide an item of the tool's that stays, something that leads to
-     the sidecar, by a symlink or by holding its path, also once the sidecar is
-     gone, or a `settings.local.json`. That of any other `GEMINI.md` or
-     `config.toml` goes, so that Git shows the file: it overwrites one that it
-     ignores without asking, as on a pull. A tracked file counts as nothing left
-     behind, since no pattern hides it. Lines someone else added inside the
-     block stay, but for one that is a pattern the record lists. When nothing of
-     the tool's is left open and the record lists every pattern of the tool's
-     there, `unlink` removes the block's markers and keeps the remaining lines,
-     which from then on are yours and still hide those files. Until then the
-     markers stay, by which a later `unlink` removes them.
+  4. The patterns in the `info/exclude` block that the common record lists go
+     last, except those that still hide an item of the tool's that stays,
+     something that leads to the sidecar, by a symlink or by holding its path,
+     also once the sidecar is gone, or a `settings.local.json`. That of any
+     other `GEMINI.md` or `config.toml` goes, so that Git shows the file: it
+     overwrites one that it ignores without asking, as on a pull. A tracked file
+     counts as nothing left behind, since no pattern hides it. Lines someone
+     else added inside the block stay, but for one that is a pattern the record
+     lists. When nothing of the tool's is left open, `unlink` removes the
+     block's markers and keeps the remaining lines, which from then on are yours
+     and still hide those files; it names those that are patterns of the tool's.
+     Until then the markers stay while there is a line between them. Where the
+     record lists no patterns since it was lost, `unlink` only names the block,
+     which stays, markers and all, for you to remove (see
+     [Ownership](#ownership)).
   5. A record entry is closed only when its item is gone, was confirmed absent,
      or gave way to something that is not the tool's. A worktree whose directory
      is missing, which Git lists as `prunable`, or as `locked` if someone locked
