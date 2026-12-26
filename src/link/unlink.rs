@@ -60,24 +60,25 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         // All of them before anything is changed, so that one that cannot
         // be read stops the command first.
         let mut records = all_records(&checkout.common_dir)?;
-        if let Some(linked) = git.config_get(top, STORE_KEY)? {
-            records.assume(&linked);
-        }
+        let linked = git.config_get(top, STORE_KEY)?;
         let trees = reachable(git, &checkout, &records, report)?;
         if let Some(why) = astray(top, trees.iter().map(|tree| tree.top.as_str())) {
             return Err(why.into());
         }
-        if leaked(git, &trees, &records, report) {
+        let stores = records.common().stores().chain(linked.as_deref());
+        if leaked(git, &trees, &stores.collect::<Vec<_>>(), report) {
             let why = "nothing was changed, so the guard still checks the clone; settle that, \
                        then unlink again";
             report.problem("kept", format!("{top}: {why}"));
             return Ok(());
         }
-        // Before the config no longer names it.
-        if !report.dry_run {
-            records.keep()?;
+        // Before the config no longer names it, in case the record of it is
+        // gone: what stays may lead there.
+        if let Some(linked) = linked.filter(|_| !report.dry_run) {
+            records.change_common(|record| record.plan_store(&linked))?;
         }
-        // First of the changes, so that the hooks stop injecting and repairing.
+        // Before anything is taken away, so that the hooks stop injecting and
+        // repairing.
         for key in git.config_names(top, KEYS)? {
             if !report.dry_run {
                 git.config_unset(top, &key)?;
@@ -126,16 +127,15 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
     Ok(())
 }
 
-/// Tells of the tool's block in the clone's exclude file where no record
-/// names a sidecar that what it hides may lead to, as after a record was
-/// moved away, and returns whether it did.
+/// Tells of the tool's block in the clone's exclude file where it was not made
+/// under the record, as after that was moved away, and returns whether it did.
 fn unrecorded(common_dir: &str, report: &mut Report) -> io::Result<bool> {
     let left = !exclude::read(common_dir)?.is_empty();
     if left {
         let file = exclude::path(common_dir);
-        let why = "no record says what of the tool's is left, so its block there is for you to \
+        let why = "no record says all that the tool's block there hides, so it is for you to \
                    remove, as are GEMINI.md, .codex/ and the tool's entries in \
-                   .claude/settings.local.json, if they are there";
+                   .claude/settings.local.json, if they are still there";
         report.add("left", format!("{file}: {why}"));
     }
     Ok(left)
@@ -183,12 +183,11 @@ fn reachable(
 /// Whether Git holds the sidecar's path where the tool writes in one of
 /// `trees`, as [`gives_away`] has it: also where no record lists the item,
 /// which let go of it on another branch, or for a file of the project's.
-fn leaked(git: &Git, trees: &[Tree], records: &Records, report: &mut Report) -> bool {
-    let stores: Vec<&str> = records.common().stores().collect();
+fn leaked(git: &Git, trees: &[Tree], stores: &[&str], report: &mut Report) -> bool {
     let mut leaked = false;
     for tree in trees {
         for path in standing::ITEMS.map(|paths| paths.item) {
-            leaked |= gives_away(git, &tree.top, path, &stores, report);
+            leaked |= gives_away(git, &tree.top, path, stores, report);
         }
     }
     leaked
@@ -262,17 +261,18 @@ impl Unlinking<'_> {
                  directory; and then unlink again"
             }
         };
-        let listed = [
-            record.gemini.as_ref().map(|_| gemini::PATH),
-            record.codex.as_ref().map(|_| codex::PATH),
-            record.settings.as_ref().map(|_| settings::PATH),
-        ];
-        let listed: Vec<&str> = listed.into_iter().flatten().collect();
-        let what = format!("its record keeps {} item(s)", listed.len());
-        self.report
-            .problem("kept", format!("{git_dir}: {why}; {what}"));
-        for path in listed {
-            self.keep(git_dir, path);
+        self.report.problem(
+            "kept",
+            format!("{git_dir}: {why}; its record keeps what the tool made there"),
+        );
+        // With an item of the tool's there, any may hold the sidecar's path,
+        // also one that the user made. With the settings alone, the project has
+        // both of the others.
+        let items = record.gemini.is_some() || record.codex.is_some();
+        for paths in standing::ITEMS {
+            if items || paths.item == settings::PATH {
+                self.keep(git_dir, paths.item);
+            }
         }
     }
 
@@ -464,13 +464,14 @@ impl Unlinking<'_> {
     /// Takes the tool's patterns out of the clone's exclude file, but those
     /// that still hide something of the tool's, what leads to the sidecar or
     /// the settings. When nothing of the tool's is left, the block's marks go,
-    /// and the lines left in it are the user's.
+    /// and the lines left in it are the user's. A block that was not made under
+    /// the record stays as it is.
     fn exclude(&mut self) -> io::Result<()> {
         let mut still: BTreeSet<&str> = self.kept.values().flatten().copied().collect();
         for index in 0..self.trees.len() {
             self.left_behind(index, &mut still);
         }
-        if self.records.common().stores().next().is_none() {
+        if !self.records.common().block {
             unrecorded(self.common_dir, self.report)?;
             return Ok(());
         }

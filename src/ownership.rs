@@ -74,6 +74,10 @@ pub struct Record {
     /// could not write an item left their paths in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier: Vec<String>,
+    /// Whether the tool's block in `info/exclude` was made under this record.
+    /// Once the record is lost, nothing says all that the block hides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block: bool,
 }
 
 /// The tool's `GEMINI.md`, or the one that a call was about to make.
@@ -133,6 +137,7 @@ impl Record {
             settings: None,
             store: None,
             earlier: Vec::new(),
+            block: false,
         }
     }
 
@@ -236,13 +241,14 @@ impl Record {
     /// it, so that one cut off midway leaves its path known even after the
     /// sidecar moves on; [`Record::set_store`] takes it out again.
     pub fn plan_store(&mut self, store: &str) {
-        if !self.earlier.iter().any(|path| path == store) {
+        if !self.stores().any(|path| path == store) {
             self.earlier.push(store.to_owned());
         }
     }
 
-    /// Forgets the sidecar and the earlier ones.
+    /// Forgets the sidecar, the earlier ones and the block.
     fn close(&mut self) {
+        self.block = false;
         self.store = None;
         self.earlier.clear();
     }
@@ -282,22 +288,6 @@ impl Records {
 
     pub fn common(&self) -> &Record {
         &self.common
-    }
-
-    /// Has the common record name the sidecar at `linked`, which the clone's
-    /// Git config names, where it names none, as after it was moved away: what
-    /// the tool made then may lead there. It is written with the next change,
-    /// or by [`Records::keep`].
-    pub fn assume(&mut self, linked: &str) {
-        if self.common.stores().next().is_none() {
-            self.common.plan_store(linked);
-        }
-    }
-
-    /// Writes the common record as it is, before what [`Records::assume`] took
-    /// from the Git config is gone from there.
-    pub fn keep(&self) -> Result<(), Error> {
-        self.common.save(&self.common_dir)
     }
 
     /// Changes the common record and writes it.

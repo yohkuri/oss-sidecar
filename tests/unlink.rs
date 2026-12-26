@@ -674,25 +674,60 @@ fn what_no_record_lists_is_named_for_the_user() {
         assert!(ran.err.contains(left), "{left}: {}", ran.err);
     }
     fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
-    // The link still says what each item leads to.
-    let ran = fx.unlink("foo", &[]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    for left in ["GEMINI.md", ".codex/", SETTINGS] {
-        ran.says("left", &[left, "it leads to the sidecar"]);
+    let excluded = fx.excluded();
+    // Also after a link, whose record does not say what was there before.
+    for relink in [false, true] {
+        if relink {
+            assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+        }
+        // The link still says what each item leads to.
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        for left in ["GEMINI.md", ".codex/", SETTINGS] {
+            ran.says("left", &[left, "it leads to the sidecar"]);
+        }
+        ran.says("left", &["info/exclude", SETTINGS, "no record"]);
+        assert!(!fx.has_record());
+        // Without it, nothing does.
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        assert_eq!(ran.states(), ["left"]);
+        ran.says("left", &["info/exclude", SETTINGS, "no record"]);
+        assert_eq!(fx.excluded(), excluded);
     }
-    let exclude = fx.read("foo/.git/info/exclude");
-    assert!(!exclude.contains("oss-sidecar"), "{exclude}");
-    assert_eq!(fx.untracked("foo"), "");
-    fx.unlink("foo", &[]).says("note", &["not linked"]);
+}
 
-    // Without it, nothing does.
+#[test]
+fn what_a_lost_record_cannot_tell_of_stays_hidden() {
+    // In a main worktree that is not known from the one it runs in.
+    let fx = Fresh::separate_git_dir();
+    fx.worktree("wt");
+    assert_eq!(fx.link("foo-local", &["../foo"]).code, Some(0));
+    fs::remove_file(fx.at("meta/oss-sidecar/owned.json")).unwrap();
+    fx.unlink("wt", &[]);
+    assert!(fx.exists("foo/GEMINI.md"));
+    assert_eq!(fx.untracked("foo"), "");
+
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return; // Root writes and reads it all the same.
+    }
+    // What could not follow a sidecar that moved.
+    fx.move_sidecar("elsewhere");
+    fx.chmod("foo", 0o555);
+    fx.link("elsewhere", &["../foo"]);
+    fx.chmod("foo", 0o755);
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    fx.unlink("foo", &[]);
+    assert!(fs::symlink_metadata(fx.at("foo/GEMINI.md")).is_ok());
+    assert_eq!(fx.untracked("foo"), "");
+
+    // What cannot be read.
     let fx = Fresh::linked();
     fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
-    fx.git(&["-C", "foo", "config", "--unset", "oss-sidecar.store"]);
-    let ran = fx.unlink("foo", &[]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert_eq!(ran.states(), ["left"]);
-    ran.says("left", &["info/exclude", SETTINGS, "no record"]);
+    fx.chmod("foo/.codex/config.toml", 0);
+    fx.unlink("foo", &[]);
+    fx.chmod("foo/.codex/config.toml", 0o600);
     assert_eq!(fx.untracked("foo"), "");
 }
 
@@ -987,7 +1022,10 @@ fn a_worktree_out_of_reach_keeps_its_items_and_the_guard() {
     fx.leak(&fx.at("foo-local"));
     let ran = fx.unlink("foo", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &["worktrees/wt", "git worktree prune", "2 item(s)"]);
+    ran.says(
+        "kept",
+        &["worktrees/wt", "git worktree prune", "its record"],
+    );
     assert!(!fx.exists("foo/GEMINI.md"));
     // What guards it and hides it stays.
     assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
@@ -1020,7 +1058,22 @@ fn a_sidecar_that_only_the_link_named_stays_known() {
 }
 
 #[test]
-fn a_worktree_out_of_reach_hides_only_what_its_record_lists() {
+fn a_worktree_out_of_reach_may_hold_an_item_that_is_not_the_tools() {
+    let fx = Fresh::linked();
+    fx.worktree("wt");
+    symlink(fx.at("foo-local/config.md"), fx.at("wt/GEMINI.md")).unwrap();
+    fx.link("wt", &[]);
+    let excluded = fx.excluded();
+    fs::rename(fx.at("wt"), fx.at("away")).unwrap();
+    assert_eq!(fx.unlink("foo", &[]).code, Some(1));
+    assert_eq!(fx.excluded(), excluded);
+    fs::rename(fx.at("away"), fx.at("wt")).unwrap();
+    fx.unlink("foo", &[]).says("left", &["wt/GEMINI.md"]);
+    assert_eq!(fx.untracked("wt"), "");
+}
+
+#[test]
+fn settings_out_of_reach_do_not_hide_a_draft() {
     let fx = Fresh::new();
     fx.worktree("wt");
     // The project has both items there, so only the settings are the tool's.
@@ -1034,7 +1087,7 @@ fn a_worktree_out_of_reach_hides_only_what_its_record_lists() {
     put(&fx.at("foo/GEMINI.md"), "draft\n");
     let ran = fx.per_worktree("foo", &["unlink"]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("kept", &["worktrees/wt", "1 item(s)"]);
+    ran.says("kept", &["worktrees/wt"]);
     // Git would overwrite, as on a pull, a draft that it ignores.
     assert_eq!(fx.untracked("foo"), "GEMINI.md");
     assert_eq!(fx.excluded(), ["/.claude/settings.local.json"]);

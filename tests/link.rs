@@ -1058,8 +1058,9 @@ fn what_could_not_be_written_is_not_recorded_as_the_tools() {
     fx.chmod("foo/.git/info", 0o755);
     assert_eq!(ran.code, Some(2));
     assert!(ran.err.contains("info/exclude"), "{}", ran.err);
-    // Only the sidecar it was writing for, which the next link takes out.
-    let record = json!({"version": 2, "earlier": [fx.at("foo-local")]});
+    // Only the sidecar it was writing for, which the next link takes out, and
+    // that a block made from now on is under this record.
+    let record = json!({"version": 2, "earlier": [fx.at("foo-local")], "block": true});
     assert_eq!(fx.record(), record);
 
     fs::create_dir(fx.at("foo/.claude")).unwrap();
@@ -1310,6 +1311,27 @@ fn an_entry_someone_else_adds_right_before_the_write_is_theirs() {
         record["settings"],
         json!({"added": added, "created": false})
     );
+}
+
+#[test]
+fn the_link_moves_only_once_the_place_it_named_is_recorded() {
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return; // Root writes it all the same.
+    }
+    let old = fx.at("foo-local");
+    fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
+    fx.move_sidecar("elsewhere");
+    fx.chmod("foo/.git/oss-sidecar", 0o555);
+    let ran = fx.link("elsewhere", &["../foo"]);
+    fx.chmod("foo/.git/oss-sidecar", 0o755);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(ran.err.contains("owned.json"), "{}", ran.err);
+    // So the next one still learns of it.
+    let linked = fx.git(&["-C", "foo", "config", "oss-sidecar.store"]);
+    assert_eq!(linked.trim(), old);
+    fx.link("elsewhere", &["../foo"]);
+    assert_eq!(fx.record()["earlier"], json!([old]));
 }
 
 #[test]

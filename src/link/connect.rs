@@ -141,9 +141,6 @@ pub fn link(
     // read stops the command first.
     let git_dirs = worktrees.iter().map(|tree| tree.git_dir.as_str());
     let mut records = Records::load(&checkout.common_dir, git_dirs)?;
-    if let Some(linked) = &linked {
-        records.assume(linked);
-    }
 
     let store = target.store.as_str();
     let old = records.common().store();
@@ -154,7 +151,13 @@ pub fn link(
         }
     }
     let previous = old.filter(|old| *old != store).map(str::to_owned);
+    let verified = old == Some(store);
     if linked.as_deref() != Some(store) {
+        // What the tool made may lead to the one linked before, also where the
+        // record of that is gone, and soon nothing else names it.
+        if let Some(linked) = &linked {
+            records.change_common(|record| record.plan_store(linked))?;
+        }
         git.config_set(top, STORE_KEY, store)?;
         report.add("set", format!("{STORE_KEY} = {store}"));
     }
@@ -162,7 +165,7 @@ pub fn link(
     // unlink cannot take, and that still name this sidecar after a link to
     // another. After the link, which makes the guard stop until a link is
     // done, so that a link that could not set it leaves nothing.
-    if old != Some(store) {
+    if !verified {
         records.change_common(|record| record.plan_store(store))?;
     }
     if bind {
@@ -579,6 +582,9 @@ impl Connection<'_> {
         }
         let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
         let file = exclude::path(self.common_dir);
+        if self.block.is_empty() {
+            self.records.change_common(|record| record.block = true)?;
+        }
         for pattern in exclude::add(self.common_dir, &missing)? {
             self.report.add("added", format!("{pattern} to {file}"));
             self.block.push(pattern.to_owned());

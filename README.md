@@ -127,9 +127,10 @@ oss-sidecar doctor --global
 ### Upgrading
 
 From 0.2.0 or an earlier version, first run `oss-sidecar unlink` in each linked
-checkout, and once the new version is installed, `oss-sidecar link <checkout>`
-in its sidecar. The versions do not read each other's records: `link`, `unlink`
-and the guard stop there, and the error says how to start over.
+checkout, settling what it reports, until it exits 0. Only then install the new
+version, and run `oss-sidecar link <checkout>` in each sidecar. The versions do
+not read each other's records: `link`, `unlink` and the guard stop there, and
+the error says how to start over.
 
 Run the same commands as for the installation. Then run the `setup` commands
 again and merge what changed: `doctor --global` reports a registered hook that
@@ -137,8 +138,8 @@ differs from what `setup` prints now, and notes one that runs another
 `oss-sidecar` than the one you call.
 
 The commands that install a release keep the executable they replace with
-another version. To go back to it, to 0.2.0 only after `oss-sidecar unlink` in
-each linked checkout:
+another version. To go back to it, to 0.2.0 only once `oss-sidecar unlink` exits
+0 in each linked checkout:
 
 ```sh
 mv -f ~/.local/share/oss-sidecar/oss-sidecar.old ~/.local/bin/oss-sidecar

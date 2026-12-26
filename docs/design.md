@@ -385,14 +385,19 @@ These are the user's own instructions for this project, from <config.md path> in
   those of the sidecars linked before it, go in the same file under the common
   Git directory; in the main worktree the two are one file. The patterns in
   `info/exclude` are in no record: the marks around the tool's block there say
-  whose they are. A command that finds a record it cannot read as one, or that
-  an earlier version wrote, stops, and says how to start over: with that file
-  moved away, `link` runs again and takes what it listed for someone else's, so
-  what the tool made in that worktree before is yours to remove, the entries in
-  `settings.local.json` included. Where the common record names no sidecar,
-  `link` and `unlink` take the one in the Git config for an earlier one, so that
-  the guard still knows its path. Git never pushes these directories, and
-  removing or pruning a linked worktree deletes its record with it.
+  whose they are. The common record only says whether that block was made under
+  it. A command that finds a record it cannot read as one, or that an earlier
+  version wrote, stops, and says how to start over: with that file moved away,
+  `link` runs again and takes what it listed for someone else's, so what the
+  tool made in that worktree before is yours to remove, the entries in
+  `settings.local.json` included. Before `link` or `unlink` changes the link, it
+  lists the sidecar that the link named in the common record, unless that has
+  it, so that the guard still knows its path where the record was lost. But
+  nothing then says all that the block in `info/exclude` hides, such as an item
+  that could not follow a sidecar that moved. So `unlink` leaves a block that
+  was not made under the record as it is, for you to remove, also after another
+  `link`. Git never pushes these directories, and removing or pruning a linked
+  worktree deletes its record with it.
 - **What is the tool's.** An item is the tool's only if the record lists it and
   it still matches its fingerprint. A `.codex/` that the record lists is the
   tool's in another directory, too, while it holds the `config.toml` that the
@@ -559,11 +564,12 @@ Git 2.54).
      `GEMINI.md`, `.codex/` or `.claude/settings.local.json`, since the guard
      has to go on until it is out of there. No record needs to list the item: it
      may have let go of it on another branch than the one that holds the path.
-     Of the changes, the link and the clone's other `oss-sidecar.*` keys go
-     first, so hooks stop injecting and repairing. If that fails, nothing else
-     changes. The sidecar's path stays in the common record until nothing of the
-     tool's is left, so the guard keeps its names. `git config --unset` leaves
-     no empty section (measured: `git-worktree`).
+     Of what `unlink` takes away, the link and the clone's other `oss-sidecar.*`
+     keys go first, so hooks stop injecting and repairing. If that fails,
+     everything else stays; only the common record may list the sidecar by then
+     (see [Ownership](#ownership)). The sidecar's path stays in the common
+     record until nothing of the tool's is left, so the guard keeps its names.
+     `git config --unset` leaves no empty section (measured: `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project
@@ -577,17 +583,18 @@ Git 2.54).
      `.claude` with it if that is then empty. One that the project tracks is
      left as it is, and its entry closes, unless it holds the sidecar's path.
      The deny for `.codex/` stays while that `.codex/` remains.
-  4. The `info/exclude` block goes last, except the patterns that still hide an
-     item of the tool's that stays, something that leads to the sidecar, by a
-     symlink or by holding its path, also once the sidecar is gone, or a
-     `settings.local.json`. That of any other `GEMINI.md` or `config.toml` goes,
-     so that Git shows the file: it overwrites one that it ignores without
-     asking, as on a pull. A tracked file counts as nothing left behind, since
-     no pattern hides it. Lines someone else added inside the block stay, but
-     for one that is a pattern of the tool's. When nothing of the tool's is left
-     open, `unlink` removes the block's markers and keeps the remaining lines,
-     which from then on are yours and still hide those files. Until then the
-     markers stay, by which a later `unlink` removes them.
+  4. The `info/exclude` block, if it was made under the common record, goes
+     last, except the patterns that still hide an item of the tool's that stays,
+     something that leads to the sidecar, by a symlink or by holding its path,
+     also once the sidecar is gone, or a `settings.local.json`. That of any
+     other `GEMINI.md` or `config.toml` goes, so that Git shows the file: it
+     overwrites one that it ignores without asking, as on a pull. A tracked file
+     counts as nothing left behind, since no pattern hides it. Lines someone
+     else added inside the block stay, but for one that is a pattern of the
+     tool's. When nothing of the tool's is left open, `unlink` removes the
+     block's markers and keeps the remaining lines, which from then on are yours
+     and still hide those files. Until then the markers stay, by which a later
+     `unlink` removes them.
   5. A record entry is closed only when its item is gone, was confirmed absent,
      or gave way to something that is not the tool's. A worktree whose directory
      is missing, which Git lists as `prunable`, or as `locked` if someone locked
@@ -595,10 +602,13 @@ Git 2.54).
      with other files in it or a `config.toml` that someone changed, what the
      tool wrote in place of the project's own file, and any error keep their
      entries, with the deny and the patterns that guard and hide what they list.
-     They are reported, and make `unlink` exit 1, or 2 after an error. For a
-     worktree that moved, `git worktree repair` run there lets the next `unlink`
-     reach it; for one that is gone for good, `git worktree prune` deletes its
-     Git directory and its record, after which `unlink` closes the rest.
+     In a worktree that cannot be reached, a `GEMINI.md` or `.codex/` that is
+     not the tool's may lead to the sidecar too, so if the record lists either,
+     all the patterns stay. All of these are reported, and make `unlink` exit 1,
+     or 2 after an error. For a worktree that moved, `git worktree repair` run
+     there lets the next `unlink` reach it; for one that is gone for good,
+     `git worktree prune` deletes its Git directory and its record, after which
+     `unlink` closes the rest.
 - **What stays.** The sidecar and everything in it, including foreign `.codex/`
   content moved into `.state/`, whose paths `unlink` prints while something is
   there, whichever clone it is from; items the tool does not own, which it
