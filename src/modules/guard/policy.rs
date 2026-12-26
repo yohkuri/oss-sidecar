@@ -6,7 +6,7 @@ use crate::base::posix_path::{basename, below, realpath};
 use crate::git::{Git, holds};
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
-use crate::ownership::{self, Stores};
+use crate::ownership::{self, Record};
 use crate::prelude::STORE_KEY;
 use crate::public::RepoId;
 
@@ -71,8 +71,8 @@ impl Policy {
         let name = crate::NAME;
         let linked = git.config_get(&repo.top, STORE_KEY)?;
         let common = &repo.common_dir;
-        let stores = ownership::stores(common).map_err(|e| Stop::new(e.to_string()))?;
-        let Some(Stores { current, earlier }) = stores else {
+        let record = Record::load(common).map_err(|e| Stop::new(e.to_string()))?;
+        let Some(current) = record.store() else {
             if let Some(linked) = linked {
                 return Err(Stop::new(format!(
                     "{name} link has not verified the link to {linked}; run {name} link"
@@ -86,7 +86,7 @@ impl Policy {
             return Ok(None);
         };
         let manifest = match &linked {
-            Some(linked) => verified(git, home, &repo.top, linked, &current)?,
+            Some(linked) => verified(git, home, &repo.top, linked, current)?,
             None => None,
         };
 
@@ -101,13 +101,14 @@ impl Policy {
         let homes = [Some(home), real_home.as_deref()];
         let homes: Vec<&str> = homes.into_iter().flatten().collect();
         // The link may reach the sidecar through a symlink.
-        let paths: Vec<&str> = [Some(current.as_str()), linked.as_deref()]
+        let paths: Vec<&str> = [Some(current), linked.as_deref()]
             .into_iter()
             .flatten()
             .map(|path| path.trim_end_matches('/'))
             .collect();
         // What a link could not write may still hold them.
-        let earlier = earlier
+        let earlier = record
+            .earlier()
             .iter()
             .map(|path| (Kind::EarlierPath, path.as_str()));
         for (kind, path) in paths.iter().map(|path| (Kind::Path, *path)).chain(earlier) {

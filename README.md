@@ -126,13 +126,21 @@ oss-sidecar doctor --global
 
 ### Upgrading
 
+From 0.2.0 or an earlier version, first run `oss-sidecar unlink` in each linked
+checkout, settling what it reports, until it exits 0. Only then install the new
+version, and run `oss-sidecar link <checkout>` in each sidecar. The versions do
+not read each other's records: `link`, `unlink` and the guard stop there. The
+new version's error says how to start over; the old one's only asks you to
+upgrade.
+
 Run the same commands as for the installation. Then run the `setup` commands
 again and merge what changed: `doctor --global` reports a registered hook that
 differs from what `setup` prints now, and notes one that runs another
 `oss-sidecar` than the one you call.
 
 The commands that install a release keep the executable they replace with
-another version. To go back to it:
+another version. To go back to it, to 0.2.0 only once `oss-sidecar unlink` exits
+0 in each linked checkout:
 
 ```sh
 mv -f ~/.local/share/oss-sidecar/oss-sidecar.old ~/.local/bin/oss-sidecar
@@ -257,14 +265,6 @@ tracked:
   so; `git add -f` takes it in. In a `.codex/` that the tool made, `link` moves
   untracked files of yours to the sidecar's `.state/moved/`, so move them out
   first.
-- **A clone that 0.2.0 or an earlier version linked** still hides all of
-  `.codex/`, a draft of yours included, which a pull may then overwrite;
-  `doctor` says so. Run `oss-sidecar unlink` in it and then, in the sidecar,
-  `oss-sidecar link <checkout>`, with this version, and both once more if
-  `doctor`, in the checkout, still says so, as when `.codex/` held a file of
-  yours. If `unlink` says that `/.codex/` stays in `.git/info/exclude`, take
-  that line out before you `link`. Use none of the earlier ones from then on:
-  their `unlink` cannot finish what this version linked.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.
@@ -459,9 +459,9 @@ not fetched the public repository, the first push checks the whole history.
   GitHub. An app that brings its own Git older than 2.54, as a graphical client
   may, commits and pushes without it and says nothing.
 - **A name meant to be public.** When the project holds the sidecar's directory
-  name on purpose, `oss-sidecar link --allow-name` lets it pass in that clone. A
-  later `link` without the option checks the name again. For a forbidden word,
-  take it out of `[guard] forbid`; the built-in template puts `handoff/` there.
+  name on purpose, `oss-sidecar link --allow-name` lets it pass in that clone,
+  until `oss-sidecar unlink` there. For a forbidden word, take it out of
+  `[guard] forbid`; the built-in template puts `handoff/` there.
 
 ## Commands
 

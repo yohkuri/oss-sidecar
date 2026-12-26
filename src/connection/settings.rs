@@ -1,8 +1,6 @@
 //! The tool's entries in a worktree's `.claude/settings.local.json`, which
 //! Claude Code reads and writes too. Every other key and entry stays. See
 //! "`settings.local.json`" in docs/design.md.
-//!
-//! A clone that the Python version linked has the same entries.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -13,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Component, Dir, Edit, FileType};
-use crate::ownership::{Entry, Record, entry};
+pub use crate::ownership::Settings as Owned;
 
 /// Where the file is, in the worktree.
 pub const PATH: &str = ".claude/settings.local.json";
@@ -141,46 +139,7 @@ impl Changed {
     }
 }
 
-/// What the common record lists the settings of the worktree with this Git
-/// directory as.
-pub fn id(git_dir: &str) -> String {
-    format!("settings:{git_dir}")
-}
-
-/// What the common ownership record says of the tool's entries in one
-/// worktree's settings, and what it is to say once they are changed.
-#[derive(Debug)]
-pub struct Owned {
-    entry: Entry,
-    added: Entries,
-}
-
 impl Owned {
-    /// What the common record `common` says of the settings of the worktree
-    /// with the Git directory `git_dir`, or a new entry.
-    pub fn new(common: &Record, git_dir: &str) -> Owned {
-        common.shared_entry(&id(git_dir)).map_or_else(
-            || Owned {
-                entry: entry([
-                    ("kind", "settings".into()),
-                    ("git_dir", git_dir.into()),
-                    ("rel", PATH.into()),
-                ]),
-                added: Entries::new(),
-            },
-            Owned::of,
-        )
-    }
-
-    /// What the record `recorded` says.
-    pub fn of(recorded: &Entry) -> Owned {
-        let added = recorded.get("added").cloned().unwrap_or_default();
-        Owned {
-            entry: recorded.clone(),
-            added: serde_json::from_value(added).unwrap_or_default(),
-        }
-    }
-
     /// The change that takes the tool's entries out of the file, but with
     /// `deny` the rule against editing `.codex/`.
     pub fn release(&self, deny: bool) -> Change {
@@ -190,7 +149,7 @@ impl Owned {
         }
         Change {
             remove,
-            delete_if_empty: self.made() && self.left(deny).is_empty(),
+            delete_if_empty: self.created && self.left(deny).is_empty(),
             ..Change::default()
         }
     }
@@ -198,20 +157,10 @@ impl Owned {
     /// The record once the file was changed by [`Owned::release`] with
     /// `deny`, as `changed` says, or None when nothing of the tool's is left
     /// there.
-    pub fn released(&self, deny: bool, changed: &Changed) -> Option<Entry> {
-        let left = self.left(deny);
-        if left.is_empty() || !changed.existed {
-            return None;
-        }
-        let mut entry = self.entry.clone();
-        let left = serde_json::to_value(left).expect("lists of strings");
-        entry.insert("added".to_owned(), left);
-        Some(entry)
-    }
-
-    /// Whether the tool made the file.
-    fn made(&self) -> bool {
-        self.entry.get("created_file").and_then(Value::as_bool) == Some(true)
+    pub fn released(&self, deny: bool, changed: &Changed) -> Option<Owned> {
+        let added = self.left(deny);
+        let created = self.created;
+        (changed.existed && !added.is_empty()).then_some(Owned { added, created })
     }
 
     /// The tool's entries that [`Owned::release`] with `deny` leaves.
@@ -248,49 +197,35 @@ impl Owned {
         change
     }
 
-    /// The record before the file at `path` is changed as `changed` says,
-    /// with all the tool has added so far and is to add.
-    pub fn planned(&self, path: &str, changed: &Changed) -> Entry {
-        self.entry(path, changed, self.added_with(changed))
-    }
-
-    /// The record once the file at `path` was changed as `changed` says, by
-    /// [`Owned::change`] for the sidecar at `store` with `deny`, or None when
-    /// nothing of the tool's is left there.
-    pub fn done(&self, path: &str, changed: &Changed, store: &str, deny: Deny) -> Option<Entry> {
-        let mut added = self.added_with(changed);
-        if deny == Deny::Drop
-            && let Some(denied) = added.get_mut(DENY)
-        {
-            denied.retain(|rule| rule != CODEX_DENY);
-        }
-        if let Some(directories) = added.get_mut(DIRECTORIES) {
-            directories.retain(|directory| directory == store);
-        }
-        added.retain(|_, entries| !entries.is_empty());
-        (!added.is_empty()).then(|| self.entry(path, changed, added))
-    }
-
-    fn added_with(&self, changed: &Changed) -> Entries {
-        let mut added = self.added.clone();
+    /// The record before the file is changed as `changed` says, with all the
+    /// tool has added so far and is to add.
+    pub fn planned(&self, changed: &Changed) -> Owned {
+        let mut planned = self.clone();
         for (list, entries) in &changed.added {
-            let there = added.entry(list.clone()).or_default();
+            let there = planned.added.entry(list.clone()).or_default();
             there.extend(entries.iter().cloned());
             there.sort();
             there.dedup();
         }
-        added
+        planned.created |= !changed.existed && !changed.added.is_empty();
+        planned
     }
 
-    fn entry(&self, path: &str, changed: &Changed, added: Entries) -> Entry {
-        let mut entry = self.entry.clone();
-        entry.insert("file".to_owned(), path.into());
-        if !changed.existed && !changed.added.is_empty() {
-            entry.insert("created_file".to_owned(), true.into());
+    /// The record once the file was changed as `changed` says, by
+    /// [`Owned::change`] for the sidecar at `store` with `deny`, or None when
+    /// nothing of the tool's is left there.
+    pub fn done(&self, changed: &Changed, store: &str, deny: Deny) -> Option<Owned> {
+        let mut done = self.planned(changed);
+        if deny == Deny::Drop
+            && let Some(denied) = done.added.get_mut(DENY)
+        {
+            denied.retain(|rule| rule != CODEX_DENY);
         }
-        let added = serde_json::to_value(added).expect("lists of strings");
-        entry.insert("added".to_owned(), added);
-        entry
+        if let Some(directories) = done.added.get_mut(DIRECTORIES) {
+            directories.retain(|directory| directory == store);
+        }
+        done.added.retain(|_, entries| !entries.is_empty());
+        (!done.added.is_empty()).then_some(done)
     }
 }
 

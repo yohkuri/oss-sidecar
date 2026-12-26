@@ -3,22 +3,22 @@
 //! "Linking" in docs/design.md. `doctor` finds the worktrees, and tells of
 //! some things, as this does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
-use crate::base::posix_path::{basename, join, realpath, split};
+use crate::base::posix_path::{basename, join, realpath};
 use crate::base::shlex::quote;
-use crate::connection::settings::{self, Changed, Deny, Owned, Settings};
+use crate::connection::settings::{self, Changed, Deny, Settings};
 use crate::connection::standing::{
     self, Paths, Standing, Standings, in_repository, standing, standings,
 };
 use crate::connection::{self, codex, exclude, gemini};
 use crate::fsx::{FileType, Found, contains, path_kind, read_regular};
 use crate::git::{self, Git, NoWorktree, holds};
-use crate::ownership::{self, Entry, Records, entry, text};
+use crate::ownership::{self, Record, Records};
 use crate::prelude::STORE_KEY;
 use crate::public::{PROVISIONAL_KEY, mismatch};
 use crate::report::{Action, Report};
@@ -54,8 +54,8 @@ pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to G
 pub(crate) const APART: &str = "in a repository of its own, whose Git would show the sidecar's \
                                 path there; nothing is written, so add the sidecar with \
                                 /add-dir or --add-dir, and for the tool's .codex/ put \
-                                Edit(/.codex/**) in permissions.deny there by hand. What an \
-                                earlier version wrote there goes with unlink";
+                                Edit(/.codex/**) in permissions.deny there by hand. What the \
+                                tool wrote there before goes with unlink";
 
 /// Why Git shows an item that would be the tool's, because of what is at
 /// `theirs`.
@@ -151,15 +151,21 @@ pub fn link(
         }
     }
     let previous = old.filter(|old| *old != store).map(str::to_owned);
+    let verified = old == Some(store);
     if linked.as_deref() != Some(store) {
+        // What the tool made may lead to the one linked before, also where the
+        // record of that is gone, and soon nothing else names it.
+        if let Some(linked) = &linked {
+            records.change_common(|record| record.plan_store(linked))?;
+        }
         git.config_set(top, STORE_KEY, store)?;
         report.add("set", format!("{STORE_KEY} = {store}"));
     }
     // Also on the first link: one cut off midway may leave items that an
     // unlink cannot take, and that still name this sidecar after a link to
     // another. After the link, which makes the guard stop until a link is
-    // done, so that a link that could not set it leaves nothing.
-    if old != Some(store) {
+    // done, so that a first link that could not set it leaves nothing.
+    if !verified {
         records.change_common(|record| record.plan_store(store))?;
     }
     if bind {
@@ -171,7 +177,9 @@ pub fn link(
     if let Some(previous) = &previous {
         report.add("note", format!("the link moves from {previous}"));
     }
-    set_allowed_name(git, top, basename(store), allow_name, report)?;
+    if allow_name {
+        allow(git, top, basename(store), report)?;
+    }
 
     let mut connection = Connection {
         git,
@@ -182,7 +190,6 @@ pub fn link(
         unhidden: BTreeMap::new(),
         report,
     };
-    connection.follow_settings(&worktrees)?;
     if connection.exclude(&worktrees)? {
         for tree in &mut worktrees {
             tree.standings = standings(git, &tree.top)?;
@@ -194,7 +201,7 @@ pub fn link(
         connection.codex(tree)?;
         // Also one that could not be read, or that Git shows.
         let record = connection.records.worktree(&tree.git_dir);
-        owns_codex.push((tree, record.item(codex::NAME).is_some()));
+        owns_codex.push((tree, record.codex.is_some()));
         legacy(store, &tree.top, connection.report)?;
     }
     if let Some(main) = &checkout.main {
@@ -235,7 +242,7 @@ pub fn link(
     }
     // Last, since until then it names the sidecar that a link cut off midway
     // has left things of, whose path the guard has to look for.
-    let close = |record: &mut ownership::Record| record.set_store(store);
+    let close = |record: &mut Record| record.set_store(store);
     connection.records.change_common(close)?;
     Ok(worktrees.into_iter().map(|tree| tree.top).collect())
 }
@@ -301,12 +308,12 @@ pub(crate) fn unhidden(
             // One that cannot be read is told of later.
             let foreign = match (paths.item, standing) {
                 (gemini::PATH, Standing::Shown) => {
-                    let found = gemini::inspect(&tree.top, record.item(gemini::PATH), store);
+                    let found = gemini::inspect(&tree.top, record.gemini.as_ref(), store);
                     matches!(found, Ok(gemini::State::Foreign))
                         && !names_sidecar(&tree.top, gemini::PATH, &[store])
                 }
                 (codex::PATH, Standing::Shown) => {
-                    let found = codex::inspect(&tree.top, record.item(codex::NAME), store);
+                    let found = codex::inspect(&tree.top, record.codex.as_ref(), store);
                     matches!(found, Ok(codex::State::Foreign))
                         && codex::has_config(&tree.top)
                         && !names_sidecar(&tree.top, codex::PATH, &[store])
@@ -329,7 +336,7 @@ pub(crate) fn unhidden(
 
 /// Whether one of the patterns `block` hides the item with these paths.
 pub(crate) fn hidden(block: &[String], paths: Paths) -> bool {
-    block.iter().any(|pattern| paths.hidden_by(pattern))
+    block.contains(&paths.pattern())
 }
 
 /// Whether Git shows a `config.toml` of the user's in the `.codex/` of the
@@ -524,31 +531,16 @@ pub(super) fn remove_codex(ours: &codex::Ours, top: &str, report: &mut Report) -
     Ok(true)
 }
 
-/// Lets the guard pass the sidecar's directory name `name` in the clone, if
-/// `allow`, and otherwise makes it check the name again.
-fn set_allowed_name(
-    git: &Git,
-    top: &str,
-    name: &str,
-    allow: bool,
-    report: &mut Report,
-) -> Result<()> {
-    let current = git.config_get(top, ALLOW_KEY)?;
-    if allow {
-        let state = if current.as_deref() == Some(name) {
-            "ok"
-        } else {
-            git.config_set(top, ALLOW_KEY, name)?;
-            "set"
-        };
-        let why = "the guard passes this name in the clone";
-        report.add(state, format!("{ALLOW_KEY} = {name}: {why}"));
-    } else if let Some(current) = current {
-        git.config_unset(top, ALLOW_KEY)?;
-        let why = format!("the guard checks the name {current} again");
-        let how = "to let it pass, link with --allow-name";
-        report.add("unset", format!("{ALLOW_KEY}: {why}; {how}"));
-    }
+/// Lets the guard pass the sidecar's directory name `name` in the clone.
+fn allow(git: &Git, top: &str, name: &str, report: &mut Report) -> Result<()> {
+    let state = if git.config_get(top, ALLOW_KEY)?.as_deref() == Some(name) {
+        "ok"
+    } else {
+        git.config_set(top, ALLOW_KEY, name)?;
+        "set"
+    };
+    let why = "the guard passes this name in the clone";
+    report.add(state, format!("{ALLOW_KEY} = {name}: {why}"));
     Ok(())
 }
 
@@ -567,37 +559,6 @@ struct Connection<'a> {
 }
 
 impl Connection<'_> {
-    /// Brings the entry of the main worktree's settings to where its file
-    /// and Git directory are now, when the clone moved. Those of linked
-    /// worktrees whose file and Git directory are gone are dropped, since
-    /// `git worktree remove` deletes both: one made again under the same name
-    /// is not taken for the removed one.
-    fn follow_settings(&mut self, worktrees: &[Worktree]) -> Result<()> {
-        let entries = self.records.common().shared();
-        let entries = entries
-            .filter_map(|entry| Some((settings_gone(entry, self.common_dir)?, entry.clone())));
-        let entries: Vec<(Gone, Entry)> = entries.collect();
-        let git_dir = self.common_dir;
-        let id = settings::id(git_dir);
-        let main = worktrees.iter().find(|tree| tree.git_dir == git_dir);
-        for (gone, mut entry) in entries {
-            let before = text(&entry, "id").unwrap_or_default().to_owned();
-            let moved = gone == Gone::Moved && self.records.common().shared_entry(&id).is_none();
-            self.records.change_common(|record| {
-                record.drop_shared(&before);
-                if moved {
-                    if let Some(main) = main {
-                        let file = join(&main.top, settings::PATH);
-                        entry.insert("file".to_owned(), file.into());
-                    }
-                    entry.insert("git_dir".to_owned(), git_dir.into());
-                    record.put_shared(&id, entry);
-                }
-            })?;
-        }
-        Ok(())
-    }
-
     /// Adds the patterns of the items that Git would show in any worktree to
     /// the clone's exclude file, but not one that would hide what is not the
     /// tool's, and returns whether there were any to add.
@@ -621,28 +582,22 @@ impl Connection<'_> {
         }
         let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
         let file = exclude::path(self.common_dir);
-        let recorded = self.records.common().shared_entry("exclude").cloned();
+        let before = self.records.common().exclude.clone();
         let with = |added: &[&str]| {
-            let recorded = recorded.iter().flat_map(exclude::recorded);
-            let patterns: BTreeSet<&str> = recorded.chain(added.iter().copied()).collect();
-            let patterns: Vec<&str> = patterns.into_iter().collect();
-            entry([
-                ("kind", "exclude".into()),
-                ("file", file.as_str().into()),
-                ("patterns", patterns.into()),
-            ])
+            let mut patterns = before.clone().unwrap_or_default();
+            patterns.extend(added.iter().map(|&pattern| pattern.to_owned()));
+            Some(patterns)
         };
-        let common_dir = self.common_dir;
-        let add = || exclude::add(common_dir, &missing);
-        let added = self.records.plan_shared("exclude", with(&missing), add)??;
-        for pattern in &added {
-            self.report.add("added", format!("{pattern} to {file}"));
-            self.block.push((*pattern).to_owned());
-        }
-        // Only those that it did add.
-        let done = with(&added);
         self.records
-            .change_common(|record| record.put_shared("exclude", done))?;
+            .change_common(|record| record.exclude = with(&missing))?;
+        let added = exclude::add(self.common_dir, &missing);
+        // Only those that it did add: any other there is not the tool's.
+        let done = added.as_ref().map_or(before.clone(), |added| with(added));
+        self.records.change_common(|record| record.exclude = done)?;
+        for pattern in added? {
+            self.report.add("added", format!("{pattern} to {file}"));
+            self.block.push(pattern.to_owned());
+        }
         Ok(true)
     }
 
@@ -691,7 +646,10 @@ impl Connection<'_> {
     /// Has the record of the worktree no longer list the item with these
     /// paths.
     fn let_go(&mut self, tree: &Worktree, paths: Paths) -> Result<()> {
-        let drop = |record: &mut ownership::Record| record.drop_item(paths.name());
+        let drop = |record: &mut Record| match paths.item {
+            gemini::PATH => record.gemini = None,
+            _ => record.codex = None,
+        };
         Ok(self.records.change_worktree(&tree.git_dir, drop)?)
     }
 
@@ -766,8 +724,8 @@ impl Connection<'_> {
 
     fn gemini(&mut self, tree: &Worktree) -> Result<()> {
         let path = join(&tree.top, gemini::PATH);
-        let item = self.records.worktree(&tree.git_dir).item(gemini::PATH);
-        let found = match gemini::inspect(&tree.top, item, self.store) {
+        let item = &self.records.worktree(&tree.git_dir).gemini;
+        let found = match gemini::inspect(&tree.top, item.as_ref(), self.store) {
             Err(e) => return self.not_written(&path, e.into()),
             Ok(found) => found,
         };
@@ -799,7 +757,7 @@ impl Connection<'_> {
                 // A call cut off before it recorded so may have made it.
                 let done = gemini::done(self.store);
                 self.records
-                    .change_worktree(&tree.git_dir, |record| record.put_item(gemini::PATH, done))?;
+                    .change_worktree(&tree.git_dir, |record| record.gemini = Some(done))?;
                 self.report.add("ok", path);
                 return Ok(());
             }
@@ -833,8 +791,8 @@ impl Connection<'_> {
     /// tool's.
     fn codex(&mut self, tree: &Worktree) -> Result<()> {
         let path = join(&tree.top, codex::PATH);
-        let item = self.records.worktree(&tree.git_dir).item(codex::NAME);
-        let found = codex::inspect(&tree.top, item, self.store);
+        let item = &self.records.worktree(&tree.git_dir).codex;
+        let found = codex::inspect(&tree.top, item.as_ref(), self.store);
         let found = match found {
             Err(e) => return self.not_written(&path, e.into()),
             Ok(found) => found,
@@ -976,8 +934,8 @@ impl Connection<'_> {
         if !self.may_write(tree, standing::SETTINGS, tree.standings.settings) {
             return Ok(());
         }
-        let id = settings::id(&tree.git_dir);
-        let owned = Owned::new(self.records.common(), &tree.git_dir);
+        let before = self.records.worktree(&tree.git_dir).settings.clone();
+        let owned = before.clone().unwrap_or_default();
         let change = owned.change(self.store, deny);
         let mut changed = match settings.preview(&change) {
             Err(e) => return self.settings_failed(&e),
@@ -987,10 +945,19 @@ impl Connection<'_> {
             if !self.may_still_write(tree, standing::SETTINGS)? {
                 return Ok(());
             }
-            let planned = owned.planned(path, &changed);
-            let apply = || settings.apply(&change);
-            changed = match self.records.plan_shared(&id, planned, apply)? {
-                Err(e) => return self.settings_failed(&e),
+            // First, so that a call cut off after it leaves what it was to
+            // add known as the tool's.
+            let planned = owned.planned(&changed);
+            self.records
+                .change_worktree(&tree.git_dir, |record| record.settings = Some(planned))?;
+            changed = match settings.apply(&change) {
+                Err(e) => {
+                    // Nothing was written: an entry that the user makes later
+                    // stays the user's.
+                    self.records
+                        .change_worktree(&tree.git_dir, |record| record.settings = before)?;
+                    return self.settings_failed(&e);
+                }
                 Ok(changed) => changed,
             };
         }
@@ -998,11 +965,9 @@ impl Connection<'_> {
         if changed.is_empty() {
             self.report.add("ok", path);
         }
-        let done = owned.done(path, &changed, self.store, deny);
-        self.records.change_common(|record| match done {
-            Some(done) => record.put_shared(&id, done),
-            None => record.drop_shared(&id),
-        })?;
+        let done = owned.done(&changed, self.store, deny);
+        self.records
+            .change_worktree(&tree.git_dir, |record| record.settings = done)?;
         Ok(())
     }
 
@@ -1044,35 +1009,6 @@ pub(super) fn report_settings(report: &mut Report, changed: &Changed, path: &str
             report.add("added", format!("{list} {entry} to {path}"));
         }
     }
-}
-
-/// What became of the worktree whose settings the record's entry `entry`
-/// is of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Gone {
-    /// A linked worktree, which `git worktree remove` takes with its Git
-    /// directory.
-    Removed,
-    /// The main worktree, which moved with its Git directory, or was copied.
-    Moved,
-}
-
-/// What became of the worktree whose settings `entry` is of, which the clone
-/// with the common Git directory `common_dir` records; None where nothing
-/// did.
-///
-/// A main worktree is always this clone's, so its entry is of another place
-/// only once the clone moved, or was copied, whatever is there by now, such
-/// as a new clone. A linked worktree is gone once its Git directory and its
-/// file both are.
-pub(super) fn settings_gone(entry: &Entry, common_dir: &str) -> Option<Gone> {
-    let git_dir = text(entry, "git_dir")?;
-    let (parent, _) = split(git_dir);
-    if basename(parent) != "worktrees" {
-        return (git_dir != common_dir).then_some(Gone::Moved);
-    }
-    let gone = |path: &str| path_kind(path).is_ok_and(|kind| kind.is_none());
-    (gone(git_dir) && text(entry, "file").is_some_and(gone)).then_some(Gone::Removed)
 }
 
 /// Reports settings that were not read or not written.

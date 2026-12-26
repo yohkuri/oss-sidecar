@@ -289,7 +289,7 @@ fn records_that_name_another_sidecar_are_refused_first() {
     let fx = checkout();
     put(
         &fx.at("foo/.git/oss-sidecar/owned.json"),
-        r#"{"version": 1, "store": "/elsewhere"}"#,
+        r#"{"version": 2, "store": "/elsewhere"}"#,
     );
     failed_without_sidecar(&fx, &new(&fx, &["foo"]), "records in");
 }

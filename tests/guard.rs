@@ -23,10 +23,7 @@ struct Guarded(Linked);
 impl Guarded {
     fn new() -> Guarded {
         let fx = Guarded(Linked::new());
-        fx.record(&format!(
-            r#"{{"version": 1, "items": [], "store": "{}"}}"#,
-            fx.store()
-        ));
+        fx.record(&format!(r#"{{"version": 2, "store": "{}"}}"#, fx.store()));
         fx.write("README.md", "# foo\n");
         fx.git(&["add", "README.md"]);
         fx.git_commit(&["-m", "init"]);
@@ -273,7 +270,7 @@ fn the_path_is_found_from_the_home_directory() {
     fs::rename(fx.store(), fx.0.at("home/notes")).unwrap();
     let store = fx.0.at("home/notes");
     fx.0.link(&store);
-    fx.record(&format!(r#"{{"version": 1, "store": "{store}"}}"#));
+    fx.record(&format!(r#"{{"version": 2, "store": "{store}"}}"#));
     fx.stage("a.txt", "~/notes/config.md\n");
     assert_eq!(fx.found(), ["a.txt:1: holds the sidecar's path '~/notes'"]);
 }
@@ -286,7 +283,7 @@ fn the_path_is_found_from_a_home_that_is_a_symlink() {
     let store = fx.0.at("real/notes");
     fs::rename(fx.store(), &store).unwrap();
     fx.0.link(&store);
-    fx.record(&format!(r#"{{"version": 1, "store": "{store}"}}"#));
+    fx.record(&format!(r#"{{"version": 2, "store": "{store}"}}"#));
     fx.stage("a.txt", "~/notes/config.md\n");
     assert_eq!(fx.found(), ["a.txt:1: holds the sidecar's path '~/notes'"]);
     // By the name of the symlink, which nothing the tool keeps has.
@@ -659,7 +656,7 @@ fn a_link_that_cannot_be_verified_stops() {
 
     fx.record("{");
     fx.stops("owned.json: ");
-    fx.record(r#"{"version": 1}"#);
+    fx.record(r#"{"version": 2}"#);
     fx.stops(&format!(
         "oss-sidecar link has not verified the link to {store}"
     ));

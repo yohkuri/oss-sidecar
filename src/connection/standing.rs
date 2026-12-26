@@ -53,21 +53,9 @@ impl Paths {
         }
     }
 
-    /// What the worktree's record lists the item as.
-    pub(crate) fn name(self) -> &'static str {
-        self.item.trim_end_matches('/')
-    }
-
     /// The pattern by which `link` has Git ignore what the tool writes.
     pub(crate) fn pattern(self) -> String {
         format!("/{}", self.written)
-    }
-
-    /// Whether `pattern` is the one that `link` adds for the item, or that
-    /// earlier versions did, `/.codex/`, which hid the whole directory.
-    pub(crate) fn hidden_by(self, pattern: &str) -> bool {
-        let path = pattern.strip_prefix('/');
-        path.is_some_and(|path| path == self.written || path == self.item)
     }
 }
 
@@ -191,7 +179,7 @@ mod tests {
         assert_eq!(all(&fx)[1], Standing::Ignored);
         fs::write(fx.dir.at(".gitignore"), rules).unwrap();
         // Git looks at no rule for a file below a directory that is ignored
-        // itself, as by the pattern that earlier versions added.
+        // itself.
         own("/.codex/\n");
         assert_eq!(all(&fx)[1], Standing::Ignored);
         fs::write(fx.dir.at(".gitignore"), "!/.codex/\n").unwrap();

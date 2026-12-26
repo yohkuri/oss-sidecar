@@ -13,13 +13,11 @@ use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::fsx::{Component, Dir, FileType, Found, path_kind, read_regular};
 use crate::git::Git;
-use crate::ownership::{
-    Entry, Records, entry, fingerprint, fingerprint_matches, has_fingerprint, is_pending, text,
-};
+use crate::ownership::{Codex, Fingerprint, Records};
 
 /// The directory in the worktree, as Git is asked about it.
 pub const PATH: &str = ".codex/";
-/// The directory's name, under which the record lists it.
+/// The directory's name.
 pub const NAME: &str = ".codex";
 pub const CONFIG: Component = Component::of("config.toml");
 /// The file in the worktree, as Git is asked about it.
@@ -118,21 +116,12 @@ impl Ours {
     /// Records the directory as the tool's, with the `config.toml` that it
     /// writes there now, in the record of the worktree with `git_dir`.
     pub fn record_done(&self, git_dir: &str, records: &mut Records) -> Result<(), Error> {
-        let done = self.done()?;
-        records.change_worktree(git_dir, |record| record.put_item(NAME, done))?;
+        let done = Codex {
+            directory: Some(Fingerprint::of(&self.dir)?),
+            sha256: Some(sha256(self.want.as_bytes())),
+        };
+        records.change_worktree(git_dir, |record| record.codex = Some(done))?;
         Ok(())
-    }
-
-    /// What the record says of the directory, with the `config.toml` that
-    /// the tool writes there now.
-    pub fn done(&self) -> io::Result<Entry> {
-        let mut item = fingerprint(&self.dir)?;
-        item.extend(entry([
-            ("kind", "codex".into()),
-            ("state", "done".into()),
-            ("sha256", sha256(self.want.as_bytes()).into()),
-        ]));
-        Ok(item)
     }
 }
 
@@ -142,15 +131,14 @@ impl Ours {
 ///
 /// The record says what is about to be made first, and which directory it is
 /// as soon as it is there, so that a call cut off midway leaves nothing that
-/// is not known as the tool's, a part of the file included. It stays pending
+/// is not known as the tool's, a part of the file included. It has no digest
 /// until the file is there, so that a hook completes it only where Claude
 /// Code may not edit it (see "Worktree self-repair" in docs/design.md).
 pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> Result<(), Error> {
     let path = join(top, NAME);
-    let pending = entry([("kind", "codex".into()), ("state", "pending".into())]);
-    records.change_worktree(git_dir, |record| record.put_item(NAME, pending.clone()))?;
+    records.change_worktree(git_dir, |record| record.codex = Some(Codex::default()))?;
     if let Err(e) = fs::create_dir(&path) {
-        records.change_worktree(git_dir, |record| record.drop_item(NAME))?;
+        records.change_worktree(git_dir, |record| record.codex = None)?;
         return Err(not_made(e).into());
     }
     let made = Ours {
@@ -158,9 +146,11 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
         want: config(store),
         recorded: None,
     };
-    let mut found = fingerprint(&made.dir)?;
-    found.extend(pending);
-    records.change_worktree(git_dir, |record| record.put_item(NAME, found))?;
+    let found = Codex {
+        directory: Some(Fingerprint::of(&made.dir)?),
+        sha256: None,
+    };
+    records.change_worktree(git_dir, |record| record.codex = Some(found))?;
     made.write()?;
     made.record_done(git_dir, records)
 }
@@ -181,11 +171,11 @@ pub fn is_config(top: &str, store: &str) -> io::Result<bool> {
 }
 
 /// What is there in the worktree at `top`, for the sidecar at `store`.
-/// `item` is what the worktree's record says of [`NAME`].
+/// `item` is what the worktree's record says of it.
 ///
 /// A directory that cannot be read is an error, which says nothing about
 /// whose it is.
-pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State> {
+pub fn inspect(top: &str, item: Option<&Codex>, store: &str) -> io::Result<State> {
     let path = join(top, NAME);
     match path_kind(&path)? {
         None => return Ok(State::Absent),
@@ -195,7 +185,7 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
     let found = Ours {
         dir: Dir::open(&path)?,
         want: config(store),
-        recorded: item.and_then(|item| text(item, "sha256").map(str::to_owned)),
+        recorded: item.and_then(|item| item.sha256.clone()),
     };
     let names = found.dir.names()?;
     let Some(item) = item else {
@@ -204,13 +194,13 @@ pub fn inspect(top: &str, item: Option<&Entry>, store: &str) -> io::Result<State
         let used = names == [CONFIG.as_str()] && found.config()? == Config::Current;
         return Ok(if used { State::Used } else { State::Foreign });
     };
-    let ours = match found.config()?.is_written() {
+    let ours = match (found.config()?.is_written(), &item.directory) {
         // Also in another directory, as where the checkout was copied.
-        true => true,
+        (true, _) => true,
         // Cut off before it recorded which directory it is, and so before it
-        // wrote anything there. Once it has, the directory says.
-        false if is_pending(item) && !has_fingerprint(item) => names.is_empty(),
-        false => fingerprint_matches(&found.dir, item)?,
+        // wrote anything there.
+        (false, None) => names.is_empty(),
+        (false, Some(directory)) => Fingerprint::of(&found.dir)? == *directory,
     };
     Ok(if ours {
         State::Ours(found)
@@ -229,21 +219,20 @@ pub fn has_config(top: &str) -> bool {
 /// records, holds anything but what the tool last wrote there, or, given the
 /// sidecar `store` that the link names, what it would write for that one.
 /// Starts no Git, so that it can be asked after every tool call.
-pub fn drifted(top: &str, item: &Entry, store: Option<&str>) -> bool {
-    let recorded = text(item, "sha256");
-    if store.is_some_and(|store| recorded != Some(&sha256(config(store).as_bytes()))) {
+pub fn drifted(top: &str, item: &Codex, store: Option<&str>) -> bool {
+    let (Some(directory), Some(recorded)) = (&item.directory, &item.sha256) else {
+        return true; // cut off before it was done
+    };
+    if store.is_some_and(|store| *recorded != sha256(config(store).as_bytes())) {
         return true; // written for another sidecar, as by a relink cut off
-    }
-    if is_pending(item) {
-        return true;
     }
     let held = || -> io::Result<bool> {
         let dir = Dir::open(&join(top, NAME))?;
-        if !fingerprint_matches(&dir, item)? || dir.names()? != [CONFIG.as_str()] {
+        if Fingerprint::of(&dir)? != *directory || dir.names()? != [CONFIG.as_str()] {
             return Ok(false);
         }
         let found = dir.read(CONFIG)?;
-        Ok(matches!(found, Found::File(data) if Some(sha256(&data).as_str()) == recorded))
+        Ok(matches!(found, Found::File(data) if sha256(&data) == *recorded))
     };
     !held().unwrap_or(false)
 }
@@ -253,7 +242,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::base::json::Map;
     use crate::base::testdir::{TestDir, names};
 
     const STORE: &str = "/s";
@@ -269,28 +257,27 @@ mod tests {
         dir
     }
 
-    /// What the record says of which directory `.codex` in `dir` is.
-    fn directory_fingerprint(dir: &TestDir) -> Entry {
-        fingerprint(&Dir::open(&dir.at(NAME)).unwrap()).unwrap()
+    /// What the record says of the `.codex/` that is there now, once its
+    /// file was written as `content`.
+    fn recorded(dir: &TestDir, content: Option<&str>) -> Codex {
+        let there = Dir::open(&dir.at(NAME)).unwrap();
+        Codex {
+            directory: Some(Fingerprint::of(&there).unwrap()),
+            sha256: content.map(|content| sha256(content.as_bytes())),
+        }
     }
 
-    /// The record of the `.codex/` that is there now, as holding `content`.
-    fn done(dir: &TestDir, content: &str) -> Entry {
-        let mut item = directory_fingerprint(dir);
-        item.insert("state".to_owned(), "done".into());
-        item.insert("sha256".to_owned(), sha256(content.as_bytes()).into());
-        item
-    }
+    /// As recorded before anything is made.
+    const PLANNED: Codex = Codex {
+        directory: None,
+        sha256: None,
+    };
 
-    fn pending() -> Entry {
-        Map::from_iter([("state".to_owned(), "pending".into())])
-    }
-
-    fn look(dir: &TestDir, item: Option<&Entry>) -> State {
+    fn look(dir: &TestDir, item: Option<&Codex>) -> State {
         inspect(dir.path(), item, STORE).unwrap()
     }
 
-    fn ours(dir: &TestDir, item: &Entry) -> Ours {
+    fn ours(dir: &TestDir, item: &Codex) -> Ours {
         match look(dir, Some(item)) {
             State::Ours(ours) => ours,
             other => panic!("{other:?}"),
@@ -315,9 +302,9 @@ mod tests {
     fn what_is_no_directory_is_not_gone_through() {
         let dir = TestDir::new();
         let elsewhere = holding(None);
-        assert!(matches!(look(&dir, Some(&pending())), State::Absent));
+        assert!(matches!(look(&dir, Some(&PLANNED)), State::Absent));
         symlink(elsewhere.at(NAME), dir.at(NAME)).unwrap();
-        assert!(matches!(look(&dir, Some(&pending())), State::Foreign));
+        assert!(matches!(look(&dir, Some(&PLANNED)), State::Foreign));
         fs::remove_file(dir.at(NAME)).unwrap();
         fs::write(dir.at(NAME), "").unwrap();
         assert!(matches!(look(&dir, None), State::Foreign));
@@ -338,14 +325,14 @@ mod tests {
     #[test]
     fn a_directory_in_place_of_the_recorded_one_is_the_tools_by_its_file_alone() {
         let dir = holding(Some(&config(STORE)));
-        let mut item = done(&dir, &config(STORE));
+        let mut item = recorded(&dir, Some(&config(STORE)));
         fs::rename(dir.at(NAME), dir.at("aside")).unwrap();
         fs::create_dir(dir.at(NAME)).unwrap();
         assert!(matches!(look(&dir, Some(&item)), State::Foreign));
         // As where the checkout was copied, also before the sidecar moved.
         for content in [config(STORE), config(OLD)] {
             fs::write(dir.at(CONFIG_PATH), &content).unwrap();
-            item.insert("sha256".to_owned(), sha256(content.as_bytes()).into());
+            item.sha256 = Some(sha256(content.as_bytes()));
             ours(&dir, &item);
         }
         fs::write(dir.at(".codex/extra"), "").unwrap();
@@ -358,7 +345,7 @@ mod tests {
             return; // Root reads it all the same.
         }
         let dir = holding(Some(&config(STORE)));
-        let item = done(&dir, &config(STORE));
+        let item = recorded(&dir, Some(&config(STORE)));
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o000)).unwrap();
         let found = inspect(dir.path(), Some(&item), STORE);
         fs::set_permissions(dir.at(NAME), fs::Permissions::from_mode(0o755)).unwrap();
@@ -369,7 +356,7 @@ mod tests {
     fn the_recorded_directory_tells_what_became_of_its_files() {
         let now = config(STORE);
         let dir = holding(Some(&now));
-        let item = done(&dir, &now);
+        let item = recorded(&dir, Some(&now));
         let path = dir.at(".codex/config.toml");
         let found = ours(&dir, &item);
         assert_eq!(found.config().unwrap(), Config::Current);
@@ -377,8 +364,8 @@ mod tests {
 
         fs::write(&path, config(OLD)).unwrap();
         assert_eq!(found.config().unwrap(), Config::Changed);
-        let recorded = ours(&dir, &done(&dir, &config(OLD)));
-        assert_eq!(recorded.config().unwrap(), Config::Stale);
+        let before = ours(&dir, &recorded(&dir, Some(&config(OLD))));
+        assert_eq!(before.config().unwrap(), Config::Stale);
 
         fs::write(&path, now.clone() + "x").unwrap();
         assert_eq!(found.config().unwrap(), Config::Changed);
@@ -400,14 +387,9 @@ mod tests {
         let mut records = Records::load(dir.path(), [dir.path()]).unwrap();
         create(dir.path(), dir.path(), STORE, &mut records).unwrap();
         assert_eq!(names(&dir.at(NAME)), [CONFIG.as_str()]);
-        let item = records.common().item(NAME).unwrap();
-        assert!(!is_pending(item));
-        let found = ours(&dir, item);
-        assert_eq!(found.config().unwrap(), Config::Current);
-        assert_eq!(
-            text(item, "sha256"),
-            Some(&*sha256(config(STORE).as_bytes()))
-        );
+        let item = records.common().codex.clone().unwrap();
+        assert_eq!(item, recorded(&dir, Some(&config(STORE))));
+        assert_eq!(ours(&dir, &item).config().unwrap(), Config::Current);
     }
 
     #[test]
@@ -417,14 +399,14 @@ mod tests {
         let failed = create(dir.path(), dir.path(), STORE, &mut records);
         assert!(matches!(failed, Err(Error::Item(_))), "{failed:?}");
         assert!(names(&dir.at(NAME)).is_empty());
-        assert_eq!(records.common().item(NAME), None);
+        assert_eq!(records.common().codex, None);
     }
 
     #[test]
     fn only_what_the_tool_wrote_is_written_over() {
         let dir = holding(Some(&config(OLD)));
         let path = dir.at(CONFIG_PATH);
-        let item = done(&dir, &config(OLD));
+        let item = recorded(&dir, Some(&config(OLD)));
         let found = ours(&dir, &item);
         found.write().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), config(STORE));
@@ -445,21 +427,20 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_record_takes_only_what_the_cut_off_call_may_have_left() {
+    fn a_planned_one_takes_only_what_the_cut_off_call_may_have_left() {
         let empty = holding(None);
-        let before = ours(&empty, &pending());
+        let before = ours(&empty, &PLANNED);
         assert_eq!(before.config().unwrap(), Config::Missing);
         fs::write(empty.at(".codex/mine"), "").unwrap();
-        let found = look(&empty, Some(&pending()));
+        let found = look(&empty, Some(&PLANNED));
         assert!(matches!(found, State::Foreign));
     }
 
     #[test]
-    fn a_pending_record_of_the_directory_takes_a_file_written_in_part() {
+    fn a_recorded_directory_may_hold_a_file_written_in_part() {
         let part = holding(Some("[sandbox_wo"));
-        assert!(matches!(look(&part, Some(&pending())), State::Foreign));
-        let mut item = directory_fingerprint(&part);
-        item.extend(pending());
+        assert!(matches!(look(&part, Some(&PLANNED)), State::Foreign));
+        let item = recorded(&part, None);
         let found = ours(&part, &item);
         assert_eq!(found.config().unwrap(), Config::Changed);
         // Another directory in its place is not the tool's.

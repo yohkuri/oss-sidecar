@@ -7,7 +7,9 @@ yanked = "deny"
 [licenses]
 # Zlib: foldhash, through serde_json's preserve_order. It asks nothing of a
 # binary distribution.
-allow = ["MIT", "Zlib"]
+# Unicode-3.0: unicode-ident, through serde_derive, which only the build runs.
+# It asks for its notice with copies of its data, and none is in the executable.
+allow = ["MIT", "Unicode-3.0", "Zlib"]
 
 [bans]
 multiple-versions = "deny"

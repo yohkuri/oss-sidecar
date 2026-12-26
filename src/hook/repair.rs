@@ -21,7 +21,7 @@ use crate::git::{self, Git};
 use crate::link::connect::{AmongTheirs, among_theirs};
 use crate::link::{self, Linked};
 use crate::manifest;
-use crate::ownership::{self, Record, Records, is_pending};
+use crate::ownership::{self, Record, Records};
 use crate::prelude::STORE_KEY;
 
 /// How long a hook waits for `link` or another hook to finish.
@@ -115,8 +115,8 @@ pub fn codex_drifted(top: &str, store: Option<&str>) -> bool {
         return false;
     };
     record
-        .item(codex::NAME)
-        .is_some_and(|item| codex::drifted(top, item, store))
+        .codex
+        .is_some_and(|item| codex::drifted(top, &item, store))
 }
 
 /// Whether the tool's `.codex/` drifted, as [`codex_drifted`] tells it,
@@ -200,13 +200,13 @@ impl<'r> Repair<'r> {
             return false;
         };
         let record = records.worktree(&git_dir);
-        let gemini = record.item(gemini::PATH);
-        let gemini_done = gemini.is_some_and(|item| !is_pending(item))
+        let gemini = record.gemini.as_ref();
+        let gemini_done = gemini == Some(&gemini::done(self.store()))
             && matches!(
                 gemini::inspect(self.top, gemini, self.store()),
                 Ok(gemini::State::Ours)
             );
-        let codex = record.item(codex::NAME);
+        let codex = record.codex.as_ref();
         gemini_done && codex.is_some_and(|item| !codex::drifted(self.top, item, Some(self.store())))
     }
 
@@ -254,7 +254,7 @@ impl<'r> Repair<'r> {
             return Ok(()); // `link` and `doctor` report it
         }
         let path = join(self.top, gemini::PATH);
-        let item = records.worktree(git_dir).item(gemini::PATH);
+        let item = records.worktree(git_dir).gemini.as_ref();
         let recorded = item.is_some();
         let problem = match gemini::inspect(self.top, item, self.store())? {
             gemini::State::Absent if recorded => gone(&path),
@@ -280,7 +280,7 @@ impl<'r> Repair<'r> {
             gemini::State::Ours => {
                 // Also where a call was cut off before it recorded so.
                 let done = gemini::done(self.store());
-                records.change_worktree(git_dir, |record| record.put_item(gemini::PATH, done))?;
+                records.change_worktree(git_dir, |record| record.gemini = Some(done))?;
                 return Ok(());
             }
             gemini::State::Foreign | gemini::State::Used => return Ok(()),
@@ -297,8 +297,9 @@ impl<'r> Repair<'r> {
         when: When,
     ) -> Result<()> {
         let path = join(self.top, codex::PATH);
-        let item = records.worktree(git_dir).item(codex::NAME);
-        let (recorded, pending) = (item.is_some(), item.is_some_and(is_pending));
+        let item = records.worktree(git_dir).codex.as_ref();
+        let recorded = item.is_some();
+        let pending = item.is_some_and(|item| item.sha256.is_none());
         let state = match standings.codex {
             Standing::Ignored => codex::inspect(self.top, item, self.store())?,
             Standing::Blocked => {
@@ -370,7 +371,7 @@ impl<'r> Repair<'r> {
     /// the tool wrote and is still there, and a leak, are left for `link`.
     fn tracked_codex(&mut self, git_dir: &str, records: &mut Records) -> Result<()> {
         let stores: Vec<&str> = records.common().stores().collect();
-        let item = records.worktree(git_dir).item(codex::NAME);
+        let item = records.worktree(git_dir).codex.as_ref();
         let found = codex::inspect(self.top, item, self.store())?;
         // First what one look tells, since the other reads all that the project
         // tracks there.
@@ -390,7 +391,7 @@ impl<'r> Repair<'r> {
             self.found.problems.push(problem);
             return Ok(());
         }
-        records.change_worktree(git_dir, |record| record.drop_item(codex::NAME))?;
+        records.change_worktree(git_dir, |record| record.codex = None)?;
         Ok(())
     }
 

@@ -143,7 +143,7 @@ impl Linked {
     }
 
     pub fn json(&self, path: &str) -> Value {
-        json::loads_text(self.read(path).as_bytes()).unwrap()
+        json::loads_bytes(self.read(path).as_bytes()).unwrap()
     }
 
     /// The ownership record of the checkout.
@@ -156,19 +156,6 @@ impl Linked {
             &self.at("foo/.git/oss-sidecar/owned.json"),
             record.to_string(),
         );
-    }
-
-    /// Has the checkout as an earlier version linked it, which hid the whole
-    /// `.codex/`.
-    pub fn hide_all_of_codex(&self) {
-        for file in ["foo/.git/info/exclude", "foo/.git/oss-sidecar/owned.json"] {
-            let text = self.read(file);
-            assert!(text.contains("/.codex/config.toml"), "{file}");
-            put(
-                &self.at(file),
-                text.replace("/.codex/config.toml", "/.codex/"),
-            );
-        }
     }
 
     /// Claude Code's settings in the checkout.
