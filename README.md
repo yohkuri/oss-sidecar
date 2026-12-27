@@ -373,6 +373,10 @@ head: <full commit id, or unborn before the first commit>
 - **At the end of a turn** you are told, and the agent at its next one, when the
   branch or commit moved and the note is now stale or missing, and when another
   session changed the note since this one last read it.
+- **After a write** to the current branch's note through a file tool, the agent
+  is told what `handoff lint` finds in it, such as a section that is too long.
+  In Claude Code and Codex you are told too; in Antigravity the agent alone is,
+  before the next model call.
 - `oss-sidecar handoff check` prints the verdict for the current branch's note.
 - `oss-sidecar handoff lint` checks every note's header, file name and sections.
 - `oss-sidecar doctor` lists notes that no local or remote branch matches.

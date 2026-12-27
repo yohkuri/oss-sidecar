@@ -312,6 +312,48 @@ fn a_write_to_this_branch_note_is_no_change() {
 }
 
 #[test]
+fn what_the_lint_finds_in_this_branch_note_is_told_now() {
+    let fx = Fx::new();
+    fx.manifest(
+        1,
+        "[handoff]\nsections = [\"Next\", \"Dropped\", \"Done\"]\nmax_section_lines = 2\n",
+    );
+    start_with_note(&fx);
+    let note = fx.note();
+    let header = format!("branch: refs/heads/main\nhead: {}\n\n", fx.head());
+    let want = format!(
+        "oss-sidecar: after a write, `oss-sidecar handoff lint` found:\n\
+         too-long  {note}: line 4: section 'Next' has 3 lines; at most 2\n\
+         section   {note}: line 9: section 'Later' is not one of 'Next', 'Dropped', 'Done'"
+    );
+    // Told again while it stays, and each write is the session's own.
+    for item in ["b", "c"] {
+        put(
+            &note,
+            format!("{header}## Next\n\n- a\n- {item}\n\n## Later\n"),
+        );
+        let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
+        assert_eq!(out.context().join("\n"), want);
+        assert_eq!(out.notices(), want);
+    }
+    let stopped = claude(&fx, "Stop").notices();
+    assert!(!stopped.contains("changed since"), "{stopped}");
+    call(&fx, "antigravity", "PostToolUse", antigravity_write(&note));
+    assert_eq!(state(&fx, "antigravity").unwrap()["soon"], json!([want]));
+    assert_eq!(antigravity_context(&invocation(&fx, 1)), want);
+
+    put(&note, format!("{header}## Next\n\n- a\n"));
+    let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
+    assert_eq!(out.json, json!({}));
+    fs::remove_file(&note).unwrap();
+    let patch = format!("*** Begin Patch\n*** Delete File: {note}\n*** End Patch");
+    let fields = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
+    assert_eq!(call(&fx, "codex", "PostToolUse", fields).json, json!({}));
+    let state = state(&fx, "codex").unwrap();
+    assert_eq!(state["seen"].get(&note), Some(&Value::Null), "{state}");
+}
+
+#[test]
 fn a_write_to_another_branch_note_is_told_now() {
     let fx = Fx::new();
     let other = topic_note(&fx);
