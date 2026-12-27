@@ -30,6 +30,7 @@ use crate::base::posix_path::{basename, isabs, join, realpath};
 use crate::git::{self, Call as GitCall, Git, status_paths};
 use crate::manifest::{self, Handoff, Translations};
 use crate::modules::handoff::{self, Verdict};
+use crate::report::Report;
 
 /// How many uncommitted paths a notice names.
 const SHOWN: usize = 5;
@@ -244,9 +245,10 @@ impl Event<'_> {
     /// After a tool call that wrote the notes `notes`, the Markdown files
     /// `docs` and the files `set_files` in translation sets: remembers the
     /// version of this branch's note and the digest each write to a public
-    /// document left, and tells of the notes of other branches and of what
-    /// keeps a translation from being recorded, now or, where the model
-    /// hears nothing now, at the next call.
+    /// document left, and tells of what the lint finds in this branch's note,
+    /// of the notes of other branches and of what keeps a translation from
+    /// being recorded, now or, where the model hears nothing now, at the next
+    /// call.
     fn after_write(
         &self,
         state: &mut State,
@@ -309,6 +311,14 @@ impl Event<'_> {
             && wrote_current
         {
             handoff::remember_version(state, note);
+            if let Handoff::On(settings) = self.handoff {
+                let mut report = Report::new();
+                handoff::lint(note, settings, &mut report);
+                // An unread note may have been deleted.
+                if report.attention && !report.incomplete {
+                    messages.extend(prefixed(report.lines.iter().map(|(_, line)| line)));
+                }
+            }
         }
         Ok(messages)
     }

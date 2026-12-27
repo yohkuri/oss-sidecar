@@ -312,6 +312,37 @@ fn a_write_to_this_branch_note_is_no_change() {
 }
 
 #[test]
+fn what_the_lint_finds_in_this_branch_note_is_told_now() {
+    let fx = Fx::new();
+    fx.manifest(
+        1,
+        "[handoff]\nsections = [\"Next\", \"Dropped\", \"Done\"]\nmax_section_lines = 2\n",
+    );
+    let note = fx.note();
+    let header = format!("branch: refs/heads/main\nhead: {}\n\n", fx.head());
+    put(&note, format!("{header}## Next\n\n- a\n- b\n\n## Later\n"));
+    let want = [
+        format!("oss-sidecar: {note}: line 4: section 'Next' has 3 lines; at most 2"),
+        format!(
+            "oss-sidecar: {note}: line 9: section 'Later' is not one of 'Next', 'Dropped', 'Done'"
+        ),
+    ];
+    let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
+    assert_eq!(out.context(), want);
+    assert_eq!(out.notices(), want.join("\n"));
+    call(&fx, "antigravity", "PostToolUse", antigravity_write(&note));
+    assert!(antigravity_context(&invocation(&fx, 1)).contains(&want[0]));
+
+    put(&note, format!("{header}## Next\n\n- a\n"));
+    let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
+    assert_eq!(out.json, json!({}));
+    // As a patch that deletes it leaves it.
+    fs::remove_file(&note).unwrap();
+    let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
+    assert_eq!(out.json, json!({}));
+}
+
+#[test]
 fn a_write_to_another_branch_note_is_told_now() {
     let fx = Fx::new();
     let other = topic_note(&fx);

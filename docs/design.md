@@ -1622,6 +1622,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   open. The section names come from the manifest, so the template can write them
   in any language.
 
+- **After a write to the current branch's note** through a file tool, the hook
+  gives what `handoff lint` finds in that note as a notice right away, so that
+  the agent can mend it in the same turn. It tells it again after each write
+  that leaves a finding, and never stops a write or continues a turn. A write
+  through a shell command gets no such notice; a pre-commit hook in the sidecar
+  that runs `handoff lint` catches those too.
+
 - **Stop** gives a notice without blocking the turn, to you and, through the
   next turn's context, to the model, once for each change it reports:
 
