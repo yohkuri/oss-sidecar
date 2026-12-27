@@ -1623,9 +1623,10 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   in any language.
 
 - **After a write to the current branch's note** through a file tool, the hook
-  gives what `handoff lint` finds in that note as a notice right away, so that
-  the agent can mend it in the same turn. It tells it again after each write
-  that leaves a finding, and never stops a write or continues a turn. A write
+  gives what `handoff lint` finds in that note as a notice, so that the agent
+  can mend it in the same turn: right away, or in Antigravity before the next
+  model call and to the model alone. It tells it again after each write that
+  leaves a finding, and never stops a write or continues a turn. A write
   through a shell command gets no such notice; a pre-commit hook in the sidecar
   that runs `handoff lint` catches those too.
 

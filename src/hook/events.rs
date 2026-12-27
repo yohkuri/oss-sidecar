@@ -316,7 +316,12 @@ impl Event<'_> {
                 handoff::lint(note, settings, &mut report);
                 // An unread note may have been deleted.
                 if report.attention && !report.incomplete {
-                    messages.extend(prefixed(report.lines.iter().map(|(_, line)| line)));
+                    // One notice, however many are held.
+                    let found = report.to_string();
+                    messages.push(format!(
+                        "{PREFIX}after a write, `{NAME} handoff lint` found:\n{}",
+                        found.trim_end()
+                    ));
                 }
             }
         }

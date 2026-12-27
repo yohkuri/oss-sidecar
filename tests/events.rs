@@ -321,25 +321,30 @@ fn what_the_lint_finds_in_this_branch_note_is_told_now() {
     let note = fx.note();
     let header = format!("branch: refs/heads/main\nhead: {}\n\n", fx.head());
     put(&note, format!("{header}## Next\n\n- a\n- b\n\n## Later\n"));
-    let want = [
-        format!("oss-sidecar: {note}: line 4: section 'Next' has 3 lines; at most 2"),
-        format!(
-            "oss-sidecar: {note}: line 9: section 'Later' is not one of 'Next', 'Dropped', 'Done'"
-        ),
-    ];
-    let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
-    assert_eq!(out.context(), want);
-    assert_eq!(out.notices(), want.join("\n"));
+    let want = format!(
+        "oss-sidecar: after a write, `oss-sidecar handoff lint` found:\n\
+         too-long  {note}: line 4: section 'Next' has 3 lines; at most 2\n\
+         section   {note}: line 9: section 'Later' is not one of 'Next', 'Dropped', 'Done'"
+    );
+    // Told again while it stays.
+    for _ in 0..2 {
+        let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
+        assert_eq!(out.context().join("\n"), want);
+        assert_eq!(out.notices(), want);
+    }
+    let stopped = claude(&fx, "Stop").notices();
+    assert!(!stopped.contains("changed since"), "{stopped}");
     call(&fx, "antigravity", "PostToolUse", antigravity_write(&note));
-    assert!(antigravity_context(&invocation(&fx, 1)).contains(&want[0]));
+    assert_eq!(state(&fx, "antigravity").unwrap()["soon"], json!([want]));
+    assert_eq!(antigravity_context(&invocation(&fx, 1)), want);
 
     put(&note, format!("{header}## Next\n\n- a\n"));
     let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
     assert_eq!(out.json, json!({}));
-    // As a patch that deletes it leaves it.
     fs::remove_file(&note).unwrap();
-    let out = call(&fx, "claude", "PostToolUse", write_payload(&note));
-    assert_eq!(out.json, json!({}));
+    let patch = format!("*** Begin Patch\n*** Delete File: {note}\n*** End Patch");
+    let fields = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
+    assert_eq!(call(&fx, "codex", "PostToolUse", fields).json, json!({}));
 }
 
 #[test]

@@ -518,6 +518,7 @@ fn a_check_that_fails_keeps_the_rest_of_the_write() {
         context.contains("translation set of another branch"),
         "{context}"
     );
+    assert!(context.contains("line 2: 'x' is neither"), "{context}");
     assert!(tx.state("codex")["seen"].get(tx.note()).is_some());
 }
 
