@@ -7,7 +7,7 @@ use std::os::fd::IntoRawFd;
 
 use rustix::fs::fchmod;
 
-use super::{Component, Dir, FileType, Found, Mode, path_kind};
+use super::{Component, Dir, FileType, Found, Mode, Stat, path_kind};
 use crate::base::posix_path::{basename, dirname, join, utf8};
 
 /// How often [`Dir::edit`] starts over for a file that keeps changing.
@@ -17,6 +17,7 @@ const EDITS: usize = 5;
 pub enum Edit {
     /// Leave it as it is, also when there is none.
     Keep,
+    /// Nothing is written when this is what it holds.
     Write(Vec<u8>),
     Delete,
 }
@@ -28,28 +29,47 @@ impl Dir {
     /// `change` is asked again with the new content. Returns what `change`
     /// gave the last time, which is about the content that was edited.
     ///
-    /// A change made between that check and the rename is lost. Anything but
-    /// a regular file at `name`, a symlink included, is an error.
+    /// A change made between that check and the rename that follows it is
+    /// lost. Anything but a regular file at `name`, a symlink included, is an
+    /// error.
     pub fn edit<T>(
         &self,
         name: Component,
+        change: impl FnMut(Option<&[u8]>) -> (Edit, T),
+    ) -> io::Result<T> {
+        self.edit_from(self, name, change)
+    }
+
+    /// Edits the file `name` as [`Dir::edit`] does, but writes the new
+    /// content in `staging` first, which has to be on the same file system:
+    /// what a call that is cut off leaves is there, not beside the file.
+    pub fn edit_from<T>(
+        &self,
+        staging: &Dir,
+        name: Component,
         mut change: impl FnMut(Option<&[u8]>) -> (Edit, T),
     ) -> io::Result<T> {
-        let read = || match self.read(name)? {
-            Found::File(data) => Ok(Some(data)),
-            Found::Missing => Ok(None),
-            Found::Other => Err(not_regular()),
-        };
         for _ in 0..EDITS {
-            let old = read()?;
+            let old = self.content_of(name)?;
             let (edit, result) = change(old.as_deref());
-            if !matches!(edit, Edit::Keep) && read()? != old {
+            if matches!(edit, Edit::Keep) {
+                return Ok(result);
+            }
+            let before = self.stat_of(name)?;
+            // Before the check, so that little time is left after it.
+            let prepared = match &edit {
+                Edit::Write(content) if old.as_ref() != Some(content) => {
+                    Some(staging.prepare(content, before.as_ref().map(Stat::mode))?)
+                }
+                _ => None,
+            };
+            if !self.is_still(name, old.as_deref(), before.as_ref())? {
                 continue;
             }
-            match edit {
-                Edit::Write(content) => self.replace(name, &content)?,
-                Edit::Delete if old.is_some() => self.unlink(name)?,
-                Edit::Delete | Edit::Keep => {}
+            if let Some(prepared) = prepared {
+                prepared.rename_into(self, name)?;
+            } else if matches!(edit, Edit::Delete) && old.is_some() {
+                self.unlink(name)?;
             }
             return Ok(result);
         }
@@ -76,13 +96,45 @@ impl Dir {
     /// Nothing changes when this fails. It is not flushed to the disk, so a
     /// power failure may still lose the content.
     pub fn replace(&self, name: Component, content: &[u8]) -> io::Result<()> {
-        let mode = match self.stat_nofollow(name) {
-            Ok(stat) if stat.kind() == FileType::RegularFile => Some(stat.mode()),
-            Ok(_) => return Err(not_regular()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        let mode = self.stat_of(name)?.map(|stat| stat.mode());
         self.prepare(content, mode)?.rename_to(name)
+    }
+
+    /// Whether the file `name` holds what it did when `old` was read, and is
+    /// what it was when `before` was looked at after that; None is no file.
+    fn is_still(
+        &self,
+        name: Component,
+        old: Option<&[u8]>,
+        before: Option<&Stat>,
+    ) -> io::Result<bool> {
+        if old.is_some() != before.is_some() || self.content_of(name)?.as_deref() != old {
+            return Ok(false);
+        }
+        // Last, so that it also tells of a change since that was read.
+        Ok(match (before, self.stat_of(name)?) {
+            (Some(before), Some(now)) => before.unchanged(&now),
+            (before, now) => before.is_none() && now.is_none(),
+        })
+    }
+
+    /// What the regular file `name` holds, None when there is none.
+    fn content_of(&self, name: Component) -> io::Result<Option<Vec<u8>>> {
+        match self.read(name)? {
+            Found::File(data) => Ok(Some(data)),
+            Found::Missing => Ok(None),
+            Found::Other => Err(not_regular()),
+        }
+    }
+
+    /// What the regular file `name` is, None when there is none.
+    fn stat_of(&self, name: Component) -> io::Result<Option<Stat>> {
+        match self.stat_nofollow(name) {
+            Ok(stat) if stat.kind() == FileType::RegularFile => Ok(Some(stat)),
+            Ok(_) => Err(not_regular()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Writes `content` to a new file in this directory, with `mode`, or the
@@ -99,6 +151,13 @@ impl Dir {
         };
         write(file, content, mode)?;
         Ok(prepared)
+    }
+
+    /// A new file with no name, which goes when nobody has it open.
+    pub fn unnamed(&self) -> io::Result<File> {
+        let (name, file) = self.temporary(Mode::from_raw_mode(0o600))?;
+        self.unlink(Component::of(&name))?;
+        Ok(file)
     }
 
     /// Makes a new file for content on its way to another name. A name that
@@ -125,8 +184,15 @@ pub struct Prepared<'d> {
 
 impl Prepared<'_> {
     /// Puts the file in place of `name` by one rename.
-    pub fn rename_to(mut self, name: Component) -> io::Result<()> {
-        self.dir.rename(Component::of(&self.name), name)?;
+    pub fn rename_to(self, name: Component) -> io::Result<()> {
+        let dir = self.dir;
+        self.rename_into(dir, name)
+    }
+
+    /// Puts the file in place of `name` in `dir`, on the same file system, by
+    /// one rename.
+    pub fn rename_into(mut self, dir: &Dir, name: Component) -> io::Result<()> {
+        self.dir.rename_into(Component::of(&self.name), dir, name)?;
         self.placed = true;
         Ok(())
     }
@@ -225,6 +291,7 @@ fn nothing_at(path: &str, error: io::Error) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
+    use std::io::{Read, Seek};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
@@ -250,6 +317,109 @@ mod tests {
         fs::write(dir.at("other"), "").unwrap();
         replace_file(&dir.at("new"), b"new").unwrap();
         assert_eq!(mode(&dir.at("new")), mode(&dir.at("other")));
+    }
+
+    #[test]
+    fn an_edit_is_staged_elsewhere_and_sees_what_was_written_meanwhile() {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at("staging")).unwrap();
+        fs::create_dir(dir.at("files")).unwrap();
+        let path = dir.at("files/file");
+        fs::write(&path, "GOOD").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+        let [staging, files] = ["staging", "files"].map(|name| Dir::open(&dir.at(name)).unwrap());
+        let edit = |meanwhile: Option<&str>| {
+            let mut meanwhile = meanwhile;
+            files.edit_from(&staging, Component::of("file"), |old| {
+                if let Some(text) = meanwhile.take() {
+                    fs::write(&path, text).unwrap();
+                }
+                (Edit::Write(old.unwrap().to_ascii_uppercase()), ())
+            })
+        };
+        // The first answer changes nothing, but is about the old content.
+        edit(Some("newer")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"NEWER");
+        assert_eq!(mode(&path), 0o640);
+        assert!(names(&dir.at("staging")).is_empty());
+        fs::write(&path, "text").unwrap();
+        // Where nothing can be staged, nothing is written beside the file.
+        fs::remove_dir(dir.at("staging")).unwrap();
+        assert!(edit(None).is_err());
+        assert_eq!(names(&dir.at("files")), ["file"]);
+        assert_eq!(fs::read(&path).unwrap(), b"text");
+    }
+
+    #[test]
+    fn what_cannot_be_put_in_place_does_not_stay_behind() {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at("staging")).unwrap();
+        fs::create_dir_all(dir.at("files/taken")).unwrap();
+        let [staging, files] = ["staging", "files"].map(|name| Dir::open(&dir.at(name)).unwrap());
+        let prepared = staging.prepare(b"text", None).unwrap();
+        assert_eq!(names(&dir.at("staging")).len(), 1);
+        // A file is not renamed over a directory.
+        let placed = prepared.rename_into(&files, Component::of("taken"));
+        assert!(placed.is_err());
+        assert!(names(&dir.at("staging")).is_empty());
+        assert_eq!(names(&dir.at("files")), ["taken"]);
+    }
+
+    #[test]
+    fn a_file_is_still_the_same_only_if_nothing_about_it_changed() {
+        let dir = TestDir::new();
+        let open = Dir::open(dir.path()).unwrap();
+        let (name, path) = (Component::of("file"), dir.at("file"));
+        // Whether it is, when it held `old` at first, then `before` became of
+        // it, and `after` once it was looked at.
+        let still = |old: Option<&str>, before: &dyn Fn(), after: &dyn Fn()| {
+            let _ = fs::remove_file(&path);
+            if let Some(text) = old {
+                fs::write(&path, text).unwrap();
+                fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+            }
+            before();
+            let stat = open.stat_of(name).unwrap();
+            after();
+            let old = old.map(str::as_bytes);
+            open.is_still(name, old, stat.as_ref()).unwrap()
+        };
+        let nothing = || ();
+        let write = |text: &str| fs::write(&path, text).unwrap();
+        let remove = || fs::remove_file(&path).unwrap();
+        let replace = || {
+            fs::write(dir.at("new"), "text").unwrap();
+            fs::rename(dir.at("new"), &path).unwrap();
+        };
+        let executable = || fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+        assert!(still(Some("text"), &nothing, &nothing));
+        assert!(still(None, &nothing, &nothing));
+        // The permissions that it has by then are kept.
+        assert!(still(Some("text"), &executable, &nothing));
+
+        assert!(!still(Some("text"), &nothing, &|| write("TEXT")));
+        assert!(!still(Some("text"), &nothing, &replace));
+        assert!(!still(Some("text"), &nothing, &executable));
+        assert!(!still(Some("text"), &nothing, &remove));
+        assert!(!still(None, &nothing, &|| write("text")));
+        // It came or went between the two looks.
+        assert!(!still(Some("text"), &|| write("TEXT"), &nothing));
+        assert!(!still(Some("text"), &remove, &nothing));
+        assert!(!still(Some("text"), &remove, &|| write("text")));
+        assert!(!still(None, &|| write("text"), &nothing));
+        assert!(!still(None, &|| write("text"), &remove));
+    }
+
+    #[test]
+    fn an_unnamed_file_is_read_and_written_but_not_listed() {
+        let dir = TestDir::new();
+        let mut file = Dir::open(dir.path()).unwrap().unnamed().unwrap();
+        assert!(names(dir.path()).is_empty());
+        file.write_all(b"text").unwrap();
+        file.rewind().unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "text");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! command's name. `codex` ends as Codex does once it has started it.
 
 mod adopt;
+mod approve;
 mod codex;
 mod doctor;
 mod guard;
@@ -144,6 +145,9 @@ fn command() -> Command {
     let unlink = Command::new("unlink")
         .about("Remove the clone's link and the items the tool owns; the sidecar stays")
         .arg(dry_run.clone());
+    let approve = Command::new("approve").about(
+        "Show the sidecar's hook scripts and, once you agree, let hooks run them in this clone",
+    );
     let roots = Command::new("where")
         .about("Print the sidecar's or the checkout's root, for scripts in the sidecar")
         .subcommand_required(true)
@@ -233,6 +237,7 @@ fn command() -> Command {
         .subcommand(adopt)
         .subcommand(link)
         .subcommand(unlink)
+        .subcommand(approve)
         .subcommand(setup)
         .subcommand(guard)
         .subcommand(roots)
@@ -302,6 +307,7 @@ fn run(args: Vec<OsString>) -> u8 {
             finish("link", link::run(checkout, link.get_flag("allow-name")))
         }
         Some(("unlink", unlink)) => finish("unlink", unlink::run(unlink.get_flag("dry-run"))),
+        Some(("approve", _)) => finish("approve", approve::run()),
         Some(("setup", setup)) => {
             let target = setup.get_one::<String>("target").expect("required");
             let target = Agent::named(target.as_ref()).map_or(Target::Git, Target::Agent);

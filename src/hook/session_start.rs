@@ -83,6 +83,7 @@ pub(super) fn run(
     let Some(linked) = verify(call, git, &home, &found)? else {
         return Ok(());
     };
+    call.store = Some(linked.target.store.clone());
     let session_id = call.agent.session_id(payload);
     let start = Start {
         git,

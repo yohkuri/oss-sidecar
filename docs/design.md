@@ -45,10 +45,12 @@ The supported agents are Claude Code, Codex and Antigravity.
 ## Invariants
 
 1. **The tool leaves no trace of the sidecar in the public repository.** It
-   writes no tracked file there, and the only sidecar-related entries allowed in
-   the public `.gitignore` are the local file names that the agents themselves
-   define. Traces left by hand or by an agent are for the [guard](#guard) to
-   catch, as a check against accidents, not a guarantee.
+   writes no tracked file there, except that it formats what an agent wrote with
+   a script you approved (see [Project hooks](#project-hooks)), and the only
+   sidecar-related entries allowed in the public `.gitignore` are the local file
+   names that the agents themselves define. Traces left by hand or by an agent
+   are for the [guard](#guard) to catch, as a check against accidents, not a
+   guarantee.
 2. **Dependency runs one way, from the sidecar to the public repository.** The
    sidecar's manifest names the public repository by its remote. It tracks no
    machine-specific path.
@@ -62,13 +64,17 @@ The supported agents are Claude Code, Codex and Antigravity.
    enough to find no link, and a Git hook exits 0 without starting the tool. In
    a linked repository, an agent hook that fails or runs out of time lets the
    agent go on, and holds it no longer than its deadline (see [Deadlines and
-   failures](#deadlines-and-failures)). The [guard](#guard) has no deadline, and
-   stops a Git command that it cannot check.
+   failures](#deadlines-and-failures)). Scripts of your own run only in a clone
+   where you approved them (see [Project hooks](#project-hooks)). The
+   [guard](#guard) has no deadline, and stops a Git command that it cannot
+   check.
 5. **The tool never edits global agent configuration.** It prints the snippets
    to add, and you apply them, for example through your dotfiles manager.
 6. **Nothing automatic widens a permission.** Every agent can write the sidecar,
    so hooks and self-repair never turn its content into a permission. They write
-   only what the link itself implies.
+   only what the link itself implies. A script in the sidecar runs from a hook
+   only as you last approved it, at a terminal, and a change to it waits for the
+   next approval.
 
 ## Overview
 
@@ -565,8 +571,9 @@ Git 2.54).
      has to go on until it is out of there. No record needs to list the item: it
      may have let go of it on another branch than the one that holds the path.
      Of what `unlink` takes away, the link and the clone's other `oss-sidecar.*`
-     keys go first, so hooks stop injecting and repairing. If that fails,
-     everything else stays; only the common record may list the sidecar by then
+     keys go first, so hooks stop injecting and repairing, and then the scripts
+     approved for the clone. If the link cannot be taken away, everything else
+     stays; only the common record may list the sidecar by then
      (see [Ownership](#ownership)). The sidecar's path stays in the common
      record until nothing of the tool's is left, so the guard keeps its names.
      `git config --unset` leaves no empty section (measured: `git-worktree`).
@@ -747,28 +754,31 @@ where the two are the same.
 
 - **One deadline per call.** It counts on a monotonic clock from the moment the
   tool starts, and covers its start-up, finding the workspace, the link lookup
-  and all later work. Before that, only the agent's timeout bounds the
-  prelude, so it runs at most two `git config` lookups and nothing else; if the
-  agent kills it there, the agent's own timeout handling applies. Child
-  processes share the deadline rather than each getting the full budget. At the
-  deadline the dispatcher sends them and their descendants SIGTERM, then SIGKILL
-  after a short grace, or as soon as the child itself has ended. It answers then
-  wherever the work is, even in a system call that does not return, and exits at
-  most 1.5 seconds after the deadline, also when the agent does not read what it
-  writes. A save of the session's state that has begun its last step, the
-  rename, is let finish for up to a second. A signal that ends the tool itself,
-  such as SIGINT, does not reach the Git command it waits for, which ends by
-  itself. Every Git command a hook runs takes `--no-optional-locks`, so
-  `git status` neither writes the index nor holds `index.lock` against the
-  agent's own commit (docs), and `-c core.fsmonitor=false`, so a sidecar that
-  turns fsmonitor on gets no daemon started by a hook. `GIT_NO_LAZY_FETCH=1`
-  keeps a partial clone from fetching missing objects over the network and
-  writing packs; a command that needs them fails instead. Clean filters you
-  configured still run when `git status` compares a file. The starting budgets
-  are 5 seconds for SessionStart and Stop, and 2 seconds for UserPromptSubmit,
-  PostToolUse and Antigravity's PreInvocation, which runs before every model
-  call. They are ceilings, to be replaced by measured values; the normal path
-  has to be much faster.
+  and all later work. Before that, only the agent's timeout bounds the prelude,
+  so it runs at most two `git config` lookups and nothing else; if the agent
+  kills it there, the agent's own timeout handling applies. Child processes
+  share the deadline rather than each getting the full budget. At the deadline
+  the dispatcher sends them and their descendants SIGTERM, then SIGKILL after a
+  short grace, or as soon as the child itself has ended; a script of yours it
+  stops earlier and otherwise (see [Project hooks](#project-hooks)). It answers
+  then wherever the work is, even in a system call that does not return, and
+  exits at most 1.5 seconds after the deadline, also when the agent does not
+  read what it writes. A save of the session's state that has begun its last
+  step, the rename, is let finish for up to a second. A signal that ends the
+  tool itself, such as SIGINT, does not reach the Git command it waits for,
+  which ends by itself. Every Git command a hook runs takes
+  `--no-optional-locks`, so `git status` neither writes the index nor holds
+  `index.lock` against the agent's own commit (docs), and
+  `-c core.fsmonitor=false`, so a sidecar that turns fsmonitor on gets no daemon
+  started by a hook. `GIT_NO_LAZY_FETCH=1` keeps a partial clone from fetching
+  missing objects over the network and writing packs; a command that needs them
+  fails instead. Clean filters you configured still run when `git status`
+  compares a file. The starting budgets are 5 seconds for SessionStart and Stop,
+  and 2 seconds for UserPromptSubmit, PostToolUse and Antigravity's
+  PreInvocation, which runs before every model call. They are ceilings, to be
+  replaced by measured values; the normal path has to be much faster. AfterWrite
+  has 60 seconds, most of them for your own script (see [Project
+  hooks](#project-hooks)).
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
   1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, for hangs the
@@ -874,6 +884,109 @@ digests run before the state's lock, only when the state can be used, and within
 a second and the call's budget, so a slow one costs the turn no other context.
 In a checkout of 50,000 tracked files, 5,000 of them Markdown, with four
 changed, it took about 50 ms with warm caches (measured by hand).
+
+### Project hooks
+
+A sidecar can bring scripts of yours that run in its project alone, whichever of
+the three agents works there. They are executable files with fixed names in the
+sidecar's `.sidecar/hooks/`; the manifest does not list them. `after-write`
+formats what an agent wrote. `before-stop`, a check before a turn ends, can be
+approved already, but no event runs it yet. `setup` does not register AfterWrite
+yet either.
+
+- **Approval.** `oss-sidecar approve`, run in a linked checkout at a terminal,
+  shows the scripts and what agreeing to them means, asks, and copies the bytes
+  it showed to `oss-sidecar/hooks/` in the common Git directory. Hooks run only
+  those copies, so a changed script goes on running as it was approved until the
+  next approval. One that is gone from the sidecar no longer runs, approved or
+  not. An approval replaces both copies, so one that finds no script takes the
+  approval back. It asks only when a script differs from its copy, and refuses a
+  symlink, a file that is not executable, and one that is not UTF-8 text, which
+  it could not show. The text is shown with its line ends and tabs, and any
+  other control character escaped. A failure on the way tells which copies were
+  made or removed until then. A `link` to another path, also that of the same
+  sidecar after a move, and `unlink` remove the copies. `doctor` reports a
+  script that is not approved as it is, or that `approve` would refuse.
+- **What you agree to.** Code in the checkout then runs by itself, without the
+  agent's permission checks, in all worktrees of the clone and in every session
+  there, one started only to read included. The scripts call what an agent or a
+  pulled branch can change, such as a check script, `build.rs` or a tool in
+  `target/`; `rustfmt` too can be a program of the checkout's, by `path` in
+  `rust-toolchain.toml` (measured). They run outside Codex's sandbox and can
+  write the home directory and `.git/` (measured). A script that starts itself
+  again under `codex sandbox` writes only in the checkout and the temporary
+  directories and has no network, but reads files anywhere (measured with
+  codex-cli 0.180.0). The approval keeps an ordinary edit of the sidecar from
+  changing what runs. It is no protection from the code in the checkout: look at
+  other people's branches in a clone where nothing is approved.
+- **Why `.git/`.** Codex's sandbox stops writes there (measured), and Claude
+  Code asks or has a classifier decide, unless it runs `bypassPermissions`
+  (docs). Antigravity can write it, but whoever can already runs commands
+  through `core.fsmonitor` or a Git hook.
+- **`after-write`** runs once for each regular file that a file tool wrote, at
+  the root of the worktree that the file is in, wherever the session is. A file
+  in another repository inside the checkout goes by that repository's link, and
+  so usually by none. The script gets the file's absolute path as its argument,
+  its content on stdin, and `OSS_SIDECAR_AGENT` as `claude`, `codex` or
+  `antigravity`; it prints the content that the file should have. It runs with
+  the hook's environment, without the variables that choose a Git repository.
+  What a shell command wrote is not formatted, since the payloads do not name
+  it. Nor are `.codex/config.toml`, of which the tool keeps a digest, and
+  `.claude/settings.local.json`, which Claude Code saves whenever it likes, both
+  in upper or lower case.
+- **The tool writes the file, not the script.** It writes the output to a new
+  file in the common Git directory, so that a hook cut off there leaves nothing
+  in the checkout, and then puts it in place by one rename, only if the file
+  still holds what the script got; otherwise it runs the script again with the
+  new content, up to five times. A save between that comparison and the rename
+  right after it is still lost, and so is one that size and times do not show:
+  of the same length, within the same tick of the file system's clock. A
+  worktree on another file system than the Git directory is not formatted, which
+  is logged. A symlink that took the place of the file, or of a directory on the
+  way to it, meanwhile is not followed. A formatter that writes for itself can
+  lose what another writer put there meanwhile: in 150 runs timed for that, it
+  did in 23, and one that compares first in none (measured with a prototype).
+  `rustfmt`, given a `mod.rs`, also rewrites the files of its child modules
+  (measured).
+- **What a rename does not keep.** The file is a new one with the old
+  permissions: a hard link to it keeps the old content, and extended attributes,
+  such as Finder tags, and access control lists are gone. An edit by Claude Code
+  2.1.358 lost the hard link and an extended attribute too, while Codex's
+  `apply_patch` (0.180.0) kept both (measured on macOS).
+- **The output counts once the script exits.** What a process it left behind
+  prints later is not waited for, so the script has to wait for all that writes
+  its output.
+- **A failure is quiet.** A script that fails or prints nothing leaves the file
+  as it is, and nobody is told: a file half written fails again and again. One
+  that cannot start, that exits with 126 or 127, as a shell does for a command
+  it cannot run, or that runs out of time is logged for `doctor`. That a file
+  was formatted is not told to the model either, so its next edit can fail once
+  on the old text.
+- **Time.** The files of one tool call share the 60 seconds, less 5 that the
+  hook keeps to stop a script and to log it. A script stays in the hook's
+  process group, unlike the Git commands, since Codex ends a hook by killing
+  that group (measured), and a script in a session of its own would go on. At
+  its limit the hook ignores SIGTERM, sends that to the group, and then SIGKILL
+  to the script. What the script started and ignores SIGTERM goes on: SIGKILL to
+  the group would end the hook before it answered. Where the hook does not lead
+  its group, only the script is stopped.
+- **Off for one session.** Started with `OSS_SIDECAR_PROJECT_HOOKS=off`, a
+  session runs none of these scripts, and the tool's other hooks go on, for work
+  such as a review that should change nothing. The variable reached the hooks of
+  Codex and Antigravity (measured); for Claude Code that is from its docs. When
+  Antigravity connects to a shared server, the value is that of the server's
+  start (measured).
+
+Not chosen:
+
+- Hooks written into each checkout: every worktree would need them, Codex would
+  need the checkout's trust, and `.agents/hooks.json` may be the project's own.
+- A command in `.git/config`: smaller, but the script would not reach another
+  machine or a new clone.
+- A digest of the approved script instead of a copy: the file could change
+  between the comparison and the run, and any edit would stop the hook.
+- Wrapping each script in `codex sandbox` by the tool: where caches have to go
+  differs by project, so a script does that for itself.
 
 ## Codex write access
 
@@ -2085,6 +2198,7 @@ oss-sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]
                                                            add a manifest to an existing sidecar and link it
 oss-sidecar link [<checkout>] [--allow-name]               create or repair the connection (idempotent)
 oss-sidecar unlink [--dry-run]                             remove the clone's link and the items the tool owns
+oss-sidecar approve                                        show the sidecar's hook scripts, ask, and let hooks run them here
 oss-sidecar doctor [--global]                              check the manifest, link, ignore rules, ownership records,
                                                            unfinished unlinks, the sidecar's own ignore rules and visibility,
                                                            hook registration, Codex write access, handoff and translations
@@ -2205,6 +2319,12 @@ oss-sidecar --version                                      print the version
   from `"$HOME"` when it is under the home directory, so the snippet suits any
   user name, and in full when `HOME` is empty or unset. Applying it is yours
   (invariant 5).
+
+- **`approve`** lets hooks run the scripts of the sidecar in this clone, as
+  under [Project hooks](#project-hooks). The scripts and the question go to
+  stderr. It exits 2 and changes nothing when the answer is not yes, when it
+  would have to ask and there is no terminal, and when the link changed while it
+  asked.
 
 - **`where`** serves scripts in the sidecar. `where store` prints the sidecar's
   root, from the sidecar or from a linked checkout. `where public` prints the
@@ -2341,8 +2461,9 @@ oss-sidecar --version                                      print the version
   as a negation in a `.gitignore`. Run in a linked checkout, it checks the link
   and whether Git runs the guard's hooks there. When the link checks out, it
   also checks the sidecar, whether `link` has verified it, without which the
-  guard stops every commit, each reachable worktree's connection items against
-  the ownership records, the settings file Claude Code reads, and what Codex
+  guard stops every commit, whether the sidecar's hook scripts are approved as
+  they are, each reachable worktree's connection items against the ownership
+  records, the settings file Claude Code reads, and what Codex
   trusts and loads in those worktrees (see
   [Keeping `.codex/` the tool's own](#keeping-codex-the-tools-own)). When a
   record or Git's answer for one of the worktrees cannot be read, it leaves the
@@ -2579,6 +2700,8 @@ oss-sidecar --version                                      print the version
 - **`pre-push` on long histories**: how the current hook does over the whole
   history with no public ref, and with a destination ref holding a long history
   that no public ref does.
+- **Project hooks**: AfterWrite in a session of any agent, as registered; the
+  measurements under [Project hooks](#project-hooks) used hooks made for them.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.

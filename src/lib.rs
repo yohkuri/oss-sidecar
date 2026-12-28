@@ -9,6 +9,7 @@
 compile_error!("oss-sidecar must be built with panic = \"unwind\"");
 
 pub mod agents;
+pub mod approval;
 pub mod base;
 pub mod cli;
 pub mod codex;

@@ -23,6 +23,12 @@ pub enum Agent {
 /// ceilings until measured.
 const SESSION_BUDGET: Duration = Duration::from_secs(5);
 const DEFAULT_BUDGET: Duration = Duration::from_secs(2);
+/// The user's own scripts take most of it.
+const AFTER_WRITE_BUDGET: Duration = Duration::from_secs(60);
+
+/// The event that runs the user's `after-write` for the files of a tool call:
+/// the tool's own name, for a hook of its own at PostToolUse.
+pub const AFTER_WRITE: &str = "AfterWrite";
 
 /// How far the agent's own timeout sits above the budget, as a backstop.
 const TIMEOUT_MARGIN: u64 = 2;
@@ -362,6 +368,7 @@ fn patch_failed(response: &str) -> bool {
 pub fn budget(event: &str) -> Duration {
     match event {
         "SessionStart" | "Stop" => SESSION_BUDGET,
+        AFTER_WRITE => AFTER_WRITE_BUDGET,
         _ => DEFAULT_BUDGET,
     }
 }
@@ -383,6 +390,7 @@ mod tests {
         assert_eq!(timeout("Stop"), 7);
         assert_eq!(timeout("UserPromptSubmit"), 4);
         assert_eq!(timeout("PreInvocation"), 4);
+        assert_eq!(timeout(AFTER_WRITE), 62);
     }
 
     #[test]

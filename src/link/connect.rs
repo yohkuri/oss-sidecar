@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 
 use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
+use crate::approval::{self, SCRIPTS, approved_path};
 use crate::base::posix_path::{basename, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::settings::{self, Changed, Deny, Settings};
@@ -157,6 +158,12 @@ pub fn link(
         // record of that is gone, and soon nothing else names it.
         if let Some(linked) = &linked {
             records.change_common(|record| record.plan_store(linked))?;
+        }
+        // Approved from that one, so not to run under this one.
+        for script in approval::withdraw(&checkout.common_dir, &SCRIPTS)? {
+            let (name, path) = (crate::NAME, approved_path(&checkout.common_dir, script));
+            let why = format!("{path}: approved for the link before; run {name} approve again");
+            report.add("removed", why);
         }
         git.config_set(top, STORE_KEY, store)?;
         report.add("set", format!("{STORE_KEY} = {store}"));

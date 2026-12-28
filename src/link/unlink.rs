@@ -12,6 +12,7 @@ use super::connect::{
     remove_config, report_settings, settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
+use crate::approval::{self, SCRIPTS};
 use crate::base::posix_path::join;
 use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
@@ -88,6 +89,14 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
                 git.config_unset(top, &key)?;
             }
             report.did(Action::Unset, key);
+        }
+        let common_dir = &checkout.common_dir;
+        let approved = match report.dry_run {
+            true => approval::copies(common_dir, &SCRIPTS)?,
+            false => approval::withdraw(common_dir, &SCRIPTS)?,
+        };
+        for name in approved {
+            report.did(Action::Removed, approval::approved_path(common_dir, name));
         }
         let per_worktree = match &checkout.main {
             Some(main) => settings::per_worktree(main, home)?,

@@ -5,12 +5,12 @@ mod support;
 
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::time::Duration;
 
 use support::fresh::Fresh;
 use support::linked::{Linked, put};
-use support::{ctrl_c, ended, executable, gone, written};
+use support::{ctrl_c, ended, executable, gone, start_job, written};
 
 /// Has the command run `ssh`, as the shell script `body`: the checkout's
 /// remote names an SSH alias.
@@ -18,17 +18,6 @@ fn ssh(fx: &Linked, body: &str) {
     let url = "gh:example/foo.git";
     fx.git(&["-C", "foo", "remote", "set-url", "origin", url]);
     executable(&fx.at("bin/ssh"), &format!("#!/bin/sh\n{body}\n"), 0o755);
-}
-
-/// Starts `command` as a shell starts a job: in a process group of its own.
-fn start(command: &mut Command) -> Child {
-    command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
 }
 
 /// Asserts that `child` exits 130 soon, saying nothing.
@@ -54,7 +43,7 @@ fn a_child_in_a_session_of_its_own_is_stopped_with_its_own() {
              echo $$ > '{pid}'; wait; /bin/sleep 30"
         );
         ssh(&fx, &script);
-        let child = start(&mut fx.command(".", &["new", "foo"]));
+        let child = start_job(&mut fx.command(".", &["new", "foo"]));
         let pids = [&pid, &below].map(|file| written(file));
         ctrl_c(&child);
         interrupted(child);
@@ -74,7 +63,7 @@ fn what_a_child_that_ends_with_the_command_leaves_is_stopped() {
          /bin/sleep 0.3; kill -INT $PPID"
     );
     ssh(&fx, &script);
-    let child = start(&mut fx.command(".", &["new", "foo"]));
+    let child = start_job(&mut fx.command(".", &["new", "foo"]));
     let below = written(&below);
     interrupted(child);
     assert!(gone(below));
@@ -89,7 +78,7 @@ fn a_sidecar_being_made_is_removed() {
         "pre-commit",
         &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"),
     );
-    let child = start(&mut fx.command(".", &["new", "foo"]));
+    let child = start_job(&mut fx.command(".", &["new", "foo"]));
     let hook = written(&pid);
     assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
     ctrl_c(&child);
@@ -108,7 +97,7 @@ fn git_removes_its_lock_file_when_only_the_command_is_interrupted() {
          : > \"$0.lock\"; echo $$ > '{pid}'; while :; do /bin/sleep 0.05; done;; esac"
     );
     let git = fx.git_after("wrapped", &first);
-    let child = start(
+    let child = start_job(
         fx.command(".", &["new", "foo"])
             .env("PATH", format!("{git}:{}", fx.at("bin"))),
     );
@@ -127,7 +116,7 @@ fn a_child_without_a_time_limit_is_stopped_after_it_closed_its_output() {
         "case \"$*\" in *commit*) exec >&- 2>&-; echo $$ > '{pid}'; exec /bin/sleep 30;; esac"
     );
     let git = fx.git_after("wrapped", &first);
-    let child = start(
+    let child = start_job(
         fx.command(".", &["new", "foo"])
             .env("PATH", format!("{git}:{}", fx.at("bin"))),
     );
@@ -153,7 +142,7 @@ fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
     let git = fx.git_after("wrapped", &first);
     let mut command = fx.command(".", &["new", "foo"]);
     fx.identify();
-    let child = start(command.env("PATH", format!("{git}:{}", fx.at("bin"))));
+    let child = start_job(command.env("PATH", format!("{git}:{}", fx.at("bin"))));
     written(&asked);
     // Time to come to the lock, though SIGINT does the same before it.
     std::thread::sleep(Duration::from_millis(300));
@@ -172,7 +161,7 @@ fn a_visibility_check_ends_with_its_gh_and_nothing_is_written() {
     let pid = fx.at("pid");
     let gh = format!("#!/bin/sh\necho $$ > '{pid}'\nexec /bin/sleep 30\n");
     executable(&fx.at("bin/gh"), &gh, 0o755);
-    let child = start(&mut fx.command(".", &["adopt", "foo-local", "foo"]));
+    let child = start_job(&mut fx.command(".", &["adopt", "foo-local", "foo"]));
     let gh = written(&pid);
     ctrl_c(&child);
     interrupted(child);
@@ -189,7 +178,7 @@ fn a_signal_to_end_stops_the_child_and_undoes_too() {
         let pid = fx.at("pid");
         // In a session of its own, before the sidecar is made.
         ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
-        let child = start(&mut fx.command(".", &["new", "foo"]));
+        let child = start_job(&mut fx.command(".", &["new", "foo"]));
         let held = written(&pid);
         kill(&child, signal);
         interrupted_with(status, child);
@@ -202,7 +191,7 @@ fn a_signal_to_end_stops_the_child_and_undoes_too() {
             "pre-commit",
             &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"),
         );
-        let child = start(&mut fx.command(".", &["new", "foo"]));
+        let child = start_job(&mut fx.command(".", &["new", "foo"]));
         written(&pid);
         kill(&child, signal);
         interrupted_with(status, child);
@@ -234,7 +223,7 @@ fn a_command_started_with_the_signals_ignored_goes_on() {
             Ok(())
         });
     }
-    let child = start(&mut command);
+    let child = start_job(&mut command);
     written(&pid);
     ctrl_c(&child);
     kill(&child, libc::SIGTERM);
@@ -256,7 +245,7 @@ fn codex_is_not_started_after_an_interrupted_check() {
     fs::remove_file(&started).unwrap();
 
     ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
-    let child = start(&mut fx.command("foo", &["codex"]));
+    let child = start_job(&mut fx.command("foo", &["codex"]));
     let ssh = written(&pid);
     ctrl_c(&child);
     interrupted(child);

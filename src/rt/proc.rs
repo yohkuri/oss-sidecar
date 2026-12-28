@@ -247,7 +247,7 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
 }
 
 /// The exit status, or the negated signal.
-fn code(status: ExitStatus) -> i32 {
+pub(super) fn code(status: ExitStatus) -> i32 {
     status
         .code()
         .or_else(|| status.signal().map(|signal| -signal))
@@ -437,17 +437,13 @@ fn stop(child: &mut Child, own_session: bool, watch: Option<&Watch>) -> Option<E
     tests::event(tests::Event::Stopping);
     let pid = child.id() as libc::pid_t;
     let target = if own_session { -pid } else { pid };
-    let settled = || {
-        pause_until(Some(Instant::now() + GRACE), || {
-            Ok(exited(pid, false)?.then_some(()))
-        })
-    };
+    let settled = || exits_by(pid, Some(Instant::now() + GRACE));
     signal(target, libc::SIGTERM);
     let _ = settled();
     // The group may outlive its leader, so SIGKILL goes to it either way.
     signal(target, libc::SIGKILL);
     let status = match settled() {
-        Ok(Some(())) if watch.is_none_or(|watch| watch.release(child.id())) => child.wait().ok(),
+        Ok(true) if watch.is_none_or(|watch| watch.release(child.id())) => child.wait().ok(),
         _ => None,
     };
     #[cfg(test)]
@@ -460,6 +456,12 @@ fn stop(child: &mut Child, own_session: bool, watch: Option<&Watch>) -> Option<E
 pub(super) fn signal(target: libc::pid_t, signal: libc::c_int) {
     // SAFETY: a plain system call.
     unsafe { libc::kill(target, signal) };
+}
+
+/// Whether the child `pid` exits before `limit`, if any, without reaping it.
+pub(super) fn exits_by(pid: libc::pid_t, limit: Option<Instant>) -> io::Result<bool> {
+    let ended = pause_until(limit, || Ok(exited(pid, false)?.then_some(())))?;
+    Ok(ended.is_some())
 }
 
 /// Whether the child `pid` has exited, seen without reaping it; with
