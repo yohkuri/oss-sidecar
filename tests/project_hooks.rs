@@ -418,24 +418,22 @@ fn a_later_file_goes_by_what_is_there_then() {
 fn the_settings_that_connect_the_agents_are_left_alone() {
     let fx = approved(CAPITALS);
     let files = [".codex/config.toml", ".claude/settings.local.json"];
-    let before = files.map(|file| fx.read(&format!("foo/{file}")));
-    after_write(&fx, "codex", "foo", &files);
-    // Nor by a name in another case, where that leads to them.
-    let upper = files.map(str::to_uppercase);
-    let paths = upper.each_ref().map(|file| fx.at(&format!("foo/{file}")));
-    let others = !fx.exists(&format!("foo/{}", upper[0]));
-    if others {
-        paths.iter().for_each(|path| put(path, "text\n"));
-    }
-    after_write(&fx, "codex", "foo", &upper.each_ref().map(String::as_str));
-    assert_eq!(files.map(|file| fx.read(&format!("foo/{file}"))), before);
-    if others {
-        // Those are files like any other.
-        assert!(
-            paths
-                .iter()
-                .all(|path| fs::read(path).unwrap() == b"TEXT\n")
-        );
+    let held = |files: &[String]| -> Vec<String> {
+        let read = |file| fx.read(&format!("foo/{file}"));
+        files.iter().map(read).collect()
+    };
+    // Also in another case, which leads to them where it does not matter.
+    for files in [files.map(str::to_owned), files.map(str::to_uppercase)] {
+        for file in &files {
+            if !fx.exists(&format!("foo/{file}")) {
+                put(&fx.at(&format!("foo/{file}")), "text\n");
+            }
+        }
+        put(&fx.at("foo/a.txt"), "text\n");
+        let before = held(&files);
+        after_write(&fx, "codex", "foo", &[&files[0], &files[1], "a.txt"]);
+        assert_eq!(held(&files), before);
+        assert_eq!(fx.read("foo/a.txt"), "TEXT\n");
     }
 }
 

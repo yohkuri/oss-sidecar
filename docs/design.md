@@ -932,19 +932,22 @@ yet either.
   the hook's environment, without the variables that choose a Git repository.
   What a shell command wrote is not formatted, since the payloads do not name
   it. Nor are `.codex/config.toml`, of which the tool keeps a digest, and
-  `.claude/settings.local.json`, which Claude Code saves whenever it likes.
+  `.claude/settings.local.json`, which Claude Code saves whenever it likes, both
+  in upper or lower case.
 - **The tool writes the file, not the script.** It writes the output to a new
   file in the common Git directory, so that a hook cut off there leaves nothing
   in the checkout, and then puts it in place by one rename, only if the file
   still holds what the script got; otherwise it runs the script again with the
   new content, up to five times. A save between that comparison and the rename
-  right after it is still lost. A worktree on another file system than the Git
-  directory is not formatted, which is logged. A symlink that took the place of
-  the file, or of a directory on the way to it, meanwhile is not followed. A
-  formatter that writes for itself can lose what another writer put there
-  meanwhile: in 150 runs timed for that, it did in 23, and one that compares
-  first in none (measured with a prototype). `rustfmt`, given a `mod.rs`, also
-  rewrites the files of its child modules (measured).
+  right after it is still lost, and so is one that size and times do not show:
+  of the same length, within the same tick of the file system's clock. A
+  worktree on another file system than the Git directory is not formatted, which
+  is logged. A symlink that took the place of the file, or of a directory on the
+  way to it, meanwhile is not followed. A formatter that writes for itself can
+  lose what another writer put there meanwhile: in 150 runs timed for that, it
+  did in 23, and one that compares first in none (measured with a prototype).
+  `rustfmt`, given a `mod.rs`, also rewrites the files of its child modules
+  (measured).
 - **What a rename does not keep.** The file is a new one with the old
   permissions: a hard link to it keeps the old content, and extended attributes,
   such as Finder tags, and access control lists are gone. An edit by Claude Code

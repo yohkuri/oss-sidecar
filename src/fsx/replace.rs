@@ -63,15 +63,7 @@ impl Dir {
                 }
                 _ => None,
             };
-            if self.content_of(name)? != old {
-                continue;
-            }
-            // Last, so that it also tells of a change since that was read.
-            let unchanged = match (&before, &self.stat_of(name)?) {
-                (Some(before), Some(now)) => before.unchanged(now),
-                (before, now) => before.is_none() && now.is_none(),
-            };
-            if !unchanged {
+            if !self.is_still(name, old.as_deref(), before.as_ref())? {
                 continue;
             }
             if let Some(prepared) = prepared {
@@ -106,6 +98,24 @@ impl Dir {
     pub fn replace(&self, name: Component, content: &[u8]) -> io::Result<()> {
         let mode = self.stat_of(name)?.map(|stat| stat.mode());
         self.prepare(content, mode)?.rename_to(name)
+    }
+
+    /// Whether the file `name` holds what it did when `old` was read, and is
+    /// what it was when `before` was looked at after that; None is no file.
+    fn is_still(
+        &self,
+        name: Component,
+        old: Option<&[u8]>,
+        before: Option<&Stat>,
+    ) -> io::Result<bool> {
+        if old.is_some() != before.is_some() || self.content_of(name)?.as_deref() != old {
+            return Ok(false);
+        }
+        // Last, so that it also tells of a change since that was read.
+        Ok(match (before, self.stat_of(name)?) {
+            (Some(before), Some(now)) => before.unchanged(&now),
+            (before, now) => before.is_none() && now.is_none(),
+        })
     }
 
     /// What the regular file `name` holds, None when there is none.
@@ -333,22 +343,71 @@ mod tests {
         assert_eq!(mode(&path), 0o640);
         assert!(names(&dir.at("staging")).is_empty());
         fs::write(&path, "text").unwrap();
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } != 0 {
-            // What cannot be put in place does not stay behind.
-            let access = |bits| Permissions::from_mode(bits);
-            fs::set_permissions(dir.at("files"), access(0o500)).unwrap();
-            let edited = edit(None);
-            fs::set_permissions(dir.at("files"), access(0o700)).unwrap();
-            assert_eq!(edited.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-            assert_eq!(fs::read(&path).unwrap(), b"text");
-            assert!(names(&dir.at("staging")).is_empty());
-        }
         // Where nothing can be staged, nothing is written beside the file.
         fs::remove_dir(dir.at("staging")).unwrap();
         assert!(edit(None).is_err());
         assert_eq!(names(&dir.at("files")), ["file"]);
         assert_eq!(fs::read(&path).unwrap(), b"text");
+    }
+
+    #[test]
+    fn what_cannot_be_put_in_place_does_not_stay_behind() {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at("staging")).unwrap();
+        fs::create_dir_all(dir.at("files/taken")).unwrap();
+        let [staging, files] = ["staging", "files"].map(|name| Dir::open(&dir.at(name)).unwrap());
+        let prepared = staging.prepare(b"text", None).unwrap();
+        assert_eq!(names(&dir.at("staging")).len(), 1);
+        // A file is not renamed over a directory.
+        let placed = prepared.rename_into(&files, Component::of("taken"));
+        assert!(placed.is_err());
+        assert!(names(&dir.at("staging")).is_empty());
+        assert_eq!(names(&dir.at("files")), ["taken"]);
+    }
+
+    #[test]
+    fn a_file_is_still_the_same_only_if_nothing_about_it_changed() {
+        let dir = TestDir::new();
+        let open = Dir::open(dir.path()).unwrap();
+        let (name, path) = (Component::of("file"), dir.at("file"));
+        // Whether it is, when it held `old` at first, then `before` became of
+        // it, and `after` once it was looked at.
+        let still = |old: Option<&str>, before: &dyn Fn(), after: &dyn Fn()| {
+            let _ = fs::remove_file(&path);
+            if let Some(text) = old {
+                fs::write(&path, text).unwrap();
+                fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+            }
+            before();
+            let stat = open.stat_of(name).unwrap();
+            after();
+            let old = old.map(str::as_bytes);
+            open.is_still(name, old, stat.as_ref()).unwrap()
+        };
+        let nothing = || ();
+        let write = |text: &str| fs::write(&path, text).unwrap();
+        let remove = || fs::remove_file(&path).unwrap();
+        let replace = || {
+            fs::write(dir.at("new"), "text").unwrap();
+            fs::rename(dir.at("new"), &path).unwrap();
+        };
+        let executable = || fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+        assert!(still(Some("text"), &nothing, &nothing));
+        assert!(still(None, &nothing, &nothing));
+        // The permissions that it has by then are kept.
+        assert!(still(Some("text"), &executable, &nothing));
+
+        assert!(!still(Some("text"), &nothing, &|| write("TEXT")));
+        assert!(!still(Some("text"), &nothing, &replace));
+        assert!(!still(Some("text"), &nothing, &executable));
+        assert!(!still(Some("text"), &nothing, &remove));
+        assert!(!still(None, &nothing, &|| write("text")));
+        // It came or went between the two looks.
+        assert!(!still(Some("text"), &|| write("TEXT"), &nothing));
+        assert!(!still(Some("text"), &remove, &nothing));
+        assert!(!still(Some("text"), &remove, &|| write("text")));
+        assert!(!still(None, &|| write("text"), &nothing));
+        assert!(!still(None, &|| write("text"), &remove));
     }
 
     #[test]

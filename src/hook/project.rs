@@ -23,7 +23,7 @@ use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
 use crate::base::posix_path::{basename, dirname, join};
 use crate::connection::{codex, settings};
-use crate::fsx::{Component, Dir, Edit, FileType, path_kind, same_path};
+use crate::fsx::{Component, Dir, Edit, FileType, path_kind};
 use crate::git::{Git, environment_fetching};
 use crate::rt::script::{self, Script};
 
@@ -89,14 +89,10 @@ fn find<'f>(
         return Ok(None);
     };
     // The tool keeps a digest of the one, and Claude Code saves the other
-    // whenever it likes. The file system may ignore the case of a name; the
-    // name itself is looked at first, since a save meanwhile makes another
-    // file of it.
+    // whenever it likes. By name alone, since a save makes another file of
+    // it, and in any case, which the file system may ignore.
     let theirs = [codex::CONFIG_PATH, settings::PATH].map(|path| join(&found.top, path));
-    if theirs
-        .iter()
-        .any(|path| path == file || same_path(path, file).unwrap_or(false))
-    {
+    if theirs.iter().any(|path| path.eq_ignore_ascii_case(file)) {
         return Ok(None);
     }
     let formatter = match known.entry(found.top.clone()) {
@@ -162,9 +158,13 @@ impl Formatter {
         let own = Dir::open_under(&self.common_dir, &[OWN], None).map_err(failed)?;
         // It was a real path: a symlink on the way took the place of a
         // directory since, and is not followed.
-        let parents = dirname(file).split('/').filter(|name| !name.is_empty());
+        let parent = dirname(file);
+        // Git may write the root in another case than the file has it.
+        let below = parent.strip_prefix(&self.top);
+        let (root, below) = below.map_or(("/", parent), |below| (&self.top, below));
+        let parents = below.split('/').filter(|name| !name.is_empty());
         let parents: Vec<Component> = parents.map(Component::of).collect();
-        let dir = Dir::open_under("/", &parents, None).map_err(failed)?;
+        let dir = Dir::open_under(root, &parents, None).map_err(failed)?;
         let change = |content: Option<&[u8]>| {
             let Some(content) = content else {
                 return (Edit::Keep, Ok(()));
