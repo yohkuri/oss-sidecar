@@ -983,11 +983,11 @@ ends.
 - **`before-stop`** runs at the root of the session's worktree when a turn ends,
   with nothing on stdin, no argument and the environment that `after-write`
   gets. Exit 0 passes. Any other exit makes the turn go on once, with the last
-  4,000 bytes of what the script printed, on stdout and stderr, as the reason.
-  The text calls it output rather than instructions, since Codex hands the
-  reason on as a message of the user's, and asks the model to leave alone what
-  its changes did not break, since another session may be at work in the same
-  worktree.
+  4,000 bytes of what the script printed, on stdout and stderr, as the reason,
+  without colors and other control characters. The text calls it output rather
+  than instructions, since Codex hands the reason on as a message of the user's,
+  and asks the model to leave alone what its changes did not break, since
+  another session may be at work in the same worktree.
 - **When it runs.** Only when the worktree is not as it was before the script
   last ran: HEAD and what `git status` prints, the content, permissions and
   target of each changed or untracked file, and the approved script. So a turn

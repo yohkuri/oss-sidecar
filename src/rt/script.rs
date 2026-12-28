@@ -98,8 +98,9 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     })
 }
 
-/// The last lines of what `file` holds, at most `limit` bytes of them. Only
-/// a line that is longer by itself is cut, between two characters.
+/// The last lines of what `file` holds, at most `limit` bytes of them, as
+/// [`plain`] text. Only a line that is longer by itself is cut, between two
+/// characters.
 pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
     let start = file.seek(SeekFrom::End(0))?.saturating_sub(limit);
     // With the byte before, which tells whether a line starts there.
@@ -119,7 +120,31 @@ pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
             }
         };
     }
-    Ok(String::from_utf8_lossy(rest).into_owned())
+    Ok(plain(&String::from_utf8_lossy(rest)))
+}
+
+/// `text` without what only a terminal understands: the sequences that start
+/// with ESC, such as those for colors, which `rustfmt --check` prints into a
+/// file too, and the control characters but line feeds and tabs.
+fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
+                // One that names a character set has it after.
+                Some('(' | ')') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\n' | '\t' => plain.push(c),
+            c if c.is_control() => {}
+            c => plain.push(c),
+        }
+    }
+    plain
 }
 
 /// Stops the script and what it started: SIGTERM to the whole group, which
@@ -185,5 +210,7 @@ mod tests {
             );
         }
         assert_eq!(tail_of(b"a\xffb", 10), "a\u{fffd}b");
+        let colored = b"\x1b[31m-fn  a\x1b(B\x1b[m\r\n\tb\x07\x1b[1;32m";
+        assert_eq!(tail_of(colored, 100), "-fn  a\n\tb");
     }
 }
