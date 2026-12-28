@@ -9,31 +9,29 @@
 //! one that could not run, or ran out of time, is logged for `doctor`. See
 //! "Project hooks" in docs/design.md.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
-use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use super::translations::time_for;
-use super::workspace::{Found, find_link, home, verify};
+use super::workspace::{Found, find_link, home, verify, written_files};
 use super::{Call, Result, log};
 use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
-use crate::base::posix_path::{basename, dirname, join, realpath};
+use crate::base::posix_path::{basename, dirname, join};
 use crate::connection::{codex, settings};
 use crate::fsx::{Component, Dir, Edit, FileType, path_kind};
 use crate::git::{Git, environment_fetching};
-use crate::rt::script::{self, Script, Streams};
+use crate::rt::script::{self, Script};
 
 /// Turns the project's hooks off for a session that is started with it as
 /// `off`, such as one that only reviews.
 const SWITCH: &str = "OSS_SIDECAR_PROJECT_HOOKS";
 /// Tells the script which agent the call is from.
 const AGENT: &str = "OSS_SIDECAR_AGENT";
-/// The time that the scripts leave the call to stop one and to log it.
-const RESERVE: Duration = Duration::from_secs(5);
 const OUT_OF_TIME: &str = "ran out of time";
 
 /// Formats each file that the tool call in `payload` wrote, in the worktree
@@ -50,21 +48,16 @@ pub(super) fn after_write(
     }
     let agent = call.agent;
     let candidates = agent.workspaces(payload, env, cwd);
-    let base = candidates.first().map_or(cwd, String::as_str);
-    let files = written_files(&agent.written(payload), base);
-    // The script gets the user's own environment, without what the tool sets
-    // for its own Git commands.
-    let mut env_for_script = environment_fetching();
-    env_for_script.push((AGENT.into(), agent.name().into()));
-    let mut formatters = Vec::new();
+    // A tool call also names what it deleted or moved away.
+    let regular = |path: &str| matches!(path_kind(path), Ok(Some(FileType::RegularFile)));
+    let files = written_files(&agent.written(payload), &candidates, cwd, regular);
+    let mut formatters = BTreeMap::new();
     let mut failed = None;
     for file in &files {
-        // One that fails before its link is checked does not keep the others
-        // from being formatted, nor is it logged in the sidecar of another.
-        call.store = None;
-        let formatter = match find(call, git, env, &mut formatters, file, &env_for_script) {
+        let formatter = match find(call, git, env, &mut formatters, file) {
             Ok(Some(formatter)) => formatter,
             Ok(None) => continue,
+            // The others are formatted all the same.
             Err(e) => {
                 failed.get_or_insert(e);
                 continue;
@@ -73,25 +66,25 @@ pub(super) fn after_write(
         if let Err(why) = formatter.format(git, file) {
             let why = format!("{AFTER_WRITE} for {file}: {why}");
             let _ = log(git, &formatter.store, agent, &call.event, &why);
-            if time_for(git, Duration::MAX, RESERVE).is_none() {
+            if script::out_of_time(git.deadline()) {
                 break;
             }
         }
     }
-    call.store = None;
+    // Not logged: the files may be of several sidecars.
     failed.map_or(Ok(()), Err)
 }
 
-/// The formatter for `file`, by the worktree that it is in, out of `known`,
-/// which it joins there. None when nothing is to be run for the file.
-fn find<'f, 'e>(
+/// The formatter for `file`, out of those `known` by the root of their
+/// worktree, which it joins there. None when nothing is to be run for the
+/// file.
+fn find<'f>(
     call: &mut Call,
     git: &Git,
     env: &[(OsString, OsString)],
-    known: &'f mut Vec<(String, Option<Formatter<'e>>)>,
+    known: &'f mut BTreeMap<String, Option<Formatter>>,
     file: &str,
-    env_for_script: &'e [(OsString, OsString)],
-) -> Result<Option<&'f Formatter<'e>>> {
+) -> Result<Option<&'f Formatter>> {
     let Some(found) = find_link(git, &[dirname(file).to_owned()])? else {
         return Ok(None);
     };
@@ -101,35 +94,15 @@ fn find<'f, 'e>(
     if theirs.iter().any(|path| join(&found.top, path) == file) {
         return Ok(None);
     }
-    let index = match known.iter().position(|(top, _)| *top == found.top) {
-        Some(index) => index,
-        None => {
-            let formatter = formatter(call, git, env, &found, env_for_script)?;
-            known.push((found.top, formatter));
-            known.len() - 1
-        }
+    let formatter = match known.entry(found.top.clone()) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(new) => new.insert(formatter(call, git, env, &found)?),
     };
-    Ok(known[index].1.as_ref())
-}
-
-/// The real paths of the regular files among `written`, once each; a
-/// relative one is from `base`. A tool call also names what it deleted or
-/// moved away.
-fn written_files(written: &[&str], base: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for path in written {
-        if let Ok(real) = realpath(&join(base, path))
-            && matches!(path_kind(&real), Ok(Some(FileType::RegularFile)))
-            && !found.contains(&real)
-        {
-            found.push(real);
-        }
-    }
-    found
+    Ok(formatter.as_ref())
 }
 
 /// The approved `after-write` of a worktree.
-struct Formatter<'e> {
+struct Formatter {
     program: String,
     /// The worktree's root, where it runs.
     top: String,
@@ -137,19 +110,19 @@ struct Formatter<'e> {
     own: Dir,
     /// The sidecar, where failures are logged.
     store: String,
-    env: &'e [(OsString, OsString)],
+    /// The script's environment.
+    env: Vec<(OsString, OsString)>,
 }
 
 /// The formatter of the worktree `found`: None without an approved one, when
 /// the sidecar needs a newer tool, and when the link does not check out,
 /// which a notice then tells.
-fn formatter<'e>(
+fn formatter(
     call: &mut Call,
     git: &Git,
     env: &[(OsString, OsString)],
     found: &Found,
-    env_for_script: &'e [(OsString, OsString)],
-) -> Result<Option<Formatter<'e>>> {
+) -> Result<Option<Formatter>> {
     // First, since most calls end here.
     let Some(program) = approval::runnable(&found.common_dir, AFTER_WRITE) else {
         return Ok(None);
@@ -163,16 +136,19 @@ fn formatter<'e>(
     if target.manifest.newer() {
         return Ok(None);
     }
+    // The user's own, without what the tool sets for its own Git commands.
+    let mut env = environment_fetching();
+    env.push((AGENT.into(), call.agent.name().into()));
     Ok(Some(Formatter {
         program,
         top: found.top.clone(),
         own: Dir::open_under(&found.common_dir, &[OWN], None)?,
         store: target.store,
-        env: env_for_script,
+        env,
     }))
 }
 
-impl Formatter<'_> {
+impl Formatter {
     /// Puts what the script makes of `file` in its place. An error is why
     /// the script could not do its work, not that it failed.
     fn format(&self, git: &Git, file: &str) -> std::result::Result<(), String> {
@@ -181,41 +157,40 @@ impl Formatter<'_> {
         let edited = dir.edit_from(
             &self.own,
             Component::of(basename(file)),
-            |content| match content.map(|content| self.run(git, file, content)) {
-                Some(Ok(Some(new))) => (Edit::Write(new), Ok(())),
-                Some(Err(why)) => (Edit::Keep, Err(why)),
-                Some(Ok(None)) | None => (Edit::Keep, Ok(())),
+            |content| match content.map_or(Ok(Edit::Keep), |content| self.run(git, file, content)) {
+                Ok(edit) => (edit, Ok(())),
+                Err(why) => (Edit::Keep, Err(why)),
             },
         );
         edited.map_err(|e| e.to_string())?
     }
 
-    /// What the script prints for `file`, which holds `content`; None when
-    /// it failed or printed nothing, or when the sidecar has none by now.
-    fn run(
-        &self,
-        git: &Git,
-        file: &str,
-        content: &[u8],
-    ) -> std::result::Result<Option<Vec<u8>>, String> {
+    /// What the script makes of `file`, which holds `content`: nothing when
+    /// it fails or prints nothing, or when the sidecar has none by now.
+    fn run(&self, git: &Git, file: &str, content: &[u8]) -> std::result::Result<Edit, String> {
         if !approval::still_offered(&self.store, AFTER_WRITE) {
-            return Ok(None);
+            return Ok(Edit::Keep);
         }
         let failed = |e: io::Error| format!("could not run: {e}");
-        let (streams, stdout, stderr) = self.streams(content).map_err(failed)?;
+        let unnamed = || self.own.unnamed().map_err(failed);
+        let (mut stdin, stdout, stderr) = (unnamed()?, unnamed()?, unnamed()?);
+        let given = stdin.write_all(content).and_then(|()| stdin.rewind());
+        given.map_err(failed)?;
         let script = Script {
             program: &self.program,
             args: &[file],
             cwd: &self.top,
-            env: self.env,
+            env: &self.env,
+            stdin: &stdin,
+            stdout: &stdout,
+            stderr: &stderr,
         };
-        let limit = time_for(git, Duration::MAX, RESERVE).ok_or(OUT_OF_TIME)?;
-        let code = script::run(script, streams, limit).map_err(failed)?;
+        let code = script::run(git.deadline(), script).map_err(failed)?;
         match code.ok_or(OUT_OF_TIME)? {
-            0 => {
-                let new = read(stdout).map_err(failed)?;
-                Ok(Some(new).filter(|new| !new.is_empty()))
-            }
+            0 => match read(stdout).map_err(failed)? {
+                new if new.is_empty() => Ok(Edit::Keep),
+                new => Ok(Edit::Write(new)),
+            },
             // As a shell has it, what the script names cannot be run.
             code @ (126 | 127) => {
                 let said = read(stderr).map_err(failed)?;
@@ -224,23 +199,8 @@ impl Formatter<'_> {
                 let said = said.map_or_else(String::new, |said| format!(": {said}"));
                 Err(format!("exited with {code}{said}"))
             }
-            _ => Ok(None),
+            _ => Ok(Edit::Keep),
         }
-    }
-
-    /// The streams of a script that gets `content` on its stdin, and its
-    /// stdout and stderr to read.
-    fn streams(&self, content: &[u8]) -> io::Result<(Streams, File, File)> {
-        let mut stdin = self.own.unnamed()?;
-        stdin.write_all(content)?;
-        stdin.rewind()?;
-        let (stdout, stderr) = (self.own.unnamed()?, self.own.unnamed()?);
-        let streams = Streams {
-            stdin,
-            stdout: stdout.try_clone()?,
-            stderr: stderr.try_clone()?,
-        };
-        Ok((streams, stdout, stderr))
     }
 }
 

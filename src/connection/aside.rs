@@ -64,7 +64,7 @@ impl Aside {
                 made => break (number, made?),
             }
         };
-        if let Err(e) = from.rename_into(name, &place) {
+        if let Err(e) = from.rename_into(name, &place, name) {
             let _ = self.dir.remove_dir(Component::of(&number));
             return Err(match e.kind() {
                 io::ErrorKind::CrossesDevices => io::Error::new(

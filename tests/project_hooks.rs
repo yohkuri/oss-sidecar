@@ -10,11 +10,14 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use oss_sidecar::ownership;
 use serde_json::{Value, json};
 use support::fresh::Ran;
-use support::hook::{Fx, Out, run};
+use support::hook::{Fx, Out, ROOMY, run};
 use support::linked::{Linked, put};
-use support::{ended, executable, gone, mode, names, terminal, written};
+use support::{
+    ended, executable, gone, kill, kill_left, mode, names, start_job, terminal, written,
+};
 
 const SCRIPT: &str = "foo-local/.sidecar/hooks/after-write";
 const COPIES: &str = "foo/.git/oss-sidecar/hooks";
@@ -26,9 +29,14 @@ const RESERVE: u64 = 5000;
 
 /// Gives the sidecar the script `name`, which runs the shell lines `body`.
 fn script(fx: &Fx, name: &str, body: &str) {
-    let path = fx.at(&format!("foo-local/.sidecar/hooks/{name}"));
-    fs::create_dir_all(fx.at("foo-local/.sidecar/hooks")).unwrap();
-    executable(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
+    file(fx, name, &format!("#!/bin/sh\n{body}\n"));
+}
+
+/// Gives the sidecar the script `name` that holds `text`.
+fn file(fx: &Fx, name: &str, text: &str) {
+    let hooks = fx.at("foo-local/.sidecar/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    executable(&format!("{hooks}/{name}"), text, 0o755);
 }
 
 fn approve_command(fx: &Fx) -> Command {
@@ -38,6 +46,18 @@ fn approve_command(fx: &Fx) -> Command {
 /// Runs `approve` in the checkout at a terminal where `typed` was typed.
 fn approve(fx: &Fx, typed: &str) -> Ran {
     terminal::run(approve_command(fx), typed)
+}
+
+/// Runs `approve` as [`approve`] does, but answers yes only once `meanwhile`
+/// ran after the question.
+fn approve_while(fx: &Fx, meanwhile: impl FnOnce()) -> Ran {
+    let (child, said) = terminal::start(approve_command(fx), "");
+    terminal::wait_until("no question", || said.so_far().contains("[y/N]"));
+    meanwhile();
+    said.type_in("y\n");
+    let out = ended(child, Duration::from_secs(20));
+    let text = String::from_utf8(out.stdout).unwrap();
+    Ran::read(out.status.code(), &text, said.at_the_end())
 }
 
 /// Runs the command `name` in the checkout, with no terminal.
@@ -74,6 +94,13 @@ fn wrote(agent: &str, cwd: &str, paths: &[&str]) -> Value {
     let fields = fields.as_object().unwrap().clone();
     payload.as_object_mut().unwrap().extend(fields);
     payload
+}
+
+/// Writes the checkout's `a.txt`, and returns the payload in which
+/// Claude Code says so.
+fn a_write(fx: &Fx) -> Value {
+    put(&fx.at("foo/a.txt"), "text\n");
+    wrote("claude", &fx.at("foo"), &[&fx.at("foo/a.txt")])
 }
 
 /// The AfterWrite of `agent` in `cwd` for `paths`, which says nothing.
@@ -188,12 +215,8 @@ fn what_was_shown_is_approved_not_what_took_its_place_meanwhile() {
     let fx = Fx::new();
     script(&fx, "after-write", CAPITALS);
     let shown = fx.read(SCRIPT);
-    let (child, said) = terminal::start(approve_command(&fx), "");
-    terminal::wait_until("no question", || said.so_far().contains("[y/N]"));
-    script(&fx, "after-write", "exec /usr/bin/tr a-z z");
-    said.type_in("y\n");
-    let out = ended(child, Duration::from_secs(20));
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let ran = approve_while(&fx, || script(&fx, "after-write", "exec /usr/bin/tr a-z z"));
+    assert_eq!(ran.code, Some(0), "{ran:?}");
     assert_eq!(fx.read(COPY), shown);
     in_checkout(&fx, "doctor").says("unapproved", &["changed since"]);
 }
@@ -201,21 +224,13 @@ fn what_was_shown_is_approved_not_what_took_its_place_meanwhile() {
 #[test]
 fn an_approval_taken_back_meanwhile_does_not_come_back_unasked() {
     let fx = approved(CAPITALS);
-    let lock = fs::File::open(fx.at("foo/.git/oss-sidecar/lock")).unwrap();
-    lock.lock().unwrap();
-    let mut command = approve_command(&fx);
-    let child = command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let lock = ownership::lock(&fx.at("foo/.git")).unwrap();
+    let child = start_job(&mut approve_command(&fx));
     // Long enough for it to compare and wait for the lock; if it is not, the
     // copy is gone before it compares, and it has to ask.
     std::thread::sleep(Duration::from_secs(1));
     fs::remove_file(fx.at(COPY)).unwrap();
-    lock.unlock().unwrap();
+    drop(lock);
     let out = ended(child, Duration::from_secs(20));
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(!fx.exists(COPY));
@@ -238,13 +253,11 @@ fn a_failure_halfway_tells_what_was_approved() {
 fn a_link_that_goes_while_the_question_waits_leaves_nothing_approved() {
     let fx = Fx::new();
     script(&fx, "after-write", CAPITALS);
-    let (child, said) = terminal::start(approve_command(&fx), "");
-    terminal::wait_until("no question", || said.so_far().contains("[y/N]"));
-    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
-    said.type_in("y\n");
-    let out = ended(child, Duration::from_secs(20));
-    assert_eq!(out.status.code(), Some(2));
-    assert!(said.at_the_end().contains("the link changed meanwhile"));
+    let ran = approve_while(&fx, || {
+        assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+    });
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(ran.err.contains("the link changed meanwhile"), "{ran:?}");
     assert!(!fx.exists(COPIES));
 }
 
@@ -342,8 +355,7 @@ fn each_agents_written_file_is_formatted_in_its_worktree() {
 #[test]
 fn a_session_can_be_started_without_the_projects_hooks() {
     let fx = approved(CAPITALS);
-    put(&fx.at("foo/a.txt"), "text\n");
-    let payload = wrote("claude", &fx.at("foo"), &[&fx.at("foo/a.txt")]);
+    let payload = a_write(&fx);
     let with = |switch: &str| {
         let mut command = fx.command("claude", "AfterWrite", &fx.at("foo"));
         command.env("OSS_SIDECAR_PROJECT_HOOKS", switch);
@@ -488,22 +500,27 @@ fn a_script_that_cannot_run_is_logged_for_doctor() {
 
     // Nor does one whose interpreter is not there.
     let fx = Fx::new();
-    fs::create_dir_all(fx.at("foo-local/.sidecar/hooks")).unwrap();
-    executable(&fx.at(SCRIPT), "#!/no/such/shell\n", 0o755);
+    file(&fx, "after-write", "#!/no/such/shell\n");
     assert_eq!(approve(&fx, "y\n").code, Some(0));
     assert_eq!(formatted(&fx, "a.txt", "text\n"), "text\n");
     let log = fx.log().unwrap();
     assert!(log.contains("could not run"), "{log}");
 }
 
-/// The AfterWrite of Claude Code for a file of the checkout, to run in a
-/// process group of its own, as the agents do.
-fn leading(fx: &Fx) -> (Command, String) {
-    put(&fx.at("foo/a.txt"), "text\n");
-    let payload = wrote("claude", &fx.at("foo"), &[&fx.at("foo/a.txt")]);
+/// Runs the AfterWrite of Claude Code for [`a_write`] with a script that takes
+/// too long, as the leader of its process group, as the agents do, or not.
+fn too_long(fx: &Fx, leads: bool) {
+    let payload = a_write(fx);
     let mut command = fx.command("claude", "AfterWrite", &fx.at("foo"));
-    command.process_group(0);
-    (command, payload.to_string())
+    if leads {
+        command.process_group(0);
+    }
+    let budget = RESERVE + 1500;
+    command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget.to_string());
+    let out = silent(command, &payload);
+    assert!(out.took < Duration::from_millis(budget), "{:?}", out.took);
+    assert!(gone(written(&fx.at("home/pid"))));
+    assert_eq!(fx.read("foo/a.txt"), "text\n");
 }
 
 /// A script that starts a process and waits for it, and writes both ids.
@@ -514,21 +531,12 @@ fn a_script_that_takes_too_long_is_stopped_with_what_it_started() {
     let fx = approved(SLOW);
     // As the leader of its group, and as one that an agent starts in its own.
     for leads in [true, false] {
-        let (mut command, payload) = leading(&fx);
-        if !leads {
-            command = fx.command("claude", "AfterWrite", &fx.at("foo"));
-        }
-        let budget = RESERVE + 1500;
-        command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget.to_string());
-        let out = silent(command, &serde_json::from_str(&payload).unwrap());
-        assert!(out.took < Duration::from_millis(budget), "{:?}", out.took);
-        assert!(gone(written(&fx.at("home/pid"))));
+        too_long(&fx, leads);
         let below = written(&fx.at("home/below"));
         if leads {
             assert!(gone(below));
         } else {
-            // SAFETY: a plain system call on the test's own process.
-            unsafe { libc::kill(below, libc::SIGKILL) };
+            kill_left(below);
         }
         for file in ["home/pid", "home/below"] {
             fs::remove_file(fx.at(file)).unwrap();
@@ -536,40 +544,31 @@ fn a_script_that_takes_too_long_is_stopped_with_what_it_started() {
     }
     let log = fx.log().unwrap();
     assert_eq!(log.matches("a.txt: ran out of time").count(), 2, "{log}");
-    assert_eq!(fx.read("foo/a.txt"), "text\n");
 }
 
 #[test]
 fn a_script_that_ignores_sigterm_is_killed_and_what_it_printed_dropped() {
     let fx = approved("trap '' TERM; echo half; echo $$ > \"$HOME/pid\"; exec /bin/sleep 30");
-    let (mut command, payload) = leading(&fx);
-    let budget = RESERVE + 1500;
-    command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget.to_string());
-    let out = silent(command, &serde_json::from_str(&payload).unwrap());
-    assert!(out.took < Duration::from_millis(budget), "{:?}", out.took);
-    assert!(gone(written(&fx.at("home/pid"))));
-    assert_eq!(fx.read("foo/a.txt"), "text\n");
+    too_long(&fx, true);
     assert!(fx.log().unwrap().contains("a.txt: ran out of time"));
 }
 
 #[test]
 fn an_agent_that_kills_the_hook_kills_the_script_too() {
     let fx = approved(SLOW);
-    let (mut command, payload) = leading(&fx);
+    let payload = a_write(&fx);
+    let mut command = fx.command("claude", "AfterWrite", &fx.at("foo"));
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.as_bytes())
-        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(payload.to_string().as_bytes()).unwrap();
+    drop(stdin);
     let pids = ["home/pid", "home/below"].map(|file| written(&fx.at(file)));
-    // SAFETY: a plain system call on the group of a child not yet reaped.
-    assert_eq!(unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) }, 0);
+    kill(&child, libc::SIGKILL);
     child.wait().unwrap();
     assert!(pids.into_iter().all(gone));
 }
@@ -581,8 +580,7 @@ fn what_a_script_leaves_running_keeps_nobody_waiting() {
     ));
     put(&fx.at("foo/a.txt"), "text\n");
     let out = after_write(&fx, "claude", "foo", &[&fx.at("foo/a.txt")]);
-    // SAFETY: a plain system call on the test's own process.
-    unsafe { libc::kill(written(&fx.at("home/below")), libc::SIGKILL) };
+    kill_left(written(&fx.at("home/below")));
     assert!(out.took < Duration::from_secs(15), "{:?}", out.took);
     assert_eq!(fx.read("foo/a.txt"), "TEXT\n");
 }
@@ -590,9 +588,7 @@ fn what_a_script_leaves_running_keeps_nobody_waiting() {
 #[test]
 fn a_failure_in_one_checkout_is_told_and_leaves_the_others() {
     let fx = approved(CAPITALS);
-    fx.git(&["clone", "-q", "foo", "bar"]);
-    let url = "https://github.com/example/foo.git";
-    fx.git(&["-C", "bar", "remote", "set-url", "origin", url]);
+    fx.clone("bar", Some("https://github.com/example/foo.git"));
     fx.git(&[
         "-C",
         "bar",
@@ -609,7 +605,7 @@ fn a_failure_in_one_checkout_is_told_and_leaves_the_others() {
     let paths = files.each_ref().map(String::as_str);
     let payload = wrote("codex", &fx.at("foo"), &paths);
     let fail = "case \"$PWD $*\" in */bar*'worktree list'*) echo boom >&2; exit 128;; esac";
-    let out = fx.call_with("codex", "AfterWrite", &payload, fail, "60000");
+    let out = fx.call_with("codex", "AfterWrite", &payload, fail, ROOMY);
     assert_eq!(out.code, Some(0));
     assert!(out.notices().contains("the hook failed"), "{out:?}");
     let held = ["foo/a.txt", "bar/a.txt", "foo/b.txt"].map(|file| fx.read(file));
@@ -621,8 +617,7 @@ fn a_failure_in_one_checkout_is_told_and_leaves_the_others() {
 #[test]
 fn a_link_that_does_not_hold_runs_nothing() {
     let fx = approved(CAPITALS);
-    put(&fx.at("foo/a.txt"), "text\n");
-    let payload = wrote("claude", &fx.at("foo"), &[&fx.at("foo/a.txt")]);
+    let payload = a_write(&fx);
     fx.git(&[
         "-C",
         "foo",

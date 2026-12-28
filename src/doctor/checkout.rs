@@ -85,18 +85,19 @@ fn check_script(store: &str, common_dir: &str, name: &str, report: &mut Report) 
         (None, None) => {}
         (None, Some(_)) => {
             let why = "gone, so what was approved is no longer in force";
-            let why = format!("{path}: {why}; {NAME} approve removes the copy");
-            report.add("note", why);
+            let next = format!("{NAME} approve removes the copy");
+            report.add("note", format!("{path}: {why}; {next}"));
         }
-        (Some(_), None) => {
-            let why = "not approved in this clone, so hooks do not run it";
+        (Some(offered), Some(approved)) if offered.as_bytes() == approved => {
+            report.add("ok", format!("{path}, as approved"));
+        }
+        (Some(_), approved) => {
+            let why = match approved {
+                None => "not approved in this clone, so hooks do not run it",
+                Some(_) => "changed since it was approved; only the approved version is in force",
+            };
             report.problem("unapproved", format!("{path}: {why}; run {NAME} approve"));
         }
-        (Some(offered), Some(approved)) if offered.as_bytes() != approved => {
-            let why = "changed since it was approved; only the approved version is in force";
-            report.problem("unapproved", format!("{path}: {why}; run {NAME} approve"));
-        }
-        (Some(_), Some(_)) => report.add("ok", format!("{path}, as approved")),
     }
 }
 

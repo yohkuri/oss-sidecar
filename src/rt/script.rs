@@ -3,8 +3,7 @@
 //! Unlike [`super::proc::run`], which starts a child in a session of its
 //! own, this leaves it in the hook's process group: an agent that ends a hook
 //! kills that group, and the script has to go with it. Nor does the watchdog
-//! know of the child, so the caller gives a limit well before the call's
-//! deadline.
+//! know of the child, so this stops it well before the call's deadline.
 //!
 //! Its streams are files, not pipes, so that a process it leaves behind
 //! keeps nobody waiting.
@@ -15,7 +14,11 @@ use std::io;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use super::proc::{GRACE, code, exited, pause_until, signal};
+use super::Deadline;
+use super::proc::{GRACE, code, exits_by, signal};
+
+/// The time of the call that is left to stop a script, and to tell of it.
+const RESERVE: Duration = Duration::from_secs(5);
 
 /// What to run, and where.
 #[derive(Debug, Clone, Copy)]
@@ -25,34 +28,39 @@ pub struct Script<'a> {
     pub cwd: &'a str,
     /// Its whole environment.
     pub env: &'a [(OsString, OsString)],
+    /// The files that it reads and writes, from where each is by now.
+    pub stdin: &'a File,
+    pub stdout: &'a File,
+    pub stderr: &'a File,
 }
 
-/// The files that the script reads and writes, from where each is by now.
-#[derive(Debug)]
-pub struct Streams {
-    pub stdin: File,
-    pub stdout: File,
-    pub stderr: File,
+/// Whether `deadline` is too near for a script to run.
+pub fn out_of_time(deadline: &Deadline) -> bool {
+    deadline.remaining().is_some_and(|left| left <= RESERVE)
 }
 
 /// Runs the script to its end and returns its exit status, or the negated
-/// signal that ended it; None when it took longer than `limit` and was
-/// stopped. An error is one that kept it from starting, or from being waited
-/// for.
-pub fn run(script: Script, streams: Streams, limit: Duration) -> io::Result<Option<i32>> {
-    let until = Instant::now() + limit;
-    let mut child = Command::new(script.program)
+/// signal that ended it; None when `deadline` came too near, and it was
+/// stopped or did not start. An error is one that kept it from starting, or
+/// from being waited for.
+pub fn run(deadline: &Deadline, script: Script) -> io::Result<Option<i32>> {
+    let mut command = Command::new(script.program);
+    command
         .args(script.args)
         .env_clear()
         .envs(script.env.iter().map(|(name, value)| (name, value)))
         .current_dir(script.cwd)
-        .stdin(streams.stdin)
-        .stdout(streams.stdout)
-        .stderr(streams.stderr)
-        .spawn()?;
-    let pid = child.id() as libc::pid_t;
-    let ended = pause_until(Some(until), || Ok(exited(pid, false)?.then_some(())));
-    if matches!(ended, Ok(Some(()))) {
+        .stdin(script.stdin.try_clone()?)
+        .stdout(script.stdout.try_clone()?)
+        .stderr(script.stderr.try_clone()?);
+    if out_of_time(deadline) {
+        return Ok(None);
+    }
+    let left = deadline.remaining();
+    let limit = left.map(|left| Instant::now() + left.saturating_sub(RESERVE));
+    let mut child = command.spawn()?;
+    let ended = exits_by(child.id() as libc::pid_t, limit);
+    if matches!(ended, Ok(true)) {
         return Ok(Some(code(child.wait()?)));
     }
     stop(&mut child);
@@ -77,9 +85,7 @@ fn stop(child: &mut Child) {
             signal(pid, libc::SIGTERM);
         }
     }
-    let _ = pause_until(Some(Instant::now() + GRACE), || {
-        Ok(exited(pid, false)?.then_some(()))
-    });
+    let _ = exits_by(pid, Some(Instant::now() + GRACE));
     signal(pid, libc::SIGKILL);
     let _ = child.wait();
 }

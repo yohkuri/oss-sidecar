@@ -58,22 +58,23 @@ impl Dir {
             let (edit, result) = change(old.as_deref());
             // Before the check, so that little time is left after it.
             let prepared = match &edit {
+                Edit::Keep => return Ok(result),
                 Edit::Write(content) if old.as_ref() != Some(content) => {
                     Some(staging.prepare(content, self.mode_of(name)?)?)
                 }
-                _ => None,
+                Edit::Write(_) | Edit::Delete => None,
             };
-            let unchanged = || match &old {
-                Some(old) => Ok(self.read_settled(name).as_ref() == Some(old)),
-                None => self.read(name).map(|now| matches!(now, Found::Missing)),
+            let unchanged = match &old {
+                Some(old) => self.read_settled(name).as_ref() == Some(old),
+                None => matches!(self.read(name)?, Found::Missing),
             };
-            if !matches!(edit, Edit::Keep) && !unchanged()? {
+            if !unchanged {
                 continue;
             }
-            match prepared {
-                Some(prepared) => prepared.move_to(self, name)?,
-                None if matches!(edit, Edit::Delete) && old.is_some() => self.unlink(name)?,
-                None => {}
+            if let Some(prepared) = prepared {
+                prepared.rename_into(self, name)?;
+            } else if matches!(edit, Edit::Delete) && old.is_some() {
+                self.unlink(name)?;
             }
             return Ok(result);
         }
@@ -162,13 +163,13 @@ impl Prepared<'_> {
     /// Puts the file in place of `name` by one rename.
     pub fn rename_to(self, name: Component) -> io::Result<()> {
         let dir = self.dir;
-        self.move_to(dir, name)
+        self.rename_into(dir, name)
     }
 
     /// Puts the file in place of `name` in `dir`, on the same file system, by
     /// one rename.
-    pub fn move_to(mut self, dir: &Dir, name: Component) -> io::Result<()> {
-        self.dir.rename_to(Component::of(&self.name), dir, name)?;
+    pub fn rename_into(mut self, dir: &Dir, name: Component) -> io::Result<()> {
+        self.dir.rename_into(Component::of(&self.name), dir, name)?;
         self.placed = true;
         Ok(())
     }

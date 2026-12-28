@@ -3,7 +3,8 @@
 
 #![allow(dead_code)]
 
-use std::process::{Child, Output};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use oss_sidecar::base::json::{self, Value};
@@ -47,6 +48,23 @@ pub fn gone(pid: i32) -> bool {
     }
 }
 
+/// Kills the process `pid`, which a script of the test left running.
+pub fn kill_left(pid: i32) {
+    // SAFETY: a plain system call.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+/// Starts `command` as a shell starts a job: in a process group of its own.
+pub fn start_job(command: &mut Command) -> Child {
+    command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
 /// Sends SIGINT as a terminal does, to the whole group of `child`, which it
 /// leads.
 pub fn ctrl_c(child: &Child) {
@@ -54,7 +72,7 @@ pub fn ctrl_c(child: &Child) {
 }
 
 /// Sends `signal` to the group that `child` leads.
-fn kill(child: &Child, signal: i32) {
+pub fn kill(child: &Child, signal: i32) {
     // SAFETY: a plain system call on the group of a child not yet reaped.
     assert_eq!(unsafe { libc::killpg(child.id() as i32, signal) }, 0);
 }

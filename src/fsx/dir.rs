@@ -188,22 +188,10 @@ impl Dir {
         Ok(Stat(statat(self, name.0, AtFlags::SYMLINK_NOFOLLOW)?))
     }
 
-    /// Renames `from` to `to` in this directory, replacing what `to` names.
-    pub fn rename(&self, from: Component, to: Component) -> io::Result<()> {
-        self.rename_to(from, self, to)
-    }
-
-    /// Renames `from` to `to_name` in `to`, replacing what that names. Both
+    /// Renames `name` to `to_name` in `to`, replacing what that names. Both
     /// have to be on one file system.
-    pub fn rename_to(&self, from: Component, to: &Dir, to_name: Component) -> io::Result<()> {
-        Ok(renameat(self, from.0, to, to_name.0)?)
-    }
-
-    /// Moves `name`, whatever it is, into `to` under the same name. The
-    /// caller knows that `to` has none: a file there would be replaced. Both
-    /// have to be on one file system.
-    pub fn rename_into(&self, name: Component, to: &Dir) -> io::Result<()> {
-        self.rename_to(name, to, name)
+    pub fn rename_into(&self, name: Component, to: &Dir, to_name: Component) -> io::Result<()> {
+        Ok(renameat(self, name.0, to, to_name.0)?)
     }
 
     /// Gives the file `name` the name `to_name` in `to` as well, without
@@ -373,7 +361,7 @@ mod tests {
             .unwrap()
             .write_all(b"new")
             .unwrap();
-        held.rename(Component::of("new"), Component::of("renamed"))
+        held.rename_into(Component::of("new"), &held, Component::of("renamed"))
             .unwrap();
         let mut text = String::new();
         held.read_nofollow(Component::of("old"))
@@ -434,7 +422,7 @@ mod tests {
         assert!(held.same_file(&base.stat_nofollow(Component::of("state")).unwrap()));
         base.create_excl(Component::of("tmp"), PRIVATE_FILE)
             .unwrap();
-        base.rename(Component::of("tmp"), Component::of("state"))
+        base.rename_into(Component::of("tmp"), &base, Component::of("state"))
             .unwrap();
         assert!(!held.same_file(&base.stat_nofollow(Component::of("state")).unwrap()));
     }

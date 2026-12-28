@@ -21,12 +21,14 @@ use super::repair::{self, When};
 use super::session::{self, NEXT_CALL, State};
 use super::session_start::Told;
 use super::translations::{self, Doc, STOP_RESERVE, SetFile, Stopped, time_for};
-use super::workspace::{TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify};
+use super::workspace::{
+    TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify, written_files,
+};
 use super::{Call, PREFIX, Result, prefixed};
 use crate::NAME;
 use crate::agents::Agent;
 use crate::base::digest::sha256;
-use crate::base::posix_path::{basename, isabs, join, realpath};
+use crate::base::posix_path::{basename, isabs, realpath};
 use crate::git::{self, Call as GitCall, Git, status_paths};
 use crate::manifest::{self, Handoff, Translations};
 use crate::modules::handoff::{self, Verdict};
@@ -43,22 +45,6 @@ const NEXT_TURN: &str = "pending";
 const STATUS_LIMIT: Duration = Duration::from_millis(1500);
 /// What the state keeps for a `git status` that failed or took too long.
 const STATUS_FAILED: &str = "failed";
-
-/// The real paths of the Markdown files among `written`, once each; a relative
-/// one is from `base`. Notes, documents and translations all are such files,
-/// though a symlink to one may have any name.
-fn written_markdown(written: &[&str], base: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for path in written {
-        if let Ok(real) = realpath(&join(base, path))
-            && real.ends_with(".md")
-            && !found.contains(&real)
-        {
-            found.push(real);
-        }
-    }
-    found
-}
 
 /// Fills the call's context and notices for `payload`, after updating the
 /// session's state. Most calls end before anything is checked: a tool call
@@ -77,8 +63,10 @@ pub(super) fn run(
     let watch = agent.watches_codex(&call.event);
     let candidates = agent.workspaces(payload, env, cwd);
     let written = if post_tool {
-        let base = candidates.first().map_or(cwd, String::as_str);
-        written_markdown(&agent.written(payload), base)
+        // Notes, documents and translations all are such files, though a
+        // symlink to one may have any name.
+        let markdown = |path: &str| path.ends_with(".md");
+        written_files(&agent.written(payload), &candidates, cwd, markdown)
     } else {
         Vec::new()
     };
@@ -129,6 +117,7 @@ pub(super) fn run(
     let Some(linked) = verify(call, git, &home, &found)? else {
         return Ok(());
     };
+    call.store = Some(linked.target.store.clone());
     // An empty list clears earlier problems once the watched .codex/ settled.
     let problems = if drifted {
         let found = repair::run(git, &home, &linked, top, When::AfterTool);

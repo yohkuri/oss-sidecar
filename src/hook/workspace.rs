@@ -6,7 +6,7 @@ use std::path::Path;
 use super::{Call, PREFIX, Result};
 use crate::NAME;
 use crate::base::env::var;
-use crate::base::posix_path::{self, join};
+use crate::base::posix_path::{self, join, realpath};
 use crate::codex::trust::{self, Level};
 use crate::connection::codex;
 use crate::git::{self, Git};
@@ -21,6 +21,27 @@ pub(super) const TRACKED_TOLD: &str = "codex-tracked";
 /// The user's home directory, as `HOME` in `env` gives it.
 pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
     Ok(posix_path::home(var(env, "HOME"))?)
+}
+
+/// The real paths of the files among `written`, once each, that `wanted`
+/// takes; a relative one is from the first of `candidates`, or else `cwd`.
+pub(super) fn written_files(
+    written: &[&str],
+    candidates: &[String],
+    cwd: &str,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let base = candidates.first().map_or(cwd, String::as_str);
+    let mut found = Vec::new();
+    for path in written {
+        if let Ok(real) = realpath(&join(base, path))
+            && wanted(&real)
+            && !found.contains(&real)
+        {
+            found.push(real);
+        }
+    }
+    found
 }
 
 /// The link of a clone, unchecked, and the worktree it was found from.
@@ -75,7 +96,7 @@ fn link_in(git: &Git, directory: &str) -> Result<Option<String>> {
 }
 
 /// The link `found`, checked; None, with a notice, when it does not check
-/// out. The sidecar then takes the call's failures.
+/// out.
 pub(super) fn verify(
     call: &mut Call,
     git: &Git,
@@ -84,10 +105,7 @@ pub(super) fn verify(
 ) -> Result<Option<Linked>> {
     let common_dir = Some(found.common_dir.as_str());
     match link::resolve_linked(git, home, &found.linked, &found.top, common_dir) {
-        Ok(linked) => {
-            call.store = Some(linked.target.store.clone());
-            Ok(Some(linked))
-        }
+        Ok(linked) => Ok(Some(linked)),
         Err(link::Error::Git(e)) => Err(e.into()),
         Err(_) => {
             call.notices.push(format!(
