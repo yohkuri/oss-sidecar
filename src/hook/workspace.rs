@@ -28,7 +28,7 @@ pub(super) struct Found {
     /// The worktree's root.
     pub top: String,
     /// The clone's common Git directory.
-    common_dir: String,
+    pub common_dir: String,
     pub linked: String,
 }
 

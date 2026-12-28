@@ -11,6 +11,7 @@ use oss_sidecar::base::json::{self, Value};
 pub mod fresh;
 pub mod hook;
 pub mod linked;
+pub mod terminal;
 #[path = "../../src/base/testdir.rs"]
 mod testdir;
 pub mod translated;

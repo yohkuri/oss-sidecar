@@ -9,6 +9,7 @@
 //! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
 
 mod events;
+mod project;
 pub mod repair;
 pub mod session;
 pub(crate) mod session_start;
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use crate::NAME;
-use crate::agents::{self, Agent};
+use crate::agents::{self, AFTER_WRITE, Agent};
 use crate::base::json::loads_payload;
 use crate::base::posix_path;
 use crate::base::text::one_line;
@@ -212,6 +213,9 @@ fn budget(event: &str) -> Duration {
 
 fn dispatch(call: &mut Call, git: &Git, env: &[(OsString, OsString)]) -> Result<()> {
     let payload = read_payload()?;
+    if call.event == AFTER_WRITE {
+        return project::after_write(call, &payload, git, env, &posix_path::abspath(".")?);
+    }
     if !call.agent.events().contains(&call.event.as_str()) {
         return Ok(());
     }

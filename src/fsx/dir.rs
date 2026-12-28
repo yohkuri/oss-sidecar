@@ -167,10 +167,10 @@ impl Dir {
         self.open_file(name, flags, mode)
     }
 
-    /// Makes `name` as a new file with `mode` and opens it for writing. Any
-    /// entry already there, a symlink included, is an error.
+    /// Makes `name` as a new file with `mode` and opens it for reading and
+    /// writing. Any entry already there, a symlink included, is an error.
     pub fn create_excl(&self, name: Component, mode: Mode) -> io::Result<File> {
-        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
+        let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL;
         self.open_file(name, flags, mode)
     }
 
@@ -407,7 +407,7 @@ mod tests {
         let created = base
             .create_excl(Component::of("new"), PRIVATE_FILE)
             .unwrap();
-        assert_eq!(access(&created), (OFlags::WRONLY, false));
+        assert_eq!(access(&created), (OFlags::RDWR, false));
         base.open_lockable(Component::of("lock"), PRIVATE_FILE)
             .unwrap();
         for name in ["new", "lock"] {

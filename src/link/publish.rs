@@ -8,7 +8,7 @@
 //! docs/design.md.
 
 use std::ffi::OsString;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use crate::base::text;
 use crate::git::{self, Call, Git};
 use crate::github::{self, Repository, is_host, is_word, redact, said};
 use crate::report::Report;
+use crate::rt::ask;
 use crate::rt::proc::Output;
 
 type Result<T> = std::result::Result<T, String>;
@@ -50,10 +51,8 @@ const REMOVED: [&str; 4] = [
 ];
 const REMOVED_PREFIXES: [&str; 2] = ["GIT_CONFIG", "GIT_TRACE"];
 
-/// The question and what is said meanwhile go to stderr, the findings to
-/// stdout at the end.
 pub(super) fn require_terminal() -> Result<()> {
-    if io::stdin().is_terminal() && io::stderr().is_terminal() {
+    if ask::at_terminal() {
         return Ok(());
     }
     Err("--remote asks before it creates the repository, and there is no terminal".to_owned())
@@ -80,20 +79,15 @@ impl Plan {
     /// user. Nothing on the host has changed.
     pub(super) fn confirmed(git: &Git, name: &str) -> Result<Plan> {
         let plan = Plan::prepare(git, name)?;
-        eprint!(
-            "Create the private repository {} and push the first commit to it? [y/N] ",
-            plan.repository
-        );
-        let mut answer = String::new();
-        let read = io::stdin().read_line(&mut answer);
-        read.map_err(|e| format!("the answer could not be read: {e}"))?;
-        match answer.trim().to_lowercase().as_str() {
-            "y" | "yes" => Ok(plan),
-            _ => Err(format!(
-                "{} was not confirmed; nothing was written",
-                plan.repository
-            )),
+        let repository = &plan.repository;
+        let question =
+            format!("Create the private repository {repository} and push the first commit to it?");
+        if ask::agreed(&question)? {
+            return Ok(plan);
         }
+        Err(format!(
+            "{repository} was not confirmed; nothing was written"
+        ))
     }
 
     fn prepare(git: &Git, name: &str) -> Result<Plan> {

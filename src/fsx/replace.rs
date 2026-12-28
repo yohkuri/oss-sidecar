@@ -101,6 +101,13 @@ impl Dir {
         Ok(prepared)
     }
 
+    /// A new file with no name, which goes when nobody has it open.
+    pub fn unnamed(&self) -> io::Result<File> {
+        let (name, file) = self.temporary(Mode::from_raw_mode(0o600))?;
+        self.unlink(Component::of(&name))?;
+        Ok(file)
+    }
+
     /// Makes a new file for content on its way to another name. A name that
     /// is taken is left alone: another process may be writing it.
     fn temporary(&self, mode: Mode) -> io::Result<(String, File)> {
@@ -225,6 +232,7 @@ fn nothing_at(path: &str, error: io::Error) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
+    use std::io::{Read, Seek};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
@@ -250,6 +258,18 @@ mod tests {
         fs::write(dir.at("other"), "").unwrap();
         replace_file(&dir.at("new"), b"new").unwrap();
         assert_eq!(mode(&dir.at("new")), mode(&dir.at("other")));
+    }
+
+    #[test]
+    fn an_unnamed_file_is_read_and_written_but_not_listed() {
+        let dir = TestDir::new();
+        let mut file = Dir::open(dir.path()).unwrap().unnamed().unwrap();
+        assert!(names(dir.path()).is_empty());
+        file.write_all(b"text").unwrap();
+        file.rewind().unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "text");
     }
 
     #[test]

@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 
 use super::{codex, connection, sidecar};
+use crate::NAME;
+use crate::approval::{self, SCRIPTS};
 use crate::git::Git;
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Handoff, Manifest};
@@ -22,8 +24,9 @@ pub fn check(
     home: &str,
     report: &mut Report,
 ) {
-    let link::Target { store, manifest } = match link::resolve(git, home, linked, top, None) {
-        Ok(found) => found,
+    let resolved = link::resolve_linked(git, home, linked, top, None);
+    let (link::Target { store, manifest }, common_dir) = match resolved {
+        Ok(found) => (found.target, found.common_dir),
         Err(why) => {
             // The guard goes on without a sidecar that is not there.
             let gone = matches!(why, link::Error::Manifest(manifest::Error::Unreadable(_)));
@@ -51,7 +54,47 @@ pub fn check(
         }
     }
     sidecar::check(git, &store, report);
+    for name in SCRIPTS {
+        check_script(&store, &common_dir, name, report);
+    }
     check_branches(git, top, &store, &manifest, report);
+}
+
+/// Checks the sidecar's hook script `name`, and the copy of it that the user
+/// approved for the clone.
+fn check_script(store: &str, common_dir: &str, name: &str, report: &mut Report) {
+    let offered = match approval::offered(store, name) {
+        Ok(offered) => offered,
+        Err(why) => {
+            let why = format!("{why}; {NAME} approve refuses it");
+            return report.problem("unusable", why);
+        }
+    };
+    let approved = match approval::approved(common_dir, name) {
+        Ok(approved) => approved,
+        Err(why) => {
+            let path = approval::approved_path(common_dir, name);
+            return report.unchecked("unchecked", format!("{path}: {why}"));
+        }
+    };
+    let path = approval::offered_path(store, name);
+    match (offered, approved) {
+        (None, None) => {}
+        (None, Some(_)) => {
+            let why = "gone, so hooks no longer run what was approved";
+            let why = format!("{path}: {why}; {NAME} approve removes the copy");
+            report.add("note", why);
+        }
+        (Some(_), None) => {
+            let why = "not approved in this clone, so hooks do not run it";
+            report.problem("unapproved", format!("{path}: {why}; run {NAME} approve"));
+        }
+        (Some(offered), Some(approved)) if offered.as_bytes() != approved => {
+            let why = "changed since it was approved, and hooks run it as it was then";
+            report.problem("unapproved", format!("{path}: {why}; run {NAME} approve"));
+        }
+        (Some(_), Some(_)) => report.add("ok", format!("{path}, as approved")),
+    }
 }
 
 /// Notes a link that holds, without a remote to compare, by what `link` was
