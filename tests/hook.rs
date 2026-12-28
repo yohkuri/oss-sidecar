@@ -305,6 +305,26 @@ fn inherited_git_variables_do_not_choose_the_repository() {
 }
 
 #[test]
+fn only_the_clones_own_config_links_it() {
+    let fx = Fx::new();
+    let plain = fx.clone("plain", Some("https://github.com/example/foo.git"));
+    let store = fx.at("foo-local");
+    let global = fx.at("home/other.gitconfig");
+    put(&global, format!("[oss-sidecar]\n\tstore = {store}\n"));
+    let payload = json!({"cwd": plain}).to_string();
+    let parameters = format!("'oss-sidecar.store={store}'");
+    for (name, value) in [
+        ("GIT_CONFIG_GLOBAL", &global),
+        ("GIT_CONFIG_PARAMETERS", &parameters),
+    ] {
+        let mut command = fx.command("claude", "SessionStart", &plain);
+        command.env(name, value);
+        let out = run(&mut command, payload.as_bytes());
+        assert_eq!(out.json, json!({}), "{name}");
+    }
+}
+
+#[test]
 fn without_a_link_or_a_session_nothing_is_returned() {
     let fx = Fx::new();
     let plain = fx.clone("plain", None);
@@ -602,10 +622,9 @@ fn registered_session_start(shell: &str) {
     let fx = Fx::new();
     let exe = env!("CARGO_BIN_EXE_oss-sidecar");
     let command = prelude::agent(Agent::Codex, "SessionStart", exe);
-    // An inherited GIT_DIR names an unlinked repository; the lookup ignores it.
+    // An inherited GIT_DIR names an unlinked repository; the tool ignores it.
     let plain = fx.clone("plain", None);
     let mut shell_run = fx.isolated(Command::new(shell));
-    // The prelude runs Git through env.
     let path = format!("{}:/usr/bin:/bin", fx.at("bin"));
     shell_run
         .args(["-c", &command])

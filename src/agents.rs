@@ -1,8 +1,8 @@
 //! What differs between the agents: Python's `agents`. What `setup`
-//! registers: each agent's events, the time each event may take, and the
-//! hooks object to merge into the agent's own configuration. And what the
-//! hooks read and write: where the workspace is, which session it is, and
-//! the shape of the output. See "Event mapping" in docs/design.md.
+//! registers: each agent's hooks, the time each may take, and the hooks
+//! object to merge into the agent's own configuration. And what the hooks
+//! read and write: where the workspace is, which session it is, and the
+//! shape of the output. See "Event mapping" in docs/design.md.
 
 use std::ffi::{OsStr, OsString};
 use std::time::Duration;
@@ -23,12 +23,53 @@ pub enum Agent {
 /// ceilings until measured.
 const SESSION_BUDGET: Duration = Duration::from_secs(5);
 const DEFAULT_BUDGET: Duration = Duration::from_secs(2);
-/// The user's own scripts take most of it.
+/// The user's own scripts take most of these.
 const AFTER_WRITE_BUDGET: Duration = Duration::from_secs(60);
+const BEFORE_STOP_BUDGET: Duration = Duration::from_secs(600);
 
-/// The event that runs the user's `after-write` for the files of a tool call:
-/// the tool's own name, for a hook of its own at PostToolUse.
-pub const AFTER_WRITE: &str = "AfterWrite";
+/// The tool's own names for the hooks that run the user's scripts, each a
+/// hook of its own beside the tool's other one at PostToolUse and at Stop.
+pub const AFTER_WRITE_EVENT: &str = "AfterWrite";
+pub const BEFORE_STOP_EVENT: &str = "BeforeStop";
+
+/// A hook that an agent's user configuration registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hook {
+    /// The event of the agent's that it is registered for.
+    pub on: &'static str,
+    /// The event that the tool is called with: the same, or one of the
+    /// tool's own.
+    pub event: &'static str,
+    /// The tools that it runs for, where the event has any and it does not
+    /// run for all.
+    matcher: Option<&'static str>,
+    /// The time that a call may take.
+    pub budget: Duration,
+}
+
+impl Hook {
+    const fn new(event: &'static str, budget: Duration) -> Hook {
+        Hook {
+            on: event,
+            event,
+            matcher: None,
+            budget,
+        }
+    }
+
+    const fn matching(self, matcher: Option<&'static str>) -> Hook {
+        Hook { matcher, ..self }
+    }
+
+    const fn on(self, on: &'static str) -> Hook {
+        Hook { on, ..self }
+    }
+
+    /// The agent's own timeout for it, in whole seconds.
+    pub fn timeout(&self) -> u64 {
+        self.budget.as_secs() + TIMEOUT_MARGIN
+    }
+}
 
 /// How far the agent's own timeout sits above the budget, as a backstop.
 const TIMEOUT_MARGIN: u64 = 2;
@@ -217,6 +258,26 @@ impl Agent {
         }
     }
 
+    /// Whether the turn that the Stop's `payload` is about came to its end:
+    /// not when it was cut off, nor while work of its own goes on in the
+    /// background, which brings another Stop once it ends. Claude Code lists
+    /// that work, also what does not end with the turn, such as a server in
+    /// a shell.
+    pub fn finished(self, payload: &Map<String, Value>) -> bool {
+        match self {
+            Agent::Claude => {
+                let tasks = payload.get("background_tasks").and_then(Value::as_array);
+                let mut kinds = tasks.into_iter().flatten().map(|task| &task["type"]);
+                !kinds.any(|kind| kind == "subagent" || kind == "workflow")
+            }
+            Agent::Codex => true,
+            Agent::Antigravity => {
+                let is = |key: &str, value: Value| payload.get(key) == Some(&value);
+                is("terminationReason", "NO_TOOL_CALL".into()) && is("fullyIdle", true.into())
+            }
+        }
+    }
+
     /// Whether an earlier Stop came in this turn, however the turn stopped:
     /// Antigravity's `executionNum` counts the turn's Stops from 0. None
     /// for the others, and when it is no count.
@@ -288,48 +349,61 @@ impl Agent {
         Value::Object(out)
     }
 
-    /// The events the global hook registers, in order.
-    pub fn events(self) -> [&'static str; 4] {
-        match self {
-            Agent::Claude | Agent::Codex => {
-                ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"]
-            }
-            Agent::Antigravity => ["SessionStart", "PreInvocation", "PostToolUse", "Stop"],
-        }
-    }
-
-    /// What the agent's user configuration holds for `event` with `handler`
-    /// as its hook: a matcher group, or the handler itself.
+    /// The hooks that the agent's user configuration registers, in order.
     ///
     /// Claude Code's PostToolUse runs only for the tools whose writes count;
     /// its SessionStart has no matcher, so it also runs on resume, clear and
     /// compact. Codex hashes the timeout into the hook's identity, so
-    /// changing it means reviewing the hook again. Of Antigravity's events
-    /// only PostToolUse takes a matcher.
-    pub fn entry(self, event: &str, handler: Value) -> Value {
-        match (self, event) {
-            (Agent::Claude, "PostToolUse") => {
-                json!({"matcher": "Write|Edit|Bash", "hooks": [handler]})
-            }
-            (Agent::Claude | Agent::Codex, _) => json!({"hooks": [handler]}),
-            (Agent::Antigravity, "PostToolUse") => json!({"matcher": "*", "hooks": [handler]}),
-            (Agent::Antigravity, _) => handler,
+    /// changing a budget means reviewing the hook again.
+    pub fn hooks(self) -> [Hook; 6] {
+        let (turn, tools, file_tools) = match self {
+            Agent::Claude => ("UserPromptSubmit", Some("Write|Edit|Bash"), "Write|Edit"),
+            Agent::Codex => ("UserPromptSubmit", None, "apply_patch"),
+            Agent::Antigravity => ("PreInvocation", Some("*"), "write_file|edit_file"),
+        };
+        [
+            Hook::new("SessionStart", SESSION_BUDGET),
+            Hook::new(turn, DEFAULT_BUDGET),
+            Hook::new("PostToolUse", DEFAULT_BUDGET).matching(tools),
+            Hook::new(AFTER_WRITE_EVENT, AFTER_WRITE_BUDGET)
+                .on("PostToolUse")
+                .matching(Some(file_tools)),
+            Hook::new("Stop", SESSION_BUDGET),
+            Hook::new(BEFORE_STOP_EVENT, BEFORE_STOP_BUDGET).on("Stop"),
+        ]
+    }
+
+    /// The hook of the agent that calls the tool with `event`.
+    pub fn hook(self, event: &str) -> Option<Hook> {
+        self.hooks().into_iter().find(|hook| hook.event == event)
+    }
+
+    /// What the agent's user configuration holds for `hook` with `handler`
+    /// as what it runs: a matcher group, or, for the events of Antigravity
+    /// that take no matcher, the handler itself.
+    pub fn entry(self, hook: &Hook, handler: Value) -> Value {
+        match (self, hook.matcher) {
+            (_, Some(matcher)) => json!({"matcher": matcher, "hooks": [handler]}),
+            (Agent::Claude | Agent::Codex, None) => json!({"hooks": [handler]}),
+            (Agent::Antigravity, None) => handler,
         }
     }
 
     /// The object to merge into the agent's user configuration, with
-    /// `handler(event)` as each event's hook. Antigravity's has a name.
-    pub fn snippet(self, handler: impl Fn(&str) -> Value) -> Value {
-        let hooks = self.events().into_iter().map(|event| {
-            let entry = self.entry(event, handler(event));
-            (event.to_owned(), json!([entry]))
-        });
+    /// `handler(hook)` as what each hook runs. Antigravity's has a name.
+    pub fn snippet(self, handler: impl Fn(&Hook) -> Value) -> Value {
+        let mut hooks = Map::new();
+        for hook in self.hooks() {
+            let entry = self.entry(&hook, handler(&hook));
+            let entries = hooks.entry(hook.on).or_insert_with(|| json!([]));
+            entries.as_array_mut().expect("made above").push(entry);
+        }
         let name = match self {
             Agent::Claude | Agent::Codex => "hooks",
             Agent::Antigravity => ANTIGRAVITY_ENTRY,
         };
         let mut snippet = Map::new();
-        snippet.insert(name.into(), Value::Object(hooks.collect()));
+        snippet.insert(name.into(), Value::Object(hooks));
         Value::Object(snippet)
     }
 }
@@ -364,20 +438,6 @@ fn patch_failed(response: &str) -> bool {
     code.is_some_and(|code| !code.is_empty() && code != "0")
 }
 
-/// The time a call for `event` may take.
-pub fn budget(event: &str) -> Duration {
-    match event {
-        "SessionStart" | "Stop" => SESSION_BUDGET,
-        AFTER_WRITE => AFTER_WRITE_BUDGET,
-        _ => DEFAULT_BUDGET,
-    }
-}
-
-/// The agent's own timeout for `event`, in whole seconds.
-pub fn timeout(event: &str) -> u64 {
-    budget(event).as_secs() + TIMEOUT_MARGIN
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -386,11 +446,10 @@ mod tests {
 
     #[test]
     fn timeouts_sit_above_the_budget() {
-        assert_eq!(timeout("SessionStart"), 7);
-        assert_eq!(timeout("Stop"), 7);
-        assert_eq!(timeout("UserPromptSubmit"), 4);
-        assert_eq!(timeout("PreInvocation"), 4);
-        assert_eq!(timeout(AFTER_WRITE), 62);
+        for agent in Agent::ALL {
+            let timeouts = agent.hooks().map(|hook| hook.timeout());
+            assert_eq!(timeouts, [7, 4, 4, 62, 7, 602]);
+        }
     }
 
     #[test]
@@ -483,29 +542,73 @@ mod tests {
     }
 
     #[test]
-    fn each_snippet_takes_the_agents_events_in_order() {
-        let handler = |event: &str| json!(event);
-        let claude = Agent::Claude.snippet(handler);
-        let names: Vec<_> = claude["hooks"].as_object().unwrap().keys().collect();
-        assert_eq!(names, Agent::Claude.events());
+    fn a_turn_has_not_finished_while_its_own_work_goes_on() {
+        let finished = |agent: Agent, payload: Value| agent.finished(payload.as_object().unwrap());
+        let tasks = |kinds: &[&str]| {
+            let tasks = kinds.iter().map(|kind| json!({"type": kind}));
+            json!({"background_tasks": tasks.collect::<Vec<_>>()})
+        };
+        for (kinds, expected) in [
+            (&[][..], true),
+            (&["shell", "teammate", "monitor"], true),
+            (&["shell", "subagent"], false),
+            (&["workflow"], false),
+        ] {
+            assert_eq!(finished(Agent::Claude, tasks(kinds)), expected, "{kinds:?}");
+        }
+        for agent in [Agent::Claude, Agent::Codex] {
+            assert!(finished(agent, json!({})));
+        }
+        let agy = |reason: &str, idle: Value| {
+            let payload = json!({"terminationReason": reason, "fullyIdle": idle});
+            finished(Agent::Antigravity, payload)
+        };
+        assert!(agy("NO_TOOL_CALL", json!(true)));
+        assert!(!agy("NO_TOOL_CALL", json!(false)));
+        assert!(!agy("NO_TOOL_CALL", Value::Null));
+        assert!(!agy("ERROR", json!(true)));
+    }
+
+    #[test]
+    fn each_snippet_has_the_agents_hooks_in_order() {
+        let handler = |hook: &Hook| json!(hook.event);
+        for agent in Agent::ALL {
+            let snippet = agent.snippet(handler);
+            let (_, by_event) = snippet.as_object().unwrap().iter().next().unwrap();
+            let names: Vec<_> = by_event.as_object().unwrap().keys().collect();
+            let mut events = agent.hooks().map(|hook| hook.on).to_vec();
+            events.dedup();
+            assert_eq!(names, events);
+        }
+        let claude = &Agent::Claude.snippet(handler)["hooks"];
         assert_eq!(
-            claude["hooks"]["PostToolUse"],
-            json!([{"matcher": "Write|Edit|Bash", "hooks": ["PostToolUse"]}])
+            claude["PostToolUse"],
+            json!([
+                {"matcher": "Write|Edit|Bash", "hooks": ["PostToolUse"]},
+                {"matcher": "Write|Edit", "hooks": ["AfterWrite"]},
+            ])
         );
-        assert_eq!(claude["hooks"]["Stop"], json!([{"hooks": ["Stop"]}]));
-        let codex = Agent::Codex.snippet(handler);
         assert_eq!(
-            codex["hooks"]["PostToolUse"],
-            json!([{"hooks": ["PostToolUse"]}])
+            claude["Stop"],
+            json!([{"hooks": ["Stop"]}, {"hooks": ["BeforeStop"]}])
         );
-        let antigravity = Agent::Antigravity.snippet(handler);
-        let named = &antigravity[ANTIGRAVITY_ENTRY];
-        let names: Vec<_> = named.as_object().unwrap().keys().collect();
-        assert_eq!(names, Agent::Antigravity.events());
+        let codex = &Agent::Codex.snippet(handler)["hooks"];
         assert_eq!(
-            named["PostToolUse"],
-            json!([{"matcher": "*", "hooks": ["PostToolUse"]}])
+            codex["PostToolUse"],
+            json!([
+                {"hooks": ["PostToolUse"]},
+                {"matcher": "apply_patch", "hooks": ["AfterWrite"]},
+            ])
         );
-        assert_eq!(named["PreInvocation"], json!(["PreInvocation"]));
+        let antigravity = &Agent::Antigravity.snippet(handler)[ANTIGRAVITY_ENTRY];
+        assert_eq!(
+            antigravity["PostToolUse"],
+            json!([
+                {"matcher": "*", "hooks": ["PostToolUse"]},
+                {"matcher": "write_file|edit_file", "hooks": ["AfterWrite"]},
+            ])
+        );
+        assert_eq!(antigravity["PreInvocation"], json!(["PreInvocation"]));
+        assert_eq!(antigravity["Stop"], json!(["Stop", "BeforeStop"]));
     }
 }

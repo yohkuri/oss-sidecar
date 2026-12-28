@@ -23,7 +23,6 @@ fn what_is_registered_stays_as_it_was() {
         // The executable as the snippet writes it, from the home of the case.
         let exe = |i| prelude::word(arg(i), row["home"].as_str().expect("a home"));
         let text = match row["operation"].as_str().expect("an operation") {
-            "prelude.agent" => prelude::agent(agent_named(arg(0)), arg(1), &exe(2)),
             "setup" => setup::snippet(agent_named(arg(0)), &exe(1)) + "\n",
             "git_guard" => prelude::git_guard(arg(0), &exe(1)),
             "setup_git" => setup::git_config(&exe(0)) + "\n",

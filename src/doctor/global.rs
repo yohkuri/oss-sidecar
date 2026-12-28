@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::note_others;
 use crate::NAME;
-use crate::agents::Agent;
+use crate::agents::{Agent, Hook};
 use crate::base::env::var;
 use crate::base::json;
 use crate::base::posix_path::{isabs, join, utf8};
@@ -91,7 +91,7 @@ pub fn check(env: Env, home: &str, report: &mut Report) {
 
 /// A registered handler that runs this tool.
 struct Hit {
-    event: &'static str,
+    hook: Hook,
     /// The executable it runs.
     exe: String,
     /// The file that registers it.
@@ -109,8 +109,8 @@ struct Registered {
     /// Where its hooks may be, for a message.
     place: String,
     hits: Vec<Hit>,
-    /// The events registered in an entry that is disabled.
-    disabled: Vec<&'static str>,
+    /// The hooks registered in an entry that is disabled.
+    disabled: Vec<Hook>,
 }
 
 /// Reads the hooks of `agent` from `file` in `directory`, and for Codex from
@@ -155,7 +155,7 @@ fn registered(
                 } else if !ours.is_empty() {
                     let why = format!("antigravity: the entry {name} in {path} is disabled");
                     report.problem("disabled", why);
-                    found.disabled.extend(ours.iter().map(|hit| hit.event));
+                    found.disabled.extend(ours.iter().map(|hit| hit.hook));
                 }
             }
         }
@@ -179,14 +179,15 @@ fn load(path: &str) -> Result<Value, String> {
 /// entries by its name.
 fn hits(agent: Agent, path: &str, lists: &Value, home: &str) -> Vec<Hit> {
     let mut found = Vec::new();
-    for event in agent.events() {
-        let entries = lists[event].as_array().into_iter().flatten();
+    for hook in agent.hooks() {
+        let entries = lists[hook.on].as_array().into_iter().flatten();
         for (entry, content) in entries.enumerate() {
             let mut add = |handler: &Value, index: Option<usize>| {
                 let command = handler["command"].as_str();
-                if let Some(exe) = command.and_then(|c| prelude::agent_exe(c, agent, event, home)) {
+                let exe = command.and_then(|c| prelude::agent_exe(c, agent, hook.event, home));
+                if let Some(exe) = exe {
                     found.push(Hit {
-                        event,
+                        hook,
                         exe,
                         file: path.to_owned(),
                         handler: handler.clone(),
@@ -242,9 +243,10 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
         return;
     }
     let mut exes = Vec::new();
-    for event in agent.events() {
-        let hits: Vec<&Hit> = hits.iter().filter(|hit| hit.event == event).collect();
-        if hits.is_empty() && !disabled.contains(&event) {
+    for hook in agent.hooks() {
+        let event = hook.event;
+        let hits: Vec<&Hit> = hits.iter().filter(|hit| hit.hook == hook).collect();
+        if hits.is_empty() && !disabled.contains(&hook) {
             let why = format!("{name} {event}: no {NAME} hook in {place}; {prints} it");
             report.problem("unregistered", why);
         }
@@ -283,7 +285,7 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
 fn as_printed(agent: Agent, hit: &Hit, home: &str) -> bool {
     let matcher = hit.matcher.as_ref().filter(|matcher| *matcher != "");
     let printed = |exe: &String| {
-        let entry = agent.entry(hit.event, prelude::handler(agent, hit.event, exe));
+        let entry = agent.entry(&hit.hook, prelude::handler(agent, &hit.hook, exe));
         let handler = match hit.index {
             Some(_) => &entry["hooks"][0],
             None => &entry,
@@ -320,8 +322,8 @@ fn ask_codex(hits: &[Hit], env: Env, report: &mut Report) {
     }
     let mut unloaded = false;
     for (hit, index) in hits {
-        let event = hit.event;
-        let Some(status) = answer.status(&hit.file, event, hit.entry, index) else {
+        let Hook { on, event, .. } = hit.hook;
+        let Some(status) = answer.status(&hit.file, on, hit.entry, index) else {
             let why = format!("codex {event}: Codex does not load this hook, so it does not run");
             report.problem("undiscovered", why);
             unloaded = true;

@@ -11,7 +11,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,6 @@ use crate::base::json::Value;
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Dir};
 use crate::prelude::RECORD_PATH;
-use crate::rt::proc::pause_until;
 
 /// The version of the records that this one reads and writes.
 const VERSION: u64 = 2;
@@ -361,11 +360,8 @@ pub fn lock(common_dir: &str) -> Result<Lock, Error> {
 pub fn lock_within(common_dir: &str, wait: Duration) -> Result<Option<Lock>, Error> {
     let path = join(common_dir, LOCK_PATH);
     let file = open_lock(&path)?;
-    let taken = pause_until(Some(Instant::now() + wait), || {
-        Ok(fsx::try_lock_exclusive(&file)?.then_some(()))
-    });
-    let taken = taken.map_err(|e| Error::new(&path, e))?;
-    Ok(taken.map(|()| Lock { _file: file }))
+    let taken = fsx::lock_exclusive_within(&file, wait).map_err(|e| Error::new(&path, e))?;
+    Ok(taken.then_some(Lock { _file: file }))
 }
 
 fn open_lock(path: &str) -> Result<File, Error> {
@@ -426,6 +422,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::sync::mpsc;
     use std::thread;
+    use std::time::Instant;
 
     use serde_json::json;
 

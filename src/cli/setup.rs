@@ -59,7 +59,7 @@ fn executable(exe: Option<&str>, home: Option<&OsStr>, path: Option<&OsStr>) -> 
 /// The JSON for `agent`, with `exe` the executable as `prelude::word` writes
 /// it.
 pub fn snippet(agent: Agent, exe: &str) -> String {
-    let snippet = agent.snippet(|event| prelude::handler(agent, event, exe));
+    let snippet = agent.snippet(|hook| prelude::handler(agent, hook, exe));
     format!("{snippet:#}")
 }
 

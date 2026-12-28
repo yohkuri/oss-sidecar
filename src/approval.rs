@@ -8,6 +8,7 @@
 
 use std::io;
 
+use crate::NAME;
 use crate::base::posix_path::join;
 use crate::base::which::executable_file;
 use crate::fsx::{Component, Dir, FileType, Found, Mode, path_kind, read_regular};
@@ -22,7 +23,7 @@ pub const SCRIPTS: [&str; 2] = [AFTER_WRITE, BEFORE_STOP];
 /// Where they are in the sidecar.
 const OFFERED: &str = ".sidecar/hooks";
 /// Where the tool's own files are in the common Git directory.
-pub const OWN: Component = Component::of(crate::NAME);
+pub const OWN: Component = Component::of(NAME);
 /// Where the approved copies are in that.
 const HOOKS: Component = Component::of("hooks");
 
@@ -63,6 +64,61 @@ pub fn offered(store: &str, name: &str) -> Result<Option<String>, String> {
 /// holds: without one, the approved copy no longer runs.
 pub fn still_offered(store: &str, name: &str) -> bool {
     regular(&offered_path(store, name))
+}
+
+/// How a script of the sidecar's stands to the copy that the user approved.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// There is neither.
+    Absent,
+    /// The sidecar has it no longer, so the copy does not run.
+    Gone,
+    /// There is no copy that runs.
+    Unapproved,
+    /// The copy, which runs, is of another version.
+    Changed,
+    Approved,
+    /// `approve` refuses it, for this reason. A copy still runs while the
+    /// sidecar has a regular file there.
+    Unusable(String),
+}
+
+/// How the script `name` of the sidecar at `store` stands to its copy in the
+/// clone; an error is one from reading the copy.
+pub fn standing(store: &str, common_dir: &str, name: &str) -> io::Result<Standing> {
+    let offered = match offered(store, name) {
+        Ok(offered) => offered,
+        Err(why) => return Ok(Standing::Unusable(why)),
+    };
+    Ok(match (offered, approved(common_dir, name)?) {
+        (None, None) => Standing::Absent,
+        (None, Some(_)) => Standing::Gone,
+        (Some(_), None) => Standing::Unapproved,
+        (Some(offered), Some(copy)) if offered.as_bytes() == copy => Standing::Approved,
+        (Some(_), Some(_)) => Standing::Changed,
+    })
+}
+
+impl Standing {
+    /// What the user has to know of the script at `path`, if anything keeps
+    /// it from running as it is.
+    pub fn problem(&self, path: &str) -> Option<String> {
+        match self {
+            Standing::Absent | Standing::Gone | Standing::Approved => None,
+            Standing::Unapproved => Some(format!(
+                "{path}: not approved in this clone, so hooks do not run it until the user runs \
+                 `{NAME} approve`"
+            )),
+            Standing::Changed => Some(format!(
+                "{path}: changed since it was approved; only the approved version is in force \
+                 until the user runs `{NAME} approve`"
+            )),
+            Standing::Unusable(why) => Some(format!(
+                "{why}; `{NAME} approve` refuses it, and an earlier approval stays in force while a \
+                 regular file is there"
+            )),
+        }
+    }
 }
 
 /// The approved copy of `name` that hooks may run, if there is one.

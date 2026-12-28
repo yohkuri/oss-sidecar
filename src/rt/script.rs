@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -34,16 +34,36 @@ pub struct Script<'a> {
     pub stderr: &'a File,
 }
 
-/// Whether `deadline` is too near for a script to run.
-pub fn out_of_time(deadline: &Deadline) -> bool {
-    deadline.remaining().is_some_and(|left| left <= RESERVE)
+/// How much of a script's stderr is looked through for why it could not run.
+const SAID: u64 = 4000;
+
+/// The time that a script may take under `deadline`, None for any.
+pub fn limit(deadline: &Deadline) -> Option<Duration> {
+    Some(deadline.remaining()?.saturating_sub(RESERVE))
 }
 
-/// Runs the script to its end and returns its exit status, or the negated
-/// signal that ended it; None when `deadline` came too near, and it was
-/// stopped or did not start. An error is one that kept it from starting, or
-/// from being waited for.
-pub fn run(deadline: &Deadline, script: Script) -> io::Result<Option<i32>> {
+/// Whether `deadline` is too near for a script to run.
+pub fn out_of_time(deadline: &Deadline) -> bool {
+    limit(deadline) == Some(Duration::ZERO)
+}
+
+/// How a script ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    /// By itself, with this exit status.
+    Exited(i32),
+    /// By this signal, which the tool did not send.
+    Killed(i32),
+    /// The deadline came too near, so it was stopped, or did not start.
+    OutOfTime,
+    /// It did no work, for this reason: it did not start, or exited with 126
+    /// or 127, as a shell does for what it cannot run.
+    NotRun(String),
+}
+
+/// Runs the script to its end. An error is one that kept it from being waited
+/// for, or its output from being read.
+pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     let mut command = Command::new(script.program);
     command
         .args(script.args)
@@ -54,17 +74,52 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<Option<i32>> {
         .stdout(script.stdout.try_clone()?)
         .stderr(script.stderr.try_clone()?);
     if out_of_time(deadline) {
-        return Ok(None);
+        return Ok(End::OutOfTime);
     }
-    let left = deadline.remaining();
-    let limit = left.map(|left| Instant::now() + left.saturating_sub(RESERVE));
-    let mut child = command.spawn()?;
+    let limit = limit(deadline).map(|left| Instant::now() + left);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => return Ok(End::NotRun(format!("could not run: {e}"))),
+    };
     let ended = exits_by(child.id() as libc::pid_t, limit);
-    if matches!(ended, Ok(true)) {
-        return Ok(Some(code(child.wait()?)));
+    if !matches!(ended, Ok(true)) {
+        stop(&mut child);
+        return ended.map(|_| End::OutOfTime);
     }
-    stop(&mut child);
-    ended.map(|_| None)
+    Ok(match code(child.wait()?) {
+        code @ (126 | 127) => {
+            let said = tail(script.stderr, SAID)?;
+            let said = said.lines().rfind(|line| !line.trim().is_empty());
+            let said = said.map_or_else(String::new, |said| format!(": {said}"));
+            End::NotRun(format!("exited with {code}{said}"))
+        }
+        signal if signal < 0 => End::Killed(-signal),
+        code => End::Exited(code),
+    })
+}
+
+/// The last lines of what `file` holds, at most `limit` bytes of them. Only
+/// a line that is longer by itself is cut, between two characters.
+pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
+    let start = file.seek(SeekFrom::End(0))?.saturating_sub(limit);
+    // With the byte before, which tells whether a line starts there.
+    let cut = start > 0;
+    file.seek(SeekFrom::Start(start - u64::from(cut)))?;
+    let mut data = Vec::new();
+    file.take(limit + u64::from(cut)).read_to_end(&mut data)?;
+    let mut rest = data.as_slice();
+    if cut {
+        let end = rest.iter().position(|&byte| byte == b'\n');
+        rest = match end.map(|end| &rest[end + 1..]) {
+            Some(lines) if !lines.is_empty() => lines,
+            _ => {
+                let inside = |byte: &u8| byte & 0xc0 == 0x80;
+                let skip = rest[1..].iter().take_while(|byte| inside(byte)).count();
+                &rest[1 + skip.min(3)..]
+            }
+        };
+    }
+    Ok(String::from_utf8_lossy(rest).into_owned())
 }
 
 /// Stops the script and what it started: SIGTERM to the whole group, which
@@ -88,4 +143,47 @@ fn stop(child: &mut Child) {
     let _ = exits_by(pid, Some(Instant::now() + GRACE));
     signal(pid, libc::SIGKILL);
     let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+    use crate::base::testdir::TestDir;
+
+    #[test]
+    fn the_tail_starts_at_a_line_or_at_a_character() {
+        let dir = TestDir::new();
+        let tail_of = |text: &[u8], limit| {
+            let mut file = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(dir.at("file"))
+                .unwrap();
+            file.write_all(text).unwrap();
+            tail(&file, limit).unwrap()
+        };
+        for (text, limit, expected) in [
+            ("", 4, ""),
+            ("ab\ncd\n", 100, "ab\ncd\n"),
+            ("ab\ncd\n", 6, "ab\ncd\n"),
+            // Cut inside the first line, and right before the second.
+            ("ab\ncd\n", 4, "cd\n"),
+            ("ab\ncd\n", 3, "cd\n"),
+            // One line that is longer by itself.
+            ("abcdef", 3, "def"),
+            ("abcdef\n", 3, "ef\n"),
+            ("\u{3042}\u{3044}\u{3046}", 7, "\u{3044}\u{3046}"),
+        ] {
+            assert_eq!(
+                tail_of(text.as_bytes(), limit),
+                expected,
+                "{text:?} {limit}"
+            );
+        }
+        assert_eq!(tail_of(b"a\xffb", 10), "a\u{fffd}b");
+    }
 }

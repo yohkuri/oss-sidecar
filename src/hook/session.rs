@@ -38,6 +38,10 @@ pub type State = Map<String, Value>;
 /// The key of the notices held for the session's next call, which for
 /// Antigravity may come within the turn.
 pub const NEXT_CALL: &str = "soon";
+/// The key of Stop's notices, held for the next turn.
+pub const NEXT_TURN: &str = "pending";
+/// How many notices each held list keeps, the newest.
+const HELD_MAX: usize = 20;
 
 /// Whether hooks may write in the `.state/` of the sidecar `store`: the
 /// sidecar ignores it, does not track it, and has a directory there if
@@ -53,6 +57,24 @@ pub fn file_name(agent: Agent, session_id: Option<&Value>) -> Option<String> {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     let valid = !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(plain);
     valid.then(|| format!("{}-{id}.json", agent.name()))
+}
+
+/// Keeps `messages` under `key` for a later call, the newest
+/// [`HELD_MAX`] of those held.
+pub fn hold(state: &mut State, key: &str, messages: &[String]) {
+    if messages.is_empty() {
+        return;
+    }
+    let mut held = take(state, key);
+    held.extend_from_slice(messages);
+    held.drain(..held.len().saturating_sub(HELD_MAX));
+    state.insert(key.into(), held.into());
+}
+
+/// Takes the notices held under `key`.
+pub fn take(state: &mut State, key: &str) -> Vec<String> {
+    let held = state.remove(key).map(serde_json::from_value);
+    held.and_then(|held| held.ok()).unwrap_or_default()
 }
 
 /// Remembers `notices` for the worktree under `key` and returns those that
@@ -424,5 +446,21 @@ mod tests {
             fresh_notices(&mut state, "k", "/w", &told(&["a"])),
             told(&["a"])
         );
+    }
+
+    #[test]
+    fn held_notices_keep_the_newest() {
+        let mut state = State::new();
+        hold(&mut state, NEXT_TURN, &[]);
+        assert!(state.is_empty());
+        let many: Vec<String> = (0..HELD_MAX + 5).map(|i| format!("m{i}")).collect();
+        hold(&mut state, NEXT_TURN, &many);
+        assert_eq!(state[NEXT_TURN].as_array().unwrap().len(), HELD_MAX);
+        assert_eq!(state[NEXT_TURN][0], "m5");
+        hold(&mut state, NEXT_TURN, &["new".to_owned()]);
+        assert_eq!(state[NEXT_TURN][0], "m6");
+        assert_eq!(state[NEXT_TURN][HELD_MAX - 1], "new");
+        assert_eq!(take(&mut state, NEXT_TURN).len(), HELD_MAX);
+        assert!(state.is_empty());
     }
 }

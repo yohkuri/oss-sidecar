@@ -8,6 +8,7 @@
 //! model. The watchdog of [`Watch`] ends the call at its deadline. See
 //! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
 
+pub mod before_stop;
 mod events;
 mod project;
 pub mod repair;
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use crate::NAME;
-use crate::agents::{self, AFTER_WRITE, Agent};
+use crate::agents::{AFTER_WRITE_EVENT, Agent, BEFORE_STOP_EVENT, Hook};
 use crate::base::json::loads_payload;
 use crate::base::posix_path;
 use crate::base::text::one_line;
@@ -157,14 +158,18 @@ fn rendered(out: &Value) -> Vec<u8> {
 /// `hook`, and exits 0. `started` is when the process started, from which
 /// the call's time counts.
 pub fn main(started: Instant, args: &[OsString]) -> ! {
-    let call = match args {
-        [agent, event] => Agent::named(agent).zip(event.to_str()),
+    let known = match args {
+        [agent, event] => Agent::named(agent).and_then(|agent| {
+            let hook = agent.hook(event.to_str()?)?;
+            Some((agent, hook))
+        }),
         _ => None,
     };
-    let Some((agent, event)) = call else {
+    let Some((agent, hook)) = known else {
         Watch::new(started).finish(b"{}\n");
     };
-    let watch = Arc::new(Watch::new(started + budget(event)));
+    let event = hook.event;
+    let watch = Arc::new(Watch::new(started + budget(&hook)));
     if watch.start().is_err() {
         // No deadline can be kept.
         watch.finish(b"{}\n");
@@ -198,9 +203,9 @@ fn panicked(why: &(dyn Any + Send)) -> String {
     }
 }
 
-/// The time a call for `event` may take. A debug build takes it from
+/// The time a call of `hook` may take. A debug build takes it from
 /// `OSS_SIDECAR_HOOK_BUDGET_MS` when that is set, for the tests.
-fn budget(event: &str) -> Duration {
+fn budget(hook: &Hook) -> Duration {
     #[cfg(debug_assertions)]
     if let Some(millis) = std::env::var("OSS_SIDECAR_HOOK_BUDGET_MS")
         .ok()
@@ -208,23 +213,19 @@ fn budget(event: &str) -> Duration {
     {
         return Duration::from_millis(millis);
     }
-    agents::budget(event)
+    hook.budget
 }
 
 fn dispatch(call: &mut Call, git: &Git, env: &[(OsString, OsString)]) -> Result<()> {
     let payload = read_payload()?;
-    if call.event == AFTER_WRITE {
-        return project::after_write(call, &payload, git, env, &posix_path::abspath(".")?);
-    }
-    if !call.agent.events().contains(&call.event.as_str()) {
-        return Ok(());
-    }
     let cwd = posix_path::abspath(".")?;
-    if call.event == "SessionStart" {
-        session_start::run(call, &payload, git, env, &cwd)
-    } else {
-        events::run(call, &payload, git, env, &cwd)
-    }
+    let run = match call.event.as_str() {
+        "SessionStart" => session_start::run,
+        AFTER_WRITE_EVENT => project::after_write,
+        BEFORE_STOP_EVENT => before_stop::run,
+        _ => events::run,
+    };
+    run(call, &payload, git, env, &cwd)
 }
 
 /// The payload on stdin: a JSON object, or nothing at all.

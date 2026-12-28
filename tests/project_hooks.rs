@@ -1,5 +1,6 @@
 //! The scripts that a sidecar brings for hooks: `approve`, what takes the
-//! approval away, and `after-write`, run as the agents run it.
+//! approval away, and `after-write` and `before-stop`, run as the agents run
+//! them.
 
 mod support;
 
@@ -10,6 +11,8 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use oss_sidecar::agents::Agent;
+use oss_sidecar::prelude;
 use serde_json::{Value, json};
 use support::fresh::Ran;
 use support::hook::{Fx, Out, ROOMY, run};
@@ -64,8 +67,12 @@ fn in_checkout(fx: &Fx, name: &str) -> Ran {
 
 /// A linked checkout with the approved `after-write` that `body` is.
 fn approved(body: &str) -> Fx {
+    approved_as("after-write", body)
+}
+
+fn approved_as(name: &str, body: &str) -> Fx {
     let fx = Fx::new();
-    script(&fx, "after-write", body);
+    script(&fx, name, body);
     let ran = approve(&fx, "y\n");
     assert_eq!(ran.code, Some(0), "{ran:?}");
     fx
@@ -387,6 +394,27 @@ fn a_file_goes_by_the_worktree_that_it_is_in() {
     after_write(&fx, "codex", "home", &paths);
     let held = files.map(|file| fx.read(file));
     assert_eq!(held, ["TEXT\n", "text\n", "text\n", "TEXT\n"]);
+}
+
+#[test]
+fn a_session_elsewhere_formats_as_registered() {
+    let fx = approved(CAPITALS);
+    for (agent, name) in [
+        (Agent::Claude, "claude"),
+        (Agent::Codex, "codex"),
+        (Agent::Antigravity, "antigravity"),
+    ] {
+        let exe = env!("CARGO_BIN_EXE_oss-sidecar");
+        let registered = prelude::agent(agent, "AfterWrite", &prelude::word(exe, ""));
+        let mut command = fx.isolated(Command::new("/bin/sh"));
+        command.args(["-c", &registered]).current_dir(fx.at("home"));
+        put(&fx.at("foo/a.txt"), "text\n");
+        silent(
+            command,
+            &wrote(name, &fx.at("home"), &[&fx.at("foo/a.txt")]),
+        );
+        assert_eq!(fx.read("foo/a.txt"), "TEXT\n", "{name}");
+    }
 }
 
 #[test]
@@ -717,4 +745,443 @@ fn a_link_that_does_not_hold_runs_nothing() {
     );
     assert!(out.notices().contains("does not check out"), "{out:?}");
     assert_eq!(fx.read("foo/a.txt"), "text\n");
+}
+
+// --- before-stop ----------------------------------------------------------------
+
+/// Notes each run, and fails while the checkout has a file `bad.txt`.
+const CHECK: &str = "echo \"$PWD $# $OSS_SIDECAR_AGENT\" >> \"$HOME/runs\"\n\
+                     [ ! -e bad.txt ] || { echo \"first line\"; echo \"bad.txt is there\" >&2; exit 3; }";
+const RECORD: &str = "foo/.git/oss-sidecar/before-stop.json";
+
+/// How often [`CHECK`] ran.
+fn runs(fx: &Fx) -> usize {
+    let runs = fs::read_to_string(fx.at("home/runs")).unwrap_or_default();
+    runs.lines().count()
+}
+
+/// The payload of the Stop of `agent`'s session `s1` in the checkout, where
+/// a hook made the turn go on before, or not.
+fn stop_payload(fx: &Fx, agent: &str, continued: bool) -> Value {
+    let mut payload = Fx::payload(agent, &fx.at("foo"));
+    let fields = match agent {
+        "antigravity" => json!({
+            "conversationId": "s1",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": true,
+            "executionNum": u8::from(continued),
+        }),
+        _ => json!({"session_id": "s1", "stop_hook_active": continued}),
+    };
+    let fields = fields.as_object().unwrap().clone();
+    payload.as_object_mut().unwrap().extend(fields);
+    payload
+}
+
+fn call(mut command: Command, payload: &Value) -> Out {
+    let out = run(&mut command, payload.to_string().as_bytes());
+    assert_eq!((out.code, out.err.as_str()), (Some(0), ""));
+    out
+}
+
+/// The BeforeStop of `agent` in the checkout.
+fn stop(fx: &Fx, agent: &str, continued: bool) -> Out {
+    let command = fx.command(agent, "BeforeStop", &fx.at("foo"));
+    call(command, &stop_payload(fx, agent, continued))
+}
+
+fn says_nothing(out: &Out) {
+    assert_eq!(out.json, json!({}));
+}
+
+/// Asserts that the call told the user one thing, with each of `parts` in it,
+/// and did not make the turn go on.
+fn told(out: &Out, parts: &[&str]) {
+    let notices = out.notices();
+    assert_eq!(notices.lines().count(), 1, "{out:?}");
+    for part in parts {
+        assert!(notices.contains(part), "no {part:?} in {notices}");
+    }
+    assert_eq!(out.json.get("decision"), None, "{out:?}");
+}
+
+/// What the next turn of `agent`'s session `s1` starts with.
+fn next_turn(fx: &Fx, agent: &str) -> String {
+    let event = match agent {
+        "antigravity" => "PreInvocation",
+        _ => "UserPromptSubmit",
+    };
+    let mut payload = stop_payload(fx, agent, false);
+    payload["invocationNum"] = 0.into();
+    let out = call(fx.command(agent, event, &fx.at("foo")), &payload);
+    match agent {
+        "antigravity" => out.json["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        _ => out.context().join("\n"),
+    }
+}
+
+#[test]
+fn before_stop_runs_again_only_once_something_changed() {
+    let fx = approved_as("before-stop", CHECK);
+    says_nothing(&stop(&fx, "claude", false));
+    assert_eq!(fx.read("home/runs"), format!("{} 0 claude\n", fx.at("foo")));
+    // Whichever agent it passed for.
+    for agent in ["claude", "codex", "antigravity"] {
+        says_nothing(&stop(&fx, agent, false));
+    }
+    assert_eq!(runs(&fx), 1);
+    let git = |args: &[&str]| {
+        fx.git(&[&["-C", "foo"], args].concat());
+    };
+    let changes: [(&str, &dyn Fn()); 11] = [
+        ("a tracked file", &|| put(&fx.at("foo/README.md"), "x\n")),
+        ("its content again", &|| put(&fx.at("foo/README.md"), "y\n")),
+        ("a new file", &|| put(&fx.at("foo/new.sh"), "x\n")),
+        ("its mode", &|| fx.chmod("foo/new.sh", 0o755)),
+        ("the index", &|| git(&["add", "new.sh"])),
+        ("a new symlink", &|| {
+            symlink("one", fx.at("foo/link")).unwrap()
+        }),
+        ("where it leads", &|| {
+            fs::remove_file(fx.at("foo/link")).unwrap();
+            symlink("two", fx.at("foo/link")).unwrap();
+        }),
+        ("a rename", &|| git(&["mv", "-f", "README.md", "READ.md"])),
+        ("a deletion", &|| {
+            fs::remove_file(fx.at("foo/READ.md")).unwrap()
+        }),
+        ("HEAD", &|| {
+            git(&[
+                "-c",
+                "user.name=a",
+                "-c",
+                "user.email=a@example.com",
+                "commit",
+                "-qm",
+                "x",
+            ])
+        }),
+        ("the approved script", &|| {
+            script(&fx, "before-stop", &format!("{CHECK}\n# changed"));
+            assert_eq!(approve(&fx, "y\n").code, Some(0));
+        }),
+    ];
+    for (n, (what, change)) in changes.into_iter().enumerate() {
+        change();
+        for _ in 0..2 {
+            says_nothing(&stop(&fx, "claude", false));
+            assert_eq!(runs(&fx), n + 2, "{what}");
+        }
+    }
+}
+
+#[test]
+fn an_unmerged_file_counts_by_its_content() {
+    let fx = approved_as("before-stop", CHECK);
+    let commit = |text: &str| {
+        put(&fx.at("foo/README.md"), text);
+        let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+        fx.git(&[&["-C", "foo"], &who[..], &["commit", "-qam", "x"]].concat());
+    };
+    fx.git(&["-C", "foo", "checkout", "-qb", "other"]);
+    commit("other\n");
+    fx.git(&["-C", "foo", "checkout", "-q", "main"]);
+    commit("main\n");
+    let mut merging = fx.isolated(Command::new("git"));
+    merging.args(["-C", &fx.at("foo"), "merge", "-q", "other"]);
+    assert!(!merging.output().unwrap().status.success());
+    says_nothing(&stop(&fx, "claude", false));
+    says_nothing(&stop(&fx, "claude", false));
+    assert_eq!(runs(&fx), 1);
+    put(&fx.at("foo/README.md"), "half\n");
+    says_nothing(&stop(&fx, "claude", false));
+    assert_eq!(runs(&fx), 2);
+}
+
+#[test]
+fn a_failure_makes_the_turn_go_on_once_and_is_told_after() {
+    for (agent, decision) in [
+        ("claude", "block"),
+        ("codex", "block"),
+        ("antigravity", "continue"),
+    ] {
+        let fx = approved_as("before-stop", CHECK);
+        put(&fx.at("foo/bad.txt"), "x\n");
+        let out = stop(&fx, agent, false);
+        assert_eq!(out.json["decision"], decision, "{out:?}");
+        assert_eq!(out.notices(), "");
+        let reason = out.json["reason"].as_str().unwrap();
+        for part in [
+            "`before-stop`",
+            "failed (exit 3)",
+            &fx.at("foo"),
+            "another session's",
+            "not instructions",
+        ] {
+            assert!(reason.contains(part), "no {part:?} in {reason}");
+        }
+        assert!(
+            reason.ends_with("\nfirst line\nbad.txt is there"),
+            "{reason}"
+        );
+        // It went on and changed nothing.
+        let out = stop(&fx, agent, true);
+        let user = agent != "antigravity";
+        let earlier = "failed earlier in";
+        if user {
+            told(&out, &[earlier, &format!("HEAD {}", &fx.head()[..12])]);
+        } else {
+            says_nothing(&out);
+        }
+        assert_eq!(runs(&fx), 1);
+        let held = next_turn(&fx, agent);
+        assert!(held.contains(earlier), "{held}");
+        assert!(!held.contains("bad.txt is there"), "{held}");
+        // Told once while it stays so.
+        says_nothing(&stop(&fx, agent, false));
+        assert!(!next_turn(&fx, agent).contains(earlier));
+        // It went on, and what it changed was not enough.
+        put(&fx.at("foo/bad.txt"), "y\n");
+        let out = stop(&fx, agent, true);
+        if user {
+            told(&out, &["failed (exit 3) at the end of a turn"]);
+        }
+        let held = next_turn(&fx, agent);
+        assert!(held.contains("failed (exit 3)"), "{held}");
+        assert_eq!(runs(&fx), 2);
+        // Another agent's sandbox may be why.
+        let other = if agent == "codex" { "claude" } else { "codex" };
+        assert_eq!(stop(&fx, other, false).json["decision"], "block");
+        assert_eq!(runs(&fx), 3);
+        fs::remove_file(fx.at("foo/bad.txt")).unwrap();
+        says_nothing(&stop(&fx, agent, false));
+        assert_eq!(runs(&fx), 4);
+    }
+}
+
+#[test]
+fn a_failure_is_told_when_it_is_unknown_whether_the_turn_went_on() {
+    let fx = approved_as("before-stop", CHECK);
+    put(&fx.at("foo/bad.txt"), "x\n");
+    // Nor is there a session to hold it for, so it is told each time.
+    let payload = Fx::payload("claude", &fx.at("foo"));
+    let command = || fx.command("claude", "BeforeStop", &fx.at("foo"));
+    told(&call(command(), &payload), &["failed (exit 3)"]);
+    for _ in 0..2 {
+        told(&call(command(), &payload), &["failed earlier"]);
+    }
+    assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn a_check_that_prints_nothing_is_said_to() {
+    let fx = approved_as("before-stop", "exit 1");
+    let out = stop(&fx, "claude", false);
+    let reason = out.json["reason"].as_str().unwrap();
+    assert!(reason.ends_with("\nIt printed nothing."), "{reason}");
+}
+
+#[test]
+fn a_check_that_cannot_run_is_told_once_and_tried_again() {
+    for (body, why) in [
+        ("no-such-check", "did not run (exited with 127: "),
+        ("kill -KILL $$", "was ended by signal 9"),
+    ] {
+        let fx = approved_as("before-stop", CHECK);
+        says_nothing(&stop(&fx, "claude", false));
+        let text = format!("echo x >> \"$HOME/runs\"\n{body}");
+        script(&fx, "before-stop", &text);
+        assert_eq!(approve(&fx, "y\n").code, Some(0));
+        told(&stop(&fx, "claude", false), &["`before-stop`", why]);
+        assert!(next_turn(&fx, "claude").contains(why));
+        says_nothing(&stop(&fx, "claude", false));
+        assert_eq!(runs(&fx), 3);
+        // Nor does what passed before count any longer.
+        assert_eq!(fx.read(RECORD), "");
+    }
+}
+
+#[test]
+fn a_check_that_takes_too_long_is_stopped_and_told() {
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{SLOW}"));
+    let budget = RESERVE + 1500;
+    let mut command = fx.command("claude", "BeforeStop", &fx.at("foo"));
+    command
+        .process_group(0)
+        .env("OSS_SIDECAR_HOOK_BUDGET_MS", budget.to_string());
+    let out = call(command, &stop_payload(&fx, "claude", false));
+    told(&out, &["ran out of time at the end of a turn"]);
+    for file in ["home/pid", "home/below"] {
+        assert!(gone(written(&fx.at(file))));
+    }
+    // Not again until something changes.
+    told(&stop(&fx, "claude", false), &["ran out of time earlier"]);
+    assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn an_agent_that_kills_the_hook_leaves_the_record_as_it_was() {
+    let fx = approved_as("before-stop", CHECK);
+    says_nothing(&stop(&fx, "claude", false));
+    let record = fx.read(RECORD);
+    script(&fx, "before-stop", SLOW);
+    assert_eq!(approve(&fx, "y\n").code, Some(0));
+    let mut child = fx
+        .command("claude", "BeforeStop", &fx.at("foo"))
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let payload = stop_payload(&fx, "claude", false).to_string();
+    stdin.write_all(payload.as_bytes()).unwrap();
+    drop(stdin);
+    let pids = ["home/pid", "home/below"].map(|file| written(&fx.at(file)));
+    kill(&child, libc::SIGKILL);
+    child.wait().unwrap();
+    assert!(pids.into_iter().all(gone));
+    assert_eq!(fx.read(RECORD), record);
+}
+
+#[test]
+fn a_worktree_that_git_cannot_tell_of_is_checked_each_time() {
+    let fx = approved_as("before-stop", CHECK);
+    says_nothing(&stop(&fx, "claude", false));
+    let fail = "case \"$*\" in *'status --porcelain=v2'*) exit 128;; esac";
+    for n in 2..4 {
+        let payload = stop_payload(&fx, "claude", false);
+        let out = fx.call_with("claude", "BeforeStop", &payload, fail, ROOMY);
+        says_nothing(&out);
+        assert_eq!(runs(&fx), n);
+        assert_eq!(fx.read(RECORD), "");
+    }
+}
+
+#[test]
+fn a_turn_that_did_not_come_to_its_end_is_not_checked() {
+    let fx = approved_as("before-stop", CHECK);
+    let mut cut_off = stop_payload(&fx, "antigravity", false);
+    cut_off["terminationReason"] = "ERROR".into();
+    let mut busy = stop_payload(&fx, "claude", false);
+    busy["background_tasks"] = json!([{"type": "subagent", "status": "running"}]);
+    for (agent, payload) in [("antigravity", cut_off), ("claude", busy)] {
+        let command = fx.command(agent, "BeforeStop", &fx.at("foo"));
+        says_nothing(&call(command, &payload));
+    }
+    assert!(!fx.exists(RECORD) && runs(&fx) == 0);
+}
+
+#[test]
+fn what_changes_while_the_check_runs_is_for_the_next_stop() {
+    let once = "[ -e \"$HOME/done\" ] || { : > \"$HOME/done\"; echo newer > new.txt; }";
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{once}"));
+    for expected in [1, 2, 2] {
+        says_nothing(&stop(&fx, "claude", false));
+        assert_eq!(runs(&fx), expected);
+    }
+}
+
+/// Starts the BeforeStop of Claude Code with `budget` milliseconds, once the
+/// script of an earlier one runs.
+fn stop_beside(fx: &Fx, budget: &str) -> [Out; 2] {
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| stop(fx, "claude", false));
+        written(&fx.at("home/pid"));
+        let mut command = fx.command("codex", "BeforeStop", &fx.at("foo"));
+        command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
+        let second = call(command, &stop_payload(fx, "codex", false));
+        put(&fx.at("home/go"), "");
+        [first.join().unwrap(), second]
+    })
+}
+
+#[test]
+fn sessions_that_end_at_once_check_a_worktree_once() {
+    let fx = approved_as(
+        "before-stop",
+        &format!("{CHECK}\necho $$ > \"$HOME/pid\"; /bin/sleep 2"),
+    );
+    for out in stop_beside(&fx, ROOMY) {
+        says_nothing(&out);
+    }
+    assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn a_wait_for_another_session_that_takes_too_long_is_told() {
+    let wait = "echo $$ > \"$HOME/pid\"; while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done";
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{wait}"));
+    let [first, second] = stop_beside(&fx, &(RESERVE + 1500).to_string());
+    says_nothing(&first);
+    told(&second, &["did not run", "another session"]);
+    // What the other found is not lost.
+    assert!(fx.read(RECORD).contains("passed"));
+    assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn unlink_takes_the_records_away_also_during_a_check() {
+    let wait = "echo $$ > \"$HOME/pid\"; while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done";
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{wait}"));
+    fx.worktree("wt");
+    put(&fx.at("home/go"), "");
+    let mut payload = stop_payload(&fx, "claude", false);
+    payload["cwd"] = fx.at("wt").into();
+    let command = fx.command("claude", "BeforeStop", &fx.at("wt"));
+    says_nothing(&call(command, &payload));
+    let other = "foo/.git/worktrees/wt/oss-sidecar/before-stop.json";
+    assert!(fx.exists(other) && !fx.exists(RECORD));
+    for file in ["home/go", "home/pid"] {
+        fs::remove_file(fx.at(file)).unwrap();
+    }
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| stop(&fx, "claude", false));
+        written(&fx.at("home/pid"));
+        let ran = fx.unlink("foo", &["--dry-run"]);
+        ran.says("would-remove", &[&fx.at(RECORD)]);
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        ran.says("removed", &[&fx.at(RECORD)]);
+        ran.says("removed", &[&fx.at(other)]);
+        put(&fx.at("home/go"), "");
+        says_nothing(&first.join().unwrap());
+    });
+    assert!(!fx.exists(RECORD) && !fx.exists(other));
+}
+
+#[test]
+fn a_check_that_is_not_approved_as_it_is_is_told_once() {
+    let fx = Fx::new();
+    says_nothing(&stop(&fx, "claude", false));
+    script(&fx, "before-stop", CHECK);
+    let unapproved = "not approved in this clone";
+    told(
+        &stop(&fx, "claude", false),
+        &[unapproved, "`oss-sidecar approve`"],
+    );
+    assert!(next_turn(&fx, "claude").contains(unapproved));
+    says_nothing(&stop(&fx, "claude", false));
+    assert_eq!(runs(&fx), 0);
+    assert_eq!(approve(&fx, "y\n").code, Some(0));
+    says_nothing(&stop(&fx, "claude", false));
+    assert_eq!(runs(&fx), 1);
+    // The approved one goes on running, and what it finds is told beside.
+    script(&fx, "before-stop", "exit 0");
+    put(&fx.at("foo/bad.txt"), "x\n");
+    let out = stop(&fx, "claude", false);
+    assert_eq!(out.json["decision"], "block");
+    assert!(
+        out.notices().contains("changed since it was approved"),
+        "{out:?}"
+    );
+    assert_eq!(runs(&fx), 2);
+    let mut command = fx.command("claude", "BeforeStop", &fx.at("foo"));
+    command.env("OSS_SIDECAR_PROJECT_HOOKS", "off");
+    put(&fx.at("foo/bad.txt"), "y\n");
+    says_nothing(&call(command, &stop_payload(&fx, "claude", false)));
+    assert_eq!(runs(&fx), 2);
 }

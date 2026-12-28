@@ -4,7 +4,7 @@ use std::ffi::OsString;
 
 use super::{codex, connection, sidecar};
 use crate::NAME;
-use crate::approval::{self, SCRIPTS};
+use crate::approval::{self, SCRIPTS, Standing};
 use crate::git::Git;
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Handoff, Manifest};
@@ -63,41 +63,25 @@ pub fn check(
 /// Checks the sidecar's hook script `name`, and the copy of it that the user
 /// approved for the clone.
 fn check_script(store: &str, common_dir: &str, name: &str, report: &mut Report) {
-    let offered = match approval::offered(store, name) {
-        Ok(offered) => offered,
-        Err(why) => {
-            let why = format!(
-                "{why}; {NAME} approve refuses it, and an earlier approval stays in force while a \
-                 regular file is there"
-            );
-            return report.problem("unusable", why);
-        }
-    };
-    let approved = match approval::approved(common_dir, name) {
-        Ok(approved) => approved,
+    let standing = match approval::standing(store, common_dir, name) {
+        Ok(standing) => standing,
         Err(why) => {
             let path = approval::approved_path(common_dir, name);
             return report.unchecked("unchecked", format!("{path}: {why}"));
         }
     };
     let path = approval::offered_path(store, name);
-    match (offered, approved) {
-        (None, None) => {}
-        (None, Some(_)) => {
+    let problem = standing.problem(&path);
+    match (standing, problem) {
+        (Standing::Unusable(_), Some(why)) => report.problem("unusable", why),
+        (_, Some(why)) => report.problem("unapproved", why),
+        (Standing::Approved, None) => report.add("ok", format!("{path}, as approved")),
+        (Standing::Gone, None) => {
             let why = "gone, so what was approved is no longer in force";
             let next = format!("{NAME} approve removes the copy");
             report.add("note", format!("{path}: {why}; {next}"));
         }
-        (Some(offered), Some(approved)) if offered.as_bytes() == approved => {
-            report.add("ok", format!("{path}, as approved"));
-        }
-        (Some(_), approved) => {
-            let why = match approved {
-                None => "not approved in this clone, so hooks do not run it",
-                Some(_) => "changed since it was approved; only the approved version is in force",
-            };
-            report.problem("unapproved", format!("{path}: {why}; run {NAME} approve"));
-        }
+        (_, None) => {}
     }
 }
 

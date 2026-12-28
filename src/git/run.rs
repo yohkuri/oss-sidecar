@@ -15,7 +15,6 @@ use std::str;
 use std::time::Duration;
 
 use crate::base::env;
-use crate::prelude::REPO_ENV;
 use crate::rt::proc::{self, Output};
 use crate::rt::{Deadline, Expired};
 
@@ -29,6 +28,27 @@ pub(super) const PATHSPEC_MODES: [&str; 4] = [
     "GIT_GLOB_PATHSPECS",
     "GIT_NOGLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
+];
+
+/// Git's variables that choose the repository, the config or the objects
+/// it reads: Python's `git_env.REPO_ENV`. The environment that the tool is
+/// started in must not choose the repository it reads.
+const REPO_ENV: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
 ];
 
 /// The environment for checks of the repository that a directory is in: this

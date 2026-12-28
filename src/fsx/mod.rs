@@ -23,8 +23,8 @@ mod same;
 use std::io;
 
 pub use dir::{Component, Dir};
-pub use lock::{lock_exclusive, try_lock_exclusive};
-pub use regular::{Found, read_regular, read_settled};
+pub use lock::{lock_exclusive, lock_exclusive_within};
+pub use regular::{Found, open_regular, read_regular, read_settled};
 pub use replace::{Edit, Prepared, edit_file, read_file, replace_file};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;

@@ -23,7 +23,13 @@ pub enum Found<T = Vec<u8>> {
 /// leaves what is there unknown, such as a directory that cannot be
 /// searched, or a file that cannot be read.
 pub fn read_regular(root: &str, path: &str) -> io::Result<Found> {
-    contents(found(open(root, path))?)
+    contents(open_regular(root, path)?)
+}
+
+/// Opens the regular file at `path` below `root`, as [`read_regular`] finds
+/// it.
+pub fn open_regular(root: &str, path: &str) -> io::Result<Found<File>> {
+    found(open(root, path))
 }
 
 /// Reads the regular file at `path` below `root`, as [`read_regular`]
