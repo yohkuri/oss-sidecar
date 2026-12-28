@@ -1037,6 +1037,37 @@ fn a_check_that_prints_nothing_is_said_to() {
 }
 
 #[test]
+fn what_kept_a_check_from_running_is_told_again_once_it_changed_or_came_back() {
+    let says = "[ ! -e \"$HOME/says\" ] || { /bin/cat \"$HOME/says\" >&2; exit 127; }";
+    let fx = approved_as("before-stop", says);
+    let long = "x".repeat(201);
+    let stops = [
+        // As much of it as the user gets.
+        (Some(&*long), Some(&long[1..])),
+        (Some(&*long), None),
+        (Some("two"), Some("two")),
+        (None, None),
+        (Some("two"), Some("two")),
+    ];
+    for (n, (says, words)) in stops.into_iter().enumerate() {
+        match says {
+            Some(says) => put(&fx.at("home/says"), says),
+            None => fs::remove_file(fx.at("home/says")).unwrap(),
+        }
+        // Also what passed runs again.
+        put(&fx.at("foo/new.txt"), n.to_string());
+        let out = stop(&fx, "claude", false);
+        match words {
+            Some(words) => {
+                let end = format!(". It said: {words}");
+                assert!(out.notices().ends_with(&end), "{out:?}");
+            }
+            None => says_nothing(&out),
+        }
+    }
+}
+
+#[test]
 fn a_check_that_cannot_run_is_told_once_and_tried_again() {
     for (body, why) in [
         (
@@ -1185,7 +1216,10 @@ fn fails_late() -> Fx {
 #[test]
 fn a_check_that_a_wait_left_too_little_time_is_not_recorded() {
     let fx = fails_late();
-    let [first, out] = stop_beside(&fx, &(RESERVE + 3500).to_string(), || {});
+    // Long enough for a hook that starts slowly to wait more than a second too.
+    let [first, out] = stop_beside(&fx, &(RESERVE + 5000).to_string(), || {
+        std::thread::sleep(Duration::from_millis(1500));
+    });
     assert_eq!(first.json["decision"], "block");
     told(
         &out,
@@ -1196,14 +1230,18 @@ fn a_check_that_a_wait_left_too_little_time_is_not_recorded() {
 }
 
 #[test]
-fn a_check_that_the_sidecar_loses_during_a_wait_does_not_run() {
-    let fx = fails_late();
-    let [first, out] = stop_beside(&fx, ROOMY, || {
+fn a_check_that_is_taken_back_during_a_wait_does_not_run() {
+    let from_the_sidecar = |fx: &Fx| {
         fs::remove_file(fx.at("foo-local/.sidecar/hooks/before-stop")).unwrap();
-    });
-    assert_eq!(first.json["decision"], "block");
-    says_nothing(&out);
-    assert_eq!(runs(&fx), 1);
+    };
+    let by_unlink = |fx: &Fx| assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+    for take_back in [&from_the_sidecar as &dyn Fn(&Fx), &by_unlink] {
+        let fx = fails_late();
+        let [first, out] = stop_beside(&fx, ROOMY, || take_back(&fx));
+        assert_eq!(first.json["decision"], "block");
+        says_nothing(&out);
+        assert_eq!(runs(&fx), 1);
+    }
 }
 
 #[test]

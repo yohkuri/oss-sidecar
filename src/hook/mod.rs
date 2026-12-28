@@ -4,9 +4,10 @@
 //! The call always exits 0 and writes stdout once, with one JSON object. On
 //! an error or at the deadline it writes `{}`, or what the call prepared
 //! so far, and, where a link exists, one notice for the user that names
-//! `oss-sidecar doctor`. Nothing about a failure reaches the
-//! model. The watchdog of [`Watch`] ends the call at its deadline. See
-//! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
+//! `oss-sidecar doctor`, after that of a failed check for which the turn would
+//! have gone on. Nothing about a failure reaches the model. The watchdog of
+//! [`Watch`] ends the call at its deadline. See "Hooks: one global dispatcher"
+//! and "Injected context" in docs/design.md.
 
 mod before_stop;
 mod events;

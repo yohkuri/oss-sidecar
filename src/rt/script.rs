@@ -123,19 +123,20 @@ pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
     file.seek(SeekFrom::Start(start - u64::from(cut)))?;
     let mut data = Vec::new();
     file.take(limit + u64::from(cut)).read_to_end(&mut data)?;
-    let mut rest = data.as_slice();
-    if cut {
-        let end = rest.iter().position(|&byte| byte == b'\n');
-        rest = match end.map(|end| &rest[end + 1..]) {
-            Some(lines) if !lines.trim_ascii().is_empty() => lines,
-            _ => {
-                let inside = |byte: &u8| byte & 0xc0 == 0x80;
-                let skip = rest[1..].iter().take_while(|byte| inside(byte)).count();
-                &rest[1 + skip.min(3)..]
-            }
-        };
+    let shown = |rest: &[u8]| plain(&String::from_utf8_lossy(rest));
+    if !cut {
+        return Ok(shown(&data));
     }
-    Ok(plain(&String::from_utf8_lossy(rest)))
+    let end = data.iter().position(|&byte| byte == b'\n');
+    let lines = end.map(|end| shown(&data[end + 1..]));
+    Ok(match lines {
+        Some(lines) if !lines.trim().is_empty() => lines,
+        _ => {
+            let inside = |byte: &u8| byte & 0xc0 == 0x80;
+            let skip = data[1..].iter().take_while(|byte| inside(byte)).count();
+            shown(&data[1 + skip.min(3)..])
+        }
+    })
 }
 
 /// `text` without what only a terminal understands: the sequences that start
@@ -228,6 +229,7 @@ mod tests {
             ("\u{3042}\u{3044}\u{3046}", 7, "\u{3044}\u{3046}"),
             // With nothing but empty lines after it.
             ("abcdef\n\n", 3, "f\n\n"),
+            ("abcdef\n\x1b[0m\n", 7, "f\n\n"),
         ] {
             assert_eq!(
                 tail_of(text.as_bytes(), limit),

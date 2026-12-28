@@ -797,23 +797,24 @@ where the two are the same.
   SessionStart's or the notices held for the call (below). When the hook found a
   link, and the link fails its check or the call fails, the output also carries
   one line for you through the agent's notice channel, naming
-  `oss-sidecar doctor`; Antigravity has no such channel, and nothing about the
-  failure reaches the model. A call that fails before it found a link, as when
-  Git does not answer in time, says nothing, since there may be none. An exit
-  code alone is not neutral: exit 2 turns a Codex Stop hook's stderr into a
-  continuation prompt, and plain text on stdout from a SessionStart hook reaches
-  the model in Claude Code and Codex (docs, source). So the prelude exits 0 when
-  the executable is missing, and `setup` refuses a path that is not an
-  executable file. Every released version keeps the `hook` subcommand, so an
-  executable that is there understands the call. Only the dispatcher writes
-  stdout, once, as one JSON object in UTF-8; its fields and values count, not
-  its spacing, key order or escapes. Child output never reaches it. A checkout
-  or sidecar path that is not valid UTF-8 cannot be told to the agent, so the
-  context is dropped. Once the link is verified, and if time remains, the
-  failure is appended to `.state/hook-errors.log` in the sidecar, when `.state/`
-  is ignored and untracked there and neither it nor the log is a symlink, and
-  `doctor` reports it. A call that ran out of time has none left for that, so
-  only its line for you tells of it, and in Antigravity nothing does.
+  `oss-sidecar doctor`, after one on a failed `before-stop` if the turn was to
+  go on for that; Antigravity has no such channel, and nothing about the failure
+  reaches the model. A call that fails before it found a link, as when Git does
+  not answer in time, says nothing, since there may be none. An exit code alone
+  is not neutral: exit 2 turns a Codex Stop hook's stderr into a continuation
+  prompt, and plain text on stdout from a SessionStart hook reaches the model in
+  Claude Code and Codex (docs, source). So the prelude exits 0 when the
+  executable is missing, and `setup` refuses a path that is not an executable
+  file. Every released version keeps the `hook` subcommand, so an executable
+  that is there understands the call. Only the dispatcher writes stdout, once,
+  as one JSON object in UTF-8; its fields and values count, not its spacing, key
+  order or escapes. Child output never reaches it. A checkout or sidecar path
+  that is not valid UTF-8 cannot be told to the agent, so the context is
+  dropped. Once the link is verified, and if time remains, the failure is
+  appended to `.state/hook-errors.log` in the sidecar, when `.state/` is ignored
+  and untracked there and neither it nor the log is a symlink, and `doctor`
+  reports it. A call that ran out of time has none left for that, so only its
+  line for you tells of it, and in Antigravity nothing does.
 - **SessionStart prepares the pointer first.** As soon as the link is verified,
   the hook prepares the context that points at `config.md`, adds the current
   branch's handoff path, replaces the pointer with the file's content for Codex
@@ -994,12 +995,13 @@ ends.
   that changed nothing costs no check, whichever agent the last one passed for.
   A commit, a pull and an edit of yours count as changes. What Git ignores and
   what changes inside a submodule, or in another repository that lies untracked
-  in the worktree, do not. When Git does not tell within 5 seconds, the script
-  runs and nothing is recorded, so in a worktree where that is always so, it
-  runs at every Stop. A failure is not repeated either until something changes,
-  unless another agent met it: a script that wraps itself in `codex sandbox` can
-  fail there alone. So once you mended what is outside the worktree, such as a
-  missing tool, the next change runs it again.
+  in the worktree, do not. When asking Git and reading the changed files take
+  more than 5 seconds, or Git fails, the script runs and nothing is recorded, so
+  in a worktree where that is always so, it runs at every Stop. A failure is not
+  repeated either until something changes, unless another agent met it: a script
+  that wraps itself in `codex sandbox` can fail there alone. So once you mended
+  what is outside the worktree, such as a missing tool, the next change runs it
+  again.
 - **The record** of the last run is `oss-sidecar/before-stop.json` in the
   worktree's own Git directory: a digest of that state, taken before the script
   started, so that what changed meanwhile is checked at the next Stop, the

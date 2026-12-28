@@ -253,9 +253,6 @@ fn tell(
     top: &str,
     mut told: Vec<Notice>,
 ) -> Result<()> {
-    if told.is_empty() {
-        return Ok(());
-    }
     // All of it, unless the session's state says what was told.
     let before = call.notices.len();
     call.notices.extend(told.iter().map(Notice::shown));
@@ -264,14 +261,18 @@ fn tell(
     let Some(name) = session::file_name(agent, agent.session_id(payload)) else {
         return Ok(());
     };
+    // What no longer is so is forgotten, so that it is told if it comes back.
+    if told.is_empty() && !session::remembered(store, &name, ONCE, top) {
+        return Ok(());
+    }
     if !session::state_usable(git, store)? {
         return Ok(());
     }
     let told = session::update(git.deadline(), store, &name, |state| {
         let once = told.iter().filter(|notice| notice.once);
-        let once: Vec<_> = once.map(|notice| notice.text.clone()).collect();
+        let once: Vec<_> = once.map(Notice::shown).collect();
         let fresh = session::fresh_notices(state, ONCE, top, &once);
-        told.retain(|notice| !notice.once || fresh.contains(&notice.text));
+        told.retain(|notice| !notice.once || fresh.contains(&notice.shown()));
         let texts: Vec<_> = told.iter().map(|notice| notice.text.clone()).collect();
         session::hold(state, NEXT_TURN, &texts);
         Ok(told)
