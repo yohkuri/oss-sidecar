@@ -65,9 +65,9 @@ public checkout tracks, or has not added yet and does not ignore.
 - Git 2.54 or later, the first to run the guard's hooks from your global Git
   config
 - One or more of Claude Code, Codex and Antigravity. What the tool relies on
-  was measured with Claude Code up to 2.1.340, codex-cli up to 0.179.0 and the
-  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.5.27 in its
-  print mode; the Antigravity IDE, Antigravity 2.0 and other versions are
+  was measured with Claude Code up to 2.1.358, codex-cli up to 0.180.0 and the
+  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.6.4, mostly
+  in its print mode; the Antigravity IDE, Antigravity 2.0 and other versions are
   untested.
 - Optional: the GitHub CLI (`gh`), logged in, for `new --remote` and for
   checking that the sidecar's remote is private. Without it, or for a remote
@@ -472,8 +472,10 @@ cargo clippy --quiet --locked --all-targets -- -D warnings
 
 Then run `oss-sidecar approve` in the checkout, at a terminal. It shows the
 scripts and asks; hooks run only what you approved, so run it again after you
-change one. The approval counts for this clone, until you remove a script from
-the sidecar, link the clone to another one, or run `unlink`.
+change one. The approval counts for this clone, until you link it to another
+sidecar or run `unlink`. A script that you remove from the sidecar no longer
+runs; `approve` then takes back its approval too, which would otherwise count
+again for a new script of that name.
 
 - **Approving lets code in the checkout run by itself**, outside the agent's
   sandbox and permission checks. An agent or a branch you check out can change
@@ -481,7 +483,8 @@ the sidecar, link the clone to another one, or run `unlink`.
   another clone, where nothing is approved. In Codex, a script can start itself
   again under `codex sandbox` to write only in the checkout.
 - **A failure that is not mended is told**, to you at once and to the agent at
-  its next turn. The check does not run again until something changes.
+  its next turn; in Antigravity, only to the agent. The check does not run again
+  until something changes.
 - **For a session that should change nothing**, such as a review, start the
   agent with `OSS_SIDECAR_PROJECT_HOOKS=off`.
 

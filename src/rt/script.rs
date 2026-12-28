@@ -34,8 +34,10 @@ pub struct Script<'a> {
     pub stderr: &'a File,
 }
 
-/// How much of a script's stderr is looked through for why it could not run.
-const SAID: u64 = 4000;
+/// How much of a script's stderr is looked through for why it could not run,
+/// in bytes, and how much of the line found there is kept, in characters.
+const LOOKED_THROUGH: u64 = 4000;
+const SAID: usize = 200;
 
 /// The time that a script may take under `deadline`, None for any.
 pub fn limit(deadline: &Deadline) -> Option<Duration> {
@@ -56,9 +58,10 @@ pub enum End {
     Killed(i32),
     /// The deadline came too near, so it was stopped, or did not start.
     OutOfTime,
-    /// It did no work, for this reason: it did not start, or exited with 126
-    /// or 127, as a shell does for what it cannot run.
-    NotRun(String),
+    /// It did no work, since `why`: it did not start, or exited with 126 or
+    /// 127, as a shell does for what it cannot run. `said` is the last line on
+    /// its stderr, the script's own words.
+    NotRun { why: String, said: Option<String> },
 }
 
 /// Runs the script to its end. An error is one that kept it from being waited
@@ -79,7 +82,10 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     let limit = limit(deadline).map(|left| Instant::now() + left);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return Ok(End::NotRun(format!("could not run: {e}"))),
+        Err(e) => {
+            let why = format!("could not run: {e}");
+            return Ok(End::NotRun { why, said: None });
+        }
     };
     let ended = exits_by(child.id() as libc::pid_t, limit);
     if !matches!(ended, Ok(true)) {
@@ -88,10 +94,12 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     }
     Ok(match code(child.wait()?) {
         code @ (126 | 127) => {
-            let said = tail(script.stderr, SAID)?;
+            let said = tail(script.stderr, LOOKED_THROUGH)?;
             let said = said.lines().rfind(|line| !line.trim().is_empty());
-            let said = said.map_or_else(String::new, |said| format!(": {said}"));
-            End::NotRun(format!("exited with {code}{said}"))
+            End::NotRun {
+                why: format!("exited with {code}"),
+                said: said.map(|line| line.chars().take(SAID).collect()),
+            }
         }
         signal if signal < 0 => End::Killed(-signal),
         code => End::Exited(code),
@@ -99,8 +107,8 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
 }
 
 /// The last lines of what `file` holds, at most `limit` bytes of them, as
-/// [`plain`] text. Only a line that is longer by itself is cut, between two
-/// characters.
+/// [`plain`] text. Only a line that is longer by itself, or with the empty
+/// ones after it, is cut, between two characters.
 pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
     let start = file.seek(SeekFrom::End(0))?.saturating_sub(limit);
     // With the byte before, which tells whether a line starts there.
@@ -112,7 +120,7 @@ pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
     if cut {
         let end = rest.iter().position(|&byte| byte == b'\n');
         rest = match end.map(|end| &rest[end + 1..]) {
-            Some(lines) if !lines.is_empty() => lines,
+            Some(lines) if !lines.trim_ascii().is_empty() => lines,
             _ => {
                 let inside = |byte: &u8| byte & 0xc0 == 0x80;
                 let skip = rest[1..].iter().take_while(|byte| inside(byte)).count();
@@ -125,10 +133,11 @@ pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
 
 /// `text` without what only a terminal understands: the sequences that start
 /// with ESC, such as those for colors, which `rustfmt --check` prints into a
-/// file too, and the control characters but line feeds and tabs.
+/// file too, and the control characters but line feeds and tabs. What a
+/// carriage return would have overwritten is a line of its own.
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
-    let mut chars = text.chars();
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '\x1b' => match chars.next() {
@@ -137,8 +146,20 @@ fn plain(text: &str) -> String {
                 Some('(' | ')') => {
                     chars.next();
                 }
+                // One that holds a text, such as where a link leads, up to BEL
+                // or ESC \, and never past its line.
+                Some(']' | 'P' | '_' | '^') => {
+                    let mut last = ' ';
+                    while let Some(c) = chars.next_if(|&c| c != '\n') {
+                        if c == '\x07' || (last, c) == ('\x1b', '\\') {
+                            break;
+                        }
+                        last = c;
+                    }
+                }
                 _ => {}
             },
+            '\r' if chars.peek().is_some_and(|c| !matches!(c, '\r' | '\n')) => plain.push('\n'),
             '\n' | '\t' => plain.push(c),
             c if c.is_control() => {}
             c => plain.push(c),
@@ -202,6 +223,8 @@ mod tests {
             ("abcdef", 3, "def"),
             ("abcdef\n", 3, "ef\n"),
             ("\u{3042}\u{3044}\u{3046}", 7, "\u{3044}\u{3046}"),
+            // With nothing but empty lines after it.
+            ("abcdef\n\n", 3, "f\n\n"),
         ] {
             assert_eq!(
                 tail_of(text.as_bytes(), limit),
@@ -212,5 +235,8 @@ mod tests {
         assert_eq!(tail_of(b"a\xffb", 10), "a\u{fffd}b");
         let colored = b"\x1b[31m-fn  a\x1b(B\x1b[m\r\n\tb\x07\x1b[1;32m";
         assert_eq!(tail_of(colored, 100), "-fn  a\n\tb");
+        let link = b"\x1b]8;;https://example.com\x1b\\E1\x1b]8;;\x1b\\ a\x1b]0;title\x07b\x1b]c\nd";
+        assert_eq!(tail_of(link, 100), "E1 ab\nd");
+        assert_eq!(tail_of(b"1/2\r2/2\r\r\nend\r", 100), "1/2\n2/2\nend");
     }
 }

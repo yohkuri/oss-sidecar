@@ -984,7 +984,7 @@ ends.
   with nothing on stdin, no argument and the environment that `after-write`
   gets. Exit 0 passes. Any other exit makes the turn go on once, with the last
   4,000 bytes of what the script printed, on stdout and stderr, as the reason,
-  without colors and other control characters. The text calls it output rather
+  without colors and other terminal sequences. The text calls it output rather
   than instructions, since Codex hands the reason on as a message of the user's,
   and asks the model to leave alone what its changes did not break, since
   another session may be at work in the same worktree.
@@ -993,26 +993,33 @@ ends.
   target of each changed or untracked file, and the approved script. So a turn
   that changed nothing costs no check, whichever agent the last one passed for.
   A commit, a pull and an edit of yours count as changes. What Git ignores and
-  what changes inside a submodule do not. When Git does not tell within 5
-  seconds, the script runs. A failure is not repeated either until something
-  changes, unless another agent met it: a script that wraps itself in
-  `codex sandbox` can fail there alone. So once you mended what is outside the
-  worktree, such as a missing tool, the next change runs it again.
+  what changes inside a submodule, or in another repository that lies untracked
+  in the worktree, do not. When Git does not tell within 5 seconds, the script
+  runs and nothing is recorded, so in a worktree where that is always so, it
+  runs at every Stop. A failure is not repeated either until something changes,
+  unless another agent met it: a script that wraps itself in `codex sandbox` can
+  fail there alone. So once you mended what is outside the worktree, such as a
+  missing tool, the next change runs it again.
 - **The record** of the last run is `oss-sidecar/before-stop.json` in the
   worktree's own Git directory: a digest of that state, taken before the script
   started, so that what changed meanwhile is checked at the next Stop, the
-  agent, and whether it passed, failed or ran out of time. It is locked from the
-  comparison to the end of the run. Sessions that end at once so run the script
-  one after the other, and the later one finds the worktree checked. A hook that
-  is killed leaves the record as it was, and `unlink` removes it.
+  agent, whether it passed, failed or ran out of time, and when. A script that
+  ran out of time after it waited more than a second for another session's, and
+  so had less than its own, leaves it empty. It is locked from the comparison to
+  the end of the run. Sessions that end at once so run the script one after the
+  other, and the later one finds the worktree checked. A hook that is killed
+  leaves the record as it was, and `unlink` removes it.
 - **What is told.** A failure in a turn that already went on, or of which that
   is not known, and a script that ran out of time are told to you at once and to
   the model at its next turn, without the output: by then it may be mended. So
   is, once per session while it stays so, a script that is not approved as it
   is, one that could not start, exited with 126 or 127 or was ended by a signal,
   which is tried again at each Stop, one that failed before on the same
-  worktree, and one that found another session's still running until its time was
-  over. Antigravity shows you none of it.
+  worktree, by the time of that failure, and one that found another session's
+  still running until its time was over. With 126 and 127 you also get the last
+  line that the script printed, up to 200 characters, but the model does not.
+  Antigravity shows you none of it. A link that does not check out is left to
+  the tool's other hook at Stop, which tells it.
 - **Which Stops count.** Not one that Antigravity gives for a turn that was cut
   off or while it is not idle, nor one of Claude Code while a subagent or a
   workflow of the turn runs in the background, which brings another Stop once it

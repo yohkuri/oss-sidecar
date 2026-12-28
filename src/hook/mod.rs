@@ -57,8 +57,9 @@ pub(crate) struct Call<'w> {
     pub store: Option<String>,
     pub context: Vec<String>,
     pub notices: Vec<String>,
-    /// At Stop, why the turn goes on, for the model: given only once the
-    /// session's state is saved, never with a failure.
+    /// At Stop, why the turn goes on, for the model: never given with a
+    /// failure of the call. A reason that rests on the session's state being
+    /// saved comes by [`Call::give_saved`].
     block: Option<String>,
     watch: &'w Watch,
 }

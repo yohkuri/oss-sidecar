@@ -277,7 +277,11 @@ fn formatted(
         },
         End::Exited(_) | End::Killed(_) => Ok(Edit::Keep),
         End::OutOfTime => Err("ran out of time".to_owned()),
-        End::NotRun(why) => Err(why),
+        End::NotRun { why, said: None } => Err(why),
+        End::NotRun {
+            why,
+            said: Some(said),
+        } => Err(format!("{why}: {said}")),
     }
 }
 

@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 use super::project::{Runner, Streams, off, sidecar};
 use super::session::{self, NEXT_TURN};
 use super::workspace::find_link;
-use super::{Call, PREFIX, Result};
+use super::{Call, PREFIX, Result, utc_now};
 use crate::NAME;
 use crate::approval::{self, BEFORE_STOP, OWN};
 use crate::base::digest::Digester;
@@ -62,35 +62,68 @@ pub(super) fn run(
         return Ok(());
     }
     let Some(store) = sidecar(call, git, env, &found)? else {
+        // Of a link that does not check out, the tool's own hook at Stop
+        // tells.
+        call.notices.clear();
         return Ok(());
     };
     call.store = Some(store.clone());
     let standing = approval::standing(&store, &found.common_dir, BEFORE_STOP)?;
     let problem = standing.problem(&approval::offered_path(&store, BEFORE_STOP));
-    let mut told = Told {
-        once: problem.into_iter().map(noticed).collect(),
-        ..Told::default()
-    };
+    let mut told = Told::default();
+    if let Some(problem) = problem {
+        // The user may have approved it by the model's next turn.
+        let found = format!("found at the end of a turn in {}: {problem}", found.top);
+        told.once.push(Notice::new(found));
+    }
     let checked = match Runner::new(agent, &found, store.clone(), BEFORE_STOP) {
         Some(runner) => check(call, payload, git, &runner, &mut told),
         None => Ok(()),
     };
     // What there is to tell does not depend on a record that was not saved.
-    tell(call, payload, git, &store, &found.top, told)?;
-    checked
+    let ended = tell(call, payload, git, &store, &found.top, told).and(checked);
+    if ended.is_err() && call.block.take().is_some() {
+        // The turn does not go on for it, as this call failed too.
+        let failed = format!(
+            "`{BEFORE_STOP}` failed at the end of a turn in {}",
+            found.top
+        );
+        call.notices.push(Notice::new(failed).shown());
+        call.publish();
+    }
+    ended
 }
 
 /// What the user is told now, and the model at its next turn.
 #[derive(Default)]
 struct Told {
     /// Told whenever it happens.
-    always: Vec<String>,
+    always: Vec<Notice>,
     /// Told once while it stays so.
-    once: Vec<String>,
+    once: Vec<Notice>,
 }
 
-fn noticed(what: String) -> String {
-    format!("{PREFIX}{what}.")
+struct Notice {
+    text: String,
+    /// The script's own words, for the user alone.
+    said: Option<String>,
+}
+
+impl Notice {
+    fn new(what: String) -> Notice {
+        Notice {
+            text: format!("{PREFIX}{what}."),
+            said: None,
+        }
+    }
+
+    /// As the user gets it.
+    fn shown(&self) -> String {
+        match &self.said {
+            Some(said) => format!("{} It said: {said}", self.text),
+            None => self.text.clone(),
+        }
+    }
 }
 
 /// Runs the script unless it already ran on the worktree as it is, and gives
@@ -105,7 +138,7 @@ fn check(
     let (agent, top, deadline) = (call.agent, &runner.top, git.deadline());
     let asked = Instant::now();
     let Some(mut record) = Record::lock(&git.git_dir(top)?, script::limit(deadline))? else {
-        told.once.push(noticed(format!(
+        told.once.push(Notice::new(format!(
             "`{BEFORE_STOP}` did not run at the end of a turn in {top}, since that of another \
              session was still running there"
         )));
@@ -137,8 +170,10 @@ fn check(
                 Outcome::OutOfTime => "ran out of time",
                 _ => "failed",
             };
-            told.once.push(noticed(format!(
-                "`{BEFORE_STOP}` {how} earlier {place}, and has not run since, as nothing changed"
+            // The time tells one failure at this HEAD from the next.
+            told.once.push(Notice::new(format!(
+                "`{BEFORE_STOP}` {how} at {} {place}, and has not run since, as nothing changed",
+                last.at
             )));
             return Ok(());
         }
@@ -157,8 +192,9 @@ fn check(
         End::Exited(_) => Some(Outcome::Failed),
         // With all of its time, it may not.
         End::OutOfTime if !waited => Some(Outcome::OutOfTime),
-        End::OutOfTime | End::Killed(_) | End::NotRun(_) => None,
+        End::OutOfTime | End::Killed(_) | End::NotRun { .. } => None,
     };
+    let mut words = None;
     let how = match end {
         End::Exited(0) => None,
         End::Exited(code) => {
@@ -170,19 +206,32 @@ fn check(
                 Some((how, &mut told.always))
             }
         }
-        End::OutOfTime => Some(("ran out of time".to_owned(), &mut told.always)),
+        End::OutOfTime => {
+            let after = if waited {
+                " after a wait for another session's"
+            } else {
+                ""
+            };
+            Some((format!("ran out of time{after}"), &mut told.always))
+        }
         End::Killed(signal) => Some((format!("was ended by signal {signal}"), &mut told.once)),
-        End::NotRun(why) => Some((format!("did not run ({why})"), &mut told.once)),
+        End::NotRun { why, said } => {
+            words = said;
+            Some((format!("did not run ({why})"), &mut told.once))
+        }
     };
     if let Some((how, told)) = how {
-        told.push(noticed(format!(
-            "`{BEFORE_STOP}` {how} at the end of a turn {place}"
-        )));
+        let what = format!("`{BEFORE_STOP}` {how} at the end of a turn {place}");
+        told.push(Notice {
+            said: words,
+            ..Notice::new(what)
+        });
     }
     let ran = digest.zip(result).map(|(worktree, result)| Ran {
         worktree: worktree.to_owned(),
         agent: agent.name().to_owned(),
         result,
+        at: utc_now(),
     });
     // One of an earlier state would be wrong once the worktree is so again.
     Ok(record.write(ran.as_ref())?)
@@ -207,7 +256,8 @@ fn reason(how: &str, top: &str, output: &str) -> String {
     )
 }
 
-/// Gives the user what is `told`, and holds it for the model's next turn.
+/// Gives the user what is `told`, and holds it for the model's next turn,
+/// without the script's own words.
 fn tell(
     call: &mut Call,
     payload: &Map<String, Value>,
@@ -216,13 +266,14 @@ fn tell(
     top: &str,
     told: Told,
 ) -> Result<()> {
-    let Told { always, once } = told;
+    let Told { always, mut once } = told;
     if always.is_empty() && once.is_empty() {
         return Ok(());
     }
     // All of it, unless the session's state says what was told.
     let before = call.notices.len();
-    call.notices.extend(always.iter().chain(&once).cloned());
+    call.notices
+        .extend(always.iter().chain(&once).map(Notice::shown));
     call.publish();
     let agent = call.agent;
     let Some(name) = session::file_name(agent, agent.session_id(payload)) else {
@@ -232,13 +283,18 @@ fn tell(
         return Ok(());
     }
     let fresh = session::update(git.deadline(), store, &name, |state| {
+        let texts = |notices: &[Notice]| -> Vec<String> {
+            notices.iter().map(|notice| notice.text.clone()).collect()
+        };
+        let new = session::fresh_notices(state, ONCE, top, &texts(&once));
+        once.retain(|notice| new.contains(&notice.text));
         let mut fresh = always;
-        fresh.extend(session::fresh_notices(state, ONCE, top, &once));
-        session::hold(state, NEXT_TURN, &fresh);
+        fresh.append(&mut once);
+        session::hold(state, NEXT_TURN, &texts(&fresh));
         Ok(fresh)
     })?;
     call.notices.truncate(before);
-    call.notices.extend(fresh);
+    call.notices.extend(fresh.iter().map(Notice::shown));
     call.publish();
     Ok(())
 }
@@ -325,6 +381,8 @@ struct Ran {
     worktree: String,
     agent: String,
     result: Outcome,
+    /// When it ended.
+    at: String,
 }
 
 /// The path of the record of the worktree with the Git directory `git_dir`.

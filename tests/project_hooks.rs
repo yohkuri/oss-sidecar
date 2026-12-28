@@ -931,7 +931,7 @@ fn a_failure_makes_the_turn_go_on_once_and_is_told_after() {
         // It went on and changed nothing.
         let out = stop(&fx, agent, true);
         let user = agent != "antigravity";
-        let earlier = "failed earlier in";
+        let earlier = "failed at 2";
         if user {
             told(&out, &[earlier, &format!("HEAD {}", &fx.head()[..12])]);
         } else {
@@ -972,9 +972,76 @@ fn a_failure_is_told_when_it_is_unknown_whether_the_turn_went_on() {
     let command = || fx.command("claude", "BeforeStop", &fx.at("foo"));
     told(&call(command(), &payload), &["failed (exit 3)"]);
     for _ in 0..2 {
-        told(&call(command(), &payload), &["failed earlier"]);
+        told(&call(command(), &payload), &["has not run since"]);
     }
     assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn each_failure_is_told_also_at_the_same_head() {
+    let fx = approved_as("before-stop", CHECK);
+    let stop_of = |session: &str, continued: bool| {
+        let mut payload = stop_payload(&fx, "claude", continued);
+        payload["session_id"] = session.into();
+        call(fx.command("claude", "BeforeStop", &fx.at("foo")), &payload)
+    };
+    let earlier = ["`before-stop` failed at", "has not run since"];
+    for text in ["x\n", "y\n"] {
+        put(&fx.at("foo/bad.txt"), text);
+        assert_eq!(stop_of("s1", false).json["decision"], "block");
+        // The turn went on in vain, and another session ends beside it.
+        for (session, continued) in [("s1", true), ("s2", false)] {
+            told(&stop_of(session, continued), &earlier);
+            says_nothing(&stop_of(session, continued));
+        }
+        // They are told apart by the second.
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    assert_eq!(next_turn(&fx, "claude").matches(earlier[0]).count(), 2);
+    assert_eq!(runs(&fx), 2);
+}
+
+#[test]
+fn a_failure_is_told_when_the_sessions_state_cannot_be_saved() {
+    let fx = approved_as("before-stop", CHECK);
+    script(&fx, "before-stop", "exit 0");
+    put(&fx.at("foo/bad.txt"), "x\n");
+    put(&fx.at("foo-local/.state/sessions"), "not a directory");
+    let out = stop(&fx, "claude", false);
+    assert_eq!(out.json.get("decision"), None, "{out:?}");
+    for part in [
+        "changed since it was approved",
+        "`before-stop` failed at the end of a turn",
+        "the hook failed",
+    ] {
+        assert!(out.notices().contains(part), "no {part:?} in {out:?}");
+    }
+}
+
+#[test]
+fn a_link_that_does_not_hold_is_left_to_the_tools_own_stop() {
+    let fx = approved_as("before-stop", CHECK);
+    let other = "https://github.com/example/bar.git";
+    fx.git(&["-C", "foo", "remote", "set-url", "origin", other]);
+    let command = fx.command("claude", "Stop", &fx.at("foo"));
+    let out = call(command, &stop_payload(&fx, "claude", false));
+    told(&out, &["does not check out"]);
+    says_nothing(&stop(&fx, "claude", false));
+    assert_eq!(runs(&fx), 0);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_counts_as_it_is() {
+    let fx = approved_as("before-stop", CHECK);
+    put(&fx.at("foo/locked.txt"), "x\n");
+    fx.chmod("foo/locked.txt", 0o000);
+    for _ in 0..2 {
+        says_nothing(&stop(&fx, "claude", false));
+        assert_eq!(runs(&fx), 1);
+    }
+    fx.chmod("foo/locked.txt", 0o644);
+    says_nothing(&stop(&fx, "claude", false));
+    assert_eq!(runs(&fx), 2);
 }
 
 #[test]
@@ -988,7 +1055,10 @@ fn a_check_that_prints_nothing_is_said_to() {
 #[test]
 fn a_check_that_cannot_run_is_told_once_and_tried_again() {
     for (body, why) in [
-        ("no-such-check", "did not run (exited with 127: "),
+        (
+            "echo its-words >&2; exit 127",
+            "did not run (exited with 127) ",
+        ),
         ("kill -KILL $$", "was ended by signal 9"),
     ] {
         let fx = approved_as("before-stop", CHECK);
@@ -996,8 +1066,12 @@ fn a_check_that_cannot_run_is_told_once_and_tried_again() {
         let text = format!("echo x >> \"$HOME/runs\"\n{body}");
         script(&fx, "before-stop", &text);
         assert_eq!(approve(&fx, "y\n").code, Some(0));
-        told(&stop(&fx, "claude", false), &["`before-stop`", why]);
-        assert!(next_turn(&fx, "claude").contains(why));
+        let out = stop(&fx, "claude", false);
+        told(&out, &["`before-stop`", why]);
+        let words = out.notices().ends_with(". It said: its-words");
+        assert_eq!(words, body.contains("its-words"), "{out:?}");
+        let held = next_turn(&fx, "claude");
+        assert!(held.contains(why) && !held.contains("its-words"), "{held}");
         says_nothing(&stop(&fx, "claude", false));
         assert_eq!(runs(&fx), 3);
         // Nor does what passed before count any longer.
@@ -1019,7 +1093,7 @@ fn a_check_that_takes_too_long_is_stopped_and_told() {
         assert!(gone(written(&fx.at(file))));
     }
     // Not again until something changes.
-    told(&stop(&fx, "claude", false), &["ran out of time earlier"]);
+    told(&stop(&fx, "claude", false), &["ran out of time at 2"]);
     assert_eq!(runs(&fx), 1);
 }
 
@@ -1124,6 +1198,53 @@ fn a_wait_for_another_session_that_takes_too_long_is_told() {
     assert_eq!(runs(&fx), 1);
 }
 
+/// Starts the BeforeStop of Codex with `budget` milliseconds once the script
+/// of Claude Code's runs, which waits for `$HOME/go`. That comes after
+/// `meanwhile`, 1.5 seconds later. Returns what Codex got.
+fn stop_behind(fx: &Fx, budget: &str, meanwhile: impl FnOnce()) -> Out {
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| stop(fx, "claude", false));
+        written(&fx.at("home/pid"));
+        let second = scope.spawn(|| {
+            let mut command = fx.command("codex", "BeforeStop", &fx.at("foo"));
+            command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
+            call(command, &stop_payload(fx, "codex", false))
+        });
+        std::thread::sleep(Duration::from_millis(1500));
+        meanwhile();
+        put(&fx.at("home/go"), "");
+        assert_eq!(first.join().unwrap().json["decision"], "block");
+        second.join().unwrap()
+    })
+}
+
+/// Fails for Claude Code once there is `$HOME/go`, and never ends for Codex.
+const FAILS_LATE: &str = "[ \"$OSS_SIDECAR_AGENT\" = claude ] || exec /bin/sleep 60\n\
+                          echo $$ > \"$HOME/pid\"\n\
+                          while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done; exit 3";
+
+#[test]
+fn a_check_that_a_wait_left_too_little_time_is_not_recorded() {
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{FAILS_LATE}"));
+    let out = stop_behind(&fx, &(RESERVE + 3500).to_string(), || {});
+    told(
+        &out,
+        &["ran out of time after a wait for another session's"],
+    );
+    assert_eq!(runs(&fx), 2);
+    assert_eq!(fx.read(RECORD), "");
+}
+
+#[test]
+fn a_check_that_the_sidecar_loses_during_a_wait_does_not_run() {
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{FAILS_LATE}"));
+    let out = stop_behind(&fx, ROOMY, || {
+        fs::remove_file(fx.at("foo-local/.sidecar/hooks/before-stop")).unwrap();
+    });
+    says_nothing(&out);
+    assert_eq!(runs(&fx), 1);
+}
+
 #[test]
 fn unlink_takes_the_records_away_also_during_a_check() {
     let wait = "echo $$ > \"$HOME/pid\"; while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done";
@@ -1162,7 +1283,11 @@ fn a_check_that_is_not_approved_as_it_is_is_told_once() {
     let unapproved = "not approved in this clone";
     told(
         &stop(&fx, "claude", false),
-        &[unapproved, "`oss-sidecar approve`"],
+        &[
+            "found at the end of a turn in",
+            unapproved,
+            "`oss-sidecar approve`",
+        ],
     );
     assert!(next_turn(&fx, "claude").contains(unapproved));
     says_nothing(&stop(&fx, "claude", false));
