@@ -66,7 +66,10 @@ fn check_script(store: &str, common_dir: &str, name: &str, report: &mut Report) 
     let offered = match approval::offered(store, name) {
         Ok(offered) => offered,
         Err(why) => {
-            let why = format!("{why}; {NAME} approve refuses it");
+            let why = format!(
+                "{why}; {NAME} approve refuses it, and an earlier approval stays in force while a \
+                 regular file is there"
+            );
             return report.problem("unusable", why);
         }
     };
@@ -81,7 +84,7 @@ fn check_script(store: &str, common_dir: &str, name: &str, report: &mut Report) 
     match (offered, approved) {
         (None, None) => {}
         (None, Some(_)) => {
-            let why = "gone, so hooks no longer run what was approved";
+            let why = "gone, so what was approved is no longer in force";
             let why = format!("{path}: {why}; {NAME} approve removes the copy");
             report.add("note", why);
         }
@@ -90,7 +93,7 @@ fn check_script(store: &str, common_dir: &str, name: &str, report: &mut Report) 
             report.problem("unapproved", format!("{path}: {why}; run {NAME} approve"));
         }
         (Some(offered), Some(approved)) if offered.as_bytes() != approved => {
-            let why = "changed since it was approved, and hooks run it as it was then";
+            let why = "changed since it was approved; only the approved version is in force";
             report.problem("unapproved", format!("{path}: {why}; run {NAME} approve"));
         }
         (Some(_), Some(_)) => report.add("ok", format!("{path}, as approved")),

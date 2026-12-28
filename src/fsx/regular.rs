@@ -33,7 +33,14 @@ pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
     let parts = parts(path)?;
     let (name, parents) = parts.split_last()?;
     let parent = || Dir::open_under(root, parents, None);
-    let opened = parent().and_then(|dir| dir.read_nofollow(*name));
+    // From the root again: a directory on the way may have been replaced.
+    let now = || parent().and_then(|dir| dir.stat_nofollow(*name));
+    settled(parent().ok()?.read_nofollow(*name), now)
+}
+
+/// What the regular file `opened` holds, as [`read_settled`] reads it, where
+/// `now` is what its path names then.
+fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Option<Vec<u8>> {
     let Found::File(mut file) = found(Some(opened)).ok()? else {
         return None;
     };
@@ -41,8 +48,7 @@ pub fn read_settled(root: &str, path: &str) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     file.read_to_end(&mut data).ok()?;
     let after = fstat(&file).ok()?;
-    // From the root again: a directory on the way may have been replaced.
-    let now = parent().and_then(|dir| dir.stat_nofollow(*name)).ok()?;
+    let now = now().ok()?;
     let times = |s: &Stat| {
         let s = &s.0;
         (
@@ -77,6 +83,12 @@ impl Dir {
     /// does.
     pub fn read(&self, name: Component) -> io::Result<Found> {
         contents(found(Some(self.read_nofollow(name)))?)
+    }
+
+    /// Reads the regular file `name` in this directory, as [`read_settled`]
+    /// does.
+    pub fn read_settled(&self, name: Component) -> Option<Vec<u8>> {
+        settled(self.read_nofollow(name), || self.stat_nofollow(name))
     }
 }
 

@@ -103,13 +103,13 @@ fn formatted(fx: &Fx, name: &str, text: &str) -> String {
 #[test]
 fn approve_shows_the_scripts_and_what_it_means_and_keeps_what_it_showed() {
     let fx = Fx::new();
-    script(&fx, "after-write", "\texec cat # \u{1b}[2J");
+    script(&fx, "after-write", "\texec cat # \u{1b}[2J\r");
     script(&fx, "before-stop", "exec scripts/check");
     let ran = approve(&fx, "y\n");
     assert_eq!(ran.code, Some(0), "{ran:?}");
     for part in [
         &format!("--- {}\n#!/bin/sh\n", fx.at(SCRIPT)),
-        "exec cat # \\x1b[2J\n",
+        "exec cat # \\x1b[2J\\r\n",
         "exec scripts/check\n",
         &format!("in the clone {}:\n", fx.at("foo")),
         "all of its worktrees",
@@ -181,6 +181,57 @@ fn approve_runs_in_a_linked_checkout() {
     }
     fx.manifest(2, "");
     assert_eq!(fx.run("foo", &["approve"]).0, Some(2));
+}
+
+#[test]
+fn what_was_shown_is_approved_not_what_took_its_place_meanwhile() {
+    let fx = Fx::new();
+    script(&fx, "after-write", CAPITALS);
+    let shown = fx.read(SCRIPT);
+    let (child, said) = terminal::start(approve_command(&fx), "");
+    terminal::wait_until("no question", || said.so_far().contains("[y/N]"));
+    script(&fx, "after-write", "exec /usr/bin/tr a-z z");
+    said.type_in("y\n");
+    let out = ended(child, Duration::from_secs(20));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(fx.read(COPY), shown);
+    in_checkout(&fx, "doctor").says("unapproved", &["changed since"]);
+}
+
+#[test]
+fn an_approval_taken_back_meanwhile_does_not_come_back_unasked() {
+    let fx = approved(CAPITALS);
+    let lock = fs::File::open(fx.at("foo/.git/oss-sidecar/lock")).unwrap();
+    lock.lock().unwrap();
+    let mut command = approve_command(&fx);
+    let child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Long enough for it to compare and wait for the lock; if it is not, the
+    // copy is gone before it compares, and it has to ask.
+    std::thread::sleep(Duration::from_secs(1));
+    fs::remove_file(fx.at(COPY)).unwrap();
+    lock.unlock().unwrap();
+    let out = ended(child, Duration::from_secs(20));
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!fx.exists(COPY));
+}
+
+#[test]
+fn a_failure_halfway_tells_what_was_approved() {
+    let fx = Fx::new();
+    script(&fx, "after-write", CAPITALS);
+    script(&fx, "before-stop", "exec scripts/check");
+    // Nothing can be renamed over a directory.
+    fs::create_dir_all(fx.at("foo/.git/oss-sidecar/hooks/before-stop")).unwrap();
+    let ran = approve(&fx, "y\n");
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("approved", &["after-write"]);
+    assert!(ran.err.contains("hooks/before-stop: "), "{ran:?}");
 }
 
 #[test]
@@ -333,6 +384,40 @@ fn a_file_goes_by_the_worktree_that_it_is_in() {
 }
 
 #[test]
+fn a_later_file_goes_by_what_is_there_then() {
+    // While the first file is formatted, another writer changes the others.
+    let body = "case $1 in */a.txt) /bin/mv \"$HOME/link\" \"$PWD/b.txt\";; esac";
+    let fx = approved(&format!("{body}\n{CAPITALS}"));
+    for file in ["home/other.txt", "foo/a.txt", "foo/b.txt", "foo/c.txt"] {
+        put(&fx.at(file), "text\n");
+    }
+    symlink(fx.at("home/other.txt"), fx.at("home/link")).unwrap();
+    after_write(&fx, "codex", "foo", &["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(fx.read("home/other.txt"), "text\n");
+    let held = ["foo/a.txt", "foo/c.txt"].map(|file| fx.read(file));
+    assert_eq!(held, ["TEXT\n", "TEXT\n"]);
+
+    // Or the sidecar drops the script.
+    let fx = approved("/bin/rm -f \"$HOME/script\"/after-write\nexec /usr/bin/tr a-z A-Z");
+    symlink(fx.at("foo-local/.sidecar/hooks"), fx.at("home/script")).unwrap();
+    for file in ["foo/a.txt", "foo/b.txt"] {
+        put(&fx.at(file), "text\n");
+    }
+    after_write(&fx, "codex", "foo", &["a.txt", "b.txt"]);
+    let held = ["foo/a.txt", "foo/b.txt"].map(|file| fx.read(file));
+    assert_eq!(held, ["TEXT\n", "text\n"]);
+}
+
+#[test]
+fn the_settings_that_connect_the_agents_are_left_alone() {
+    let fx = approved(CAPITALS);
+    let files = [".codex/config.toml", ".claude/settings.local.json"];
+    let before = files.map(|file| fx.read(&format!("foo/{file}")));
+    after_write(&fx, "codex", "foo", &files);
+    assert_eq!(files.map(|file| fx.read(&format!("foo/{file}"))), before);
+}
+
+#[test]
 fn a_script_that_fails_leaves_that_file_alone() {
     let body = format!("case $1 in *bad*) echo half; exit 1;; *empty*) exit 0;; esac\n{CAPITALS}");
     let fx = approved(&body);
@@ -455,6 +540,19 @@ fn a_script_that_takes_too_long_is_stopped_with_what_it_started() {
 }
 
 #[test]
+fn a_script_that_ignores_sigterm_is_killed_and_what_it_printed_dropped() {
+    let fx = approved("trap '' TERM; echo half; echo $$ > \"$HOME/pid\"; exec /bin/sleep 30");
+    let (mut command, payload) = leading(&fx);
+    let budget = RESERVE + 1500;
+    command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget.to_string());
+    let out = silent(command, &serde_json::from_str(&payload).unwrap());
+    assert!(out.took < Duration::from_millis(budget), "{:?}", out.took);
+    assert!(gone(written(&fx.at("home/pid"))));
+    assert_eq!(fx.read("foo/a.txt"), "text\n");
+    assert!(fx.log().unwrap().contains("a.txt: ran out of time"));
+}
+
+#[test]
 fn an_agent_that_kills_the_hook_kills_the_script_too() {
     let fx = approved(SLOW);
     let (mut command, payload) = leading(&fx);
@@ -490,15 +588,41 @@ fn what_a_script_leaves_running_keeps_nobody_waiting() {
 }
 
 #[test]
-fn a_failure_of_the_call_is_told_and_logged() {
+fn a_failure_in_one_checkout_is_told_and_leaves_the_others() {
+    let fx = approved(CAPITALS);
+    fx.git(&["clone", "-q", "foo", "bar"]);
+    let url = "https://github.com/example/foo.git";
+    fx.git(&["-C", "bar", "remote", "set-url", "origin", url]);
+    fx.git(&[
+        "-C",
+        "bar",
+        "config",
+        "oss-sidecar.store",
+        &fx.at("foo-local"),
+    ]);
+    fs::create_dir_all(fx.at("bar/.git/oss-sidecar/hooks")).unwrap();
+    fs::copy(fx.at(COPY), fx.at("bar/.git/oss-sidecar/hooks/after-write")).unwrap();
+    let files = ["foo/a.txt", "bar/a.txt", "foo/b.txt"].map(|file| fx.at(file));
+    for file in &files {
+        put(file, "text\n");
+    }
+    let paths = files.each_ref().map(String::as_str);
+    let payload = wrote("codex", &fx.at("foo"), &paths);
+    let fail = "case \"$PWD $*\" in */bar*'worktree list'*) echo boom >&2; exit 128;; esac";
+    let out = fx.call_with("codex", "AfterWrite", &payload, fail, "60000");
+    assert_eq!(out.code, Some(0));
+    assert!(out.notices().contains("the hook failed"), "{out:?}");
+    let held = ["foo/a.txt", "bar/a.txt", "foo/b.txt"].map(|file| fx.read(file));
+    assert_eq!(held, ["TEXT\n", "text\n", "TEXT\n"]);
+    // Whose sidecar it is about was not known yet.
+    assert_eq!(fx.log(), None);
+}
+
+#[test]
+fn a_link_that_does_not_hold_runs_nothing() {
     let fx = approved(CAPITALS);
     put(&fx.at("foo/a.txt"), "text\n");
     let payload = wrote("claude", &fx.at("foo"), &[&fx.at("foo/a.txt")]);
-    let fail = "case \"$*\" in *'worktree list'*) echo boom >&2; exit 128;; esac";
-    let out = fx.call_with("claude", "AfterWrite", &payload, fail, "60000");
-    assert_eq!(out.code, Some(0));
-    assert!(out.notices().contains("the hook failed"), "{out:?}");
-    // A link that no longer holds runs nothing.
     fx.git(&[
         "-C",
         "foo",

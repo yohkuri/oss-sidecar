@@ -9,14 +9,16 @@
 //! of its own exits 0 whatever the two are doing, such as a write to a
 //! reader that stopped reading.
 //!
-//! Children start one at a time, each the leader of a session of its own,
+//! Children of [`super::proc::run`] start one at a time, each the leader of a session of its own,
 //! and a child that has started is registered here before it is waited for.
 //! At the deadline only the watchdog signals it, and nothing reaps it: the
 //! work reaps a child only after taking it off the register, and only if the
 //! deadline has not come by then, so that no signal goes to an id that
 //! another process may have by then. A child being started, whose id the
 //! work does not know yet, writes it to a pipe that the watchdog reads,
-//! first thing after it leads a session of its own.
+//! first thing after it leads a session of its own. A script of the user's
+//! ([`super::script`]) is not registered: it is stopped well before the
+//! deadline.
 //!
 //! The last step of a save, the rename and what it makes ready, is a commit
 //! that the deadline does not cut: once begun, the watchdog waits up to

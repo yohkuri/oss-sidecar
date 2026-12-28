@@ -31,19 +31,16 @@ pub(super) fn run() -> Result<Printed> {
                 None => gone.push(name),
             }
         }
-        let mut fresh = false;
+        let mut asked = false;
         for (name, content) in &scripts {
-            let approved = approval::approved(common_dir, name)?;
-            fresh |= approved.as_deref() != Some(content.as_bytes());
+            asked |= !is_approved(common_dir, name, content)?;
         }
-        if fresh {
+        if asked {
             if !ask::at_terminal() {
                 return Err("it asks before it approves, and there is no terminal".into());
             }
-            eprint!(
-                "{}",
-                consent(link.main.as_ref().unwrap_or(&top), store, &scripts)
-            );
+            let clone = link.main.as_ref().unwrap_or(&top);
+            eprint!("{}", consent(clone, store, &scripts));
             if !ask::agreed("Approve them?")? {
                 return Err("not approved; nothing was changed".into());
             }
@@ -54,15 +51,40 @@ pub(super) fn run() -> Result<Printed> {
         if git.config_get(&top, STORE_KEY)?.as_ref() != Some(&linked) {
             return Err("the link changed meanwhile; nothing was approved".into());
         }
-        save(common_dir, &scripts, &gone)
+        let mut report = Report::new();
+        Ok(
+            match save(common_dir, &scripts, &gone, asked, &mut report) {
+                Ok(()) => report.into(),
+                // After what was done until then.
+                Err(why) => Printed::failed("approve", report, &*why),
+            },
+        )
     })
 }
 
-/// Saves `scripts` as the approved ones, and takes the copies of `gone` away.
-fn save(common_dir: &str, scripts: &[(&str, String)], gone: &[&'static str]) -> Result<Printed> {
-    let mut report = Report::new();
+fn is_approved(common_dir: &str, name: &str, content: &str) -> Result<bool> {
+    let approved = approval::approved(common_dir, name)?;
+    Ok(approved.as_deref() == Some(content.as_bytes()))
+}
+
+/// Makes `scripts` the approved ones, which the user was `asked` about unless
+/// they all were already, and takes the copies of `gone` away.
+fn save(
+    common_dir: &str,
+    scripts: &[(&str, String)],
+    gone: &[&'static str],
+    asked: bool,
+    report: &mut Report,
+) -> Result<()> {
     for (name, content) in scripts {
         let path = approval::approved_path(common_dir, name);
+        if is_approved(common_dir, name, content)? {
+            report.add("ok", format!("{name}, approved already"));
+            continue;
+        }
+        if !asked {
+            return Err("the approval was taken back meanwhile; run this again".into());
+        }
         approval::approve(common_dir, name, content).map_err(|e| format!("{path}: {e}"))?;
         report.add("approved", format!("{name}, as {path}"));
     }
@@ -73,7 +95,7 @@ fn save(common_dir: &str, scripts: &[(&str, String)], gone: &[&'static str]) -> 
     if report.lines.is_empty() {
         report.add("note", "the sidecar has no script for hooks to run");
     }
-    Ok(report.into())
+    Ok(())
 }
 
 /// The scripts, and what approving them for the clone at `clone` means.
@@ -81,8 +103,9 @@ fn consent(clone: &str, store: &str, scripts: &[(&str, String)]) -> String {
     let mut text = String::new();
     for (name, content) in scripts {
         text += &format!("--- {}\n", one_line(&approval::offered_path(store, name)));
-        for line in content.lines() {
-            // Nothing in it may move the cursor or hide the rest.
+        // Nothing in it may move the cursor or hide the rest, nor does a CR
+        // that ends a line, which keeps the script from running, go unseen.
+        for line in content.split_terminator('\n') {
             let line: Vec<String> = line.split('\t').map(one_line).collect();
             text += &(line.join("\t") + "\n");
         }

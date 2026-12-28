@@ -190,14 +190,20 @@ impl Dir {
 
     /// Renames `from` to `to` in this directory, replacing what `to` names.
     pub fn rename(&self, from: Component, to: Component) -> io::Result<()> {
-        Ok(renameat(self, from.0, self, to.0)?)
+        self.rename_to(from, self, to)
+    }
+
+    /// Renames `from` to `to_name` in `to`, replacing what that names. Both
+    /// have to be on one file system.
+    pub fn rename_to(&self, from: Component, to: &Dir, to_name: Component) -> io::Result<()> {
+        Ok(renameat(self, from.0, to, to_name.0)?)
     }
 
     /// Moves `name`, whatever it is, into `to` under the same name. The
     /// caller knows that `to` has none: a file there would be replaced. Both
     /// have to be on one file system.
     pub fn rename_into(&self, name: Component, to: &Dir) -> io::Result<()> {
-        Ok(renameat(self, name.0, to, name.0)?)
+        self.rename_to(name, to, name)
     }
 
     /// Gives the file `name` the name `to_name` in `to` as well, without

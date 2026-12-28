@@ -45,10 +45,12 @@ The supported agents are Claude Code, Codex and Antigravity.
 ## Invariants
 
 1. **The tool leaves no trace of the sidecar in the public repository.** It
-   writes no tracked file there, and the only sidecar-related entries allowed in
-   the public `.gitignore` are the local file names that the agents themselves
-   define. Traces left by hand or by an agent are for the [guard](#guard) to
-   catch, as a check against accidents, not a guarantee.
+   writes no tracked file there, except that it formats what an agent wrote with
+   a script you approved (see [Project hooks](#project-hooks)), and the only
+   sidecar-related entries allowed in the public `.gitignore` are the local file
+   names that the agents themselves define. Traces left by hand or by an agent
+   are for the [guard](#guard) to catch, as a check against accidents, not a
+   guarantee.
 2. **Dependency runs one way, from the sidecar to the public repository.** The
    sidecar's manifest names the public repository by its remote. It tracks no
    machine-specific path.
@@ -752,29 +754,31 @@ where the two are the same.
 
 - **One deadline per call.** It counts on a monotonic clock from the moment the
   tool starts, and covers its start-up, finding the workspace, the link lookup
-  and all later work. Before that, only the agent's timeout bounds the
-  prelude, so it runs at most two `git config` lookups and nothing else; if the
-  agent kills it there, the agent's own timeout handling applies. Child
-  processes share the deadline rather than each getting the full budget. At the
-  deadline the dispatcher sends them and their descendants SIGTERM, then SIGKILL
-  after a short grace, or as soon as the child itself has ended. It answers then
-  wherever the work is, even in a system call that does not return, and exits at
-  most 1.5 seconds after the deadline, also when the agent does not read what it
-  writes. A save of the session's state that has begun its last step, the
-  rename, is let finish for up to a second. A signal that ends the tool itself,
-  such as SIGINT, does not reach the Git command it waits for, which ends by
-  itself. Every Git command a hook runs takes `--no-optional-locks`, so
-  `git status` neither writes the index nor holds `index.lock` against the
-  agent's own commit (docs), and `-c core.fsmonitor=false`, so a sidecar that
-  turns fsmonitor on gets no daemon started by a hook. `GIT_NO_LAZY_FETCH=1`
-  keeps a partial clone from fetching missing objects over the network and
-  writing packs; a command that needs them fails instead. Clean filters you
-  configured still run when `git status` compares a file. The starting budgets
-  are 5 seconds for SessionStart and Stop, and 2 seconds for UserPromptSubmit,
-  PostToolUse and Antigravity's PreInvocation, which runs before every model
-  call. They are ceilings, to be replaced by measured values; the normal path
-  has to be much faster. AfterWrite has 60 seconds, most of them for your own
-  script (see [Project hooks](#project-hooks)).
+  and all later work. Before that, only the agent's timeout bounds the prelude,
+  so it runs at most two `git config` lookups and nothing else; if the agent
+  kills it there, the agent's own timeout handling applies. Child processes
+  share the deadline rather than each getting the full budget. At the deadline
+  the dispatcher sends them and their descendants SIGTERM, then SIGKILL after a
+  short grace, or as soon as the child itself has ended; a script of yours it
+  stops earlier and otherwise (see [Project hooks](#project-hooks)). It answers
+  then wherever the work is, even in a system call that does not return, and
+  exits at most 1.5 seconds after the deadline, also when the agent does not
+  read what it writes. A save of the session's state that has begun its last
+  step, the rename, is let finish for up to a second. A signal that ends the
+  tool itself, such as SIGINT, does not reach the Git command it waits for,
+  which ends by itself. Every Git command a hook runs takes
+  `--no-optional-locks`, so `git status` neither writes the index nor holds
+  `index.lock` against the agent's own commit (docs), and
+  `-c core.fsmonitor=false`, so a sidecar that turns fsmonitor on gets no daemon
+  started by a hook. `GIT_NO_LAZY_FETCH=1` keeps a partial clone from fetching
+  missing objects over the network and writing packs; a command that needs them
+  fails instead. Clean filters you configured still run when `git status`
+  compares a file. The starting budgets are 5 seconds for SessionStart and Stop,
+  and 2 seconds for UserPromptSubmit, PostToolUse and Antigravity's
+  PreInvocation, which runs before every model call. They are ceilings, to be
+  replaced by measured values; the normal path has to be much faster. AfterWrite
+  has 60 seconds, most of them for your own script (see [Project
+  hooks](#project-hooks)).
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
   1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, for hangs the
@@ -898,7 +902,8 @@ yet either.
   not. An approval replaces both copies, so one that finds no script takes the
   approval back. It asks only when a script differs from its copy, and refuses a
   symlink, a file that is not executable, and one that is not UTF-8 text, which
-  it could not show. Control characters are shown escaped. A `link` to another
+  it could not show. Control characters are shown escaped. A failure on the way
+  tells which copies were made until then. A `link` to another
   path, also that of the same sidecar after a move, and `unlink` remove the
   copies. `doctor` reports a script that is not approved as it is, or that
   `approve` would refuse.
@@ -926,14 +931,28 @@ yet either.
   `antigravity`; it prints the content that the file should have. It runs with
   the hook's environment, without the variables that choose a Git repository.
   What a shell command wrote is not formatted, since the payloads do not name
-  it.
-- **The tool writes the file, not the script.** It puts the output in place by
-  one rename, only if the file still holds what the script got; otherwise it
-  runs the script again with the new content, up to five times. A formatter that
+  it. Nor are `.codex/config.toml`, of which the tool keeps a digest, and
+  `.claude/settings.local.json`, which Claude Code saves whenever it likes.
+- **The tool writes the file, not the script.** It writes the output to a new
+  file in the common Git directory, so that a hook cut off there leaves nothing
+  in the checkout, and then puts it in place by one rename, only if the file
+  still holds what the script got; otherwise it runs the script again with the
+  new content, up to five times. A save between that comparison and the rename
+  right after it is still lost. A worktree on another file system than the Git
+  directory is not formatted, which is logged. A symlink that took the file's
+  place meanwhile is not followed. A formatter that
   writes for itself can lose what another writer put there meanwhile: in 150
   runs timed for that, it did in 23, and one that compares first in none
   (measured with a prototype). `rustfmt`, given a `mod.rs`, also rewrites the
   files of its child modules (measured).
+- **What a rename does not keep.** The file is a new one with the old
+  permissions: a hard link to it keeps the old content, and extended attributes,
+  such as Finder tags, and access control lists are gone. An edit by Claude Code
+  2.1.358 lost the hard link and an extended attribute too, while Codex's
+  `apply_patch` (0.180.0) kept both (measured on macOS).
+- **The output counts once the script exits.** What a process it left behind
+  prints later is not waited for, so the script has to wait for all that writes
+  its output.
 - **A failure is quiet.** A script that fails or prints nothing leaves the file
   as it is, and nobody is told: a file half written fails again and again. One
   that cannot start, that exits with 126 or 127, as a shell does for a command
