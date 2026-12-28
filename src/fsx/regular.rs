@@ -47,7 +47,6 @@ fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Opti
     let before = fstat(&file).ok()?;
     let mut data = Vec::new();
     file.read_to_end(&mut data).ok()?;
-    let after = fstat(&file).ok()?;
     let now = now().ok()?;
     let times = |s: &Stat| {
         let s = &s.0;
@@ -59,7 +58,7 @@ fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Opti
             s.st_ctime_nsec,
         )
     };
-    (times(&before) == times(&after) && now.same_file(&after)).then_some(data)
+    (now.same_file(&before) && times(&now) == times(&before)).then_some(data)
 }
 
 /// The file at `path` below `root`, opened through no symlink; None when
@@ -173,5 +172,27 @@ mod tests {
         ] {
             assert_eq!(settled(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn a_file_that_changes_after_it_was_read_is_not_settled() {
+        let dir = TestDir::new();
+        let open = Dir::open(dir.path()).unwrap();
+        let (name, path) = (Component::of("file"), dir.at("file"));
+        let read = |meanwhile: &dyn Fn()| {
+            fs::write(&path, "text").unwrap();
+            settled(open.read_nofollow(name), || {
+                meanwhile();
+                open.stat_nofollow(name)
+            })
+        };
+        assert_eq!(read(&|| ()).as_deref(), Some(&b"text"[..]));
+        assert_eq!(read(&|| fs::write(&path, "newer").unwrap()), None);
+        let replace = || {
+            fs::write(dir.at("new"), "text").unwrap();
+            fs::rename(dir.at("new"), &path).unwrap();
+        };
+        assert_eq!(read(&replace), None);
+        assert_eq!(read(&|| fs::remove_file(&path).unwrap()), None);
     }
 }

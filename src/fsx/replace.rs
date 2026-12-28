@@ -56,19 +56,22 @@ impl Dir {
                 Found::Other => return Err(not_regular()),
             };
             let (edit, result) = change(old.as_deref());
+            if matches!(edit, Edit::Keep) {
+                return Ok(result);
+            }
+            let mode = self.mode_of(name)?;
             // Before the check, so that little time is left after it.
             let prepared = match &edit {
-                Edit::Keep => return Ok(result),
                 Edit::Write(content) if old.as_ref() != Some(content) => {
-                    Some(staging.prepare(content, self.mode_of(name)?)?)
+                    Some(staging.prepare(content, mode)?)
                 }
-                Edit::Write(_) | Edit::Delete => None,
+                _ => None,
             };
             let unchanged = match &old {
                 Some(old) => self.read_settled(name).as_ref() == Some(old),
                 None => matches!(self.read(name)?, Found::Missing),
             };
-            if !unchanged {
+            if !unchanged || self.mode_of(name)? != mode {
                 continue;
             }
             if let Some(prepared) = prepared {
@@ -319,8 +322,19 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"NEWER");
         assert_eq!(mode(&path), 0o640);
         assert!(names(&dir.at("staging")).is_empty());
-        // Where nothing can be staged, nothing is written beside the file.
         fs::write(&path, "text").unwrap();
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            // What cannot be put in place does not stay behind.
+            let access = |bits| Permissions::from_mode(bits);
+            fs::set_permissions(dir.at("files"), access(0o500)).unwrap();
+            let edited = edit(None);
+            fs::set_permissions(dir.at("files"), access(0o700)).unwrap();
+            assert!(edited.is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"text");
+            assert!(names(&dir.at("staging")).is_empty());
+        }
+        // Where nothing can be staged, nothing is written beside the file.
         fs::remove_dir(dir.at("staging")).unwrap();
         assert!(edit(None).is_err());
         assert_eq!(names(&dir.at("files")), ["file"]);

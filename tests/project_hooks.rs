@@ -10,14 +10,11 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use oss_sidecar::ownership;
 use serde_json::{Value, json};
 use support::fresh::Ran;
 use support::hook::{Fx, Out, ROOMY, run};
 use support::linked::{Linked, put};
-use support::{
-    ended, executable, gone, kill, kill_left, mode, names, start_job, terminal, written,
-};
+use support::{ended, executable, gone, kill, kill_left, mode, names, terminal, written};
 
 const SCRIPT: &str = "foo-local/.sidecar/hooks/after-write";
 const COPIES: &str = "foo/.git/oss-sidecar/hooks";
@@ -222,18 +219,15 @@ fn what_was_shown_is_approved_not_what_took_its_place_meanwhile() {
 }
 
 #[test]
-fn an_approval_taken_back_meanwhile_does_not_come_back_unasked() {
+fn a_script_that_comes_back_meanwhile_keeps_its_approval() {
     let fx = approved(CAPITALS);
-    let lock = ownership::lock(&fx.at("foo/.git")).unwrap();
-    let child = start_job(&mut approve_command(&fx));
-    // Long enough for it to compare and wait for the lock; if it is not, the
-    // copy is gone before it compares, and it has to ask.
-    std::thread::sleep(Duration::from_secs(1));
-    fs::remove_file(fx.at(COPY)).unwrap();
-    drop(lock);
-    let out = ended(child, Duration::from_secs(20));
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(!fx.exists(COPY));
+    let text = fx.read(SCRIPT);
+    fs::remove_file(fx.at(SCRIPT)).unwrap();
+    script(&fx, "before-stop", "exec scripts/check");
+    let ran = approve_while(&fx, || file(&fx, "after-write", &text));
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(ran.err.contains("got a script meanwhile"), "{ran:?}");
+    assert_eq!(names(&fx.at(COPIES)), ["after-write"]);
 }
 
 #[test]
@@ -426,7 +420,32 @@ fn the_settings_that_connect_the_agents_are_left_alone() {
     let files = [".codex/config.toml", ".claude/settings.local.json"];
     let before = files.map(|file| fx.read(&format!("foo/{file}")));
     after_write(&fx, "codex", "foo", &files);
+    // Nor under a name that leads to them where case does not matter.
+    after_write(
+        &fx,
+        "codex",
+        "foo",
+        &files.map(str::to_uppercase).each_ref().map(String::as_str),
+    );
     assert_eq!(files.map(|file| fx.read(&format!("foo/{file}"))), before);
+}
+
+#[test]
+fn a_directory_swapped_for_a_symlink_meanwhile_is_not_followed() {
+    let swap = "case $1 in */first.txt) /bin/mv pkg old; /bin/ln -s other pkg;; esac";
+    let fx = approved(&format!("{swap}\n{CAPITALS}"));
+    let files = ["first.txt", "pkg/sub/a.txt", "other/sub/a.txt", "last.txt"];
+    for file in files {
+        put(&fx.at(&format!("foo/{file}")), "text\n");
+    }
+    after_write(
+        &fx,
+        "codex",
+        "foo",
+        &["first.txt", "pkg/sub/a.txt", "last.txt"],
+    );
+    let held = files.map(|file| fx.read(&format!("foo/{file}")));
+    assert_eq!(held, ["TEXT\n", "text\n", "text\n", "TEXT\n"]);
 }
 
 #[test]
@@ -505,6 +524,46 @@ fn a_script_that_cannot_run_is_logged_for_doctor() {
     assert_eq!(formatted(&fx, "a.txt", "text\n"), "text\n");
     let log = fx.log().unwrap();
     assert!(log.contains("could not run"), "{log}");
+
+    // Nor one whose streams have no place: the directory can be passed, but
+    // not opened.
+    let fx = approved(CAPITALS);
+    if fx.as_root() {
+        return;
+    }
+    fx.chmod("foo/.git/oss-sidecar", 0o100);
+    let text = formatted(&fx, "a.txt", "text\n");
+    fx.chmod("foo/.git/oss-sidecar", 0o700);
+    assert_eq!(text, "text\n");
+    let log = fx.log().unwrap();
+    assert!(log.contains("a.txt: Permission denied"), "{log}");
+}
+
+#[test]
+fn each_sidecar_logs_its_own_failures() {
+    let fx = approved("echo \"no formatter for $1\" >&2; exit 127");
+    let bar = "https://github.com/example/bar.git";
+    fx.clone("bar", Some(bar));
+    fx.git(&["init", "-q", "bar-local"]);
+    let manifest = "version = 1\npublic = \"github.com/example/bar\"\n";
+    put(&fx.at("bar-local/.sidecar/manifest.toml"), manifest);
+    put(&fx.at("bar-local/.gitignore"), "/.state/\n");
+    let link = ["-C", "bar", "config", "oss-sidecar.store"];
+    fx.git(&[&link[..], &[&fx.at("bar-local")]].concat());
+    for hooks in ["bar-local/.sidecar/hooks", "bar/.git/oss-sidecar/hooks"] {
+        fs::create_dir_all(fx.at(hooks)).unwrap();
+        fs::copy(fx.at(COPY), fx.at(&format!("{hooks}/after-write"))).unwrap();
+    }
+    let files = ["foo/a.txt", "bar/a.txt"].map(|file| fx.at(file));
+    for file in &files {
+        put(file, "text\n");
+    }
+    after_write(&fx, "codex", "foo", &files.each_ref().map(String::as_str));
+    for (sidecar, file) in ["foo-local", "bar-local"].into_iter().zip(&files) {
+        let log = fx.read(&format!("{sidecar}/.state/hook-errors.log"));
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains(&format!("no formatter for {file}")), "{log}");
+    }
 }
 
 /// Runs the AfterWrite of Claude Code for [`a_write`] with a script that takes
@@ -518,7 +577,9 @@ fn too_long(fx: &Fx, leads: bool) {
     let budget = RESERVE + 1500;
     command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget.to_string());
     let out = silent(command, &payload);
-    assert!(out.took < Duration::from_millis(budget), "{:?}", out.took);
+    // Most of what is kept back is left.
+    let most = Duration::from_millis(budget - RESERVE / 2);
+    assert!(out.took < most, "{:?}", out.took);
     assert!(gone(written(&fx.at("home/pid"))));
     assert_eq!(fx.read("foo/a.txt"), "text\n");
 }
@@ -550,6 +611,18 @@ fn a_script_that_takes_too_long_is_stopped_with_what_it_started() {
 fn a_script_that_ignores_sigterm_is_killed_and_what_it_printed_dropped() {
     let fx = approved("trap '' TERM; echo half; echo $$ > \"$HOME/pid\"; exec /bin/sleep 30");
     too_long(&fx, true);
+    assert!(fx.log().unwrap().contains("a.txt: ran out of time"));
+}
+
+#[test]
+fn a_script_is_not_started_when_too_little_time_is_left() {
+    let fx = approved(": > \"$HOME/started\"; exec /usr/bin/tr a-z A-Z");
+    let payload = a_write(&fx);
+    let mut command = fx.command("claude", "AfterWrite", &fx.at("foo"));
+    command.env("OSS_SIDECAR_HOOK_BUDGET_MS", RESERVE.to_string());
+    silent(command, &payload);
+    assert!(!fx.exists("home/started"));
+    assert_eq!(fx.read("foo/a.txt"), "text\n");
     assert!(fx.log().unwrap().contains("a.txt: ran out of time"));
 }
 

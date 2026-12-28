@@ -902,11 +902,11 @@ yet either.
   not. An approval replaces both copies, so one that finds no script takes the
   approval back. It asks only when a script differs from its copy, and refuses a
   symlink, a file that is not executable, and one that is not UTF-8 text, which
-  it could not show. Control characters are shown escaped. A failure on the way
-  tells which copies were made until then. A `link` to another
-  path, also that of the same sidecar after a move, and `unlink` remove the
-  copies. `doctor` reports a script that is not approved as it is, or that
-  `approve` would refuse.
+  it could not show. Control characters other than tabs are shown escaped. A
+  failure on the way tells which copies were made or removed until then. A
+  `link` to another path, also that of the same sidecar after a move, and
+  `unlink` remove the copies. `doctor` reports a script that is not approved as
+  it is, or that `approve` would refuse.
 - **What you agree to.** Code in the checkout then runs by itself, without the
   agent's permission checks, in all worktrees of the clone and in every session
   there, one started only to read included. The scripts call what an agent or a
@@ -939,12 +939,12 @@ yet either.
   still holds what the script got; otherwise it runs the script again with the
   new content, up to five times. A save between that comparison and the rename
   right after it is still lost. A worktree on another file system than the Git
-  directory is not formatted, which is logged. A symlink that took the file's
-  place meanwhile is not followed. A formatter that
-  writes for itself can lose what another writer put there meanwhile: in 150
-  runs timed for that, it did in 23, and one that compares first in none
-  (measured with a prototype). `rustfmt`, given a `mod.rs`, also rewrites the
-  files of its child modules (measured).
+  directory is not formatted, which is logged. A symlink that took the place of
+  the file, or of a directory on the way to it, meanwhile is not followed. A
+  formatter that writes for itself can lose what another writer put there
+  meanwhile: in 150 runs timed for that, it did in 23, and one that compares
+  first in none (measured with a prototype). `rustfmt`, given a `mod.rs`, also
+  rewrites the files of its child modules (measured).
 - **What a rename does not keep.** The file is a new one with the old
   permissions: a hard link to it keeps the old content, and extended attributes,
   such as Finder tags, and access control lists are gone. An edit by Claude Code

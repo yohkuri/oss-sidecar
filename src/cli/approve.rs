@@ -7,7 +7,7 @@ use crate::approval::{self, SCRIPTS};
 use crate::base::text::one_line;
 use crate::prelude::STORE_KEY;
 use crate::report::Report;
-use crate::rt::ask;
+use crate::rt::{ask, interrupt};
 use crate::{NAME, ownership};
 
 /// Shows the scripts of the sidecar that the current checkout is linked to,
@@ -51,6 +51,12 @@ pub(super) fn run() -> Result<Printed> {
         if git.config_get(&top, STORE_KEY)?.as_ref() != Some(&linked) {
             return Err("the link changed meanwhile; nothing was approved".into());
         }
+        // Another approve may have made a copy of it.
+        if gone.iter().any(|name| approval::still_offered(store, name)) {
+            return Err("the sidecar got a script meanwhile; nothing was changed".into());
+        }
+        // So that Ctrl-C leaves the copies all old or all new.
+        let _held = interrupt::hold();
         let mut report = Report::new();
         Ok(
             match save(common_dir, &scripts, &gone, asked, &mut report) {
@@ -88,9 +94,12 @@ fn save(
         approval::approve(common_dir, name, content).map_err(|e| format!("{path}: {e}"))?;
         report.add("approved", format!("{name}, as {path}"));
     }
-    for name in approval::withdraw(common_dir, gone)? {
+    for &name in gone {
         let path = approval::approved_path(common_dir, name);
-        report.add("removed", format!("{path}: the sidecar has none by now"));
+        let removed = approval::withdraw(common_dir, &[name]);
+        if !removed.map_err(|e| format!("{path}: {e}"))?.is_empty() {
+            report.add("removed", format!("{path}: the sidecar has none by now"));
+        }
     }
     if report.lines.is_empty() {
         report.add("note", "the sidecar has no script for hooks to run");
@@ -125,4 +134,51 @@ fn consent(clone: &str, store: &str, scripts: &[(&str, String)]) -> String {
          code in the checkout: look at the branches of others in another clone.\n",
         one_line(clone)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::base::testdir::{TestDir, file, names};
+
+    const SCRIPT: (&str, &str) = ("after-write", "#!/bin/sh\n");
+    const COPIES: &str = "oss-sidecar/hooks";
+
+    /// What [`save`] tells, and why it failed.
+    fn saved(dir: &TestDir, gone: &[&'static str], asked: bool) -> (Vec<String>, Option<String>) {
+        let scripts = match gone {
+            [] => vec![(SCRIPT.0, SCRIPT.1.to_owned())],
+            _ => Vec::new(),
+        };
+        let mut report = Report::new();
+        let saved = save(dir.path(), &scripts, gone, asked, &mut report);
+        let states = report.lines.iter().map(|(state, _)| (*state).to_owned());
+        (states.collect(), saved.err().map(|e| e.to_string()))
+    }
+
+    #[test]
+    fn an_approval_taken_back_meanwhile_does_not_come_back_unasked() {
+        let dir = TestDir::new();
+        assert_eq!(saved(&dir, &[], true), (vec!["approved".into()], None));
+        assert_eq!(saved(&dir, &[], false), (vec!["ok".into()], None));
+        fs::remove_file(dir.at("oss-sidecar/hooks/after-write")).unwrap();
+        let (states, why) = saved(&dir, &[], false);
+        assert!(states.is_empty(), "{states:?}");
+        assert!(why.unwrap().contains("taken back meanwhile"));
+        assert!(names(&dir.at(COPIES)).is_empty());
+    }
+
+    #[test]
+    fn a_failure_halfway_tells_which_copies_are_gone() {
+        let dir = TestDir::new();
+        // A directory is not removed as a file is.
+        fs::create_dir_all(dir.at("oss-sidecar/hooks/before-stop")).unwrap();
+        file(&dir.at("oss-sidecar/hooks/after-write"), 0o700);
+        let (states, why) = saved(&dir, &SCRIPTS, false);
+        assert_eq!(states, ["removed"]);
+        assert!(why.unwrap().contains("hooks/before-stop: "));
+        assert_eq!(names(&dir.at(COPIES)), ["before-stop"]);
+    }
 }

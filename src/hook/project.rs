@@ -21,9 +21,9 @@ use super::workspace::{Found, find_link, home, verify, written_files};
 use super::{Call, Result, log};
 use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
-use crate::base::posix_path::{basename, dirname, join};
+use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::connection::{codex, settings};
-use crate::fsx::{Component, Dir, Edit, FileType, path_kind};
+use crate::fsx::{Component, Dir, Edit, FileType, path_kind, same_path};
 use crate::git::{Git, environment_fetching};
 use crate::rt::script::{self, Script};
 
@@ -89,9 +89,12 @@ fn find<'f>(
         return Ok(None);
     };
     // The tool keeps a digest of the one, and Claude Code saves the other
-    // whenever it likes.
-    let theirs = [codex::CONFIG_PATH, settings::PATH];
-    if theirs.iter().any(|path| join(&found.top, path) == file) {
+    // whenever it likes. The file system may ignore the case of a name.
+    let theirs = [codex::CONFIG_PATH, settings::PATH].map(|path| join(&found.top, path));
+    if theirs
+        .iter()
+        .any(|path| same_path(path, file).unwrap_or(false))
+    {
         return Ok(None);
     }
     let formatter = match known.entry(found.top.clone()) {
@@ -106,8 +109,9 @@ struct Formatter {
     program: String,
     /// The worktree's root, where it runs.
     top: String,
-    /// Where the files for its streams and its result are made.
-    own: Dir,
+    /// The common Git directory, in whose [`OWN`] the files for its streams
+    /// and its result are made.
+    common_dir: String,
     /// The sidecar, where failures are logged.
     store: String,
     /// The script's environment.
@@ -142,7 +146,7 @@ fn formatter(
     Ok(Some(Formatter {
         program,
         top: found.top.clone(),
-        own: Dir::open_under(&found.common_dir, &[OWN], None)?,
+        common_dir: found.common_dir.clone(),
         store: target.store,
         env,
     }))
@@ -152,27 +156,41 @@ impl Formatter {
     /// Puts what the script makes of `file` in its place. An error is why
     /// the script could not do its work, not that it failed.
     fn format(&self, git: &Git, file: &str) -> std::result::Result<(), String> {
-        // Not through a symlink that took its place since.
-        let dir = Dir::open(dirname(file)).map_err(|e| e.to_string())?;
-        let edited = dir.edit_from(
-            &self.own,
-            Component::of(basename(file)),
-            |content| match content.map_or(Ok(Edit::Keep), |content| self.run(git, file, content)) {
+        let failed = |e: io::Error| e.to_string();
+        let own = Dir::open_under(&self.common_dir, &[OWN], None).map_err(failed)?;
+        let parent = dirname(file);
+        let dir = Dir::open(parent).map_err(failed)?;
+        // Not through a symlink that took the place of a directory since.
+        if realpath(parent).map_err(failed)? != parent {
+            return Ok(());
+        }
+        let change = |content: Option<&[u8]>| {
+            let Some(content) = content else {
+                return (Edit::Keep, Ok(()));
+            };
+            match self.run(git, &own, file, content) {
                 Ok(edit) => (edit, Ok(())),
                 Err(why) => (Edit::Keep, Err(why)),
-            },
-        );
-        edited.map_err(|e| e.to_string())?
+            }
+        };
+        dir.edit_from(&own, Component::of(basename(file)), change)
+            .map_err(failed)?
     }
 
     /// What the script makes of `file`, which holds `content`: nothing when
     /// it fails or prints nothing, or when the sidecar has none by now.
-    fn run(&self, git: &Git, file: &str, content: &[u8]) -> std::result::Result<Edit, String> {
+    fn run(
+        &self,
+        git: &Git,
+        own: &Dir,
+        file: &str,
+        content: &[u8],
+    ) -> std::result::Result<Edit, String> {
         if !approval::still_offered(&self.store, AFTER_WRITE) {
             return Ok(Edit::Keep);
         }
         let failed = |e: io::Error| format!("could not run: {e}");
-        let unnamed = || self.own.unnamed().map_err(failed);
+        let unnamed = || own.unnamed().map_err(failed);
         let (mut stdin, stdout, stderr) = (unnamed()?, unnamed()?, unnamed()?);
         let given = stdin.write_all(content).and_then(|()| stdin.rewind());
         given.map_err(failed)?;
