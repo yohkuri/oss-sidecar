@@ -7,25 +7,13 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use serde_json::{Value, json};
-use support::hook::{Fx, HANDOFF, Out, ROOMY, TRANSLATIONS, line_for, put_note, run, trust};
+use support::hook::{
+    Fx, HANDOFF, Out, ROOMY, TRANSLATIONS, antigravity_context, line_for, payload, put_note, run,
+    trust,
+};
 use support::linked::{IDENTITY, put};
 
 const DETACHED: &str = "HEAD is detached, so no branch's handoff note applies.";
-
-/// The payload of `agent`'s session `s1` in `cwd`, with `fields`.
-fn payload(agent: &str, cwd: &str, fields: Value) -> Value {
-    let mut payload = Fx::payload(agent, cwd);
-    let key = match agent {
-        "antigravity" => "conversationId",
-        _ => "session_id",
-    };
-    payload[key] = json!("s1");
-    let Value::Object(fields) = fields else {
-        panic!("{fields}")
-    };
-    payload.as_object_mut().unwrap().extend(fields);
-    payload
-}
 
 /// The call for `agent`'s `event` in `cwd`, with `fields` in its payload.
 fn call_in(fx: &Fx, agent: &str, event: &str, cwd: &str, fields: Value) -> Out {
@@ -49,11 +37,6 @@ fn invocation(fx: &Fx, num: i64) -> Out {
         "PreInvocation",
         json!({"invocationNum": num}),
     )
-}
-
-fn antigravity_context(out: &Out) -> String {
-    let step = &out.json["injectSteps"][0]["systemMessage"]["systemMessage"];
-    step.as_str().unwrap_or_default().to_owned()
 }
 
 fn write_payload(path: &str) -> Value {

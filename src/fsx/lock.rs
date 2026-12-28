@@ -28,9 +28,9 @@ fn try_lock_exclusive(file: &impl AsFd) -> io::Result<bool> {
 }
 
 /// Takes an exclusive `flock` on the file, or gives up when it is still
-/// taken after `wait`; whether it did take it.
-pub fn lock_exclusive_within(file: &impl AsFd, wait: Duration) -> io::Result<bool> {
-    let taken = pause_until(Some(Instant::now() + wait), || {
+/// taken after `wait`, None for ever; whether it did take it.
+pub fn lock_exclusive_within(file: &impl AsFd, wait: Option<Duration>) -> io::Result<bool> {
+    let taken = pause_until(wait.map(|wait| Instant::now() + wait), || {
         Ok(try_lock_exclusive(file)?.then_some(()))
     });
     Ok(taken?.is_some())

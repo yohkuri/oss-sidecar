@@ -16,71 +16,16 @@ pub struct Changes {
     /// The changed and untracked paths, from the worktree's root, without
     /// unmerged ones and the sources of renames and copies.
     pub paths: Vec<String>,
-}
-
-/// What `git status --porcelain=v2 -z --branch` printed.
-pub struct Status(String);
-
-/// A line of [`Status`].
-#[derive(Debug, PartialEq, Eq)]
-pub enum Entry<'s> {
-    /// A header without its `# `.
-    Header(&'s str),
-    /// The path of a changed or untracked file; that of a rename or copy is
-    /// the new one.
-    Path(&'s str),
-    /// The path of an unmerged file.
-    Unmerged(&'s str),
-}
-
-impl Status {
-    /// As Git printed it.
-    pub fn raw(&self) -> &str {
-        &self.0
-    }
-
-    /// Its lines, in order, without any of another kind.
-    pub fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
-        let mut fields = self.0.split('\0');
-        std::iter::from_fn(move || {
-            loop {
-                let line = fields.next()?;
-                // The path is the last field, after the number of others.
-                let path = |others| line.splitn(others + 1, ' ').nth(others);
-                let entry = match line.split_once(' ') {
-                    Some(("#", header)) => Some(Entry::Header(header)),
-                    Some(("1", _)) => path(8).map(Entry::Path),
-                    Some(("2", _)) => {
-                        // Its source is in a field of its own.
-                        fields.next();
-                        path(9).map(Entry::Path)
-                    }
-                    Some(("u", _)) => path(10).map(Entry::Unmerged),
-                    Some(("?", path)) => Some(Entry::Path(path)),
-                    _ => None,
-                };
-                if entry.is_some() {
-                    return entry;
-                }
-            }
-        })
-    }
-
-    /// HEAD's object id, None before the first commit.
-    pub fn head(&self) -> Option<&str> {
-        let oid = self.entries().find_map(|entry| match entry {
-            // `(initial)` before the first commit.
-            Entry::Header(header) => header.strip_prefix("branch.oid "),
-            _ => None,
-        });
-        oid.filter(|id| is_object_id(id))
-    }
+    /// The paths of the unmerged files.
+    pub unmerged: Vec<String>,
+    /// All that Git printed of it.
+    pub raw: String,
 }
 
 impl Git<'_> {
-    /// The [`Status`] of the worktree at `top`, among the paths `specs`
-    /// match, in the time given.
-    pub fn status(&self, top: &str, specs: &[&str], timeout: Duration) -> Result<Status, Error> {
+    /// [`Changes`] of the worktree at `top`, among the paths `specs` match,
+    /// in the time given.
+    pub fn changes(&self, top: &str, specs: &[&str], timeout: Duration) -> Result<Changes, Error> {
         let mut args = vec![
             "status",
             "--porcelain=v2",
@@ -96,23 +41,35 @@ impl Git<'_> {
             ..Call::CHECKED
         };
         let output = self.run(&args, top, call)?;
-        Ok(Status(decode(&output.stdout)?.to_owned()))
-    }
-
-    /// [`Changes`] of the worktree at `top`, among the paths `specs` match,
-    /// in the time given.
-    pub fn changes(&self, top: &str, specs: &[&str], timeout: Duration) -> Result<Changes, Error> {
-        let status = self.status(top, specs, timeout)?;
+        let raw = decode(&output.stdout)?;
         let mut changes = Changes {
-            head: status.head().map(str::to_owned),
+            head: None,
             detached: false,
             paths: Vec::new(),
+            unmerged: Vec::new(),
+            raw: raw.to_owned(),
         };
-        for entry in status.entries() {
-            match entry {
-                Entry::Header("branch.head (detached)") => changes.detached = true,
-                Entry::Path(path) => changes.paths.push(path.to_owned()),
-                Entry::Header(_) | Entry::Unmerged(_) => {}
+        let mut fields = raw.split('\0');
+        while let Some(line) = fields.next() {
+            // The path is the last field, after the number of others.
+            let path = |others| line.splitn(others + 1, ' ').nth(others).map(str::to_owned);
+            match line.split_once(' ') {
+                Some(("#", "branch.head (detached)")) => changes.detached = true,
+                Some(("#", header)) => {
+                    if let Some(id) = header.strip_prefix("branch.oid ") {
+                        // `(initial)` before the first commit.
+                        changes.head = is_object_id(id).then(|| id.to_owned());
+                    }
+                }
+                Some(("1", _)) => changes.paths.extend(path(8)),
+                Some(("2", _)) => {
+                    changes.paths.extend(path(9));
+                    // Its source is in a field of its own.
+                    fields.next();
+                }
+                Some(("u", _)) => changes.unmerged.extend(path(10)),
+                Some(("?", path)) => changes.paths.push(path.to_owned()),
+                _ => {}
             }
         }
         Ok(changes)
@@ -185,7 +142,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::git::fixture::Fixture;
+    use crate::git::fixture::{Fixture, IDENTITY};
 
     const LONG: Duration = Duration::from_secs(10);
 
@@ -238,19 +195,13 @@ mod tests {
         fx.setup(&["checkout", "-q", "main"]);
         commit("main");
         // Without an identity it can stop before the conflict.
-        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-        let merge = [&who[..], &["merge", "other"]].concat();
+        let merge = [&IDENTITY[..], &["merge", "other"]].concat();
         let merge = git.run(&merge, fx.path(), Call::UNCHECKED);
         assert_eq!(merge.unwrap().code, 1);
-        assert!(git.changes(fx.path(), &[], LONG).unwrap().paths.is_empty());
-        let status = git.status(fx.path(), &[], LONG).unwrap();
-        let head = fx.head();
-        assert_eq!(status.head(), Some(head.as_str()));
-        assert!(
-            status
-                .entries()
-                .any(|entry| entry == Entry::Unmerged("doc.md"))
-        );
+        let changes = git.changes(fx.path(), &[], LONG).unwrap();
+        assert!(changes.paths.is_empty());
+        assert_eq!(changes.unmerged, ["doc.md"]);
+        assert!(changes.raw.contains(&fx.head()), "{}", changes.raw);
     }
 
     #[test]

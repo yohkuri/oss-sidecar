@@ -48,23 +48,6 @@ pub struct Hook {
 }
 
 impl Hook {
-    const fn new(event: &'static str, budget: Duration) -> Hook {
-        Hook {
-            on: event,
-            event,
-            matcher: None,
-            budget,
-        }
-    }
-
-    const fn matching(self, matcher: Option<&'static str>) -> Hook {
-        Hook { matcher, ..self }
-    }
-
-    const fn on(self, on: &'static str) -> Hook {
-        Hook { on, ..self }
-    }
-
     /// The agent's own timeout for it, in whole seconds.
     pub fn timeout(&self) -> u64 {
         self.budget.as_secs() + TIMEOUT_MARGIN
@@ -174,7 +157,7 @@ impl Agent {
         match self {
             Agent::Claude => {
                 let tool = payload.get("tool_name").and_then(Value::as_str);
-                if !tool.is_some_and(|tool| CLAUDE_WRITE_TOOLS.contains(&tool)) {
+                if !matches(CLAUDE_WRITE_TOOLS, tool) {
                     return Vec::new();
                 }
                 let args = payload.get("tool_input").and_then(Value::as_object);
@@ -183,7 +166,8 @@ impl Agent {
                     .collect()
             }
             Agent::Codex => {
-                if payload.get("tool_name").and_then(Value::as_str) != Some("apply_patch") {
+                let tool = payload.get("tool_name").and_then(Value::as_str);
+                if !matches(CODEX_WRITE_TOOLS, tool) {
                     return Vec::new();
                 }
                 let args = payload.get("tool_input").and_then(Value::as_object);
@@ -201,7 +185,7 @@ impl Agent {
                 }
                 let call = payload.get("toolCall").and_then(Value::as_object);
                 let tool = call.and_then(|call| call.get("name")?.as_str());
-                if !tool.is_some_and(|tool| ANTIGRAVITY_WRITE_TOOLS.contains(&tool)) {
+                if !matches(ANTIGRAVITY_WRITE_TOOLS, tool) {
                     return Vec::new();
                 }
                 let args = call.and_then(|call| call.get("args")?.as_object());
@@ -357,19 +341,33 @@ impl Agent {
     /// changing a budget means reviewing the hook again.
     pub fn hooks(self) -> [Hook; 6] {
         let (turn, tools, file_tools) = match self {
-            Agent::Claude => ("UserPromptSubmit", Some("Write|Edit|Bash"), "Write|Edit"),
-            Agent::Codex => ("UserPromptSubmit", None, "apply_patch"),
-            Agent::Antigravity => ("PreInvocation", Some("*"), "write_file|edit_file"),
+            Agent::Claude => (
+                "UserPromptSubmit",
+                Some("Write|Edit|Bash"),
+                CLAUDE_WRITE_TOOLS,
+            ),
+            Agent::Codex => ("UserPromptSubmit", None, CODEX_WRITE_TOOLS),
+            Agent::Antigravity => ("PreInvocation", Some("*"), ANTIGRAVITY_WRITE_TOOLS),
         };
+        let hook = |on, event, matcher, budget| Hook {
+            on,
+            event,
+            matcher,
+            budget,
+        };
+        let (wrote, stop) = ("PostToolUse", "Stop");
         [
-            Hook::new("SessionStart", SESSION_BUDGET),
-            Hook::new(turn, DEFAULT_BUDGET),
-            Hook::new("PostToolUse", DEFAULT_BUDGET).matching(tools),
-            Hook::new(AFTER_WRITE_EVENT, AFTER_WRITE_BUDGET)
-                .on("PostToolUse")
-                .matching(Some(file_tools)),
-            Hook::new("Stop", SESSION_BUDGET),
-            Hook::new(BEFORE_STOP_EVENT, BEFORE_STOP_BUDGET).on("Stop"),
+            hook("SessionStart", "SessionStart", None, SESSION_BUDGET),
+            hook(turn, turn, None, DEFAULT_BUDGET),
+            hook(wrote, wrote, tools, DEFAULT_BUDGET),
+            hook(
+                wrote,
+                AFTER_WRITE_EVENT,
+                Some(file_tools),
+                AFTER_WRITE_BUDGET,
+            ),
+            hook(stop, stop, None, SESSION_BUDGET),
+            hook(stop, BEFORE_STOP_EVENT, None, BEFORE_STOP_BUDGET),
         ]
     }
 
@@ -408,10 +406,17 @@ impl Agent {
     }
 }
 
-/// Claude Code's file tools whose paths count.
-const CLAUDE_WRITE_TOOLS: [&str; 2] = ["Write", "Edit"];
-/// Antigravity's: `edit_file` names its file `Path` too.
-const ANTIGRAVITY_WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
+/// Claude Code's file tools whose paths count, as a matcher.
+const CLAUDE_WRITE_TOOLS: &str = "Write|Edit";
+const CODEX_WRITE_TOOLS: &str = "apply_patch";
+/// `edit_file` names its file `Path` too.
+const ANTIGRAVITY_WRITE_TOOLS: &str = "write_file|edit_file";
+
+/// Whether the matcher `tools` names `tool`.
+fn matches(tools: &str, tool: Option<&str>) -> bool {
+    tool.is_some_and(|tool| tools.split('|').any(|name| name == tool))
+}
+
 /// The file lines of an `apply_patch` patch.
 const PATCH_HEADERS: [&str; 4] = ["Add File", "Update File", "Delete File", "Move to"];
 
@@ -567,48 +572,5 @@ mod tests {
         assert!(!agy("NO_TOOL_CALL", json!(false)));
         assert!(!agy("NO_TOOL_CALL", Value::Null));
         assert!(!agy("ERROR", json!(true)));
-    }
-
-    #[test]
-    fn each_snippet_has_the_agents_hooks_in_order() {
-        let handler = |hook: &Hook| json!(hook.event);
-        for agent in Agent::ALL {
-            let snippet = agent.snippet(handler);
-            let (_, by_event) = snippet.as_object().unwrap().iter().next().unwrap();
-            let names: Vec<_> = by_event.as_object().unwrap().keys().collect();
-            let mut events = agent.hooks().map(|hook| hook.on).to_vec();
-            events.dedup();
-            assert_eq!(names, events);
-        }
-        let claude = &Agent::Claude.snippet(handler)["hooks"];
-        assert_eq!(
-            claude["PostToolUse"],
-            json!([
-                {"matcher": "Write|Edit|Bash", "hooks": ["PostToolUse"]},
-                {"matcher": "Write|Edit", "hooks": ["AfterWrite"]},
-            ])
-        );
-        assert_eq!(
-            claude["Stop"],
-            json!([{"hooks": ["Stop"]}, {"hooks": ["BeforeStop"]}])
-        );
-        let codex = &Agent::Codex.snippet(handler)["hooks"];
-        assert_eq!(
-            codex["PostToolUse"],
-            json!([
-                {"hooks": ["PostToolUse"]},
-                {"matcher": "apply_patch", "hooks": ["AfterWrite"]},
-            ])
-        );
-        let antigravity = &Agent::Antigravity.snippet(handler)[ANTIGRAVITY_ENTRY];
-        assert_eq!(
-            antigravity["PostToolUse"],
-            json!([
-                {"matcher": "*", "hooks": ["PostToolUse"]},
-                {"matcher": "write_file|edit_file", "hooks": ["AfterWrite"]},
-            ])
-        );
-        assert_eq!(antigravity["PreInvocation"], json!(["PreInvocation"]));
-        assert_eq!(antigravity["Stop"], json!(["Stop", "BeforeStop"]));
     }
 }

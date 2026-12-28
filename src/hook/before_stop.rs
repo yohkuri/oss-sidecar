@@ -17,20 +17,18 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::project::{Runner, Streams, off, sidecar};
+use super::project::{Runner, off, read, sidecar};
 use super::session::{self, NEXT_TURN};
 use super::workspace::find_link;
-use super::{Call, PREFIX, Result, utc_now};
-use crate::NAME;
+use super::{Block, Call, PREFIX, Result, utc_now};
 use crate::approval::{self, BEFORE_STOP, OWN};
 use crate::base::digest::Digester;
-use crate::base::posix_path::{isabs, join};
+use crate::base::posix_path::{basename, isabs, join};
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
-use crate::git::{Entry, Git};
-use crate::rt::script::{self, End};
+use crate::git::{Git, git_dir_from_marker};
+use crate::ownership::CHECK_PATH;
+use crate::rt::script::{self, End, Streams};
 
-/// The name of the record, among the tool's own files in the Git directory.
-const RECORD: &str = "before-stop.json";
 /// The time that it may take to see how the worktree is.
 const LOOK_LIMIT: Duration = Duration::from_secs(5);
 /// How much of the script's output the model gets, in bytes.
@@ -70,50 +68,42 @@ pub(super) fn run(
     call.store = Some(store.clone());
     let standing = approval::standing(&store, &found.common_dir, BEFORE_STOP)?;
     let problem = standing.problem(&approval::offered_path(&store, BEFORE_STOP));
-    let mut told = Told::default();
+    let mut told = Vec::new();
     if let Some(problem) = problem {
         // The user may have approved it by the model's next turn.
         let found = format!("found at the end of a turn in {}: {problem}", found.top);
-        told.once.push(Notice::new(found));
+        told.push(Notice::once(found));
     }
     let checked = match Runner::new(agent, &found, store.clone(), BEFORE_STOP) {
         Some(runner) => check(call, payload, git, &runner, &mut told),
         None => Ok(()),
     };
     // What there is to tell does not depend on a record that was not saved.
-    let ended = tell(call, payload, git, &store, &found.top, told).and(checked);
-    if ended.is_err() && call.block.take().is_some() {
-        // The turn does not go on for it, as this call failed too.
-        let failed = format!(
-            "`{BEFORE_STOP}` failed at the end of a turn in {}",
-            found.top
-        );
-        call.notices.push(Notice::new(failed).shown());
-        call.publish();
-    }
-    ended
+    tell(call, payload, git, &store, &found.top, told).and(checked)
 }
 
 /// What the user is told now, and the model at its next turn.
-#[derive(Default)]
-struct Told {
-    /// Told whenever it happens.
-    always: Vec<Notice>,
-    /// Told once while it stays so.
-    once: Vec<Notice>,
-}
-
 struct Notice {
     text: String,
+    /// Told once while it stays so, not whenever it happens.
+    once: bool,
     /// The script's own words, for the user alone.
     said: Option<String>,
 }
 
 impl Notice {
-    fn new(what: String) -> Notice {
+    fn always(what: String) -> Notice {
         Notice {
             text: format!("{PREFIX}{what}."),
+            once: false,
             said: None,
+        }
+    }
+
+    fn once(what: String) -> Notice {
+        Notice {
+            once: true,
+            ..Notice::always(what)
         }
     }
 
@@ -133,12 +123,13 @@ fn check(
     payload: &Map<String, Value>,
     git: &Git,
     runner: &Runner,
-    told: &mut Told,
+    told: &mut Vec<Notice>,
 ) -> Result<()> {
     let (agent, top, deadline) = (call.agent, &runner.top, git.deadline());
     let asked = Instant::now();
-    let Some(mut record) = Record::lock(&git.git_dir(top)?, script::limit(deadline))? else {
-        told.once.push(Notice::new(format!(
+    let git_dir = git_dir_from_marker(top).ok_or_else(|| format!("{top}/.git cannot be read"))?;
+    let Some(mut record) = Record::lock(&git_dir, script::limit(deadline))? else {
+        told.push(Notice::once(format!(
             "`{BEFORE_STOP}` did not run at the end of a turn in {top}, since that of another \
              session was still running there"
         )));
@@ -159,25 +150,19 @@ fn check(
         None => format!("in {top}"),
     };
     let last = record.read().filter(|last| Some(&*last.worktree) == digest);
-    match last {
-        Some(Ran {
-            result: Outcome::Passed,
-            ..
-        }) => return Ok(()),
+    if let Some(last) = last {
+        let Err(how) = last.result else {
+            return Ok(());
+        };
         // Another agent's can fail for what only its sandbox keeps from it.
-        Some(last) if last.agent == agent.name() => {
-            let how = match last.result {
-                Outcome::OutOfTime => "ran out of time",
-                _ => "failed",
-            };
+        if last.agent == agent.name() {
             // The time tells one failure at this HEAD from the next.
-            told.once.push(Notice::new(format!(
+            told.push(Notice::once(format!(
                 "`{BEFORE_STOP}` {how} at {} {place}, and has not run since, as nothing changed",
                 last.at
             )));
             return Ok(());
         }
-        _ => {}
     }
     let own = runner.own()?;
     let (stdin, output) = (own.unnamed()?, own.unnamed()?);
@@ -186,47 +171,49 @@ fn check(
         stdout: &output,
         stderr: &output,
     };
-    let end = runner.run(deadline, &[], streams)?;
-    let result = match end {
-        End::Exited(0) => Some(Outcome::Passed),
-        End::Exited(_) => Some(Outcome::Failed),
-        // With all of its time, it may not.
-        End::OutOfTime if !waited => Some(Outcome::OutOfTime),
-        End::OutOfTime | End::Killed(_) | End::NotRun { .. } => None,
-    };
-    let mut words = None;
-    let how = match end {
-        End::Exited(0) => None,
+    let what = |how: &str| format!("`{BEFORE_STOP}` {how} at the end of a turn {place}");
+    // None for what does not tell how the worktree is.
+    let result = match runner.run(deadline, &[], streams)? {
+        End::Exited(0) => Some(Ok(())),
         End::Exited(code) => {
             let how = format!("failed (exit {code})");
+            let failed = Notice::always(what(&how));
             if agent.continued(payload) == Some(false) {
-                call.block = Some(reason(&how, top, &script::tail(&output, SHOWN)?));
-                None
+                call.block = Some(Block {
+                    reason: reason(&how, top, &script::tail(&output, SHOWN)?),
+                    instead: Some(failed.shown()),
+                });
+                call.publish();
             } else {
-                Some((how, &mut told.always))
+                told.push(failed);
             }
+            Some(Err(how))
+        }
+        // With all of its time, it may not.
+        End::OutOfTime if waited => {
+            let how = "ran out of time after a wait for another session's";
+            told.push(Notice::always(what(how)));
+            None
         }
         End::OutOfTime => {
-            let after = if waited {
-                " after a wait for another session's"
-            } else {
-                ""
-            };
-            Some((format!("ran out of time{after}"), &mut told.always))
+            let how = "ran out of time";
+            told.push(Notice::always(what(how)));
+            Some(Err(how.to_owned()))
         }
-        End::Killed(signal) => Some((format!("was ended by signal {signal}"), &mut told.once)),
+        End::Killed(signal) => {
+            let how = format!("was ended by signal {signal}");
+            told.push(Notice::once(what(&how)));
+            None
+        }
         End::NotRun { why, said } => {
-            words = said;
-            Some((format!("did not run ({why})"), &mut told.once))
+            let how = format!("did not run ({why})");
+            told.push(Notice {
+                said,
+                ..Notice::once(what(&how))
+            });
+            None
         }
     };
-    if let Some((how, told)) = how {
-        let what = format!("`{BEFORE_STOP}` {how} at the end of a turn {place}");
-        told.push(Notice {
-            said: words,
-            ..Notice::new(what)
-        });
-    }
     let ran = digest.zip(result).map(|(worktree, result)| Ran {
         worktree: worktree.to_owned(),
         agent: agent.name().to_owned(),
@@ -264,16 +251,14 @@ fn tell(
     git: &Git,
     store: &str,
     top: &str,
-    told: Told,
+    mut told: Vec<Notice>,
 ) -> Result<()> {
-    let Told { always, mut once } = told;
-    if always.is_empty() && once.is_empty() {
+    if told.is_empty() {
         return Ok(());
     }
     // All of it, unless the session's state says what was told.
     let before = call.notices.len();
-    call.notices
-        .extend(always.iter().chain(&once).map(Notice::shown));
+    call.notices.extend(told.iter().map(Notice::shown));
     call.publish();
     let agent = call.agent;
     let Some(name) = session::file_name(agent, agent.session_id(payload)) else {
@@ -282,19 +267,17 @@ fn tell(
     if !session::state_usable(git, store)? {
         return Ok(());
     }
-    let fresh = session::update(git.deadline(), store, &name, |state| {
-        let texts = |notices: &[Notice]| -> Vec<String> {
-            notices.iter().map(|notice| notice.text.clone()).collect()
-        };
-        let new = session::fresh_notices(state, ONCE, top, &texts(&once));
-        once.retain(|notice| new.contains(&notice.text));
-        let mut fresh = always;
-        fresh.append(&mut once);
-        session::hold(state, NEXT_TURN, &texts(&fresh));
-        Ok(fresh)
+    let told = session::update(git.deadline(), store, &name, |state| {
+        let once = told.iter().filter(|notice| notice.once);
+        let once: Vec<_> = once.map(|notice| notice.text.clone()).collect();
+        let fresh = session::fresh_notices(state, ONCE, top, &once);
+        told.retain(|notice| !notice.once || fresh.contains(&notice.text));
+        let texts: Vec<_> = told.iter().map(|notice| notice.text.clone()).collect();
+        session::hold(state, NEXT_TURN, &texts);
+        Ok(told)
     })?;
     call.notices.truncate(before);
-    call.notices.extend(fresh.iter().map(Notice::shown));
+    call.notices.extend(told.iter().map(Notice::shown));
     call.publish();
     Ok(())
 }
@@ -310,20 +293,19 @@ struct Look {
 /// time.
 fn look(git: &Git, runner: &Runner) -> Option<Look> {
     let until = Instant::now() + LOOK_LIMIT;
-    let status = git.status(&runner.top, &[], LOOK_LIMIT).ok()?;
-    let mut parts = vec![status.raw().to_owned()];
-    for entry in status.entries() {
-        if let Entry::Path(path) | Entry::Unmerged(path) = entry {
-            parts.push(file(&runner.top, path, until)?);
-        }
-    }
+    let changes = git.changes(&runner.top, &[], LOOK_LIMIT).ok()?;
     let mut digest = Digester::default();
     digest.add(&runner.content().ok()?);
-    for part in &parts {
-        digest.add(format!("\0{}\0{part}", part.len()).as_bytes());
+    let mut add = |part: &str| {
+        digest.add(format!("\0{}\0", part.len()).as_bytes());
+        digest.add(part.as_bytes());
+    };
+    add(&changes.raw);
+    for path in changes.paths.iter().chain(&changes.unmerged) {
+        add(&file(&runner.top, path, until)?);
     }
     Some(Look {
-        head: status.head().map(str::to_owned),
+        head: changes.head,
         digest: digest.finish(),
     })
 }
@@ -332,25 +314,22 @@ fn look(git: &Git, runner: &Runner) -> Option<Look> {
 /// what it holds. One that cannot be read counts as it is, since the script
 /// cannot read it either. None when `until` comes first.
 fn file(top: &str, path: &str, until: Instant) -> Option<String> {
-    let known = match fsx::open_regular(top, path) {
-        Ok(Found::File(mut file)) => {
-            let Ok(stat) = fsx::fstat(&file) else {
-                return None;
-            };
-            let mut digest = Digester::default();
-            let mut buffer = vec![0; 1 << 20];
+    Some(match fsx::open_regular(top, path) {
+        Ok(Found::File(file)) => {
+            let mode = fsx::fstat(&file).ok()?.mode().as_raw_mode();
+            let (mut digest, mut part) = (Digester::default(), Vec::new());
             loop {
                 if Instant::now() > until {
                     return None;
                 }
-                match file.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => digest.add(&buffer[..n]),
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => return None,
+                part.clear();
+                (&file).take(1 << 20).read_to_end(&mut part).ok()?;
+                if part.is_empty() {
+                    break;
                 }
+                digest.add(&part);
             }
-            format!("{:o} {}", stat.mode().as_raw_mode(), digest.finish())
+            format!("{mode:o} {}", digest.finish())
         }
         Ok(Found::Missing) => "missing".to_owned(),
         Ok(Found::Other) => {
@@ -361,33 +340,19 @@ fn file(top: &str, path: &str, until: Instant) -> Option<String> {
             }
         }
         Err(e) => format!("{:?}", e.kind()),
-    };
-    Some(known)
-}
-
-/// How the script ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Outcome {
-    Passed,
-    Failed,
-    OutOfTime,
+    })
 }
 
 /// What the record holds of the script's last run.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Ran {
     /// The digest of the [`Look`] at the worktree before it.
     worktree: String,
     agent: String,
-    result: Outcome,
+    /// Whether it passed, or how it did not.
+    result: std::result::Result<(), String>,
     /// When it ended.
     at: String,
-}
-
-/// The path of the record of the worktree with the Git directory `git_dir`.
-pub fn record_path(git_dir: &str) -> String {
-    [git_dir, NAME, RECORD].join("/")
 }
 
 /// The record of a worktree, locked until it is dropped. It is written in
@@ -399,24 +364,21 @@ impl Record {
     /// when another call still has it after `wait`.
     fn lock(git_dir: &str, wait: Option<Duration>) -> io::Result<Option<Record>> {
         let dir = Dir::open_under(git_dir, &[OWN], Some(Mode::from_raw_mode(0o755)))?;
-        let file = dir.open_lockable(Component::of(RECORD), Mode::from_raw_mode(0o600))?;
+        let file = dir.open_lockable(
+            Component::of(basename(CHECK_PATH)),
+            Mode::from_raw_mode(0o600),
+        )?;
         if fsx::fstat(&file)?.kind() != FileType::RegularFile {
-            let path = record_path(git_dir);
+            let path = join(git_dir, CHECK_PATH);
             return Err(io::Error::other(format!("{path} is not a regular file")));
         }
-        let taken = match wait {
-            Some(wait) => fsx::lock_exclusive_within(&file, wait)?,
-            None => fsx::lock_exclusive(&file).map(|()| true)?,
-        };
+        let taken = fsx::lock_exclusive_within(&file, wait)?;
         Ok(taken.then_some(Record(file)))
     }
 
     /// The last run, None when it says of none.
-    fn read(&mut self) -> Option<Ran> {
-        let mut data = Vec::new();
-        self.0.rewind().ok()?;
-        self.0.read_to_end(&mut data).ok()?;
-        serde_json::from_slice(&data).ok()
+    fn read(&self) -> Option<Ran> {
+        serde_json::from_slice(&read(&self.0).ok()?).ok()
     }
 
     /// Makes `ran` the last run, None for none.

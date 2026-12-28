@@ -254,3 +254,29 @@ pub fn trust(fx: &Fx, path: &str, extra: &str) {
     let config = format!("{extra}{}", project(path, "trusted"));
     put(&fx.at("home/.codex/config.toml"), config);
 }
+
+/// The payload of `agent`'s session `s1` in `cwd`, with `fields`.
+pub fn payload(agent: &str, cwd: &str, fields: Value) -> Value {
+    let mut payload = Fx::payload(agent, cwd);
+    let key = match agent {
+        "antigravity" => "conversationId",
+        _ => "session_id",
+    };
+    payload[key] = json!("s1");
+    extend(&mut payload, fields);
+    payload
+}
+
+/// Adds the fields of the object `fields` to the object `value`.
+pub fn extend(value: &mut Value, fields: Value) {
+    let Value::Object(fields) = fields else {
+        panic!("{fields}")
+    };
+    value.as_object_mut().unwrap().extend(fields);
+}
+
+/// What a PreInvocation of Antigravity's gives the model.
+pub fn antigravity_context(out: &Out) -> String {
+    let step = &out.json["injectSteps"][0]["systemMessage"]["systemMessage"];
+    step.as_str().unwrap_or_default().to_owned()
+}

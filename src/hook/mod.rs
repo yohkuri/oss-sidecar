@@ -8,7 +8,7 @@
 //! model. The watchdog of [`Watch`] ends the call at its deadline. See
 //! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
 
-pub mod before_stop;
+mod before_stop;
 mod events;
 mod project;
 pub mod repair;
@@ -57,11 +57,18 @@ pub(crate) struct Call<'w> {
     pub store: Option<String>,
     pub context: Vec<String>,
     pub notices: Vec<String>,
-    /// At Stop, why the turn goes on, for the model: never given with a
-    /// failure of the call. A reason that rests on the session's state being
-    /// saved comes by [`Call::give_saved`].
-    block: Option<String>,
+    /// At Stop, what makes the turn go on.
+    block: Option<Block>,
     watch: &'w Watch,
+}
+
+/// What makes a turn go on at Stop, unless the call fails.
+struct Block {
+    /// Why, for the model. One that rests on the session's state being saved
+    /// comes by [`Call::give_saved`].
+    reason: String,
+    /// What the user is told in its place when the call fails.
+    instead: Option<String>,
 }
 
 impl Call<'_> {
@@ -81,6 +88,10 @@ impl Call<'_> {
     /// The output, given the failure that ended the call, if any.
     fn output(&self, failure: Option<&str>) -> Vec<u8> {
         let mut notices = self.notices.clone();
+        let mut block = self.block.as_ref();
+        if failure.is_some() {
+            notices.extend(block.take().and_then(|block| block.instead.clone()));
+        }
         if let Some(failure) = failure.filter(|_| self.linked) {
             let failure = one_line(failure);
             notices.push(format!(
@@ -88,8 +99,8 @@ impl Call<'_> {
             ));
         }
         let context = self.context.join("\n");
-        let block = self.block.as_deref().filter(|_| failure.is_none());
-        let out = self.agent.render(&self.event, &context, &notices, block);
+        let reason = block.map(|block| block.reason.as_str());
+        let out = self.agent.render(&self.event, &context, &notices, reason);
         rendered(&out)
     }
 
@@ -121,7 +132,10 @@ impl Call<'_> {
         };
         self.context.extend(context);
         self.notices.extend(notices);
-        self.block = block;
+        self.block = block.map(|reason| Block {
+            reason,
+            instead: None,
+        });
         self.publish();
         self.publish_saved();
         given
@@ -327,6 +341,30 @@ mod tests {
         call.take_back(given);
         assert_eq!(decision(&watch.published().0), None);
         assert_eq!(decision(&call.output(None)), None);
+    }
+
+    #[test]
+    fn a_failed_call_tells_what_the_turn_would_have_gone_on_for() {
+        let watch = Watch::new(Instant::now());
+        let mut call = Call::new(Agent::Claude, BEFORE_STOP_EVENT, &watch);
+        call.linked = true;
+        call.block = Some(Block {
+            reason: "go on".into(),
+            instead: Some("the check failed".into()),
+        });
+        call.publish();
+        let read = |out: &[u8]| -> Value { serde_json::from_slice(out).unwrap() };
+        for out in [watch.published().0, call.output(Some("boom"))] {
+            let out = read(&out);
+            let notices = out["systemMessage"].as_str().unwrap();
+            assert!(notices.starts_with("the check failed\n"), "{notices}");
+            assert_eq!(out.get("decision"), None);
+        }
+        let out = read(&call.output(None));
+        assert_eq!(
+            out,
+            serde_json::json!({"decision": "block", "reason": "go on"})
+        );
     }
 
     #[test]

@@ -19,8 +19,7 @@ use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::fsx::{path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
-use crate::hook::before_stop;
-use crate::ownership::{self, Codex, Gemini, Record, Records};
+use crate::ownership::{self, CHECK_PATH, Codex, Gemini, Record, Records};
 use crate::prelude::STORE_KEY;
 use crate::report::{Action, Report};
 
@@ -99,8 +98,8 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         for name in approved {
             report.did(Action::Removed, approval::approved_path(common_dir, name));
         }
-        for git_dir in ownership::git_dirs(common_dir)? {
-            let path = before_stop::record_path(&git_dir);
+        for git_dir in records.git_dirs() {
+            let path = join(git_dir, CHECK_PATH);
             if path_kind(&path)?.is_some() {
                 if !report.dry_run {
                     std::fs::remove_file(&path)?;

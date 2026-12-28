@@ -15,8 +15,8 @@ use oss_sidecar::agents::Agent;
 use oss_sidecar::prelude;
 use serde_json::{Value, json};
 use support::fresh::Ran;
-use support::hook::{Fx, Out, ROOMY, run};
-use support::linked::{Linked, put};
+use support::hook::{Fx, Out, ROOMY, antigravity_context, extend, payload, run};
+use support::linked::{IDENTITY, Linked, put};
 use support::{ended, executable, gone, kill, kill_left, mode, names, terminal, written};
 
 const SCRIPT: &str = "foo-local/.sidecar/hooks/after-write";
@@ -95,8 +95,7 @@ fn wrote(agent: &str, cwd: &str, paths: &[&str]) -> Value {
         }
         _ => json!({"toolCall": {"name": "write_file", "args": {"Path": paths[0]}}}),
     };
-    let fields = fields.as_object().unwrap().clone();
-    payload.as_object_mut().unwrap().extend(fields);
+    extend(&mut payload, fields);
     payload
 }
 
@@ -113,10 +112,9 @@ fn after_write(fx: &Fx, agent: &str, cwd: &str, paths: &[&str]) -> Out {
     silent(command, &wrote(agent, &fx.at(cwd), paths))
 }
 
-fn silent(mut command: Command, payload: &Value) -> Out {
-    let out = run(&mut command, payload.to_string().as_bytes());
-    let said = (out.code, &out.json, out.err.as_str());
-    assert_eq!(said, (Some(0), &json!({}), ""));
+fn silent(command: Command, payload: &Value) -> Out {
+    let out = call(command, payload);
+    says_nothing(&out);
     out
 }
 
@@ -399,11 +397,8 @@ fn a_file_goes_by_the_worktree_that_it_is_in() {
 #[test]
 fn a_session_elsewhere_formats_as_registered() {
     let fx = approved(CAPITALS);
-    for (agent, name) in [
-        (Agent::Claude, "claude"),
-        (Agent::Codex, "codex"),
-        (Agent::Antigravity, "antigravity"),
-    ] {
+    for agent in Agent::ALL {
+        let name = agent.name();
         let exe = env!("CARGO_BIN_EXE_oss-sidecar");
         let registered = prelude::agent(agent, "AfterWrite", &prelude::word(exe, ""));
         let mut command = fx.isolated(Command::new("/bin/sh"));
@@ -665,11 +660,10 @@ fn a_script_is_not_started_when_too_little_time_is_left() {
     assert!(fx.log().unwrap().contains("a.txt: ran out of time"));
 }
 
-#[test]
-fn an_agent_that_kills_the_hook_kills_the_script_too() {
-    let fx = approved(SLOW);
-    let payload = a_write(&fx);
-    let mut command = fx.command("claude", "AfterWrite", &fx.at("foo"));
+/// Kills Claude Code's `event` as an agent does once its script, [`SLOW`],
+/// runs, which has to go with it.
+fn kill_during(fx: &Fx, event: &str, payload: &Value) {
+    let mut command = fx.command("claude", event, &fx.at("foo"));
     let mut child = command
         .process_group(0)
         .stdin(Stdio::piped())
@@ -683,6 +677,13 @@ fn an_agent_that_kills_the_hook_kills_the_script_too() {
     kill(&child, libc::SIGKILL);
     child.wait().unwrap();
     assert!(pids.into_iter().all(gone));
+}
+
+#[test]
+fn an_agent_that_kills_the_hook_kills_the_script_too() {
+    let fx = approved(SLOW);
+    let payload = a_write(&fx);
+    kill_during(&fx, "AfterWrite", &payload);
 }
 
 #[test]
@@ -763,19 +764,15 @@ fn runs(fx: &Fx) -> usize {
 /// The payload of the Stop of `agent`'s session `s1` in the checkout, where
 /// a hook made the turn go on before, or not.
 fn stop_payload(fx: &Fx, agent: &str, continued: bool) -> Value {
-    let mut payload = Fx::payload(agent, &fx.at("foo"));
     let fields = match agent {
         "antigravity" => json!({
-            "conversationId": "s1",
             "terminationReason": "NO_TOOL_CALL",
             "fullyIdle": true,
             "executionNum": u8::from(continued),
         }),
-        _ => json!({"session_id": "s1", "stop_hook_active": continued}),
+        _ => json!({"stop_hook_active": continued}),
     };
-    let fields = fields.as_object().unwrap().clone();
-    payload.as_object_mut().unwrap().extend(fields);
-    payload
+    payload(agent, &fx.at("foo"), fields)
 }
 
 fn call(mut command: Command, payload: &Value) -> Out {
@@ -815,10 +812,7 @@ fn next_turn(fx: &Fx, agent: &str) -> String {
     payload["invocationNum"] = 0.into();
     let out = call(fx.command(agent, event, &fx.at("foo")), &payload);
     match agent {
-        "antigravity" => out.json["injectSteps"][0]["systemMessage"]["systemMessage"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
+        "antigravity" => antigravity_context(&out),
         _ => out.context().join("\n"),
     }
 }
@@ -853,17 +847,7 @@ fn before_stop_runs_again_only_once_something_changed() {
         ("a deletion", &|| {
             fs::remove_file(fx.at("foo/READ.md")).unwrap()
         }),
-        ("HEAD", &|| {
-            git(&[
-                "-c",
-                "user.name=a",
-                "-c",
-                "user.email=a@example.com",
-                "commit",
-                "-qm",
-                "x",
-            ])
-        }),
+        ("HEAD", &|| fx.commit("x")),
         ("the approved script", &|| {
             script(&fx, "before-stop", &format!("{CHECK}\n# changed"));
             assert_eq!(approve(&fx, "y\n").code, Some(0));
@@ -881,17 +865,16 @@ fn before_stop_runs_again_only_once_something_changed() {
 #[test]
 fn an_unmerged_file_counts_by_its_content() {
     let fx = approved_as("before-stop", CHECK);
-    let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
     let commit = |text: &str| {
         put(&fx.at("foo/README.md"), text);
-        fx.git(&[&["-C", "foo"], &who[..], &["commit", "-qam", "x"]].concat());
+        fx.git(&[&IDENTITY[..], &["-C", "foo", "commit", "-qam", "x"]].concat());
     };
     fx.git(&["-C", "foo", "checkout", "-qb", "other"]);
     commit("other\n");
     fx.git(&["-C", "foo", "checkout", "-q", "main"]);
     commit("main\n");
     let mut merging = fx.isolated(Command::new("git"));
-    merging.args(["-C", &fx.at("foo")]).args(who);
+    merging.args(["-C", &fx.at("foo")]).args(IDENTITY);
     merging.args(["merge", "-q", "other"]);
     assert_eq!(merging.output().unwrap().status.code(), Some(1));
     says_nothing(&stop(&fx, "claude", false));
@@ -931,9 +914,10 @@ fn a_failure_makes_the_turn_go_on_once_and_is_told_after() {
         // It went on and changed nothing.
         let out = stop(&fx, agent, true);
         let user = agent != "antigravity";
-        let earlier = "failed at 2";
+        let earlier = "failed (exit 3) at 2";
         if user {
-            told(&out, &[earlier, &format!("HEAD {}", &fx.head()[..12])]);
+            let head = format!("HEAD {}", &fx.head()[..12]);
+            told(&out, &[earlier, &head, "has not run since"]);
         } else {
             says_nothing(&out);
         }
@@ -985,8 +969,10 @@ fn each_failure_is_told_also_at_the_same_head() {
         payload["session_id"] = session.into();
         call(fx.command("claude", "BeforeStop", &fx.at("foo")), &payload)
     };
-    let earlier = ["`before-stop` failed at", "has not run since"];
-    for text in ["x\n", "y\n"] {
+    let earlier = ["`before-stop` failed (exit 3) at 2", "has not run since"];
+    // They are told apart by the second.
+    for (text, after) in [("x\n", 0), ("y\n", 1100)] {
+        std::thread::sleep(Duration::from_millis(after));
         put(&fx.at("foo/bad.txt"), text);
         assert_eq!(stop_of("s1", false).json["decision"], "block");
         // The turn went on in vain, and another session ends beside it.
@@ -994,8 +980,6 @@ fn each_failure_is_told_also_at_the_same_head() {
             told(&stop_of(session, continued), &earlier);
             says_nothing(&stop_of(session, continued));
         }
-        // They are told apart by the second.
-        std::thread::sleep(Duration::from_millis(1100));
     }
     assert_eq!(next_turn(&fx, "claude").matches(earlier[0]).count(), 2);
     assert_eq!(runs(&fx), 2);
@@ -1011,7 +995,7 @@ fn a_failure_is_told_when_the_sessions_state_cannot_be_saved() {
     assert_eq!(out.json.get("decision"), None, "{out:?}");
     for part in [
         "changed since it was approved",
-        "`before-stop` failed at the end of a turn",
+        "`before-stop` failed (exit 3) at the end of a turn",
         "the hook failed",
     ] {
         assert!(out.notices().contains(part), "no {part:?} in {out:?}");
@@ -1104,21 +1088,7 @@ fn an_agent_that_kills_the_hook_leaves_the_record_as_it_was() {
     let record = fx.read(RECORD);
     script(&fx, "before-stop", SLOW);
     assert_eq!(approve(&fx, "y\n").code, Some(0));
-    let mut child = fx
-        .command("claude", "BeforeStop", &fx.at("foo"))
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let payload = stop_payload(&fx, "claude", false).to_string();
-    stdin.write_all(payload.as_bytes()).unwrap();
-    drop(stdin);
-    let pids = ["home/pid", "home/below"].map(|file| written(&fx.at(file)));
-    kill(&child, libc::SIGKILL);
-    child.wait().unwrap();
-    assert!(pids.into_iter().all(gone));
+    kill_during(&fx, "BeforeStop", &stop_payload(&fx, "claude", false));
     assert_eq!(fx.read(RECORD), record);
 }
 
@@ -1160,48 +1130,14 @@ fn what_changes_while_the_check_runs_is_for_the_next_stop() {
     }
 }
 
-/// Starts the BeforeStop of Claude Code with `budget` milliseconds, once the
-/// script of an earlier one runs.
-fn stop_beside(fx: &Fx, budget: &str) -> [Out; 2] {
-    std::thread::scope(|scope| {
-        let first = scope.spawn(|| stop(fx, "claude", false));
-        written(&fx.at("home/pid"));
-        let mut command = fx.command("codex", "BeforeStop", &fx.at("foo"));
-        command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
-        let second = call(command, &stop_payload(fx, "codex", false));
-        put(&fx.at("home/go"), "");
-        [first.join().unwrap(), second]
-    })
-}
-
-#[test]
-fn sessions_that_end_at_once_check_a_worktree_once() {
-    let fx = approved_as(
-        "before-stop",
-        &format!("{CHECK}\necho $$ > \"$HOME/pid\"; /bin/sleep 2"),
-    );
-    for out in stop_beside(&fx, ROOMY) {
-        says_nothing(&out);
-    }
-    assert_eq!(runs(&fx), 1);
-}
-
-#[test]
-fn a_wait_for_another_session_that_takes_too_long_is_told() {
-    let wait = "echo $$ > \"$HOME/pid\"; while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done";
-    let fx = approved_as("before-stop", &format!("{CHECK}\n{wait}"));
-    let [first, second] = stop_beside(&fx, &(RESERVE + 1500).to_string());
-    says_nothing(&first);
-    told(&second, &["did not run", "another session"]);
-    // What the other found is not lost.
-    assert!(fx.read(RECORD).contains("passed"));
-    assert_eq!(runs(&fx), 1);
-}
+/// Tells that it runs, and goes on once there is `$HOME/go`.
+const WAITS: &str = "echo $$ > \"$HOME/pid\"; \
+                     while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done";
 
 /// Starts the BeforeStop of Codex with `budget` milliseconds once the script
-/// of Claude Code's runs, which waits for `$HOME/go`. That comes after
-/// `meanwhile`, 1.5 seconds later. Returns what Codex got.
-fn stop_behind(fx: &Fx, budget: &str, meanwhile: impl FnOnce()) -> Out {
+/// of Claude Code's runs, and gives what both got. `$HOME/go` comes after
+/// `meanwhile`, 1.5 seconds later.
+fn stop_beside(fx: &Fx, budget: &str, meanwhile: impl FnOnce()) -> [Out; 2] {
     std::thread::scope(|scope| {
         let first = scope.spawn(|| stop(fx, "claude", false));
         written(&fx.at("home/pid"));
@@ -1213,20 +1149,44 @@ fn stop_behind(fx: &Fx, budget: &str, meanwhile: impl FnOnce()) -> Out {
         std::thread::sleep(Duration::from_millis(1500));
         meanwhile();
         put(&fx.at("home/go"), "");
-        assert_eq!(first.join().unwrap().json["decision"], "block");
-        second.join().unwrap()
+        [first, second].map(|out| out.join().unwrap())
     })
 }
 
+#[test]
+fn sessions_that_end_at_once_check_a_worktree_once() {
+    let fx = approved_as(
+        "before-stop",
+        &format!("{CHECK}\necho $$ > \"$HOME/pid\"; /bin/sleep 2"),
+    );
+    for out in stop_beside(&fx, ROOMY, || {}) {
+        says_nothing(&out);
+    }
+    assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn a_wait_for_another_session_that_takes_too_long_is_told() {
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{WAITS}"));
+    let [first, second] = stop_beside(&fx, &(RESERVE + 500).to_string(), || {});
+    says_nothing(&first);
+    told(&second, &["did not run", "another session"]);
+    // What the other found is not lost.
+    assert!(fx.read(RECORD).contains("\"result\":{\"Ok\":null}"));
+    assert_eq!(runs(&fx), 1);
+}
+
 /// Fails for Claude Code once there is `$HOME/go`, and never ends for Codex.
-const FAILS_LATE: &str = "[ \"$OSS_SIDECAR_AGENT\" = claude ] || exec /bin/sleep 60\n\
-                          echo $$ > \"$HOME/pid\"\n\
-                          while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done; exit 3";
+fn fails_late() -> Fx {
+    let codex = "[ \"$OSS_SIDECAR_AGENT\" = claude ] || exec /bin/sleep 60";
+    approved_as("before-stop", &format!("{CHECK}\n{codex}\n{WAITS}; exit 3"))
+}
 
 #[test]
 fn a_check_that_a_wait_left_too_little_time_is_not_recorded() {
-    let fx = approved_as("before-stop", &format!("{CHECK}\n{FAILS_LATE}"));
-    let out = stop_behind(&fx, &(RESERVE + 3500).to_string(), || {});
+    let fx = fails_late();
+    let [first, out] = stop_beside(&fx, &(RESERVE + 3500).to_string(), || {});
+    assert_eq!(first.json["decision"], "block");
     told(
         &out,
         &["ran out of time after a wait for another session's"],
@@ -1237,18 +1197,18 @@ fn a_check_that_a_wait_left_too_little_time_is_not_recorded() {
 
 #[test]
 fn a_check_that_the_sidecar_loses_during_a_wait_does_not_run() {
-    let fx = approved_as("before-stop", &format!("{CHECK}\n{FAILS_LATE}"));
-    let out = stop_behind(&fx, ROOMY, || {
+    let fx = fails_late();
+    let [first, out] = stop_beside(&fx, ROOMY, || {
         fs::remove_file(fx.at("foo-local/.sidecar/hooks/before-stop")).unwrap();
     });
+    assert_eq!(first.json["decision"], "block");
     says_nothing(&out);
     assert_eq!(runs(&fx), 1);
 }
 
 #[test]
 fn unlink_takes_the_records_away_also_during_a_check() {
-    let wait = "echo $$ > \"$HOME/pid\"; while [ ! -e \"$HOME/go\" ]; do /bin/sleep 0.1; done";
-    let fx = approved_as("before-stop", &format!("{CHECK}\n{wait}"));
+    let fx = approved_as("before-stop", &format!("{CHECK}\n{WAITS}"));
     fx.worktree("wt");
     put(&fx.at("home/go"), "");
     let mut payload = stop_payload(&fx, "claude", false);

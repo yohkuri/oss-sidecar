@@ -28,7 +28,12 @@ pub struct Script<'a> {
     pub cwd: &'a str,
     /// Its whole environment.
     pub env: &'a [(OsString, OsString)],
-    /// The files that it reads and writes, from where each is by now.
+    pub streams: Streams<'a>,
+}
+
+/// The files that a script reads and writes, from where each is by now.
+#[derive(Debug, Clone, Copy)]
+pub struct Streams<'a> {
     pub stdin: &'a File,
     pub stdout: &'a File,
     pub stderr: &'a File,
@@ -67,19 +72,21 @@ pub enum End {
 /// Runs the script to its end. An error is one that kept it from being waited
 /// for, or its output from being read.
 pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
+    let left = limit(deadline);
+    if left == Some(Duration::ZERO) {
+        return Ok(End::OutOfTime);
+    }
+    let until = left.map(|left| Instant::now() + left);
+    let streams = script.streams;
     let mut command = Command::new(script.program);
     command
         .args(script.args)
         .env_clear()
         .envs(script.env.iter().map(|(name, value)| (name, value)))
         .current_dir(script.cwd)
-        .stdin(script.stdin.try_clone()?)
-        .stdout(script.stdout.try_clone()?)
-        .stderr(script.stderr.try_clone()?);
-    if out_of_time(deadline) {
-        return Ok(End::OutOfTime);
-    }
-    let limit = limit(deadline).map(|left| Instant::now() + left);
+        .stdin(streams.stdin.try_clone()?)
+        .stdout(streams.stdout.try_clone()?)
+        .stderr(streams.stderr.try_clone()?);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -87,14 +94,14 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
             return Ok(End::NotRun { why, said: None });
         }
     };
-    let ended = exits_by(child.id() as libc::pid_t, limit);
+    let ended = exits_by(child.id() as libc::pid_t, until);
     if !matches!(ended, Ok(true)) {
         stop(&mut child);
         return ended.map(|_| End::OutOfTime);
     }
     Ok(match code(child.wait()?) {
         code @ (126 | 127) => {
-            let said = tail(script.stderr, LOOKED_THROUGH)?;
+            let said = tail(streams.stderr, LOOKED_THROUGH)?;
             let said = said.lines().rfind(|line| !line.trim().is_empty());
             End::NotRun {
                 why: format!("exited with {code}"),
@@ -197,18 +204,14 @@ mod tests {
 
     use super::*;
     use crate::base::testdir::TestDir;
+    use crate::fsx::Dir;
 
     #[test]
     fn the_tail_starts_at_a_line_or_at_a_character() {
         let dir = TestDir::new();
+        let dir = Dir::open(dir.path()).unwrap();
         let tail_of = |text: &[u8], limit| {
-            let mut file = File::options()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(dir.at("file"))
-                .unwrap();
+            let mut file = dir.unnamed().unwrap();
             file.write_all(text).unwrap();
             tail(&file, limit).unwrap()
         };

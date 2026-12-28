@@ -25,12 +25,11 @@ use crate::agents::Agent;
 use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
 use crate::base::posix_path::{basename, dirname, join};
-use crate::base::which::executable_file;
 use crate::connection::{codex, settings};
 use crate::fsx::{Component, Dir, Edit, FileType, path_kind};
 use crate::git::{Git, environment_fetching};
 use crate::rt::Deadline;
-use crate::rt::script::{self, End, Script};
+use crate::rt::script::{self, End, Script, Streams};
 
 /// Turns the project's hooks off for a session that is started with it as
 /// `off`, such as one that only reviews.
@@ -77,13 +76,6 @@ pub(super) struct Runner {
     common_dir: String,
 }
 
-/// The files that a script reads and writes.
-pub(super) struct Streams<'s> {
-    pub stdin: &'s File,
-    pub stdout: &'s File,
-    pub stderr: &'s File,
-}
-
 impl Runner {
     /// The approved copy of `name`, for the worktree `found` and `agent`, if
     /// there is one that runs. `store` is the sidecar.
@@ -106,7 +98,8 @@ impl Runner {
     /// Whether the approval still holds: the sidecar has the script, and the
     /// clone the copy.
     pub fn in_force(&self) -> bool {
-        approval::still_offered(&self.store, self.name) && executable_file(&self.program)
+        approval::still_offered(&self.store, self.name)
+            && approval::runnable(&self.common_dir, self.name).is_some()
     }
 
     /// What the approved copy holds.
@@ -125,9 +118,7 @@ impl Runner {
             args,
             cwd: &self.top,
             env: &self.env,
-            stdin: streams.stdin,
-            stdout: streams.stdout,
-            stderr: streams.stderr,
+            streams,
         };
         script::run(deadline, script)
     }
@@ -271,22 +262,21 @@ fn formatted(
         .run(git.deadline(), &[file], streams)
         .map_err(failed)?
     {
-        End::Exited(0) => match read(stdout).map_err(failed)? {
+        End::Exited(0) => match read(&stdout).map_err(failed)? {
             new if new.is_empty() => Ok(Edit::Keep),
             new => Ok(Edit::Write(new)),
         },
         End::Exited(_) | End::Killed(_) => Ok(Edit::Keep),
         End::OutOfTime => Err("ran out of time".to_owned()),
-        End::NotRun { why, said: None } => Err(why),
-        End::NotRun {
-            why,
-            said: Some(said),
-        } => Err(format!("{why}: {said}")),
+        End::NotRun { why, said } => {
+            let said = said.map(|said| format!(": {said}"));
+            Err(why + &said.unwrap_or_default())
+        }
     }
 }
 
 /// All that `file` holds, from its start.
-fn read(mut file: File) -> io::Result<Vec<u8>> {
+pub(super) fn read(mut file: &File) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     file.rewind()?;
     file.read_to_end(&mut data)?;

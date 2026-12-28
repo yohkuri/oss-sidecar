@@ -26,11 +26,6 @@ pub const GUARD_EVENTS: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-m
 /// The start of the name of each config-based hook that `setup git` prints.
 pub const GUARD_HOOK_PREFIX: &str = "oss-sidecar-";
 
-/// The Git arguments that succeed only in a linked clone.
-fn lookup() -> String {
-    format!("config --local --get {STORE_KEY} >/dev/null 2>&1")
-}
-
 /// `word`, an executable of a registered command, with the home directory
 /// at its start as [`word`](fn@word) writes it.
 fn expand_home(word: &str, home: &str) -> String {
@@ -108,11 +103,10 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
     format!(
         "oss_sidecar_guard() {{ \
          d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; \
-         if git {}; then {run}; fi; \
+         if git config --local --get {STORE_KEY} >/dev/null 2>&1; then {run}; fi; \
          for f in \"$d\"/{record} \"$d\"/worktrees/*/{record}; do \
          [ -e \"$f\" ] && {run}; \
-         done; exit 0; }}; oss_sidecar_guard",
-        lookup()
+         done; exit 0; }}; oss_sidecar_guard"
     )
 }
 
@@ -135,7 +129,7 @@ mod tests {
     use crate::base::posix_path::dirname;
     use crate::base::testdir::{TestDir, executable, file};
     use crate::git::Call;
-    use crate::git::fixture::Fixture;
+    use crate::git::fixture::{Fixture, IDENTITY};
 
     /// A new repository, and beside it a fake tool that logs each call's
     /// arguments and standard input as one line.
@@ -295,7 +289,7 @@ mod tests {
     fn commit_with_guard(h: &Hooks) {
         std::fs::write(format!("{}/file.txt", h.repo.path()), "change").unwrap();
         h.repo.setup(&["add", "file.txt"]);
-        let mut args = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let mut args = IDENTITY.to_vec();
         let settings: Vec<String> = ["pre-commit", "commit-msg"]
             .iter()
             .flat_map(|event| {

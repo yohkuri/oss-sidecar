@@ -26,6 +26,9 @@ const VERSION: u64 = 2;
 /// The lock's file, under the common Git directory. It is never deleted, so
 /// that two processes cannot lock different files.
 const LOCK_PATH: &str = "oss-sidecar/lock";
+/// Where the last run of `before-stop` is recorded, under the Git directory
+/// of the worktree that it checked.
+pub const CHECK_PATH: &str = "oss-sidecar/before-stop.json";
 
 /// A record that cannot be read or written, or a lock that cannot be taken.
 #[derive(Debug)]
@@ -360,7 +363,7 @@ pub fn lock(common_dir: &str) -> Result<Lock, Error> {
 pub fn lock_within(common_dir: &str, wait: Duration) -> Result<Option<Lock>, Error> {
     let path = join(common_dir, LOCK_PATH);
     let file = open_lock(&path)?;
-    let taken = fsx::lock_exclusive_within(&file, wait).map_err(|e| Error::new(&path, e))?;
+    let taken = fsx::lock_exclusive_within(&file, Some(wait)).map_err(|e| Error::new(&path, e))?;
     Ok(taken.then_some(Lock { _file: file }))
 }
 

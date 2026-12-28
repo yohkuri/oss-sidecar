@@ -38,6 +38,9 @@ pub fn env() -> Env {
     env
 }
 
+/// The options that let Git commit.
+pub const IDENTITY: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+
 /// A test's directory and what its runner borrows: no deadline and the
 /// environment of `env`, unless the test changes them first.
 pub struct Fixture {
@@ -117,17 +120,8 @@ impl Fixture {
 
     /// Commits nothing on the current branch.
     pub fn commit(&self) {
-        self.setup(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "x",
-        ]);
+        let commit = ["commit", "-q", "--allow-empty", "-m", "x"];
+        self.setup(&[&IDENTITY[..], &commit].concat());
     }
 
     /// Runs Git in the directory, which must succeed.

@@ -8,7 +8,7 @@ use std::fs;
 
 use oss_sidecar::base::digest::sha256;
 use serde_json::{Value, json};
-use support::hook::{Fx, Out, ROOMY, run};
+use support::hook::{Fx, Out, ROOMY, antigravity_context, extend, payload, run};
 use support::linked::{IDENTITY, put};
 
 /// The fixture, with `README.md` committed on `main`.
@@ -19,26 +19,6 @@ impl std::ops::Deref for Tx {
     fn deref(&self) -> &Fx {
         &self.0
     }
-}
-
-/// The payload of `agent`'s session `s1` in `cwd`, with `fields`.
-fn payload(agent: &str, cwd: &str, fields: Value) -> Value {
-    let mut payload = Fx::payload(agent, cwd);
-    let key = match agent {
-        "antigravity" => "conversationId",
-        _ => "session_id",
-    };
-    payload[key] = json!("s1");
-    extend(&mut payload, fields);
-    payload
-}
-
-/// Adds the fields of the object `fields` to the object `value`.
-fn extend(value: &mut Value, fields: Value) {
-    let Value::Object(fields) = fields else {
-        panic!("{fields}")
-    };
-    value.as_object_mut().unwrap().extend(fields);
 }
 
 impl Tx {
@@ -263,11 +243,6 @@ fn decision(out: &Out) -> Option<&str> {
 
 fn reason(out: &Out) -> String {
     out.json["reason"].as_str().unwrap_or_default().to_owned()
-}
-
-fn antigravity_context(out: &Out) -> String {
-    let step = &out.json["injectSteps"][0]["systemMessage"]["systemMessage"];
-    step.as_str().unwrap_or_default().to_owned()
 }
 
 /// The lines of `text` that hold `part`.
