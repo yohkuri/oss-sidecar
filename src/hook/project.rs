@@ -21,7 +21,7 @@ use super::workspace::{Found, find_link, home, verify, written_files};
 use super::{Call, Result, log};
 use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
-use crate::base::posix_path::{basename, dirname, join, realpath};
+use crate::base::posix_path::{basename, dirname, join};
 use crate::connection::{codex, settings};
 use crate::fsx::{Component, Dir, Edit, FileType, path_kind, same_path};
 use crate::git::{Git, environment_fetching};
@@ -89,11 +89,13 @@ fn find<'f>(
         return Ok(None);
     };
     // The tool keeps a digest of the one, and Claude Code saves the other
-    // whenever it likes. The file system may ignore the case of a name.
+    // whenever it likes. The file system may ignore the case of a name; the
+    // name itself is looked at first, since a save meanwhile makes another
+    // file of it.
     let theirs = [codex::CONFIG_PATH, settings::PATH].map(|path| join(&found.top, path));
     if theirs
         .iter()
-        .any(|path| same_path(path, file).unwrap_or(false))
+        .any(|path| path == file || same_path(path, file).unwrap_or(false))
     {
         return Ok(None);
     }
@@ -158,12 +160,11 @@ impl Formatter {
     fn format(&self, git: &Git, file: &str) -> std::result::Result<(), String> {
         let failed = |e: io::Error| e.to_string();
         let own = Dir::open_under(&self.common_dir, &[OWN], None).map_err(failed)?;
-        let parent = dirname(file);
-        let dir = Dir::open(parent).map_err(failed)?;
-        // Not through a symlink that took the place of a directory since.
-        if realpath(parent).map_err(failed)? != parent {
-            return Ok(());
-        }
+        // It was a real path: a symlink on the way took the place of a
+        // directory since, and is not followed.
+        let parents = dirname(file).split('/').filter(|name| !name.is_empty());
+        let parents: Vec<Component> = parents.map(Component::of).collect();
+        let dir = Dir::open_under("/", &parents, None).map_err(failed)?;
         let change = |content: Option<&[u8]>| {
             let Some(content) = content else {
                 return (Edit::Keep, Ok(()));

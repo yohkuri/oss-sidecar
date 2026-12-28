@@ -53,6 +53,17 @@ impl Stat {
     pub fn same_file(&self, other: &Stat) -> bool {
         self.0.st_dev == other.0.st_dev && self.0.st_ino == other.0.st_ino
     }
+
+    /// Whether it is the same file, and nothing was written to it and its
+    /// permissions stayed between the two, as far as size and times tell.
+    pub fn unchanged(&self, other: &Stat) -> bool {
+        let seen = |s: &Stat| {
+            let s = &s.0;
+            let times = [(s.st_mtime, s.st_mtime_nsec), (s.st_ctime, s.st_ctime_nsec)];
+            (s.st_mode, s.st_size, times)
+        };
+        self.same_file(other) && seen(self) == seen(other)
+    }
 }
 
 /// What an open file is, from `fstat`, which starts again when a signal

@@ -902,11 +902,11 @@ yet either.
   not. An approval replaces both copies, so one that finds no script takes the
   approval back. It asks only when a script differs from its copy, and refuses a
   symlink, a file that is not executable, and one that is not UTF-8 text, which
-  it could not show. Control characters other than tabs are shown escaped. A
-  failure on the way tells which copies were made or removed until then. A
-  `link` to another path, also that of the same sidecar after a move, and
-  `unlink` remove the copies. `doctor` reports a script that is not approved as
-  it is, or that `approve` would refuse.
+  it could not show. The text is shown with its line ends and tabs, and any
+  other control character escaped. A failure on the way tells which copies were
+  made or removed until then. A `link` to another path, also that of the same
+  sidecar after a move, and `unlink` remove the copies. `doctor` reports a
+  script that is not approved as it is, or that `approve` would refuse.
 - **What you agree to.** Code in the checkout then runs by itself, without the
   agent's permission checks, in all worktrees of the clone and in every session
   there, one started only to read included. The scripts call what an agent or a

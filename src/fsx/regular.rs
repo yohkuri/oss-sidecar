@@ -48,17 +48,7 @@ fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Opti
     let mut data = Vec::new();
     file.read_to_end(&mut data).ok()?;
     let now = now().ok()?;
-    let times = |s: &Stat| {
-        let s = &s.0;
-        (
-            s.st_size,
-            s.st_mtime,
-            s.st_mtime_nsec,
-            s.st_ctime,
-            s.st_ctime_nsec,
-        )
-    };
-    (now.same_file(&before) && times(&now) == times(&before)).then_some(data)
+    now.unchanged(&before).then_some(data)
 }
 
 /// The file at `path` below `root`, opened through no symlink; None when
@@ -82,12 +72,6 @@ impl Dir {
     /// does.
     pub fn read(&self, name: Component) -> io::Result<Found> {
         contents(found(Some(self.read_nofollow(name)))?)
-    }
-
-    /// Reads the regular file `name` in this directory, as [`read_settled`]
-    /// does.
-    pub fn read_settled(&self, name: Component) -> Option<Vec<u8>> {
-        settled(self.read_nofollow(name), || self.stat_nofollow(name))
     }
 }
 

@@ -420,14 +420,23 @@ fn the_settings_that_connect_the_agents_are_left_alone() {
     let files = [".codex/config.toml", ".claude/settings.local.json"];
     let before = files.map(|file| fx.read(&format!("foo/{file}")));
     after_write(&fx, "codex", "foo", &files);
-    // Nor under a name that leads to them where case does not matter.
-    after_write(
-        &fx,
-        "codex",
-        "foo",
-        &files.map(str::to_uppercase).each_ref().map(String::as_str),
-    );
+    // Nor by a name in another case, where that leads to them.
+    let upper = files.map(str::to_uppercase);
+    let paths = upper.each_ref().map(|file| fx.at(&format!("foo/{file}")));
+    let others = !fx.exists(&format!("foo/{}", upper[0]));
+    if others {
+        paths.iter().for_each(|path| put(path, "text\n"));
+    }
+    after_write(&fx, "codex", "foo", &upper.each_ref().map(String::as_str));
     assert_eq!(files.map(|file| fx.read(&format!("foo/{file}"))), before);
+    if others {
+        // Those are files like any other.
+        assert!(
+            paths
+                .iter()
+                .all(|path| fs::read(path).unwrap() == b"TEXT\n")
+        );
+    }
 }
 
 #[test]
@@ -552,7 +561,11 @@ fn each_sidecar_logs_its_own_failures() {
     fx.git(&[&link[..], &[&fx.at("bar-local")]].concat());
     for hooks in ["bar-local/.sidecar/hooks", "bar/.git/oss-sidecar/hooks"] {
         fs::create_dir_all(fx.at(hooks)).unwrap();
-        fs::copy(fx.at(COPY), fx.at(&format!("{hooks}/after-write"))).unwrap();
+        executable(
+            &fx.at(&format!("{hooks}/after-write")),
+            &fx.read(COPY),
+            0o755,
+        );
     }
     let files = ["foo/a.txt", "bar/a.txt"].map(|file| fx.at(file));
     for file in &files {
@@ -670,7 +683,8 @@ fn a_failure_in_one_checkout_is_told_and_leaves_the_others() {
         &fx.at("foo-local"),
     ]);
     fs::create_dir_all(fx.at("bar/.git/oss-sidecar/hooks")).unwrap();
-    fs::copy(fx.at(COPY), fx.at("bar/.git/oss-sidecar/hooks/after-write")).unwrap();
+    let copy = fx.at("bar/.git/oss-sidecar/hooks/after-write");
+    executable(&copy, &fx.read(COPY), 0o755);
     let files = ["foo/a.txt", "bar/a.txt", "foo/b.txt"].map(|file| fx.at(file));
     for file in &files {
         put(file, "text\n");

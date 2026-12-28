@@ -7,7 +7,7 @@ use std::os::fd::IntoRawFd;
 
 use rustix::fs::fchmod;
 
-use super::{Component, Dir, FileType, Found, Mode, path_kind};
+use super::{Component, Dir, FileType, Found, Mode, Stat, path_kind};
 use crate::base::posix_path::{basename, dirname, join, utf8};
 
 /// How often [`Dir::edit`] starts over for a file that keeps changing.
@@ -50,28 +50,28 @@ impl Dir {
         mut change: impl FnMut(Option<&[u8]>) -> (Edit, T),
     ) -> io::Result<T> {
         for _ in 0..EDITS {
-            let old = match self.read(name)? {
-                Found::File(data) => Some(data),
-                Found::Missing => None,
-                Found::Other => return Err(not_regular()),
-            };
+            let old = self.content_of(name)?;
             let (edit, result) = change(old.as_deref());
             if matches!(edit, Edit::Keep) {
                 return Ok(result);
             }
-            let mode = self.mode_of(name)?;
+            let before = self.stat_of(name)?;
             // Before the check, so that little time is left after it.
             let prepared = match &edit {
                 Edit::Write(content) if old.as_ref() != Some(content) => {
-                    Some(staging.prepare(content, mode)?)
+                    Some(staging.prepare(content, before.as_ref().map(Stat::mode))?)
                 }
                 _ => None,
             };
-            let unchanged = match &old {
-                Some(old) => self.read_settled(name).as_ref() == Some(old),
-                None => matches!(self.read(name)?, Found::Missing),
+            if self.content_of(name)? != old {
+                continue;
+            }
+            // Last, so that it also tells of a change since that was read.
+            let unchanged = match (&before, &self.stat_of(name)?) {
+                (Some(before), Some(now)) => before.unchanged(now),
+                (before, now) => before.is_none() && now.is_none(),
             };
-            if !unchanged || self.mode_of(name)? != mode {
+            if !unchanged {
                 continue;
             }
             if let Some(prepared) = prepared {
@@ -104,13 +104,23 @@ impl Dir {
     /// Nothing changes when this fails. It is not flushed to the disk, so a
     /// power failure may still lose the content.
     pub fn replace(&self, name: Component, content: &[u8]) -> io::Result<()> {
-        self.prepare(content, self.mode_of(name)?)?.rename_to(name)
+        let mode = self.stat_of(name)?.map(|stat| stat.mode());
+        self.prepare(content, mode)?.rename_to(name)
     }
 
-    /// The permissions of the regular file `name`, None when there is none.
-    fn mode_of(&self, name: Component) -> io::Result<Option<Mode>> {
+    /// What the regular file `name` holds, None when there is none.
+    fn content_of(&self, name: Component) -> io::Result<Option<Vec<u8>>> {
+        match self.read(name)? {
+            Found::File(data) => Ok(Some(data)),
+            Found::Missing => Ok(None),
+            Found::Other => Err(not_regular()),
+        }
+    }
+
+    /// What the regular file `name` is, None when there is none.
+    fn stat_of(&self, name: Component) -> io::Result<Option<Stat>> {
         match self.stat_nofollow(name) {
-            Ok(stat) if stat.kind() == FileType::RegularFile => Ok(Some(stat.mode())),
+            Ok(stat) if stat.kind() == FileType::RegularFile => Ok(Some(stat)),
             Ok(_) => Err(not_regular()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -330,7 +340,7 @@ mod tests {
             fs::set_permissions(dir.at("files"), access(0o500)).unwrap();
             let edited = edit(None);
             fs::set_permissions(dir.at("files"), access(0o700)).unwrap();
-            assert!(edited.is_err());
+            assert_eq!(edited.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
             assert_eq!(fs::read(&path).unwrap(), b"text");
             assert!(names(&dir.at("staging")).is_empty());
         }

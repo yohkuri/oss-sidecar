@@ -52,8 +52,10 @@ pub(super) fn run() -> Result<Printed> {
             return Err("the link changed meanwhile; nothing was approved".into());
         }
         // Another approve may have made a copy of it.
-        if gone.iter().any(|name| approval::still_offered(store, name)) {
-            return Err("the sidecar got a script meanwhile; nothing was changed".into());
+        for name in &gone {
+            if approval::offered(store, name)?.is_some() {
+                return Err("the sidecar got a script meanwhile; nothing was changed".into());
+            }
         }
         // So that Ctrl-C leaves the copies all old or all new.
         let _held = interrupt::hold();
@@ -112,8 +114,9 @@ fn consent(clone: &str, store: &str, scripts: &[(&str, String)]) -> String {
     let mut text = String::new();
     for (name, content) in scripts {
         text += &format!("--- {}\n", one_line(&approval::offered_path(store, name)));
-        // Nothing in it may move the cursor or hide the rest, nor does a CR
-        // that ends a line, which keeps the script from running, go unseen.
+        // Line by line, with its tabs. No other control character reaches the
+        // terminal, where it could hide the rest, nor does a CR that ends a
+        // line, which keeps the script from running, go unseen.
         for line in content.split_terminator('\n') {
             let line: Vec<String> = line.split('\t').map(one_line).collect();
             text += &(line.join("\t") + "\n");
