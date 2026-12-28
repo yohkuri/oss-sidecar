@@ -237,8 +237,11 @@ mod tests {
         commit("other");
         fx.setup(&["checkout", "-q", "main"]);
         commit("main");
-        let merge = git.run(&["merge", "other"], fx.path(), Call::UNCHECKED);
-        assert_ne!(merge.unwrap().code, 0);
+        // Without an identity it can stop before the conflict.
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let merge = [&who[..], &["merge", "other"]].concat();
+        let merge = git.run(&merge, fx.path(), Call::UNCHECKED);
+        assert_eq!(merge.unwrap().code, 1);
         assert!(git.changes(fx.path(), &[], LONG).unwrap().paths.is_empty());
         let status = git.status(fx.path(), &[], LONG).unwrap();
         let head = fx.head();

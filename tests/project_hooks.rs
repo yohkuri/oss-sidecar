@@ -881,9 +881,9 @@ fn before_stop_runs_again_only_once_something_changed() {
 #[test]
 fn an_unmerged_file_counts_by_its_content() {
     let fx = approved_as("before-stop", CHECK);
+    let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
     let commit = |text: &str| {
         put(&fx.at("foo/README.md"), text);
-        let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
         fx.git(&[&["-C", "foo"], &who[..], &["commit", "-qam", "x"]].concat());
     };
     fx.git(&["-C", "foo", "checkout", "-qb", "other"]);
@@ -891,8 +891,9 @@ fn an_unmerged_file_counts_by_its_content() {
     fx.git(&["-C", "foo", "checkout", "-q", "main"]);
     commit("main\n");
     let mut merging = fx.isolated(Command::new("git"));
-    merging.args(["-C", &fx.at("foo"), "merge", "-q", "other"]);
-    assert!(!merging.output().unwrap().status.success());
+    merging.args(["-C", &fx.at("foo")]).args(who);
+    merging.args(["merge", "-q", "other"]);
+    assert_eq!(merging.output().unwrap().status.code(), Some(1));
     says_nothing(&stop(&fx, "claude", false));
     says_nothing(&stop(&fx, "claude", false));
     assert_eq!(runs(&fx), 1);
