@@ -5,10 +5,10 @@ mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::process::Command;
 
 use oss_sidecar::connection::aside::moved;
 use serde_json::json;
+use support::fifo;
 use support::fresh::{DENY, Fresh, Ran, SETTINGS, before_writing, cut_at, cut_off_everywhere};
 use support::linked::{IDENTITY, put};
 
@@ -304,13 +304,20 @@ fn a_config_that_git_tracks_is_told_while_it_holds_the_sidecars_path() {
     }
 }
 
-#[test]
-fn a_symlink_in_place_of_the_projects_file_is_told() {
+/// Linked where the project tracks a `GEMINI.md` of its own, which is gone from
+/// the checkout.
+fn tracked_gemini() -> Fresh {
     let fx = Fresh::new();
     put(&fx.at("foo/GEMINI.md"), "theirs\n");
     fx.commit_item("GEMINI.md");
     assert_eq!(fx.link("foo-local", &[]).code, Some(0));
     fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    fx
+}
+
+#[test]
+fn a_symlink_in_place_of_the_projects_file_is_told() {
+    let fx = tracked_gemini();
     symlink(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
     let ran = fx.unlink("foo", &[]);
     ran.says("left", &["GEMINI.md", "before you commit it"]);
@@ -318,14 +325,10 @@ fn a_symlink_in_place_of_the_projects_file_is_told() {
 
 #[test]
 fn a_symlink_that_says_the_sidecars_path_is_told_wherever_it_ends() {
-    let fx = Fresh::new();
-    put(&fx.at("foo/GEMINI.md"), "theirs\n");
-    fx.commit_item("GEMINI.md");
-    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    let fx = tracked_gemini();
     let config = fx.at("foo-local/config.md");
     fs::rename(&config, fx.at("rules.md")).unwrap();
     symlink(fx.at("rules.md"), &config).unwrap();
-    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
     symlink(&config, fx.at("foo/GEMINI.md")).unwrap();
     let ran = fx.unlink("foo", &[]);
     ran.says("left", &["GEMINI.md", "before you commit it"]);
@@ -333,10 +336,7 @@ fn a_symlink_that_says_the_sidecars_path_is_told_wherever_it_ends() {
 
 #[test]
 fn a_copy_in_place_of_the_projects_file_is_told_as_one() {
-    let fx = Fresh::new();
-    put(&fx.at("foo/GEMINI.md"), "theirs\n");
-    fx.commit_item("GEMINI.md");
-    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    let fx = tracked_gemini();
     fs::copy(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
     let ran = fx.unlink("foo", &[]);
     ran.says("left", &["GEMINI.md", "a copy of its config.md"]);
@@ -349,13 +349,7 @@ fn a_config_that_is_a_fifo_is_not_waited_for() {
     for path in [&config, &gemini] {
         fs::remove_file(path).unwrap();
     }
-    assert!(
-        Command::new("mkfifo")
-            .arg(&config)
-            .status()
-            .unwrap()
-            .success()
-    );
+    fifo(&config);
     put(&gemini, "mine\n");
     // With something of the user's, so that the file stays.
     let mut settings = fx.settings();

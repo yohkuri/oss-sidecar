@@ -385,10 +385,7 @@ fn remove_made(parent: &Dir, name: Component, made: &Dir, path: &str) -> Result<
     // By its name, which may be in another case. The names come first, so that
     // one that comes to be there later is not among them.
     let names = made.names()?;
-    let used = || match made.stat_nofollow(Component::of(STATE)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        found => found.map(|_| true),
-    };
+    let used = || made.has(Component::of(STATE));
     if used()? {
         return Ok(false);
     }

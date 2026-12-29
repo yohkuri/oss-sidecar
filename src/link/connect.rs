@@ -420,13 +420,16 @@ pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
 fn symlink_leads(at: &str, stores: &[&str]) -> io::Result<bool> {
     let said = Path::new(dirname(at)).join(fs::read_link(at)?);
     let beside = said.parent().and_then(Path::to_str).unwrap_or(at);
+    let reals: Vec<String> = [at, beside]
+        .into_iter()
+        .filter_map(|path| realpath(path).ok())
+        .collect();
     let leads = |store: &&str| {
         // By the path too, since Git would take the symlink of a sidecar that is
         // gone all the same.
         said.starts_with(store)
-            || [at, beside].iter().any(|path| {
-                contains(store, path).unwrap_or(false)
-                    || realpath(path).is_ok_and(|real| Path::new(&real).starts_with(store))
+            || reals.iter().any(|real| {
+                Path::new(real).starts_with(store) || contains(store, real).unwrap_or(false)
             })
     };
     Ok(stores.iter().any(leads))
@@ -448,14 +451,15 @@ pub(crate) fn foreign(
     let leads = names_sidecar(&tree.top, paths.item, stores);
     let mut more = if leads { LEADS } else { "" }.to_owned();
     let (it, losable) = match paths.item {
-        codex::PATH => ("its config.toml", codex::has_config(&tree.top)),
+        codex::PATH => {
+            // The Git of a repository of its own goes by no pattern of the clone's.
+            let apart = in_repository(&join(&tree.top, codex::NAME)).unwrap_or(false);
+            ("its config.toml", !apart && codex::has_config(&tree.top))
+        }
         // Nothing is lost with a symlink to the sidecar.
         _ => ("it", !leads || !Path::new(&path).is_symlink()),
     };
-    // The Git of a repository of its own goes by no pattern of the clone's.
-    let apart =
-        paths.item == codex::PATH && in_repository(&join(&tree.top, codex::NAME)).unwrap_or(false);
-    if standing == Standing::Ignored && hidden(block, paths) && losable && !apart {
+    if standing == Standing::Ignored && hidden(block, paths) && losable {
         more += &format!(
             "; Git ignores {it} by the tool's pattern, and so may overwrite it, as on a pull"
         );

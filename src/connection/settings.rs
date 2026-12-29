@@ -10,6 +10,7 @@ use std::os::unix::fs::MetadataExt;
 
 use rustix::fs::fchmod;
 
+use crate::approval::OWN;
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
 use crate::fsx::{self, Component, Dir, Edit, FileType, Mode, fstat};
@@ -64,7 +65,7 @@ impl Error {
         Error::Refused(format!("{path}: {why}"))
     }
 
-    pub fn failed(path: &str, why: impl fmt::Display) -> Error {
+    fn failed(path: &str, why: impl fmt::Display) -> Error {
         Error::Failed(format!("{path}: {why}"))
     }
 }
@@ -285,21 +286,7 @@ impl Settings {
                 return Err(Error::failed(path, why));
             }
         }
-        const OWN: Component = Component::of(crate::NAME);
-        let own = match Dir::open_under(common_dir, &[OWN], None) {
-            // Closed to others, as `.claude` may be.
-            Ok(own) => fstat(&own)
-                .and_then(|found| {
-                    Ok(fchmod(
-                        &own,
-                        found.mode().difference(Mode::RWXG | Mode::RWXO),
-                    )?)
-                })
-                .map(|()| own),
-            // Through a symlink it is the user's, who chose who may read it.
-            Err(_) => Dir::open(&format!("{common_dir}/{}/", crate::NAME)),
-        };
-        let own = own.map_err(|e| Error::failed(common_dir, e))?;
+        let own = open_own(common_dir).map_err(|e| Error::failed(common_dir, e))?;
         let changed = self.edit(directory.as_ref(), change, Some(&own))?;
         if changed.deleted {
             // Only when nothing else is in it.
@@ -339,21 +326,30 @@ impl Settings {
             Err(why) => (Edit::Keep, Err(why)),
         };
         let changed = match directory {
-            Some(directory) => {
-                let changed = directory.edit_from(staging.unwrap_or(directory), NAME, edit);
-                match changed {
+            Some(directory) => directory
+                .edit_from(staging.unwrap_or(directory), NAME, edit)
+                .or_else(|e| match e.kind() {
                     // No other place is left, as also below a mount.
-                    Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                        directory.edit(NAME, edit)
-                    }
-                    changed => changed,
-                }
-            }
+                    io::ErrorKind::CrossesDevices => directory.edit(NAME, edit),
+                    _ => Err(e),
+                }),
             None => Ok(edit(None).1),
         };
         let changed = changed.map_err(|e| Error::failed(&self.path, e))?;
         changed.map_err(|why| Error::refused(&self.path, why))
     }
+}
+
+/// Opens the tool's directory in `common_dir`, the common Git directory, and
+/// closes it to others, as `.claude` may be.
+fn open_own(common_dir: &str) -> io::Result<Dir> {
+    let Ok(own) = Dir::open_under(common_dir, &[OWN], None) else {
+        // Through a symlink it is the user's, who chose who may read it.
+        return Dir::open(&format!("{common_dir}/{}/", OWN.as_str()));
+    };
+    let closed = fstat(&own)?.mode().difference(Mode::RWXG | Mode::RWXO);
+    fchmod(&own, closed)?;
+    Ok(own)
 }
 
 /// The directory at `path`, None when nothing is there.

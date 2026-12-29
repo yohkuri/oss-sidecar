@@ -88,10 +88,7 @@ impl Ours {
     /// come apart without what is in it, and which may track the file.
     fn apart(&self) -> io::Result<bool> {
         // By its name, which may be in another case.
-        match self.dir.stat_nofollow(Component::of(".git")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            found => found.map(|_| true),
-        }
+        self.dir.has(Component::of(".git"))
     }
 
     fn still_whole(&self) -> io::Result<()> {

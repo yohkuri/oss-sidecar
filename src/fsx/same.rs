@@ -10,8 +10,6 @@ use std::io::{
 };
 use std::os::unix::fs::OpenOptionsExt;
 
-use rustix::fs::OFlags;
-
 use super::Stat;
 use crate::base::posix_path::{dirname, realpath};
 
@@ -65,9 +63,10 @@ pub fn holds_just(path: &str, data: &[u8]) -> io::Result<bool> {
             }
         }
     }
-    let mut options = File::options();
-    let nonblocking = OFlags::NONBLOCK.bits().cast_signed();
-    let file = options.read(true).custom_flags(nonblocking).open(path)?;
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
     if !alike(file.metadata()?) {
         return Ok(false);
     }

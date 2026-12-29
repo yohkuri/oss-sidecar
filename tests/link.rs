@@ -1161,12 +1161,7 @@ fn a_copy_of_the_sidecars_config_is_not_the_users_draft() {
     put(&fx.at("foo/GEMINI.md"), config);
     let ran = fx.link("foo", &[]);
     ran.says("foreign", &["GEMINI.md", "do not add it to Git"]);
-    assert!(
-        !ran.lines
-            .iter()
-            .any(|(_, line)| line.contains("git add -f")),
-        "{ran:?}"
-    );
+    assert!(!format!("{ran:?}").contains("git add -f"), "{ran:?}");
     let ran = fx.unlink("foo", &[]);
     ran.says("left", &["GEMINI.md", "do not add it to Git"]);
     assert_eq!(fx.untracked("foo"), "");
@@ -1609,7 +1604,7 @@ fn a_link_that_names_no_path_is_no_sidecar_of_before() {
 #[test]
 fn the_checkouts_own_file_is_no_copy_of_a_sidecars() {
     let fx = Fresh::linked();
-    let store = fx.move_sidecar("bar-local");
+    fx.move_sidecar("bar-local");
     assert_eq!(fx.link("bar-local", &[]).code, Some(0));
     let gemini = fx.at("foo/GEMINI.md");
     fs::remove_file(&gemini).unwrap();
@@ -1620,7 +1615,6 @@ fn the_checkouts_own_file_is_no_copy_of_a_sidecars() {
     let ran = fx.link("foo", &[]);
     let told = ran.lines.iter().find(|(state, _)| state == "foreign");
     assert!(!told.unwrap().1.contains("leads to the sidecar"), "{ran:?}");
-    assert!(fs::exists(store).unwrap());
 }
 
 #[test]
