@@ -25,7 +25,7 @@ use crate::approval::{self, BEFORE_STOP, OWN, SCRIPTS};
 use crate::base::digest::Digester;
 use crate::base::posix_path::{basename, isabs, join};
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
-use crate::git::{Git, git_dir_from_marker};
+use crate::git::{Git, git_dir_from_marker, shared_git_dir};
 use crate::ownership::CHECK_PATH;
 use crate::rt::script::{self, End, Streams};
 
@@ -58,7 +58,8 @@ pub(super) fn run(
     // Before the link is checked, since most calls end here.
     let there = |name| {
         let found = fsx::path_kind(&approval::offered_path(&found.linked, name));
-        matches!(found, Ok(Some(_)))
+        // Where that cannot be told, there may be one to tell of.
+        !matches!(found, Ok(None))
     };
     if !isabs(&found.linked) || !SCRIPTS.into_iter().any(there) {
         return Ok(());
@@ -71,12 +72,14 @@ pub(super) fn run(
     };
     call.store = Some(store.clone());
     let mut told = Vec::new();
+    let mut readable = true;
     // Of `after-write` too, which has no place to tell of itself.
     for name in SCRIPTS {
         let problem = match approval::standing(&store, &found.common_dir, name) {
             Ok(standing) => standing.problem(&approval::offered_path(&store, name)),
             // The other one may run all the same.
             Err(e) => {
+                readable &= name != BEFORE_STOP;
                 let copy = approval::approved_path(&found.common_dir, name);
                 Some(format!("{copy}: the approved copy cannot be read: {e}"))
             }
@@ -88,7 +91,7 @@ pub(super) fn run(
         }
     }
     let runner = Runner::new(agent, &found, store.clone(), BEFORE_STOP);
-    let checked = match runner.filter(Runner::in_force) {
+    let checked = match runner.filter(|runner| readable && runner.in_force()) {
         Some(runner) => check(call, payload, git, &runner, &mut told),
         None => Ok(()),
     };
@@ -147,7 +150,10 @@ fn check(
     // Of the clone that the script is approved in, not of one that took the
     // worktree's place.
     let here = || {
-        let approved_in = |dir: &String| fsx::contains(&runner.common_dir, dir).unwrap_or(false);
+        let approved_in = |dir: &String| {
+            let shared = shared_git_dir(dir);
+            shared.is_some_and(|dir| fsx::same_path(&dir, &runner.common_dir).unwrap_or(false))
+        };
         git_dir_from_marker(top).filter(approved_in)
     };
     let git_dir = here().ok_or_else(|| format!("{top}/.git cannot be read, or was replaced"))?;

@@ -77,9 +77,18 @@ pub fn read_range(file: &File, range: Range<u64>) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// All that `file` holds by now, as [`read_range`] reads it.
+/// All that `file` holds by now, as [`read_range`] reads it. It is an error when
+/// the file was made shorter meanwhile.
 pub fn read_whole(file: &File) -> io::Result<Vec<u8>> {
-    read_range(file, 0..file.metadata()?.len())
+    read_until(file, file.metadata()?.len())
+}
+
+fn read_until(file: &File, end: u64) -> io::Result<Vec<u8>> {
+    let data = read_range(file, 0..end)?;
+    match data.len() as u64 == end {
+        true => Ok(data),
+        false => Err(io::ErrorKind::UnexpectedEof.into()),
+    }
 }
 
 /// The file at `path` below `root`, opened through no symlink; None when
@@ -199,6 +208,8 @@ mod tests {
         // As once a process that is left behind made it shorter.
         assert_eq!((read(8..12).as_str(), read(11..12).as_str()), ("89", ""));
         assert_eq!(read_whole(&file).unwrap(), b"0123456789");
+        let short = read_until(&file, 12).unwrap_err();
+        assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

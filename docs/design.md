@@ -1012,22 +1012,23 @@ ends.
   the end of the run. Sessions that end at once so run the script one after the
   other, and the later one finds the worktree checked. Right before the script
   starts, the approval has to hold still, and the worktree has to be of the
-  clone that has it: another clone may have taken its place meanwhile. A hook
-  that is killed while the script runs leaves the record as it was, and `unlink`
-  removes it. A result that cannot be saved is told to you and logged for
-  `doctor`, and the turn goes on for a failure all the same.
+  clone that has it: another repository may have taken its place meanwhile. A
+  hook that is killed while the script runs leaves the record as it was, and
+  `unlink` removes it. A result that cannot be saved is told to you and logged
+  for `doctor`, and the turn goes on for a failure all the same.
 - **What is told.** A failure in a turn that already went on, or of which that
   is not known, and a script that ran out of time are told to you at once and to
   the model at its next turn, without the output: by then it may be mended. So
   is, once per session while it stays so, a script that is not approved as it is
-  or whose approved copy cannot be read, `after-write` included, a `before-stop`
-  that could not start, exited with 126 or 127 or was ended by a signal, which
-  is tried again at each Stop, one that failed before on the same worktree, by
-  the time of that failure, and one that found another session's still running
-  until its time was over. With 126 and 127 you also get the last line that the
-  script printed, up to 200 characters, and are told again when it changes, but
-  the model does not get it. Antigravity shows you none of it. A link that does
-  not check out is left to the tool's other hook at Stop, which tells it.
+  or whose approved copy cannot be read (a `before-stop` does not run then), or
+  that cannot be looked for, `after-write` included, a `before-stop` that could
+  not start, exited with 126 or 127 or was ended by a signal, which is tried
+  again at each Stop, one that failed before on the same worktree, by the time
+  of that failure, and one that found another session's still running until its
+  time was over. With 126 and 127 you also get the last line that the script
+  printed, up to 200 characters, and are told again when it changes, but the
+  model does not get it. Antigravity shows you none of it. A link that does not
+  check out is left to the tool's other hook at Stop, which tells it.
 - **Which Stops count.** Not one that Antigravity gives for a turn that was cut
   off or while it is not idle, nor one of Claude Code while a subagent or a
   workflow of the turn runs in the background, which brings another Stop once it

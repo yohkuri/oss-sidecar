@@ -82,9 +82,7 @@ pub fn handler(agent: Agent, hook: &Hook, exe: &str) -> Value {
 pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
     let words = split(command)?;
     let mut runs = words.windows(4);
-    // As in `Stop; exit 0`.
-    let named = |word: &str| word.split([';', '&', '|', '>', ')']).next() == Some(event);
-    let run = runs.find(|w| w[1] == "hook" && w[2] == agent.name() && named(&w[3]))?;
+    let run = runs.find(|w| w[1..] == ["hook", agent.name(), event])?;
     Some(expand_home(&run[0], home))
 }
 
@@ -204,12 +202,21 @@ mod tests {
         // Changed by hand.
         let logged = agent(Agent::Codex, "Stop", "/x") + " 2>> /tmp/log";
         assert_eq!(exe(&logged).as_deref(), Some("/x"));
-        for more in ["; exit 0", ";exit 0", "&& echo", ">>/tmp/log", " | cat"] {
+        for more in [
+            "; exit 0",
+            ";exit 0",
+            "&& echo",
+            ">>/tmp/log",
+            "</dev/null",
+            " | cat",
+        ] {
             let command = format!("/x hook codex Stop{more}");
             assert_eq!(exe(&command).as_deref(), Some("/x"), "{command}");
         }
         for command in [
             "/x hook codex Stopped",
+            "/x hook codex 'Stop;x'",
+            r"/x hook codex Stop\;x",
             "/x hook claude Stop",
             "/x hook codex PostToolUse",
             "hook codex Stop",

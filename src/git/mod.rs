@@ -17,7 +17,7 @@ mod worktree;
 pub(crate) mod fixture;
 
 pub use changes::Changes;
-pub use marker::{git_dir_from_marker, nearest_dot_git};
+pub use marker::{git_dir_from_marker, nearest_dot_git, shared_git_dir};
 pub use paths::{IgnoreRule, holds, status_paths};
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
 pub use repo::is_object_id;

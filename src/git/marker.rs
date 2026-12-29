@@ -2,6 +2,7 @@
 //! that run after every tool call.
 
 use std::fs;
+use std::io;
 
 use crate::base::posix_path::{dirname, join, realpath};
 
@@ -19,6 +20,16 @@ pub fn git_dir_from_marker(top: &str) -> Option<String> {
         .strip_prefix("gitdir: ")?;
     // As Git does: relative to the worktree, symlinks resolved before `..`.
     realpath(&join(top, target)).ok()
+}
+
+/// The Git directory that the worktrees of the one with `git_dir` share: what
+/// its `commondir` file names, or itself without one. None when that cannot be
+/// read.
+pub fn shared_git_dir(git_dir: &str) -> Option<String> {
+    match fs::read_to_string(join(git_dir, "commondir")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(git_dir.to_owned()),
+        named => realpath(&join(git_dir, named.ok()?.trim_end_matches(['\r', '\n']))).ok(),
+    }
 }
 
 /// The nearest of `directory` and its parents that holds a `.git` marker

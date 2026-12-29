@@ -1289,13 +1289,20 @@ fn a_clone_that_took_the_worktrees_place_during_a_wait_is_not_checked() {
 fn nor_is_one_that_took_it_while_the_hook_looked() {
     // Before the worktree's Git directory is found, and while Git says what
     // changed.
-    for call in ["get-url", "status"] {
+    let calls = ["get-url", "status"];
+    // Also one whose Git directory is below that of the clone.
+    for (call, inside) in calls.into_iter().flat_map(|c| [(c, false), (c, true)]) {
         let fx = approved_as("before-stop", CHECK);
         fx.worktree("wt");
         let (git, foo) = (fx.at("bin/git"), fx.at("foo"));
+        let apart = match inside {
+            true => format!("--separate-git-dir '{foo}/.git/inside'"),
+            false => String::new(),
+        };
         let swap = format!(
             "case \"$*\" in *{call}*) [ -e \"$0.done\" ] || {{ : > \"$0.done\"; \
-             '{git}' -C '{foo}' worktree move ../wt ../moved; '{git}' init -q '{}'; }};; esac",
+             '{git}' -C '{foo}' worktree move ../wt ../moved; \
+             '{git}' init -q {apart} '{}'; }};; esac",
             fx.at("wt")
         );
         let path = fx.git_after("wrapped", &swap);
@@ -1309,6 +1316,8 @@ fn nor_is_one_that_took_it_while_the_hook_looked() {
             _ => told(&out, &["wt/.git cannot be read, or was replaced"]),
         }
         assert!(fx.exists("moved/.git") && !fx.exists("wt/.git/oss-sidecar"));
+        assert_eq!(fx.exists("foo/.git/inside"), inside);
+        assert!(!fx.exists("foo/.git/inside/oss-sidecar"));
         assert_eq!(runs(&fx), 0, "{call}");
     }
 }
@@ -1331,6 +1340,17 @@ fn unlink_removes_no_record_through_a_symlink() {
     for path in theirs {
         assert_eq!(fx.read(path), "theirs\n");
     }
+}
+
+#[test]
+fn unlink_looks_for_no_worktrees_through_a_symlink() {
+    let fx = approved_as("before-stop", CHECK);
+    let theirs = "theirs/x/oss-sidecar/before-stop.json";
+    put(&fx.at(theirs), "theirs\n");
+    symlink(fx.at("theirs"), fx.at("foo/.git/worktrees")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.read(theirs), "theirs\n");
 }
 
 #[test]
@@ -1434,4 +1454,36 @@ fn a_copy_that_cannot_be_read_does_not_keep_the_other_from_running() {
         &["hooks/after-write: the approved copy cannot be read"],
     );
     assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn a_check_whose_own_copy_cannot_be_read_does_not_run() {
+    let fx = approved_as("before-stop", CHECK);
+    if fx.as_root() {
+        return; // Root reads it all the same.
+    }
+    fx.chmod("foo/.git/oss-sidecar/hooks/before-stop", 0o111);
+    let out = stop(&fx, "claude", false);
+    told(
+        &out,
+        &["hooks/before-stop: the approved copy cannot be read"],
+    );
+    // Where its interpreter would have said so with some exit status.
+    assert!(!out.notices().contains("did not run"), "{out:?}");
+}
+
+#[test]
+fn scripts_that_cannot_be_looked_for_are_told() {
+    let fx = approved_as("before-stop", CHECK);
+    if fx.as_root() {
+        return; // Root finds them all the same.
+    }
+    fx.chmod("foo-local/.sidecar/hooks", 0);
+    let out = stop(&fx, "claude", false);
+    fx.chmod("foo-local/.sidecar/hooks", 0o755);
+    for name in ["after-write", "before-stop"] {
+        let denied = format!("hooks/{name}: Permission denied");
+        assert!(out.notices().contains(&denied), "{out:?}");
+    }
+    assert_eq!(runs(&fx), 0);
 }

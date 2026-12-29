@@ -99,8 +99,12 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             report.did(Action::Removed, approval::approved_path(common_dir, name));
         }
         for git_dir in records.git_dirs() {
-            // Through a symlink it would not be the tool's, which follows none.
-            let own = match Dir::open_under(git_dir, &[OWN], None) {
+            // Through a symlink it would not be the tool's, which follows none,
+            // nor does Git have a worktree there.
+            let below = git_dir.strip_prefix(common_dir.as_str());
+            let parts = below.unwrap_or_default().split('/');
+            let parts = parts.filter_map(Component::new).chain([OWN]);
+            let own = match Dir::open_under(common_dir, &parts.collect::<Vec<_>>(), None) {
                 Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                     continue;
                 }
