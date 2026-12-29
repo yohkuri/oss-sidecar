@@ -56,8 +56,11 @@ pub(super) fn run(
         return Ok(());
     };
     // Before the link is checked, since most calls end here.
-    let offered = |name| approval::still_offered(&found.linked, name);
-    if !isabs(&found.linked) || !SCRIPTS.into_iter().any(offered) {
+    let there = |name| {
+        let found = fsx::path_kind(&approval::offered_path(&found.linked, name));
+        matches!(found, Ok(Some(_)))
+    };
+    if !isabs(&found.linked) || !SCRIPTS.into_iter().any(there) {
         return Ok(());
     }
     let Some(store) = sidecar(call, git, env, &found)? else {
@@ -70,8 +73,15 @@ pub(super) fn run(
     let mut told = Vec::new();
     // Of `after-write` too, which has no place to tell of itself.
     for name in SCRIPTS {
-        let standing = approval::standing(&store, &found.common_dir, name)?;
-        if let Some(problem) = standing.problem(&approval::offered_path(&store, name)) {
+        let problem = match approval::standing(&store, &found.common_dir, name) {
+            Ok(standing) => standing.problem(&approval::offered_path(&store, name)),
+            // The other one may run all the same.
+            Err(e) => {
+                let copy = approval::approved_path(&found.common_dir, name);
+                Some(format!("{copy}: the approved copy cannot be read: {e}"))
+            }
+        };
+        if let Some(problem) = problem {
             // The user may have approved it by the model's next turn.
             let found = format!("found at the end of a turn in {}: {problem}", found.top);
             told.push(Notice::once(found));
@@ -134,7 +144,14 @@ fn check(
 ) -> Result<()> {
     let (agent, top, deadline) = (call.agent, &runner.top, git.deadline());
     let asked = Instant::now();
-    let git_dir = git_dir_from_marker(top).ok_or_else(|| format!("{top}/.git cannot be read"))?;
+    // Of the clone that the script is approved in, not of one that took the
+    // worktree's place.
+    let here = || {
+        let approved_in = |dir: &String| fsx::contains(&runner.common_dir, dir).unwrap_or(false);
+        git_dir_from_marker(top).filter(approved_in)
+    };
+    let git_dir = here().ok_or_else(|| format!("{top}/.git cannot be read, or was replaced"))?;
+    let still = || here().as_ref() == Some(&git_dir) && runner.in_force();
     let Some(mut record) = Record::lock(&git_dir, script::limit(deadline))? else {
         told.push(Notice::once(format!(
             "`{BEFORE_STOP}` did not run at the end of a turn in {top}, since that of another \
@@ -143,10 +160,8 @@ fn check(
         return Ok(());
     };
     let waited = asked.elapsed() > SHORT_WAIT;
-    let here = git_dir_from_marker(top).as_ref() == Some(&git_dir);
-    if !here || !runner.in_force() {
-        // Taken back meanwhile, or another clone took the worktree's place.
-        return Ok(());
+    if !still() {
+        return Ok(()); // or taken back meanwhile
     }
     // As it is before the script runs: what changes meanwhile is for the next
     // Stop.
@@ -172,6 +187,10 @@ fn check(
             return Ok(());
         }
     }
+    // That took its time.
+    if !still() {
+        return Ok(());
+    }
     let own = runner.own()?;
     let (stdin, output) = (own.unnamed()?, own.unnamed()?);
     let streams = Streams {
@@ -187,8 +206,10 @@ fn check(
             let how = format!("failed (exit {code})");
             let failed = Notice::always(what(&how));
             if agent.continued(payload) == Some(false) {
+                let output = script::tail(&output, SHOWN);
+                let output = output.unwrap_or_else(|e| format!("(it cannot be read: {e})"));
                 call.block = Some(Block {
-                    reason: reason(&how, top, &script::tail(&output, SHOWN)?),
+                    reason: reason(&how, top, &output),
                     instead: Some(failed.shown()),
                 });
                 call.publish();
@@ -393,7 +414,7 @@ impl Record {
 
     /// The last run, None when it says of none.
     fn read(&self) -> Option<Ran> {
-        serde_json::from_slice(&fsx::read_from(&self.0, 0).ok()?).ok()
+        serde_json::from_slice(&fsx::read_whole(&self.0).ok()?).ok()
     }
 
     /// Makes `ran` the last run, None for none.

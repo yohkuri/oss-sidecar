@@ -25,7 +25,7 @@ use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
 use crate::base::posix_path::{basename, dirname, join};
 use crate::connection::{codex, settings};
-use crate::fsx::{Component, Dir, Edit, FileType, path_kind, read_from};
+use crate::fsx::{Component, Dir, Edit, FileType, path_kind, read_whole};
 use crate::git::{Git, environment_fetching};
 use crate::rt::Deadline;
 use crate::rt::script::{self, End, Script, Streams};
@@ -70,9 +70,9 @@ pub(super) struct Runner {
     pub store: String,
     /// The script's environment.
     env: Vec<(OsString, OsString)>,
-    /// The common Git directory, in whose [`OWN`] the files for its streams
-    /// and its result are made.
-    common_dir: String,
+    /// The common Git directory of the clone that it is approved in, in whose
+    /// [`OWN`] the files for its streams and its result are made.
+    pub common_dir: String,
 }
 
 impl Runner {
@@ -261,7 +261,7 @@ fn formatted(
         .run(git.deadline(), &[file], streams)
         .map_err(failed)?
     {
-        End::Exited(0) => match read_from(&stdout, 0).map_err(failed)? {
+        End::Exited(0) => match read_whole(&stdout).map_err(failed)? {
             new if new.is_empty() => Ok(Edit::Keep),
             new => Ok(Edit::Write(new)),
         },

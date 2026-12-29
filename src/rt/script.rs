@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use super::Deadline;
 use super::proc::{GRACE, code, exits_by, signal};
-use crate::fsx::read_from;
+use crate::fsx::read_range;
 
 /// The time of the call that is left to stop a script, and to tell of it.
 const RESERVE: Duration = Duration::from_secs(5);
@@ -71,7 +71,7 @@ pub enum End {
 }
 
 /// Runs the script to its end. An error is one that kept it from being waited
-/// for, or its output from being read.
+/// for.
 pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     let left = limit(deadline);
     if left == Some(Duration::ZERO) {
@@ -102,7 +102,7 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     }
     Ok(match code(child.wait()?) {
         code @ (126 | 127) => {
-            let said = tail(streams.stderr, LOOKED_THROUGH)?;
+            let said = tail(streams.stderr, LOOKED_THROUGH).unwrap_or_default();
             let said = said.lines().rfind(|line| !line.trim().is_empty());
             End::NotRun {
                 why: format!("exited with {code}"),
@@ -118,10 +118,11 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
 /// [`plain`] text. Only a line that is longer by itself, or with the empty
 /// ones after it, is cut, between two characters.
 pub fn tail(file: &File, limit: u64) -> io::Result<String> {
-    let start = file.metadata()?.len().saturating_sub(limit);
+    let end = file.metadata()?.len();
+    let start = end.saturating_sub(limit);
     // With the byte before, which tells whether a line starts there.
     let cut = start > 0;
-    let data = read_from(file, start - u64::from(cut))?;
+    let data = read_range(file, start - u64::from(cut)..end)?;
     let shown = |rest: &[u8]| plain(&String::from_utf8_lossy(rest));
     if !cut {
         return Ok(shown(&data));
@@ -131,9 +132,11 @@ pub fn tail(file: &File, limit: u64) -> io::Result<String> {
     Ok(match lines {
         Some(lines) if !lines.trim().is_empty() => lines,
         _ => {
+            // Nothing where the file was made shorter just now.
+            let rest = data.get(1..).unwrap_or_default();
             let inside = |byte: &u8| byte & 0xc0 == 0x80;
-            let skip = data[1..].iter().take_while(|byte| inside(byte)).count();
-            shown(&data[1 + skip.min(3)..])
+            let skip = rest.iter().take_while(|byte| inside(byte)).count();
+            shown(&rest[skip.min(3)..])
         }
     })
 }

@@ -77,11 +77,14 @@ pub fn handler(agent: Agent, hook: &Hook, exe: &str) -> Value {
 
 /// The executable that `command`, registered for one agent event, runs as its
 /// hook, whether or not it is what [`agent`] writes: `<exe> hook <agent>
-/// <event>` anywhere in it. None when it runs none.
+/// <event>` anywhere in it, whatever the shell reads after that. None when it
+/// runs none.
 pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
     let words = split(command)?;
     let mut runs = words.windows(4);
-    let run = runs.find(|w| w[1] == "hook" && w[2] == agent.name() && w[3] == event)?;
+    // As in `Stop; exit 0`.
+    let named = |word: &str| word.split([';', '&', '|', '>', ')']).next() == Some(event);
+    let run = runs.find(|w| w[1] == "hook" && w[2] == agent.name() && named(&w[3]))?;
     Some(expand_home(&run[0], home))
 }
 
@@ -201,7 +204,12 @@ mod tests {
         // Changed by hand.
         let logged = agent(Agent::Codex, "Stop", "/x") + " 2>> /tmp/log";
         assert_eq!(exe(&logged).as_deref(), Some("/x"));
+        for more in ["; exit 0", ";exit 0", "&& echo", ">>/tmp/log", " | cat"] {
+            let command = format!("/x hook codex Stop{more}");
+            assert_eq!(exe(&command).as_deref(), Some("/x"), "{command}");
+        }
         for command in [
+            "/x hook codex Stopped",
             "/x hook claude Stop",
             "/x hook codex PostToolUse",
             "hook codex Stop",

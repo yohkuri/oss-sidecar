@@ -24,7 +24,7 @@ use std::io;
 
 pub use dir::{Component, Dir};
 pub use lock::{lock_exclusive, lock_exclusive_within};
-pub use regular::{Found, open_regular, read_from, read_regular, read_settled};
+pub use regular::{Found, open_regular, read_range, read_regular, read_settled, read_whole};
 pub use replace::{Edit, Prepared, edit_file, read_file, replace_file};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
