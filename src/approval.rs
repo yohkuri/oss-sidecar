@@ -86,11 +86,13 @@ pub enum Standing {
 /// How the script `name` of the sidecar at `store` stands to its copy in the
 /// clone; an error is one from reading the copy.
 pub fn standing(store: &str, common_dir: &str, name: &str) -> io::Result<Standing> {
+    // First, since a copy that cannot be read is not to run, whatever is offered.
+    let copy = approved(common_dir, name)?;
     let offered = match offered(store, name) {
         Ok(offered) => offered,
         Err(why) => return Ok(Standing::Unusable(why)),
     };
-    Ok(match (offered, approved(common_dir, name)?) {
+    Ok(match (offered, copy) {
         (None, None) => Standing::Absent,
         (None, Some(_)) => Standing::Gone,
         (Some(_), None) => Standing::Unapproved,

@@ -149,10 +149,13 @@ fn check(
 ) -> Result<()> {
     let (agent, top, deadline) = (call.agent, &runner.top, git.deadline());
     let asked = Instant::now();
-    // Not a repository that took the worktree's place.
+    // Held open, so that no other gets its inode meanwhile.
+    let held = Dir::open(&format!("{git_dir}/"))?;
+    let first = fsx::fstat(&held)?;
+    // Not a repository, or another worktree, that took the worktree's place.
     let in_place = || {
-        let now = git_dir_from_marker(top);
-        now.is_some_and(|now| fsx::same_path(&now, git_dir).unwrap_or(false))
+        let now = git_dir_from_marker(top).and_then(|now| fsx::stat(&now));
+        now.is_some_and(|now| now.same_file(&first))
     };
     if !in_place() {
         return Err(format!("{top}/.git cannot be read, or was replaced").into());

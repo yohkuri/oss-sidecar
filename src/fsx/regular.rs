@@ -63,7 +63,8 @@ fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Opti
 /// made shorter just now does. Its offset is neither used nor moved, since a
 /// process that inherited it may still be writing there.
 pub fn read_range(file: &File, range: Range<u64>) -> io::Result<Vec<u8>> {
-    let mut data = vec![0; (range.end - range.start) as usize];
+    let length = usize::try_from(range.end - range.start).map_err(io::Error::other)?;
+    let mut data = vec![0; length];
     file.read_exact_at(&mut data, range.start)?;
     Ok(data)
 }

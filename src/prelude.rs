@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::agents::{Agent, Hook};
 use crate::base::posix_path::{below, join};
-use crate::base::shlex::{quote, split};
+use crate::base::shlex::{is_separator, quote, split};
 
 /// The key of the clone's own Git config that links it to its sidecar.
 pub const STORE_KEY: &str = "oss-sidecar.store";
@@ -82,7 +82,7 @@ pub fn handler(agent: Agent, hook: &Hook, exe: &str) -> Value {
 pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
     let words = split(command)?;
     let mut runs = words.windows(4);
-    let run = runs.find(|w| w[1..] == ["hook", agent.name(), event])?;
+    let run = runs.find(|w| w[1..] == ["hook", agent.name(), event] && !is_separator(&w[0]))?;
     Some(expand_home(&run[0], home))
 }
 
@@ -117,7 +117,9 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
 pub fn git_guard_exe(command: &str, home: &str) -> Option<String> {
     let words = split(command)?;
     let mut runs = words.windows(3);
-    let run = runs.find(|w| w[1] == "guard" && GUARD_EVENTS.contains(&w[2].as_str()))?;
+    let run = runs.find(|w| {
+        w[1] == "guard" && GUARD_EVENTS.contains(&w[2].as_str()) && !is_separator(&w[0])
+    })?;
     Some(expand_home(&run[0], home))
 }
 
@@ -220,6 +222,7 @@ mod tests {
             "/x hook claude Stop",
             "/x hook codex PostToolUse",
             "hook codex Stop",
+            "true;hook codex Stop",
             "echo 'unbalanced",
         ] {
             assert_eq!(exe(command), None, "{command}");
@@ -238,6 +241,7 @@ mod tests {
         assert_eq!(exe(by_hand).as_deref(), Some("sidecar"));
         for command in [
             "guard pre-commit",
+            "true;guard pre-commit",
             "/x guard post-commit",
             "/x guard",
             "/x guard pre-commit 'unbalanced",

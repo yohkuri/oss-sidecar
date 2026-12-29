@@ -1324,6 +1324,24 @@ fn nor_is_one_that_took_it_while_the_hook_looked() {
 }
 
 #[test]
+fn nor_is_a_worktree_made_again_under_the_same_name() {
+    let fx = approved_as("before-stop", CHECK);
+    fx.worktree("wt");
+    let (git, foo) = (fx.at("bin/git"), fx.at("foo"));
+    let again = format!(
+        "case \"$*\" in *status*) [ -e \"$0.done\" ] || {{ : > \"$0.done\"; \
+         '{git}' -C '{foo}' worktree remove --force ../wt; \
+         '{git}' -C '{foo}' worktree add -q --orphan ../wt; }};; esac"
+    );
+    let path = fx.git_after("wrapped", &again);
+    let mut command = fx.command("claude", "BeforeStop", &fx.at("wt"));
+    command.env("PATH", &path);
+    says_nothing(&call(command, &stop_payload_in(&fx, "wt", "claude", false)));
+    assert!(fx.exists("wrapped/git.done") && fx.exists("foo/.git/worktrees/wt"));
+    assert_eq!(runs(&fx), 0);
+}
+
+#[test]
 fn unlink_removes_no_record_through_a_symlink() {
     let fx = approved_as("before-stop", CHECK);
     fx.worktree("wt");
@@ -1471,6 +1489,9 @@ fn a_check_whose_own_copy_cannot_be_read_does_not_run() {
     );
     // Where its interpreter would have said so with some exit status.
     assert!(!out.notices().contains("did not run"), "{out:?}");
+    // Nor where `approve` would refuse the sidecar's. The user knows by now.
+    fx.chmod("foo-local/.sidecar/hooks/before-stop", 0o644);
+    says_nothing(&stop(&fx, "claude", false));
 }
 
 #[test]

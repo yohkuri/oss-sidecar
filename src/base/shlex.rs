@@ -17,6 +17,12 @@ pub fn quote(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether `word`, as [`split`] gives it, stands between commands or before a
+/// file, and so is none to run.
+pub fn is_separator(word: &str) -> bool {
+    matches!(word, ";" | "&" | "|" | "<" | ">" | "(" | ")")
+}
+
 /// Where `split` is in its input.
 #[derive(Clone, Copy)]
 enum State {
