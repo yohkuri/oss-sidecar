@@ -764,6 +764,11 @@ fn runs(fx: &Fx) -> usize {
 /// The payload of the Stop of `agent`'s session `s1` in the checkout, where
 /// a hook made the turn go on before, or not.
 fn stop_payload(fx: &Fx, agent: &str, continued: bool) -> Value {
+    stop_payload_in(fx, "foo", agent, continued)
+}
+
+/// [`stop_payload`] in the worktree `at`.
+fn stop_payload_in(fx: &Fx, at: &str, agent: &str, continued: bool) -> Value {
     let fields = match agent {
         "antigravity" => json!({
             "terminationReason": "NO_TOOL_CALL",
@@ -772,7 +777,7 @@ fn stop_payload(fx: &Fx, agent: &str, continued: bool) -> Value {
         }),
         _ => json!({"stop_hook_active": continued}),
     };
-    payload(agent, &fx.at("foo"), fields)
+    payload(agent, &fx.at(at), fields)
 }
 
 fn call(mut command: Command, payload: &Value) -> Out {
@@ -790,9 +795,7 @@ fn stop(fx: &Fx, agent: &str, continued: bool) -> Out {
 fn stop_in(fx: &Fx, at: &str, agent: &str, continued: bool, budget: &str) -> Out {
     let mut command = fx.command(agent, "BeforeStop", &fx.at(at));
     command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
-    let mut payload = stop_payload(fx, agent, continued);
-    extend(&mut payload, Fx::payload(agent, &fx.at(at)));
-    call(command, &payload)
+    call(command, &stop_payload_in(fx, at, agent, continued))
 }
 
 fn says_nothing(out: &Out) {
@@ -1291,7 +1294,7 @@ fn nor_is_one_that_took_it_while_the_hook_looked() {
     // changed.
     let calls = ["get-url", "status"];
     // Also one whose Git directory is below that of the clone.
-    for (call, inside) in calls.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+    for (asked, inside) in calls.into_iter().flat_map(|c| [(c, false), (c, true)]) {
         let fx = approved_as("before-stop", CHECK);
         fx.worktree("wt");
         let (git, foo) = (fx.at("bin/git"), fx.at("foo"));
@@ -1300,7 +1303,7 @@ fn nor_is_one_that_took_it_while_the_hook_looked() {
             false => String::new(),
         };
         let swap = format!(
-            "case \"$*\" in *{call}*) [ -e \"$0.done\" ] || {{ : > \"$0.done\"; \
+            "case \"$*\" in *{asked}*) [ -e \"$0.done\" ] || {{ : > \"$0.done\"; \
              '{git}' -C '{foo}' worktree move ../wt ../moved; \
              '{git}' init -q {apart} '{}'; }};; esac",
             fx.at("wt")
@@ -1308,17 +1311,15 @@ fn nor_is_one_that_took_it_while_the_hook_looked() {
         let path = fx.git_after("wrapped", &swap);
         let mut command = fx.command("claude", "BeforeStop", &fx.at("wt"));
         command.env("PATH", &path);
-        let mut payload = stop_payload(&fx, "claude", false);
-        extend(&mut payload, Fx::payload("claude", &fx.at("wt")));
-        let out = self::call(command, &payload);
-        match call {
+        let out = call(command, &stop_payload_in(&fx, "wt", "claude", false));
+        match asked {
             "status" => says_nothing(&out),
             _ => told(&out, &["wt/.git cannot be read, or was replaced"]),
         }
         assert!(fx.exists("moved/.git") && !fx.exists("wt/.git/oss-sidecar"));
         assert_eq!(fx.exists("foo/.git/inside"), inside);
         assert!(!fx.exists("foo/.git/inside/oss-sidecar"));
-        assert_eq!(runs(&fx), 0, "{call}");
+        assert_eq!(runs(&fx), 0, "{asked}");
     }
 }
 

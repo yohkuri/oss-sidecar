@@ -72,7 +72,7 @@ pub(super) struct Runner {
     env: Vec<(OsString, OsString)>,
     /// The common Git directory of the clone that it is approved in, in whose
     /// [`OWN`] the files for its streams and its result are made.
-    pub common_dir: String,
+    common_dir: String,
 }
 
 impl Runner {

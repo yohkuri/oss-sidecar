@@ -25,7 +25,7 @@ use crate::approval::{self, BEFORE_STOP, OWN, SCRIPTS};
 use crate::base::digest::Digester;
 use crate::base::posix_path::{basename, isabs, join};
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
-use crate::git::{Git, git_dir_from_marker, shared_git_dir};
+use crate::git::{Git, git_dir_from_marker};
 use crate::ownership::CHECK_PATH;
 use crate::rt::script::{self, End, Streams};
 
@@ -92,7 +92,7 @@ pub(super) fn run(
     }
     let runner = Runner::new(agent, &found, store.clone(), BEFORE_STOP);
     let checked = match runner.filter(|runner| readable && runner.in_force()) {
-        Some(runner) => check(call, payload, git, &runner, &mut told),
+        Some(runner) => check(call, payload, git, &runner, &found.git_dir, &mut told),
         None => Ok(()),
     };
     let nothing = told.is_empty();
@@ -136,29 +136,29 @@ impl Notice {
     }
 }
 
-/// Runs the script unless it already ran on the worktree as it is, and gives
-/// the call the reason for the turn to go on, or `told` what to tell.
+/// Runs the script unless it already ran on the worktree as it is, whose own
+/// Git directory is `git_dir`, and gives the call the reason for the turn to go
+/// on, or `told` what to tell.
 fn check(
     call: &mut Call,
     payload: &Map<String, Value>,
     git: &Git,
     runner: &Runner,
+    git_dir: &str,
     told: &mut Vec<Notice>,
 ) -> Result<()> {
     let (agent, top, deadline) = (call.agent, &runner.top, git.deadline());
     let asked = Instant::now();
-    // Of the clone that the script is approved in, not of one that took the
-    // worktree's place.
-    let here = || {
-        let approved_in = |dir: &String| {
-            let shared = shared_git_dir(dir);
-            shared.is_some_and(|dir| fsx::same_path(&dir, &runner.common_dir).unwrap_or(false))
-        };
-        git_dir_from_marker(top).filter(approved_in)
+    // Not a repository that took the worktree's place.
+    let in_place = || {
+        let now = git_dir_from_marker(top);
+        now.is_some_and(|now| fsx::same_path(&now, git_dir).unwrap_or(false))
     };
-    let git_dir = here().ok_or_else(|| format!("{top}/.git cannot be read, or was replaced"))?;
-    let still = || here().as_ref() == Some(&git_dir) && runner.in_force();
-    let Some(mut record) = Record::lock(&git_dir, script::limit(deadline))? else {
+    if !in_place() {
+        return Err(format!("{top}/.git cannot be read, or was replaced").into());
+    }
+    let still = || in_place() && runner.in_force();
+    let Some(mut record) = Record::lock(git_dir, script::limit(deadline))? else {
         told.push(Notice::once(format!(
             "`{BEFORE_STOP}` did not run at the end of a turn in {top}, since that of another \
              session was still running there"

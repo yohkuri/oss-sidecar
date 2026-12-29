@@ -59,36 +59,18 @@ fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Opti
     now.unchanged(&before).then_some(data)
 }
 
-/// What `file` holds of the bytes in `range`, up to its end. Its offset is
-/// neither used nor moved, since a process that inherited it may still be
-/// writing there.
+/// The bytes of `file` in `range`; an error when it ends before that, as one
+/// made shorter just now does. Its offset is neither used nor moved, since a
+/// process that inherited it may still be writing there.
 pub fn read_range(file: &File, range: Range<u64>) -> io::Result<Vec<u8>> {
-    struct At<'f>(&'f File, u64);
-    impl Read for At<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let read = self.0.read_at(buffer, self.1)?;
-            self.1 += read as u64;
-            Ok(read)
-        }
-    }
-    let mut data = Vec::new();
-    let from = At(file, range.start);
-    from.take(range.end - range.start).read_to_end(&mut data)?;
+    let mut data = vec![0; (range.end - range.start) as usize];
+    file.read_exact_at(&mut data, range.start)?;
     Ok(data)
 }
 
-/// All that `file` holds by now, as [`read_range`] reads it. It is an error when
-/// the file was made shorter meanwhile.
+/// All that `file` holds by now, as [`read_range`] reads it.
 pub fn read_whole(file: &File) -> io::Result<Vec<u8>> {
-    read_until(file, file.metadata()?.len())
-}
-
-fn read_until(file: &File, end: u64) -> io::Result<Vec<u8>> {
-    let data = read_range(file, 0..end)?;
-    match data.len() as u64 == end {
-        true => Ok(data),
-        false => Err(io::ErrorKind::UnexpectedEof.into()),
-    }
+    read_range(file, 0..file.metadata()?.len())
 }
 
 /// The file at `path` below `root`, opened through no symlink; None when
@@ -199,16 +181,14 @@ mod tests {
     }
 
     #[test]
-    fn a_range_ends_where_it_says_or_where_the_file_does() {
+    fn a_range_is_read_whole_or_not_at_all() {
         let dir = TestDir::new();
         fs::write(dir.at("file"), "0123456789").unwrap();
         let file = File::open(dir.at("file")).unwrap();
-        let read = |range| String::from_utf8(read_range(&file, range).unwrap()).unwrap();
-        assert_eq!(read(2..5), "234");
-        // As once a process that is left behind made it shorter.
-        assert_eq!((read(8..12).as_str(), read(11..12).as_str()), ("89", ""));
+        assert_eq!(read_range(&file, 2..5).unwrap(), b"234");
         assert_eq!(read_whole(&file).unwrap(), b"0123456789");
-        let short = read_until(&file, 12).unwrap_err();
+        // As once a process that is left behind made it shorter.
+        let short = read_range(&file, 8..12).unwrap_err();
         assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
     }
 

@@ -188,6 +188,14 @@ impl Dir {
         Ok(Stat(statat(self, name.0, AtFlags::SYMLINK_NOFOLLOW)?))
     }
 
+    /// Whether there is a `name`, a symlink that leads nowhere included.
+    pub fn has(&self, name: Component) -> io::Result<bool> {
+        match self.stat_nofollow(name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            found => found.map(|_| true),
+        }
+    }
+
     /// Renames `name` to `to_name` in `to`, replacing what that names. Both
     /// have to be on one file system.
     pub fn rename_into(&self, name: Component, to: &Dir, to_name: Component) -> io::Result<()> {

@@ -132,8 +132,7 @@ pub fn tail(file: &File, limit: u64) -> io::Result<String> {
     Ok(match lines {
         Some(lines) if !lines.trim().is_empty() => lines,
         _ => {
-            // Nothing where the file was made shorter just now.
-            let rest = data.get(1..).unwrap_or_default();
+            let rest = &data[1..];
             let inside = |byte: &u8| byte & 0xc0 == 0x80;
             let skip = rest.iter().take_while(|byte| inside(byte)).count();
             shown(&rest[skip.min(3)..])

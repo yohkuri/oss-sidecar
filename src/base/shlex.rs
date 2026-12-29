@@ -40,16 +40,16 @@ pub fn split(text: &str) -> Option<Vec<String>> {
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         state = match (state, c) {
-            (State::Between, ' ' | '\t' | '\r' | '\n') => State::Between,
-            (State::Word, ' ' | '\t' | '\r' | '\n') => {
-                words.push(std::mem::take(&mut word));
-                State::Between
-            }
-            (State::Between | State::Word, ';' | '&' | '|' | '<' | '>' | '(' | ')') => {
+            (
+                State::Between | State::Word,
+                ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')',
+            ) => {
                 if matches!(state, State::Word) {
                     words.push(std::mem::take(&mut word));
                 }
-                words.push(c.to_string());
+                if !c.is_ascii_whitespace() {
+                    words.push(c.to_string());
+                }
                 State::Between
             }
             (State::Between | State::Word, '\'') => State::Single,

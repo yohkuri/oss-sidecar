@@ -1011,8 +1011,8 @@ ends.
   so had less than its own, leaves it empty. It is locked from the comparison to
   the end of the run. Sessions that end at once so run the script one after the
   other, and the later one finds the worktree checked. Right before the script
-  starts, the approval has to hold still, and the worktree has to be of the
-  clone that has it: another repository may have taken its place meanwhile. A
+  starts, the approval has to hold still, and the worktree has to be the one
+  that the hook found: another repository may have taken its place meanwhile. A
   hook that is killed while the script runs leaves the record as it was, and
   `unlink` removes it. A result that cannot be saved is told to you and logged
   for `doctor`, and the turn goes on for a failure all the same.

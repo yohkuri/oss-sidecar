@@ -13,7 +13,7 @@ use super::connect::{
 };
 use super::{Checkout, Reach, astray, away};
 use crate::approval::{self, OWN, SCRIPTS};
-use crate::base::posix_path::{basename, join};
+use crate::base::posix_path::{basename, below, join};
 use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
@@ -101,8 +101,7 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         for git_dir in records.git_dirs() {
             // Through a symlink it would not be the tool's, which follows none,
             // nor does Git have a worktree there.
-            let below = git_dir.strip_prefix(common_dir.as_str());
-            let parts = below.unwrap_or_default().split('/');
+            let parts = below(git_dir, common_dir).unwrap_or_default().split('/');
             let parts = parts.filter_map(Component::new).chain([OWN]);
             let own = match Dir::open_under(common_dir, &parts.collect::<Vec<_>>(), None) {
                 Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -111,10 +110,9 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
                 own => own?,
             };
             let name = Component::of(basename(CHECK_PATH));
-            match own.stat_nofollow(name) {
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                found => found?,
-            };
+            if !own.has(name)? {
+                continue;
+            }
             if !report.dry_run {
                 own.unlink(name)?;
             }
