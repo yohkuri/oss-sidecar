@@ -13,7 +13,7 @@ use crate::connection::{aside, codex, exclude, gemini};
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
     APART, AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, hidden, legacy,
-    reachable, report_used, settings_failed, shown_for, unhidden,
+    reachable, report_used, settings_failed, shown_for, stores, unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -99,11 +99,6 @@ pub fn check(
         report.add("note", format!("{path}: {why}"));
     }
     Ok(worktrees.into_iter().map(|tree| tree.top).collect())
-}
-
-/// The sidecars that what the tool made may name.
-fn stores<'a>(records: &'a Records, store: &'a str) -> Vec<&'a str> {
-    records.common().stores().chain([store]).collect()
 }
 
 struct Items<'a> {
@@ -226,7 +221,8 @@ impl Items<'_> {
 
     /// `then` is what comes of it.
     fn foreign(&mut self, tree: &Worktree, paths: Paths, standing: Standing, then: &str) {
-        let why = foreign(tree, paths, standing, self.store, self.block, then);
+        let stores = stores(self.records, self.store);
+        let why = foreign(tree, paths, standing, &stores, self.block, then);
         self.report.problem("foreign", why);
     }
 

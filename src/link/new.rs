@@ -14,8 +14,8 @@ use super::template::{File, Template};
 use super::{Checkout, Reach, astray, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
-use crate::connection::exclude;
-use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
+use crate::connection::{aside, exclude};
+use crate::fsx::{Component, Dir, path_kind};
 use crate::git::{Call, Git};
 use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
@@ -54,11 +54,12 @@ pub struct Wanted<'a> {
 /// directory.
 ///
 /// What would stop it before the link stops it before it writes anything,
-/// and a sidecar left half made is removed, after Ctrl-C too. What was done
-/// goes to `report`, also before an error stops it; a link that fails leaves
-/// the sidecar, and says how to resume. So does a repository on GitHub that
-/// could not be made or pushed to, which does not stop the link. Returns the
-/// roots of the worktrees that the link reached.
+/// and a sidecar that could not be finished stays, which the error says, or
+/// after Ctrl-C a line on stderr. What was done goes to `report`, also before
+/// an error stops it; a link that fails leaves the sidecar, and says how to
+/// resume. So does a repository on GitHub that could not be made or pushed to,
+/// which does not stop the link. Returns the roots of the worktrees that the
+/// link reached.
 pub fn new(
     git: &Git,
     home: &str,
@@ -103,7 +104,14 @@ pub fn new(
     if let Some(why) = checkout.overlap(&real, home)? {
         return Err(why.into());
     }
-    if let Some(outer) = git.find_toplevel(&parent)?
+    // Not as if there were none where the config around it does not read, nor
+    // where the environment or another file system ends the search below it: a
+    // git add there will not.
+    let unbounded = git.env_with(&[
+        ("GIT_CEILING_DIRECTORIES", ""),
+        ("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1"),
+    ]);
+    if let Some(outer) = Git::new(git.deadline(), &unbounded).toplevel(&parent)?
         && shows(git, &outer, &real)?
     {
         let name = crate::NAME;
@@ -138,13 +146,22 @@ pub fn new(
     let making = interrupt::hold();
     let made = parent.make(component, Mode::from(0o777));
     let made = made.map_err(|e| format!("{real}: {e}"))?;
-    let identity = fstat(&made)?;
     if let Err(why) = build(git, &real, &made, files) {
-        drop(made);
-        return Err(match remove_made(&identity, &real) {
-            Ok(()) => why,
-            Err(e) => format!("{why}; could not remove {real}: {e}").into(),
-        });
+        // Nothing is removed: another program may have put something there by now.
+        let moved = aside::moved(&real).unwrap_or_default();
+        let yours = match moved.is_empty() {
+            true => String::new(),
+            false => format!(", once you have moved your files out: {}", moved.join(", ")),
+        };
+        let stays = format!(
+            "{real} stays, not finished; to start over, rm -rf {}{yours}",
+            quote(&real)
+        );
+        // An interrupted command ends with the hold.
+        if interrupt::pending() {
+            let _ = writeln!(io::stderr(), "{} new: {stays}", crate::NAME);
+        }
+        return Err(format!("{why}; {stays}").into());
     }
     drop(making);
     report.add(
@@ -289,13 +306,31 @@ fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
     let mut gitignore = files.remove(GITIGNORE).unwrap_or_default();
     add_rules(&mut gitignore.content);
     files.insert(GITIGNORE.to_owned(), gitignore);
+    // Whatever the template's and the user's own ignore rules say, but not what
+    // a link or a hook puts there meanwhile.
+    let mut paths = Vec::new();
     for (path, file) in &files {
+        paths.extend_from_slice(path.as_bytes());
+        paths.push(0);
         create(dir, path, file.executable)
             .and_then(|mut made| made.write_all(&file.content))
             .map_err(|e| format!("{store}/{path}: {e}"))?;
     }
-    // Whatever the template's and the user's own ignore rules say.
-    git.run(&["add", "--all", "--force"], store, Call::CHECKED)?;
+    // Not in a repository around it, should this one's be gone.
+    let within = git.env_with(&[("GIT_CEILING_DIRECTORIES", dirname(store))]);
+    let git = &Git::new(git.deadline(), &within);
+    let add = [
+        "--literal-pathspecs",
+        "add",
+        "--force",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    let call = Call {
+        input: Some(&paths),
+        ..Call::CHECKED
+    };
+    git.run(&add, store, call)?;
     git.run(
         &["commit", "--quiet", "-m", COMMIT_MESSAGE],
         store,
@@ -348,15 +383,6 @@ pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
         content.extend_from_slice(format!("{rule}\n").as_bytes());
     }
     missing
-}
-
-/// Removes the directory at `path` that this run made, with the identity
-/// `made`, if the path still names that one.
-fn remove_made(made: &Stat, path: &str) -> std::io::Result<()> {
-    if fstat(&Dir::open(path)?)?.same_file(made) {
-        fs::remove_dir_all(path)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

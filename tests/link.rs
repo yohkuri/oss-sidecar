@@ -1130,6 +1130,61 @@ fn what_others_put_in_the_tools_codex_goes_into_the_sidecar() {
 }
 
 #[test]
+fn a_codex_that_became_a_repository_of_its_own_stays_whole() {
+    // With the tool's file, and without it.
+    for held in [true, false] {
+        let fx = Fresh::linked();
+        let config = "foo/.codex/config.toml";
+        fx.git(&["-C", "foo/.codex", "init", "-q"]);
+        put(&fx.at("foo/.codex/a"), "a\n");
+        if !held {
+            fs::remove_file(fx.at(config)).unwrap();
+        }
+        let (_, out, _) = fx.run("foo", &["doctor"]);
+        assert!(!out.contains("link moves it aside"), "{out}");
+        let ran = fx.link("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("foreign", &[".codex/: not the tool's; left alone"]);
+        fx.unlink("foo", &[]);
+        for name in [".git", "a"] {
+            assert!(fx.exists(&format!("foo/.codex/{name}")));
+        }
+        assert_eq!(fx.exists(config), held);
+    }
+}
+
+#[test]
+fn a_copy_of_the_sidecars_config_is_not_the_users_draft() {
+    let fx = Fresh::linked();
+    let config = fx.read("foo-local/config.md");
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/GEMINI.md"), config);
+    let ran = fx.link("foo", &[]);
+    ran.says("foreign", &["GEMINI.md", "do not add it to Git"]);
+    assert!(!format!("{ran:?}").contains("git add -f"), "{ran:?}");
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "do not add it to Git"]);
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn nor_is_a_copy_of_an_earlier_sidecars_config() {
+    let fx = Fresh::linked();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    fs::copy(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    let copied = Command::new("cp")
+        .args(["-R", &fx.at("foo-local"), &fx.at("other-local")])
+        .status();
+    assert!(copied.unwrap().success());
+    put(&fx.at("other-local/config.md"), "others\n");
+    let ran = fx.link("other-local", &["../foo"]);
+    ran.says("foreign", &["GEMINI.md", "do not add it to Git"]);
+    let (_, out, _) = fx.run("foo", &["doctor"]);
+    let advice = "git add -f";
+    assert!(!format!("{ran:?}{out}").contains(advice), "{ran:?} {out}");
+}
+
+#[test]
 fn without_a_place_in_the_sidecar_it_stays() {
     let fx = Fresh::linked();
     put(&fx.at("foo/.codex/config.toml"), "mine\n");
@@ -1486,4 +1541,138 @@ fn git_may_fetch_what_it_needs() {
     let mut link = fx.link_command("foo-local", &[]);
     let calls = fx.git_calls(&mut link, "${GIT_NO_LAZY_FETCH-unset}");
     assert!(calls.lines().all(|call| call == "unset"), "{calls}");
+}
+
+#[test]
+fn a_codex_that_becomes_a_repository_of_its_own_meanwhile_stays_whole() {
+    let fx = Fresh::linked();
+    put(&fx.at("foo/.codex/a"), "a\n");
+    let (git, codex) = (fx.at("bin/git"), fx.at("foo/.codex"));
+    let first = before_writing(".codex/config.toml", &format!("'{git}' init -q '{codex}'"));
+    let ran = fx.link_with("foo", &[], &first);
+    assert_ne!(ran.code, Some(0), "{ran:?}");
+    ran.says("foreign", &["became a Git repository of its own"]);
+    for name in [".git", "a", "config.toml"] {
+        assert!(fx.exists(&format!("foo/.codex/{name}")), "{name}");
+    }
+}
+
+#[test]
+fn a_repository_in_another_case_is_one_where_the_file_system_ignores_it() {
+    let fx = Fresh::linked();
+    fx.git(&["-C", "foo/.codex", "init", "-q"]);
+    fs::rename(fx.at("foo/.codex/.git"), fx.at("foo/.codex/x")).unwrap();
+    fs::rename(fx.at("foo/.codex/x"), fx.at("foo/.codex/.GIT")).unwrap();
+    if fx.exists("foo/.codex/.git") {
+        let ran = fx.link("foo", &[]);
+        ran.says("foreign", &[".codex/: not the tool's; left alone"]);
+        assert!(fx.exists("foo/.codex/.git/HEAD"));
+    }
+}
+
+#[test]
+fn a_config_unread_in_a_repository_of_its_own_keeps_its_record() {
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return; // Root reads it all the same.
+    }
+    fx.git(&["-C", "foo/.codex", "init", "-q"]);
+    fx.chmod("foo/.codex/config.toml", 0);
+    let ran = fx.link("foo", &[]);
+    fx.chmod("foo/.codex/config.toml", 0o600);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &[".codex/: Permission denied"]);
+    assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    // Once it reads, nothing is said of a pattern that its Git does not go by.
+    let ran = fx.link("foo", &[]);
+    let told = ran.lines.iter().find(|(state, _)| state == "foreign");
+    let (_, told) = told.unwrap();
+    assert!(told.contains("it leads to the sidecar") && !told.contains("Git ignores"));
+}
+
+#[test]
+fn a_link_that_names_no_sidecar_is_none_of_before() {
+    for store in ["", "/", "//"] {
+        let fx = Fresh::new();
+        put(&fx.at("foo/GEMINI.md"), "see /usr\n");
+        fx.git(&["-C", "foo", "config", "oss-sidecar.store", store]);
+        // As a version before this one kept it.
+        let record = format!(r#"{{"version": 2, "earlier": ["{store}"]}}"#);
+        put(&fx.at("foo/.git/oss-sidecar/owned.json"), record);
+        let ran = fx.link("foo-local", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        assert!(!fx.excluded().contains(&"/GEMINI.md".to_owned()));
+    }
+}
+
+#[test]
+fn a_file_with_more_than_a_record_is_not_taken_for_one() {
+    let fx = Fresh::new();
+    let theirs = r#"{"version": 2, "memo": "mine"}"#;
+    put(&fx.at("foo/.git/oss-sidecar/owned.json"), theirs);
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(ran.err.contains("memo"), "{ran:?}");
+    assert_eq!(fx.read("foo/.git/oss-sidecar/owned.json"), theirs);
+}
+
+#[test]
+fn the_checkouts_own_file_is_no_copy_of_a_sidecars() {
+    let fx = Fresh::linked();
+    fx.move_sidecar("bar-local");
+    assert_eq!(fx.link("bar-local", &[]).code, Some(0));
+    let gemini = fx.at("foo/GEMINI.md");
+    fs::remove_file(&gemini).unwrap();
+    put(&gemini, "draft\n");
+    // Another use of the place where the sidecar was.
+    fs::create_dir(fx.at("foo-local")).unwrap();
+    symlink(&gemini, fx.at("foo-local/config.md")).unwrap();
+    let exclude = fx.read("foo/.git/info/exclude").replace("/GEMINI.md\n", "");
+    put(&fx.at("foo/.git/info/exclude"), exclude);
+    let ran = fx.link("foo", &[]);
+    let told = ran.lines.iter().find(|(state, _)| state == "foreign");
+    assert!(!told.unwrap().1.contains("leads to the sidecar"), "{ran:?}");
+    assert_eq!(fx.untracked("foo"), "GEMINI.md");
+}
+
+#[test]
+fn a_file_that_cannot_be_compared_with_the_sidecars_is_told_as_unknown() {
+    let fx = Fresh::new();
+    if fx.as_root() {
+        return; // Root reads it all the same.
+    }
+    fs::copy(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    fx.chmod("foo-local/config.md", 0);
+    let ran = fx.link("foo-local", &[]);
+    fx.chmod("foo-local/config.md", 0o644);
+    let parts = [
+        "GEMINI.md: not the tool's",
+        "foo-local/config.md: Permission denied",
+        "see that it is no copy",
+    ];
+    ran.says("foreign", &parts);
+}
+
+#[test]
+fn a_symlink_in_place_of_the_projects_codex_has_no_file_of_the_sidecars_moved() {
+    let fx = Fresh::new();
+    symlink("src", fx.at("foo/.codex")).unwrap();
+    fx.git(&["-C", "foo", "add", ".codex"]);
+    fs::remove_file(fx.at("foo/.codex")).unwrap();
+    symlink(fx.at("foo-local"), fx.at("foo/.codex")).unwrap();
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("note", &["foo/.codex/: the project tracks it"]);
+}
+
+#[test]
+fn a_directory_of_the_users_for_the_tools_files_keeps_its_permissions() {
+    let fx = Fresh::new();
+    fs::create_dir(fx.at("shared")).unwrap();
+    fx.chmod("shared", 0o775);
+    symlink(fx.at("shared"), fx.at("foo/.git/oss-sidecar")).unwrap();
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    assert_eq!(mode(&fx.at("shared")), 0o775);
+    fx.connected("foo", "foo-local");
 }

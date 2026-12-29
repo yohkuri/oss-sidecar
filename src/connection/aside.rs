@@ -15,6 +15,8 @@ use crate::fsx::{Component, Dir, Mode};
 use crate::git::Git;
 
 const PRIVATE: Mode = Mode::from_raw_mode(0o700);
+/// Where the place is in the sidecar.
+const MOVED: &str = ".state/moved";
 
 /// The place in the sidecar for what is moved out of a worktree.
 #[derive(Debug)]
@@ -40,7 +42,7 @@ impl Aside {
         }
         let mut dir = Dir::open(store)?;
         let mut path = store.to_owned();
-        for part in [".state", "moved"] {
+        for part in MOVED.split('/') {
             path = join(&path, part);
             dir = dir
                 .child(Component::of(part), Some(PRIVATE))
@@ -92,7 +94,7 @@ pub fn moved(store: &str) -> io::Result<Vec<String>> {
         Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
     };
     let mut found = Vec::new();
-    for number in below(&join(store, ".state/moved"))? {
+    for number in below(&join(store, MOVED))? {
         found.extend(below(&number)?);
     }
     Ok(found)

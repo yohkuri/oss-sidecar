@@ -5,9 +5,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::IntoRawFd;
 
-use rustix::fs::fchmod;
+use rustix::fs::{Gid, fchmod, fchown};
 
-use super::{Component, Dir, FileType, Found, Mode, Stat, path_kind};
+use super::{Component, Dir, FileType, Found, Mode, Stat, fstat, path_kind};
 use crate::base::posix_path::{basename, dirname, join, utf8};
 
 /// How often [`Dir::edit`] starts over for a file that keeps changing.
@@ -59,7 +59,7 @@ impl Dir {
             // Before the check, so that little time is left after it.
             let prepared = match &edit {
                 Edit::Write(content) if old.as_ref() != Some(content) => {
-                    Some(staging.prepare(content, before.as_ref().map(Stat::mode))?)
+                    Some(staging.prepare_like(content, before.as_ref())?)
                 }
                 _ => None,
             };
@@ -82,22 +82,22 @@ impl Dir {
     /// leaves. Anything already there, a symlink included, is an error.
     pub fn create(&self, name: Component, content: &[u8]) -> io::Result<()> {
         let file = self.create_excl(name, Mode::from_raw_mode(0o666))?;
-        let written = write(file, content, None);
+        let written = write(file, content, None, None);
         if written.is_err() {
             let _ = self.unlink(name);
         }
         written
     }
 
-    /// Replaces the file `name` with one of `content`, keeping its
+    /// Replaces the file `name` with one of `content`, keeping its group and
     /// permissions, or makes it with those the umask leaves. Anything but a
     /// regular file at `name`, a symlink included, is an error.
     ///
     /// Nothing changes when this fails. It is not flushed to the disk, so a
     /// power failure may still lose the content.
     pub fn replace(&self, name: Component, content: &[u8]) -> io::Result<()> {
-        let mode = self.stat_of(name)?.map(|stat| stat.mode());
-        self.prepare(content, mode)?.rename_to(name)
+        let old = self.stat_of(name)?;
+        self.prepare_like(content, old.as_ref())?.rename_to(name)
     }
 
     /// Whether the file `name` holds what it did when `old` was read, and is
@@ -141,6 +141,21 @@ impl Dir {
     /// permissions the umask leaves, for [`Prepared::rename_to`] or
     /// [`Prepared::link_to`] to put in place. The new file goes when that is not done.
     pub fn prepare(&self, content: &[u8], mode: Option<Mode>) -> io::Result<Prepared<'_>> {
+        self.prepare_with(content, mode, None)
+    }
+
+    /// [`Dir::prepare`] with the group and the permissions of `old`, which the
+    /// file is to replace, if there is one.
+    fn prepare_like(&self, content: &[u8], old: Option<&Stat>) -> io::Result<Prepared<'_>> {
+        self.prepare_with(content, old.map(Stat::mode), old.map(Stat::group))
+    }
+
+    fn prepare_with(
+        &self,
+        content: &[u8],
+        mode: Option<Mode>,
+        group: Option<Gid>,
+    ) -> io::Result<Prepared<'_>> {
         // Closed to others until it has its permissions.
         let first = Mode::from_raw_mode(if mode.is_some() { 0o600 } else { 0o666 });
         let (name, file) = self.temporary(first)?;
@@ -149,7 +164,7 @@ impl Dir {
             name,
             placed: false,
         };
-        write(file, content, mode)?;
+        write(file, content, mode, group)?;
         Ok(prepared)
     }
 
@@ -219,14 +234,24 @@ fn not_regular() -> io::Error {
 
 /// Writes `content` to the new `file` and closes it. Some file systems, NFS
 /// among them, report a write that failed only when the file is closed, which
-/// dropping a [`File`] ignores.
-fn write(mut file: File, content: &[u8], mode: Option<Mode>) -> io::Result<()> {
+/// dropping a [`File`] ignores. What `mode` lets a group do is for `group`
+/// alone: where the file cannot get that one, no group may.
+fn write(mut file: File, content: &[u8], mode: Option<Mode>, group: Option<Gid>) -> io::Result<()> {
     file.write_all(content)?;
-    if let Some(mode) = mode {
+    if let Some(mut mode) = mode {
+        if group.is_some_and(|group| !given(&file, group)) {
+            mode.remove(Mode::RWXG);
+        }
         fchmod(&file, mode)?;
     }
     // SAFETY: the descriptor is open, and into_raw_fd leaves no other owner.
     Ok(unsafe { rustix::io::try_close(file.into_raw_fd()) }?)
+}
+
+/// Whether `file` is of `group`, by a change if need be: it starts with that
+/// of its directory on macOS, and on Linux below a set-group-ID one.
+fn given(file: &File, group: Gid) -> bool {
+    fstat(file).is_ok_and(|stat| stat.group() == group) || fchown(file, None, Some(group)).is_ok()
 }
 
 /// What the file at `path` holds, None when nothing is there. A symlink to a
@@ -292,7 +317,7 @@ fn nothing_at(path: &str, error: io::Error) -> io::Result<()> {
 mod tests {
     use std::fs::Permissions;
     use std::io::{Read, Seek};
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     use super::*;
     use crate::base::testdir::{TestDir, mode, names};
@@ -348,6 +373,37 @@ mod tests {
         assert!(edit(None).is_err());
         assert_eq!(names(&dir.at("files")), ["file"]);
         assert_eq!(fs::read(&path).unwrap(), b"text");
+    }
+
+    #[test]
+    fn an_edited_file_keeps_its_group_wherever_it_was_staged() {
+        let dir = TestDir::new();
+        let [staging, files] = ["staging", "files"].map(|name| dir.at(name));
+        let of = |path: &str| fs::metadata(path).unwrap().gid();
+        for path in [&staging, &files] {
+            fs::create_dir(path).unwrap();
+        }
+        let path = dir.at("files/file");
+        fs::write(&path, "a").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+        // One of the user's other groups, if there is one.
+        let group = of(&path);
+        let mut others = rustix::process::getgroups().unwrap().into_iter();
+        let Some(other) = others.find(|other| other.as_raw() != group) else {
+            return;
+        };
+        std::os::unix::fs::chown(&staging, None, Some(other.as_raw())).unwrap();
+        fs::set_permissions(&staging, Permissions::from_mode(0o2700)).unwrap();
+        let [staging, files] = [staging, files].map(|path| Dir::open(&path).unwrap());
+        let edit = |_: Option<&[u8]>| (Edit::Write(b"b".to_vec()), ());
+        files
+            .edit_from(&staging, Component::of("file"), edit)
+            .unwrap();
+        assert_eq!(
+            (fs::read(&path).unwrap(), mode(&path)),
+            (b"b".to_vec(), 0o640)
+        );
+        assert_eq!(of(&path), group);
     }
 
     #[test]

@@ -7,10 +7,14 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
+use rustix::fs::fchmod;
+
+use crate::approval::OWN;
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
-use crate::fsx::{self, Component, Dir, Edit, FileType};
+use crate::fsx::{self, Component, Dir, Edit, FileType, Mode, fstat};
 pub use crate::ownership::Settings as Owned;
 
 /// Where the file is, in the worktree.
@@ -264,12 +268,15 @@ impl Settings {
     /// What [`Settings::apply`] would do. The entries it would add are those
     /// that are missing.
     pub fn preview(&self, change: &Change) -> Result<Changed, Error> {
-        self.edit(self.directory()?.as_ref(), change, false)
+        self.edit(self.directory()?.as_ref(), change, None)
     }
 
     /// Makes `change`, and `.claude` when there is something to add and no
-    /// `.claude`.
-    pub fn apply(&self, change: &Change) -> Result<Changed, Error> {
+    /// `.claude`. The new content is first written in the tool's directory in
+    /// `common_dir`, the common Git directory, since what a call that is cut
+    /// off leaves of it holds the sidecar's path, and beside the settings Git
+    /// would show it.
+    pub fn apply(&self, change: &Change, common_dir: &str) -> Result<Changed, Error> {
         let mut directory = self.directory()?;
         if directory.is_none() && change.adds() {
             let path = dirname(&self.path);
@@ -280,7 +287,8 @@ impl Settings {
                 return Err(Error::failed(path, why));
             }
         }
-        let changed = self.edit(directory.as_ref(), change, true)?;
+        let own = open_own(common_dir).map_err(|e| Error::failed(common_dir, e))?;
+        let changed = self.edit(directory.as_ref(), change, Some(&own))?;
         if changed.deleted {
             // Only when nothing else is in it.
             let _ = fs::remove_dir(dirname(&self.path));
@@ -305,23 +313,45 @@ impl Settings {
         }
     }
 
+    /// What `change` does to the file in `directory`. It is done only with
+    /// `staging`, by [`Dir::edit_from`].
     fn edit(
         &self,
         directory: Option<&Dir>,
         change: &Change,
-        write: bool,
+        staging: Option<&Dir>,
     ) -> Result<Changed, Error> {
         let edit = |data: Option<&[u8]>| match merged(data, change) {
-            Ok((edit, changed)) => (if write { edit } else { Edit::Keep }, Ok(changed)),
+            Ok((edit, changed)) if staging.is_some() => (edit, Ok(changed)),
+            Ok((_, changed)) => (Edit::Keep, Ok(changed)),
             Err(why) => (Edit::Keep, Err(why)),
         };
         let changed = match directory {
-            Some(directory) => directory.edit(NAME, edit),
+            Some(directory) => directory
+                .edit_from(staging.unwrap_or(directory), NAME, edit)
+                .or_else(|e| match e.kind() {
+                    // No other place is left, as also below a mount.
+                    io::ErrorKind::CrossesDevices => directory.edit(NAME, edit),
+                    _ => Err(e),
+                }),
             None => Ok(edit(None).1),
         };
         let changed = changed.map_err(|e| Error::failed(&self.path, e))?;
         changed.map_err(|why| Error::refused(&self.path, why))
     }
+}
+
+/// Opens the tool's directory in `common_dir`, the common Git directory, and
+/// closes it to others, as `.claude` may be.
+fn open_own(common_dir: &str) -> io::Result<Dir> {
+    let path = join(common_dir, OWN.as_str());
+    let own = Dir::open(&format!("{path}/"))?;
+    // Through a symlink it is the user's, who chose who may read it.
+    if !Path::new(&path).is_symlink() {
+        let closed = fstat(&own)?.mode().difference(Mode::RWXG | Mode::RWXO);
+        fchmod(&own, closed)?;
+    }
+    Ok(own)
 }
 
 /// The directory at `path`, None when nothing is there.
@@ -421,10 +451,11 @@ fn merge(settings: &mut Map<String, Value>, change: &Change) -> Result<(Entries,
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::fs::Permissions;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::base::testdir::{TestDir, fifo, names};
+    use crate::base::testdir::{TestDir, fifo, mode, names};
 
     #[test]
     fn the_file_is_with_each_worktree_where_the_main_one_is_not_usable() {
@@ -470,7 +501,14 @@ mod tests {
     }
 
     fn apply(dir: &TestDir, change: &Change) -> Result<Changed, Error> {
-        Settings::open(dir.path())?.apply(change)
+        Settings::open(dir.path())?.apply(change, common_dir().path())
+    }
+
+    /// A common Git directory that has the tool's own directory.
+    fn common_dir() -> TestDir {
+        let dir = TestDir::new();
+        fs::create_dir(dir.at(crate::NAME)).unwrap();
+        dir
     }
 
     /// Settings as Claude Code has them, with keys in no order.
@@ -593,11 +631,33 @@ mod tests {
         let settings = Settings::open(dir.path()).unwrap();
         let preview = settings.preview(&change).unwrap();
         assert_eq!((preview.existed, &preview.added), (false, &change.add));
-        let nothing = settings.apply(&remove(&[(DENY, &["x"])])).unwrap();
+        let common_dir = common_dir();
+        let apply = |change: &Change| settings.apply(change, common_dir.path()).unwrap();
+        let nothing = apply(&remove(&[(DENY, &["x"])]));
         assert_eq!(nothing, Changed::default());
         assert!(names(dir.path()).is_empty());
-        assert_eq!(settings.apply(&change).unwrap(), preview);
+        assert_eq!(apply(&change), preview);
         assert!(content(&dir).contains("/s"));
+    }
+
+    #[test]
+    fn what_is_written_in_part_is_in_the_git_directory() {
+        if rustix::process::getuid().is_root() {
+            return; // It can write everywhere.
+        }
+        let (dir, common_dir) = (worktree("{}"), common_dir());
+        let own = common_dir.at(crate::NAME);
+        fs::set_permissions(&own, Permissions::from_mode(0o500)).unwrap();
+        let settings = Settings::open(dir.path()).unwrap();
+        let change = add(&[(DIRECTORIES, &["/s"])]);
+        let done = settings.apply(&change, common_dir.path());
+        fs::set_permissions(&own, Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(done, Err(Error::Failed(_))), "{done:?}");
+        assert_eq!(content(&dir), "{}");
+        // Where others cannot read it either.
+        fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+        settings.apply(&change, common_dir.path()).unwrap();
+        assert_eq!(mode(&own), 0o700);
     }
 
     #[test]
@@ -665,7 +725,7 @@ mod tests {
         put(&dir.at(".claude"));
         let change = add(&[(DENY, &["x"])]);
         let preview = settings.preview(&change);
-        let done = settings.apply(&change);
+        let done = settings.apply(&change, common_dir().path());
         assert_eq!(preview.ok().as_ref(), done.as_ref().ok());
         if had {
             let moved = fs::read_to_string(dir.at("moved/settings.local.json"));

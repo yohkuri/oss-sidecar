@@ -32,6 +32,19 @@ fn interrupted_with(status: i32, child: Child) {
     assert_eq!((out.stdout, out.stderr), (vec![], vec![]));
 }
 
+/// Asserts that `child` ended as one interrupted while it made the sidecar.
+fn unfinished(fx: &Linked, status: i32, child: Child) {
+    let out = ended(child, Duration::from_secs(3));
+    assert_eq!(out.status.code(), Some(status), "{out:?}");
+    let store = fx.at("foo-local");
+    let told = format!("{store} stays, not finished; to start over, rm -rf {store}\n");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!("oss-sidecar new: {told}")
+    );
+    assert!(fs::exists(store).unwrap());
+}
+
 #[test]
 fn a_child_in_a_session_of_its_own_is_stopped_with_its_own() {
     // While its output is read, and once it has closed it.
@@ -70,7 +83,7 @@ fn what_a_child_that_ends_with_the_command_leaves_is_stopped() {
 }
 
 #[test]
-fn a_sidecar_being_made_is_removed() {
+fn a_sidecar_being_made_stays_and_is_told_of() {
     let fx = Linked::checkout();
     let pid = fx.at("pid");
     fx.identify();
@@ -82,9 +95,8 @@ fn a_sidecar_being_made_is_removed() {
     let hook = written(&pid);
     assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
     ctrl_c(&child);
-    interrupted(child);
+    unfinished(&fx, 130, child);
     assert!(gone(hook));
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
 }
 
 #[test]
@@ -122,9 +134,8 @@ fn a_child_without_a_time_limit_is_stopped_after_it_closed_its_output() {
     );
     let waited = written(&pid);
     kill(&child, libc::SIGTERM);
-    interrupted_with(143, child);
+    unfinished(&fx, 143, child);
     assert!(gone(waited));
-    assert!(!fs::exists(fx.at("foo-local")).unwrap());
 }
 
 #[test]
@@ -172,7 +183,7 @@ fn a_visibility_check_ends_with_its_gh_and_nothing_is_written() {
 
 /// They reach the command alone, unlike Ctrl-C.
 #[test]
-fn a_signal_to_end_stops_the_child_and_undoes_too() {
+fn a_signal_to_end_stops_the_child_too() {
     for (signal, status) in [(libc::SIGTERM, 143), (libc::SIGHUP, 129)] {
         let fx = Linked::checkout();
         let pid = fx.at("pid");
@@ -194,8 +205,7 @@ fn a_signal_to_end_stops_the_child_and_undoes_too() {
         let child = start_job(&mut fx.command(".", &["new", "foo"]));
         written(&pid);
         kill(&child, signal);
-        interrupted_with(status, child);
-        assert!(!fs::exists(fx.at("foo-local")).unwrap());
+        unfinished(&fx, status, child);
     }
 }
 

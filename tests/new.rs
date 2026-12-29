@@ -139,7 +139,7 @@ fn from_a_linked_worktree_it_goes_beside_the_main_checkout() {
 fn a_place_in_another_working_tree_is_refused() {
     let fx = checkout();
     // As the parent of a submodule has it.
-    fx.git(&["init", "-q", "."]);
+    fx.around();
     let ran = new(&fx, &["foo"]);
     let why = format!(
         "foo-local would be in the working tree of {}, whose git add",
@@ -334,10 +334,17 @@ fn an_unreadable_record_stops_it_before_it_writes() {
 // --- the first commit --------------------------------------------------------
 
 #[test]
-fn a_failed_commit_removes_only_what_it_made() {
+fn a_failed_commit_leaves_the_sidecar_and_says_how_to_start_over() {
     let fx = checkout();
     fx.hook("pre-commit", "exit 1");
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "commit");
+    let ran = new(&fx, &["foo"]);
+    let store = fx.at("foo-local");
+    failed(&ran, "commit");
+    failed(
+        &ran,
+        &format!("; {store} stays, not finished; to start over, rm -rf {store}\n"),
+    );
+    assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
     assert!(fs::exists(fx.at("foo/.git")).unwrap());
     // Nothing of the link either.
     assert!(!git_in(&fx, "foo", &["config", "--local", "--list"]).contains("oss-sidecar"));
@@ -436,14 +443,94 @@ fn a_failure_removes_nothing_that_took_the_place_of_what_it_made() {
 }
 
 #[test]
+fn a_failure_tells_of_what_a_link_moved_there_meanwhile() {
+    let fx = checkout();
+    assert_eq!(new(&fx, &["foo"]).code, Some(0));
+    // The link still names the place of the one that is gone.
+    fs::remove_dir_all(fx.at("foo-local")).unwrap();
+    put(&fx.at("foo/.codex/mine"), "mine\n");
+    let link = format!(
+        "case $PWD in *-local) unset GIT_DIR GIT_INDEX_FILE; '{}' link ../foo;; esac; exit 1",
+        env!("CARGO_BIN_EXE_oss-sidecar")
+    );
+    fx.hook("pre-commit", &link);
+    let ran = new(&fx, &["foo"]);
+    failed(&ran, "foo-local, once you have moved your files out: ");
+    let kept = ran.err.trim_end().rsplit(": ").next().unwrap();
+    assert_eq!(fs::read_to_string(kept).unwrap(), "mine\n");
+    assert!(fs::exists(fx.at("foo-local/.git/HEAD")).unwrap());
+}
+
+#[test]
+fn what_a_link_moves_there_meanwhile_is_not_committed() {
+    let fx = checkout();
+    let mine = ".state/moved/1/mine";
+    // As a hook of that clone keeps its state there too.
+    let link = format!(
+        "case \"$*\" in *' add '*) PATH=/usr/bin:/bin; mkdir -p .state/moved/1 .state/sessions; \
+         echo mine | tee {mine} > .state/sessions/x;; esac"
+    );
+    let git = fx.git_after("wrapped", &link);
+    let ran = Ran::of(fx.command(".", &["new", "foo"]).env("PATH", git));
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.read(&format!("foo-local/{mine}")), "mine\n");
+    let held = git_in(&fx, "foo-local", &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(
+        held.contains("config.md") && !held.contains(".state"),
+        "{held}"
+    );
+}
+
+#[test]
+fn a_repository_around_it_gets_nothing_when_its_own_goes() {
+    let fx = checkout();
+    fx.around();
+    let top = fx.clone("p/foo", Some("https://github.com/example/foo.git"));
+    put(&fx.at(".git/info/exclude"), "foo-local/\n");
+    let taken = format!(
+        "case \"$*\" in *' add '*) PATH=/usr/bin:/bin; mv .git '{}';; esac",
+        fx.at("taken")
+    );
+    let git = fx.git_after("wrapped", &taken);
+    // As outside of the tests, where nothing ends the search.
+    let mut command = fx.command(".", &["new", &top]);
+    let ran = Ran::of(
+        command
+            .env("PATH", git)
+            .env_remove("GIT_CEILING_DIRECTORIES"),
+    );
+    failed(&ran, "not a git repository");
+    assert_eq!(git_in(&fx, ".", &["ls-files"]), "");
+}
+
+#[test]
+fn a_working_tree_past_the_ceiling_of_the_search_is_seen() {
+    let fx = checkout();
+    fx.around();
+    // The environment of the tests keeps Git from looking up into it.
+    let top = fx.clone("p/foo", Some("https://github.com/example/foo.git"));
+    failed(&new(&fx, &[&top]), "whose git add would take it");
+    assert!(!fs::exists(fx.at("p/foo-local")).unwrap());
+}
+
+#[test]
+fn a_config_around_it_that_does_not_read_stops_it() {
+    let fx = checkout();
+    fx.around();
+    put(&fx.at(".git/config"), "[broken\n");
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "bad config line");
+}
+
+#[test]
 fn a_tracked_private_directory_stops_it() {
     let fx = checkout();
     fx.hook(
         "pre-commit",
         "case $PWD in *-local) mkdir .state && echo x > .state/log && git add -f .state/log;; esac",
     );
-    let why = ".state/ is not an ignored, untracked directory";
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
+    let ran = new(&fx, &["foo"]);
+    failed(&ran, ".state/ is not an ignored, untracked directory");
+    assert!(fs::exists(fx.at("foo-local/.state/log")).unwrap());
     assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
 }
 

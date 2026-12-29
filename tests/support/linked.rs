@@ -3,12 +3,14 @@
 
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use oss_sidecar::base::json::{self, Value};
 use oss_sidecar::base::which::which;
 
-use super::{TestDir, executable};
+use super::{TestDir, executable, kill_left};
 
 /// A checkout of github.com/example/foo in `foo`, linked to the sidecar
 /// `foo-local` beside it, for commands with the real Git. Only `bin` is on
@@ -41,12 +43,20 @@ impl Linked {
         fx
     }
 
+    /// Makes the directory that the checkout is in a repository too.
+    pub fn around(&self) {
+        std::fs::remove_file(self.at(".gitignore")).unwrap();
+        self.git(&["init", "-q", "."]);
+    }
+
     /// The checkout alone, with no sidecar beside it.
     pub fn checkout() -> Linked {
         let dir = TestDir::new();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let root = root.to_str().unwrap().to_owned();
         let fx = Linked { _dir: dir, root };
+        // For a repository around the temporary directory, if there is one.
+        put(&fx.at(".gitignore"), "*\n");
         std::fs::create_dir(fx.at("home")).unwrap();
         std::fs::create_dir(fx.at("bin")).unwrap();
         let git = std::fs::canonicalize(which("git", None).unwrap()).unwrap();
@@ -191,6 +201,7 @@ impl Linked {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME")
+            .stdin(Stdio::null())
             .current_dir(&self.root)
             .envs(self.env(&self.at("bin")));
         command
@@ -198,13 +209,15 @@ impl Linked {
 
     /// What the commands of the tests set in their environment, with Git
     /// from the directory `path`.
-    pub fn env(&self, path: &str) -> [(&'static str, String); 5] {
+    pub fn env(&self, path: &str) -> [(&'static str, String); 6] {
         [
             ("PATH", path.to_owned()),
             ("HOME", self.at("home")),
             ("GIT_CONFIG_GLOBAL", self.at(GLOBAL_CONFIG)),
             ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
             ("GIT_CEILING_DIRECTORIES", self.root.clone()),
+            // Some tests look for what Git says.
+            ("LC_ALL", "C".to_owned()),
         ]
     }
 
@@ -303,8 +316,20 @@ impl Linked {
 /// The options that let Git commit.
 pub const IDENTITY: [&str; 4] = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
 
+/// The exit status, stdout and stderr of `command`. One that waits for
+/// something that never comes fails the test instead.
 pub fn told(command: &mut Command) -> (Option<i32>, String, String) {
-    let out = command.output().unwrap();
+    let limit = Duration::from_secs(100);
+    let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = command.spawn().unwrap();
+    let pid = child.id();
+    let (send, ended) = mpsc::channel();
+    std::thread::spawn(move || send.send(child.wait_with_output()));
+    let Ok(out) = ended.recv_timeout(limit) else {
+        kill_left(pid as i32);
+        panic!("still running after {limit:?}: {command:?}");
+    };
+    let out = out.unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (out.status.code(), text(out.stdout), text(out.stderr))
 }

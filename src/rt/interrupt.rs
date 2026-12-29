@@ -65,7 +65,7 @@ pub(super) fn taken_over() -> bool {
 
 /// Whether a signal came while something was on hold. The work stops, and
 /// undoes what it must, before the hold ends.
-pub(super) fn pending() -> bool {
+pub(crate) fn pending() -> bool {
     PENDING.load(SeqCst) != 0
 }
 
