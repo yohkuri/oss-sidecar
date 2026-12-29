@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::repair::{self, When};
-use super::session::{self, NEXT_CALL, State};
+use super::session::{self, NEXT_CALL, NEXT_TURN, State, hold, take};
 use super::session_start::Told;
 use super::translations::{self, Doc, STOP_RESERVE, SetFile, Stopped, time_for};
 use super::workspace::{
@@ -36,10 +36,6 @@ use crate::report::Report;
 
 /// How many uncommitted paths a notice names.
 const SHOWN: usize = 5;
-/// How many notices each held list keeps, the newest.
-const HELD_MAX: usize = 20;
-/// The key of Stop's notices, held for the next turn.
-const NEXT_TURN: &str = "pending";
 /// The time that `git status` may take in the sidecar at Stop, so that a slow
 /// one costs none of what else Stop tells.
 const STATUS_LIMIT: Duration = Duration::from_millis(1500);
@@ -490,44 +486,5 @@ impl Event<'_> {
         context.push(told.line(verdict));
         handoff::remember_note(state, full_ref, note, checked);
         Ok(context)
-    }
-}
-
-/// Keeps `messages` under `key` for a later call, the newest
-/// [`HELD_MAX`] of those held.
-fn hold(state: &mut State, key: &str, messages: &[String]) {
-    if messages.is_empty() {
-        return;
-    }
-    let mut held = take(state, key);
-    held.extend_from_slice(messages);
-    held.drain(..held.len().saturating_sub(HELD_MAX));
-    state.insert(key.into(), held.into());
-}
-
-/// Takes the notices held under `key`.
-fn take(state: &mut State, key: &str) -> Vec<String> {
-    let held = state.remove(key).map(serde_json::from_value);
-    held.and_then(|held| held.ok()).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn held_notices_keep_the_newest() {
-        let mut state = State::new();
-        hold(&mut state, NEXT_TURN, &[]);
-        assert!(state.is_empty());
-        let many: Vec<String> = (0..HELD_MAX + 5).map(|i| format!("m{i}")).collect();
-        hold(&mut state, NEXT_TURN, &many);
-        assert_eq!(state[NEXT_TURN].as_array().unwrap().len(), HELD_MAX);
-        assert_eq!(state[NEXT_TURN][0], "m5");
-        hold(&mut state, NEXT_TURN, &["new".to_owned()]);
-        assert_eq!(state[NEXT_TURN][0], "m6");
-        assert_eq!(state[NEXT_TURN][HELD_MAX - 1], "new");
-        assert_eq!(take(&mut state, NEXT_TURN).len(), HELD_MAX);
-        assert!(state.is_empty());
     }
 }

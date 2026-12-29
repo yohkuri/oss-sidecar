@@ -13,7 +13,14 @@ use support::executable;
 use support::linked::{IDENTITY, Linked, project, put, told};
 use support::translated::{TRANSLATIONS, Translated, entry};
 
-const EVENTS: [&str; 4] = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
+const EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PostToolUse",
+    "AfterWrite",
+    "Stop",
+    "BeforeStop",
+];
 const CODEX: &str = "home/.codex/hooks.json";
 /// The user's own configuration of Codex.
 const CONFIG: &str = "home/.codex/config.toml";
@@ -110,13 +117,15 @@ fn row(file: &str, place: &str, enabled: Value, trust: &str) -> Value {
 /// The registration in `file` as a Codex lists it that runs every hook.
 fn running(file: &str) -> Vec<Value> {
     let places = [
-        "session_start",
-        "user_prompt_submit",
-        "post_tool_use",
-        "stop",
+        "session_start:0:0",
+        "user_prompt_submit:0:0",
+        "post_tool_use:0:0",
+        "post_tool_use:1:0",
+        "stop:0:0",
+        "stop:1:0",
     ];
     places
-        .map(|place| row(file, &format!("{place}:0:0"), true.into(), "trusted"))
+        .map(|place| row(file, place, true.into(), "trusted"))
         .to_vec()
 }
 
@@ -168,7 +177,8 @@ fn what_setup_prints_is_ok_for_every_agent() {
     want.extend(EVENTS.map(|event| format!("ok: codex {event}: enabled and trusted in Codex")));
     want.push("ok: /bin/sh -c true prints nothing".into());
     want.extend(
-        ["SessionStart", "PreInvocation", "PostToolUse", "Stop"]
+        EVENTS
+            .map(|event| event.replace("UserPromptSubmit", "PreInvocation"))
             .map(|event| format!("ok: antigravity {event}")),
     );
     assert_eq!((code, findings), (0, want));
@@ -205,7 +215,8 @@ fn a_registration_that_differs_is_told() {
     let file = "home/.claude/settings.json";
     register(&fx, "claude", file, |snippet| {
         let hooks = &mut snippet["hooks"];
-        hooks.as_object_mut().unwrap().remove("Stop");
+        // Of two hooks at one event, each is told by itself.
+        hooks["Stop"].as_array_mut().unwrap().remove(0);
         hooks["SessionStart"][0]["hooks"][0]["timeout"] = 99.into();
         hooks["PostToolUse"][0]["matcher"] = "Write".into();
         let twice = hooks["UserPromptSubmit"][0].clone();
@@ -417,7 +428,9 @@ fn codex_says_which_hooks_it_runs() {
         of("session_start:0:0", true.into(), "modified"),
         of("user_prompt_submit:0:0", true.into(), "untrusted"),
         of("post_tool_use:0:0", false.into(), "trusted"),
+        of("post_tool_use:1:0", true.into(), "trusted"),
         of("stop:1:1", true.into(), "managed"),
+        of("stop:2:0", true.into(), "untrusted"),
     ];
     codex(&fx, hooks.clone(), &["not about a hook that is missing"]);
     let (code, findings) = doctor(&fx, &[]);
@@ -427,7 +440,10 @@ fn codex_says_which_hooks_it_runs() {
         "untrusted: codex UserPromptSubmit: not trusted, so Codex does not run it; \
          restart Codex and trust the hooks in /hooks",
         "disabled: codex PostToolUse: turned off in /hooks",
+        "ok: codex AfterWrite: enabled and trusted in Codex",
         "ok: codex Stop: enabled and trusted in Codex",
+        "untrusted: codex BeforeStop: not trusted, so Codex does not run it; \
+         restart Codex and trust the hooks in /hooks",
     ];
     assert_eq!((code, asked(&findings)), (1, &want.map(str::to_owned)[..]));
 
@@ -435,6 +451,7 @@ fn codex_says_which_hooks_it_runs() {
     hooks.remove(0);
     hooks[0]["trustStatus"] = "new".into();
     hooks[1]["enabled"] = "false".into();
+    hooks[4]["trustStatus"] = "trusted".into();
     codex(&fx, hooks, &["invalid matcher", "another"]);
     let (code, findings) = doctor(&fx, &[]);
     let odd = |event: &str, enabled: &str, trust: &str| {
@@ -448,7 +465,9 @@ fn codex_says_which_hooks_it_runs() {
             .to_owned(),
         odd("UserPromptSubmit", "true", "\"new\""),
         odd("PostToolUse", "\"false\"", "\"trusted\""),
+        "ok: codex AfterWrite: enabled and trusted in Codex".to_owned(),
         "ok: codex Stop: enabled and trusted in Codex".to_owned(),
+        "ok: codex BeforeStop: enabled and trusted in Codex".to_owned(),
         "note: codex: Codex warns: invalid matcher".to_owned(),
         "note: codex: Codex warns: another".to_owned(),
     ];
@@ -460,9 +479,15 @@ fn hooks_in_codexs_config_toml_count() {
     let fx = home();
     let mut config = String::new();
     for (event, entries) in snippet(&fx, "codex")["hooks"].as_object().unwrap() {
-        config += &format!("[[hooks.{event}]]\n[[hooks.{event}.hooks]]\n");
-        for (key, value) in entries[0]["hooks"][0].as_object().unwrap() {
-            config += &format!("{key} = {value}\n");
+        for entry in entries.as_array().unwrap() {
+            config += &format!("[[hooks.{event}]]\n");
+            if let Some(matcher) = entry.get("matcher") {
+                config += &format!("matcher = {matcher}\n");
+            }
+            config += &format!("[[hooks.{event}.hooks]]\n");
+            for (key, value) in entry["hooks"][0].as_object().unwrap() {
+                config += &format!("{key} = {value}\n");
+            }
         }
     }
     let file = fx.at(CONFIG);
@@ -478,11 +503,12 @@ fn hooks_in_codexs_config_toml_count() {
 fn a_codex_hook_outside_a_matcher_group_is_told() {
     let fx = home();
     register(&fx, "codex", CODEX, |snippet| {
-        snippet["hooks"]["Stop"] = snippet["hooks"]["Stop"][0]["hooks"].take();
+        let stop = &mut snippet["hooks"]["Stop"];
+        stop[0] = stop[0]["hooks"][0].take();
     });
     // Codex drops it without a warning.
     let mut hooks = running(&fx.at(CODEX));
-    hooks.pop();
+    hooks.retain(|hook| !hook["key"].as_str().unwrap().ends_with(":stop:0:0"));
     codex(&fx, hooks, &[]);
     let want = "codex Stop: not inside a matcher group, so Codex does not load it; \
                 replace it with what oss-sidecar setup codex prints";

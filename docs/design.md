@@ -572,11 +572,12 @@ Git 2.54).
      may have let go of it on another branch than the one that holds the path.
      Of what `unlink` takes away, the link and the clone's other `oss-sidecar.*`
      keys go first, so hooks stop injecting and repairing, and then the scripts
-     approved for the clone. If the link cannot be taken away, everything else
-     stays; only the common record may list the sidecar by then
-     (see [Ownership](#ownership)). The sidecar's path stays in the common
-     record until nothing of the tool's is left, so the guard keeps its names.
-     `git config --unset` leaves no empty section (measured: `git-worktree`).
+     approved for the clone and the records of their checks. If the link cannot
+     be taken away, everything else stays; only the common record may list the
+     sidecar by then (see [Ownership](#ownership)). The sidecar's path stays in
+     the common record until nothing of the tool's is left, so the guard keeps
+     its names. `git config --unset` leaves no empty section (measured:
+     `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project
@@ -701,7 +702,7 @@ tells Codex how to notice that it cannot write the sidecar (see
 
 ## Hooks: one global dispatcher
 
-Each agent's user configuration registers one entry, once per machine:
+Each agent's user configuration registers these entries, once per machine:
 
 - Claude Code: `hooks` in `~/.claude/settings.json`
 - Codex: `~/.codex/hooks.json`
@@ -712,7 +713,11 @@ prints, which calls `oss-sidecar hook <agent> <event>`. Claude Code and Codex
 register SessionStart, UserPromptSubmit, PostToolUse and Stop; Antigravity
 registers SessionStart, PreInvocation, PostToolUse and Stop. The SessionStart
 entries of Claude Code and Codex have no matcher, so they also run on `resume`,
-`clear`, `compact` and `fork` (docs, source).
+`clear`, `compact` and `fork` (docs, source). Two more entries, beside those at
+PostToolUse and at Stop, call the tool with event names of its own, AfterWrite
+and BeforeStop, and run your scripts (see [Project hooks](#project-hooks)). They
+are entries of their own because a script needs far more time than the tool's
+own work. AfterWrite's matcher names the file tools alone.
 
 Compared with hooks in each checkout:
 
@@ -724,21 +729,24 @@ Compared with hooks in each checkout:
   so an entry that stays unchanged needs trusting once (source, not measured).
 
 The cost is that the hook starts on every tool call, in Claude Code on every
-`Write`, `Edit` and `Bash`, in every repository. The prelude, a few lines of
-POSIX sh inside the registered command, decides first. It runs
-`git config --local --get oss-sidecar.store` in its working directory and, in
-Claude Code, also in `CLAUDE_PROJECT_DIR`, since the working directory follows
-the model's `cd` (see [Event mapping](#event-mapping)); when neither has a link,
-it exits 0 without starting the tool. `--local` keeps a value from global
-config, the environment or `git -c` from being taken as a link. The prelude runs
-its lookups without the variables `git rev-parse --local-env-vars` lists, such
-as `GIT_DIR`, and the tool clears them for its own Git commands, so that an
-agent started with them reads its workspace and not the repository they name.
-The prelude drops them with `env -u` rather than `unset`, since Codex may run it
-through `$SHELL`, which need not be a POSIX shell. Antigravity runs hooks in the
-directory of `hooks.json` and names the workspace only in the payload, so its
-prelude always starts the tool, which reads `cwd` and `workspacePaths` and exits
-early.
+`Write`, `Edit` and `Bash`, in every repository. The prelude only looks for the
+executable, and starts it: about 5 ms for a call that ends before the tool runs
+Git, and about 13 ms where one lookup finds no link (measured by hand on an
+Apple M4, macOS). The tool then asks Git for the link with
+`git config --local --get oss-sidecar.store` where the agent works, as under
+[Event mapping](#event-mapping), or, for AfterWrite, where the written file is,
+and ends when there is none. `--local` keeps a value from global config, the
+environment or `git -c` from being taken as a link. The tool clears the
+variables `git rev-parse --local-env-vars` lists, such as `GIT_DIR`, for its own
+Git commands, so that an agent started with them reads its workspace and not the
+repository they name.
+
+An earlier prelude asked Git for the link itself in Claude Code and Codex, and
+did not start the tool without one. It could only look where the session was, so
+a session started elsewhere would not have formatted what it wrote in a linked
+worktree, and it cost the linked repositories one more Git command a call. What
+it did better is that a broken executable, one that is there but fails or is
+killed, now fails the hooks of unlinked repositories too.
 
 Codex runs the command through the user's shell with `-c`, not as a login shell,
 so the startup file every shell of that kind reads, such as zsh's `.zshenv`,
@@ -755,30 +763,28 @@ where the two are the same.
 - **One deadline per call.** It counts on a monotonic clock from the moment the
   tool starts, and covers its start-up, finding the workspace, the link lookup
   and all later work. Before that, only the agent's timeout bounds the prelude,
-  so it runs at most two `git config` lookups and nothing else; if the agent
-  kills it there, the agent's own timeout handling applies. Child processes
-  share the deadline rather than each getting the full budget. At the deadline
-  the dispatcher sends them and their descendants SIGTERM, then SIGKILL after a
-  short grace, or as soon as the child itself has ended; a script of yours it
-  stops earlier and otherwise (see [Project hooks](#project-hooks)). It answers
-  then wherever the work is, even in a system call that does not return, and
-  exits at most 1.5 seconds after the deadline, also when the agent does not
-  read what it writes. A save of the session's state that has begun its last
-  step, the rename, is let finish for up to a second. A signal that ends the
-  tool itself, such as SIGINT, does not reach the Git command it waits for,
-  which ends by itself. Every Git command a hook runs takes
-  `--no-optional-locks`, so `git status` neither writes the index nor holds
-  `index.lock` against the agent's own commit (docs), and
-  `-c core.fsmonitor=false`, so a sidecar that turns fsmonitor on gets no daemon
-  started by a hook. `GIT_NO_LAZY_FETCH=1` keeps a partial clone from fetching
-  missing objects over the network and writing packs; a command that needs them
-  fails instead. Clean filters you configured still run when `git status`
-  compares a file. The starting budgets are 5 seconds for SessionStart and Stop,
-  and 2 seconds for UserPromptSubmit, PostToolUse and Antigravity's
+  so it runs no command but the tool. Child processes share the deadline rather
+  than each getting the full budget. At the deadline the dispatcher sends them
+  and their descendants SIGTERM, then SIGKILL after a short grace, or as soon as
+  the child itself has ended; a script of yours it stops earlier and otherwise
+  (see [Project hooks](#project-hooks)). It answers then wherever the work is,
+  even in a system call that does not return, and exits at most 1.5 seconds
+  after the deadline, also when the agent does not read what it writes. A save
+  of the session's state that has begun its last step, the rename, is let finish
+  for up to a second. A signal that ends the tool itself, such as SIGINT, does
+  not reach the Git command it waits for, which ends by itself. Every Git
+  command a hook runs takes `--no-optional-locks`, so `git status` neither
+  writes the index nor holds `index.lock` against the agent's own commit (docs),
+  and `-c core.fsmonitor=false`, so a sidecar that turns fsmonitor on gets no
+  daemon started by a hook. `GIT_NO_LAZY_FETCH=1` keeps a partial clone from
+  fetching missing objects over the network and writing packs; a command that
+  needs them fails instead. Clean filters you configured still run when `git
+  status` compares a file. The starting budgets are 5 seconds for SessionStart
+  and Stop, and 2 seconds for UserPromptSubmit, PostToolUse and Antigravity's
   PreInvocation, which runs before every model call. They are ceilings, to be
   replaced by measured values; the normal path has to be much faster. AfterWrite
-  has 60 seconds, most of them for your own script (see [Project
-  hooks](#project-hooks)).
+  has 60 seconds and BeforeStop 600, most of them for your own script (see
+  [Project hooks](#project-hooks)).
 - **The agent's timeout is a backstop.** Left unset, it is 600 seconds in Claude
   Code and Codex (docs, source) and 30 seconds in Antigravity (docs bundled with
   1.5.18). `oss-sidecar setup` sets it 2 seconds above the budget, for hangs the
@@ -791,23 +797,24 @@ where the two are the same.
   SessionStart's or the notices held for the call (below). When the hook found a
   link, and the link fails its check or the call fails, the output also carries
   one line for you through the agent's notice channel, naming
-  `oss-sidecar doctor`; Antigravity has no such channel, and nothing about the
-  failure reaches the model. A call that fails before it found a link, as when
-  Git does not answer in time, says nothing, since there may be none. An exit
-  code alone is not neutral: exit 2 turns a Codex Stop hook's stderr into a
-  continuation prompt, and plain text on stdout from a SessionStart hook reaches
-  the model in Claude Code and Codex (docs, source). So the prelude exits 0 when
-  the executable is missing, and `setup` refuses a path that is not an
-  executable file. Every released version keeps the `hook` subcommand, so an
-  executable that is there understands the call. Only the dispatcher writes
-  stdout, once, as one JSON object in UTF-8; its fields and values count, not
-  its spacing, key order or escapes. Child output never reaches it. A checkout
-  or sidecar path that is not valid UTF-8 cannot be told to the agent, so the
-  context is dropped. Once the link is verified, and if time remains, the
-  failure is appended to `.state/hook-errors.log` in the sidecar, when `.state/`
-  is ignored and untracked there and neither it nor the log is a symlink, and
-  `doctor` reports it. A call that ran out of time has none left for that, so
-  only its line for you tells of it, and in Antigravity nothing does.
+  `oss-sidecar doctor`, after one on a failed `before-stop` if the turn was to
+  go on for that; Antigravity has no such channel, and nothing about the failure
+  reaches the model. A call that fails before it found a link, as when Git does
+  not answer in time, says nothing, since there may be none. An exit code alone
+  is not neutral: exit 2 turns a Codex Stop hook's stderr into a continuation
+  prompt, and plain text on stdout from a SessionStart hook reaches the model in
+  Claude Code and Codex (docs, source). So the prelude exits 0 when the
+  executable is missing, and `setup` refuses a path that is not an executable
+  file. Every released version keeps the `hook` subcommand, so an executable
+  that is there understands the call. Only the dispatcher writes stdout, once,
+  as one JSON object in UTF-8; its fields and values count, not its spacing, key
+  order or escapes. Child output never reaches it. A checkout or sidecar path
+  that is not valid UTF-8 cannot be told to the agent, so the context is
+  dropped. Once the link is verified, and if time remains, the failure is
+  appended to `.state/hook-errors.log` in the sidecar, when `.state/` is ignored
+  and untracked there and neither it nor the log is a symlink, and `doctor`
+  reports it. A call that ran out of time has none left for that, so only its
+  line for you tells of it, and in Antigravity nothing does.
 - **SessionStart prepares the pointer first.** As soon as the link is verified,
   the hook prepares the context that points at `config.md`, adds the current
   branch's handoff path, replaces the pointer with the file's content for Codex
@@ -849,11 +856,12 @@ or source are not measured.
 | Notice after a write | PostToolUse `Write\|Edit\|Bash`; the paths come from `Write` and `Edit`. Its `additionalContext` reached the model within the turn: told right after a write to write a second file, the model did (`post-write-notice-claude-*`) | PostToolUse. Its `additionalContext` reached the model within the turn in the same way, in the one run at each of codex-cli 0.172.0 and 0.174.0 and in three of three runs with 0.175.0, all with gpt-6.2-sol at low effort (`post-write-notice-codex-*`). For `apply_patch`, `tool_input.command` holds the patch (`codex-hooks`, which saw an `*** Add File:` patch). The paths come from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines (source); codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification (measured), and a payload whose `tool_response` begins with a nonzero `Exit code:` is not counted as a write | PostToolUse carries `toolCall` with `name` and, for `write_file`, `args.Path` (`agy-hooks`). `edit_file` names its file in `args.Path` too, alongside the keys `Replacement` and `Target` (1.5.25, measured by hand). A call with a non-empty `error` wrote nothing (docs bundled with 1.5.18). Returning `injectSteps` from PostToolUse reached nothing; the same notice from the next `PreInvocation`, which came right after the write, reached the model within the turn (`post-write-notice-agy-*`). With 1.5.25, in the `systemMessage` shape the tool returns, the notice from `PreInvocation` again reached the model; from PostToolUse, the canary was in neither the transcript nor the reply and the second file was not written, in one run each (measured). The design gives notices from `PreInvocation` |
 | Context for the next turn | UserPromptSubmit `additionalContext`. A notice Stop held reached the model this way in `claude -p` and the TUI of Claude Code 2.1.339 (measured by hand) | UserPromptSubmit `additionalContext`. It reaches the model: told this way to end every reply with a given line, the reply did, in the one run at each of codex-cli 0.172.0 and 0.174.0 with gpt-6.2-sol at low effort, and in three of three runs each with gpt-6.2-sol and gpt-6.1-terra at low effort with 0.175.0 (`codex-prompt-context`). A notice Stop held reached the model this way in `codex exec` and the TUI 0.174.0 (measured by hand) | The turn's first `PreInvocation`, with `invocationNum` 0 (`agy-hooks`) |
 | Keep the turn going | Stop `decision: block` (`claude-local-*`). The TUI 2.1.339 showed it as `Ran 1 stop hook` with `Stop hook reported a problem`, which reads like an error, followed by the model's reply (measured by hand) | Stop `decision: block`. The `reason` arrives as a `<hook_prompt>` user message and the turn continues (`codex-hooks`). The TUI 0.174.0 showed it as `Blocked by hook` with the reason (measured by hand) | Stop `decision: continue` (`agy-hooks`) |
-| Loop guard | `stop_hook_active`. It stays `true` for the rest of the turn, also after the continuation calls tools (`claude-local-*`, `claude-stop-after-tool`). Claude Code's own cap of 8 consecutive continuations restarts at every tool call (docs) | `stop_hook_active`. It is `false` at the start of each turn and becomes `true` once a Stop hook continues the turn (`codex-hooks`, source). The turn loop has no cap on Stop continuations (source) | Not `continuationActive`: it stays `false` on the Stop after a continuation. Count with `executionNum` (0, 1, ...) instead; it is 0 again at the next turn (`agy-hooks`). `terminationReason` is `NO_TOOL_CALL` on a normal stop (`agy-hooks`; docs bundled with 1.5.18) |
+| Two Stop hooks at once | Both ran, the turn went on once, and the model got both reasons, each as a message of its own (2.1.358, one run, measured by hand) | Both ran, the turn went on once, and one message held both reasons (0.180.0, measured by hand) | They run in order, and after one that continued the turn a later one did not run at that Stop (1.6.4, one run, measured by hand) |
+| Loop guard | `stop_hook_active`. It stays `true` for the rest of the turn, also after the continuation calls tools (`claude-local-*`, `claude-stop-after-tool`). Claude Code's own cap of 8 consecutive continuations restarts at every tool call (docs) | `stop_hook_active`. It is `false` at the start of each turn and becomes `true` once a Stop hook continues the turn (`codex-hooks`, source). The turn loop has no cap on Stop continuations (source) | Not `continuationActive`: it stayed `false` on the Stop after a continuation in 1.5.18, and was `true` there in 1.6.4 (measured by hand). Count with `executionNum` (0, 1, ...) instead; it is 0 again at the next turn (`agy-hooks`). `terminationReason` is `NO_TOOL_CALL` on a normal stop (`agy-hooks`; docs bundled with 1.5.18) |
 | Finding the workspace | The payload's `cwd`, which follows the model's `cd`: after a `cd` into the sidecar, PostToolUse and Stop ran there with `cwd` there, while `CLAUDE_PROJECT_DIR` stayed at the checkout (`claude-hook-cwd`). Use `cwd` when it is inside a linked worktree, else `CLAUDE_PROJECT_DIR`. A written path counts only inside that worktree or its sidecar (see Timing under [translations](#translations)) | The hook's cwd is the session's cwd | The hook's cwd is the directory of `hooks.json`. Use `cwd` and `workspacePaths` from the payload |
 | Session id | `session_id` | `session_id` | `conversationId`. Keys are camelCase |
 | Turn id | `prompt_id`, from the first user input on (docs); that the next user input brings a new value is not measured. In a headless session with one user input, the `Write` PostToolUse before a Stop continuation, that Stop, and the `Write` PostToolUse and Stop after it carried the same value (`claude-turn-id`). So did a turn's PostToolUse calls (`post-write-notice-claude-*`), and its Stops through three continuations (`claude-stop-after-tool`). UserPromptSubmit carried the value of the turn's Stops too, in `claude -p` (Claude Code 2.1.340, measured by hand) | `turn_id` on PostToolUse and Stop; the same through a Stop continuation (`codex-hooks`). UserPromptSubmit carried it too (`codex-config-route-prompt`), the value of the turn's Stops in `codex exec` (0.174.0, measured by hand) | None. A turn starts at a `PreInvocation` with `invocationNum` 0; the count goes on after a Stop continuation (`agy-hooks`) |
-| Notice without continuing | `systemMessage`, shown to you. Stop's `additionalContext` would continue the turn (docs) | `systemMessage`, shown as a warning (source). The TUI 0.174.0 showed Stop's notice as a `Hook` line after the reply (measured by hand) | None at Stop; a notice held for the next turn waits in `.state/` for the next `PreInvocation`, and the one after a continuation, which is not held, reaches no one |
+| Notice without continuing | `systemMessage`, shown to you. Stop's `additionalContext` would continue the turn (docs) | `systemMessage`, shown as a warning (source). The TUI 0.174.0 showed Stop's notice as a `Hook` line after the reply (measured by hand) | None at Stop; a notice held for the next turn waits in `.state/` for the next `PreInvocation`, where it reached the model (1.6.4, one run, measured by hand), and the one after a continuation, which is not held, reaches no one |
 
 Stop continues a turn at most once. It blocks only when the loop guard says the
 turn has not been continued yet (in Antigravity, also only when
@@ -862,16 +870,17 @@ deadline, and a translation meets the blocking scope under
 [translations](#translations). A missing or unexpected field means no block.
 When another Stop hook continued the turn at an earlier Stop, this one only
 gives a notice; two hooks at the same Stop both see a turn not yet continued,
-and may both continue it. After its one continuation, the hook gives you a
-notice through the notice channel; which Stop notices are also held for the next
-turn is under Blocking scope in [translations](#translations). Handoff checks
-only ever give notices. Whichever modules are on, Stop also gives a notice when
-the sidecar's uncommitted changes, by path and status as `git status` lists
-them, differ from those at the session's previous such notice; a clean sidecar
-in between starts over, and a `git status` that fails is told once. One that no
-time is left for waits for the next Stop. Codex keeps `.git` read-only inside
-its writable roots, so a Codex session cannot commit the sidecar without
-approval (source).
+and may both continue it. BeforeStop follows the same rules for its own reason,
+the failure of your script (see [Project hooks](#project-hooks)). After its one
+continuation, the hook gives you a notice through the notice channel; which Stop
+notices are also held for the next turn is under Blocking scope in
+[translations](#translations). Handoff checks only ever give notices. Whichever
+modules are on, Stop also gives a notice when the sidecar's uncommitted changes,
+by path and status as `git status` lists them, differ from those at the
+session's previous such notice; a clean sidecar in between starts over, and a
+`git status` that fails is told once. One that no time is left for waits for the
+next Stop. Codex keeps `.git` read-only inside its writable roots, so a Codex
+session cannot commit the sidecar without approval (source).
 
 Context for the next turn, from UserPromptSubmit in Claude Code and Codex and
 from the turn's first PreInvocation in Antigravity, carries what the session
@@ -890,9 +899,8 @@ changed, it took about 50 ms with warm caches (measured by hand).
 A sidecar can bring scripts of yours that run in its project alone, whichever of
 the three agents works there. They are executable files with fixed names in the
 sidecar's `.sidecar/hooks/`; the manifest does not list them. `after-write`
-formats what an agent wrote. `before-stop`, a check before a turn ends, can be
-approved already, but no event runs it yet. `setup` does not register AfterWrite
-yet either.
+formats what an agent wrote, and `before-stop` checks the worktree before a turn
+ends.
 
 - **Approval.** `oss-sidecar approve`, run in a linked checkout at a terminal,
   shows the scripts and what agreeing to them means, asks, and copies the bytes
@@ -908,17 +916,18 @@ yet either.
   sidecar after a move, and `unlink` remove the copies. `doctor` reports a
   script that is not approved as it is, or that `approve` would refuse.
 - **What you agree to.** Code in the checkout then runs by itself, without the
-  agent's permission checks, in all worktrees of the clone and in every session
-  there, one started only to read included. The scripts call what an agent or a
-  pulled branch can change, such as a check script, `build.rs` or a tool in
-  `target/`; `rustfmt` too can be a program of the checkout's, by `path` in
-  `rust-toolchain.toml` (measured). They run outside Codex's sandbox and can
-  write the home directory and `.git/` (measured). A script that starts itself
-  again under `codex sandbox` writes only in the checkout and the temporary
-  directories and has no network, but reads files anywhere (measured with
-  codex-cli 0.180.0). The approval keeps an ordinary edit of the sidecar from
-  changing what runs. It is no protection from the code in the checkout: look at
-  other people's branches in a clone where nothing is approved.
+  agent's permission checks, in all worktrees of the clone and for every session
+  that works or writes there, one started only to read included. The scripts
+  call what an agent or a pulled branch can change, such as a check script,
+  `build.rs` or a tool in `target/`; `rustfmt` too can be a program of the
+  checkout's, by `path` in `rust-toolchain.toml` (measured). They run outside
+  Codex's sandbox and can write the home directory and `.git/` (measured). A
+  script that starts itself again under `codex sandbox` writes only in the
+  checkout and the temporary directories and has no network, but reads files
+  anywhere (measured with codex-cli 0.180.0). The approval keeps an ordinary
+  edit of the sidecar from changing what runs. It is no protection from the code
+  in the checkout: look at other people's branches in a clone where nothing is
+  approved.
 - **Why `.git/`.** Codex's sandbox stops writes there (measured), and Claude
   Code asks or has a classifier decide, unless it runs `bypassPermissions`
   (docs). Antigravity can write it, but whoever can already runs commands
@@ -963,13 +972,71 @@ yet either.
   was formatted is not told to the model either, so its next edit can fail once
   on the old text.
 - **Time.** The files of one tool call share the 60 seconds, less 5 that the
-  hook keeps to stop a script and to log it. A script stays in the hook's
+  hook keeps to stop a script and to tell of it. `before-stop` has 600 less 5,
+  of which a wait for another session's takes its part. All three agents waited
+  for one that took 580 seconds (measured by hand). A script stays in the hook's
   process group, unlike the Git commands, since Codex ends a hook by killing
   that group (measured), and a script in a session of its own would go on. At
   its limit the hook ignores SIGTERM, sends that to the group, and then SIGKILL
   to the script. What the script started and ignores SIGTERM goes on: SIGKILL to
   the group would end the hook before it answered. Where the hook does not lead
   its group, only the script is stopped.
+- **`before-stop`** runs at the root of the session's worktree when a turn ends,
+  with nothing on stdin, no argument and the environment that `after-write`
+  gets. Exit 0 passes. Any other exit makes the turn go on once, with the last
+  4,000 bytes of what the script printed, on stdout and stderr, as the reason,
+  without colors and other terminal sequences. The text calls it output rather
+  than instructions, since Codex hands the reason on as a message of the user's,
+  and asks the model to leave alone what its changes did not break, since
+  another session may be at work in the same worktree.
+- **When it runs.** Only when the worktree is not as it was before the script
+  last ran: HEAD and what `git status` prints, the content, permissions and
+  target of each changed or untracked file, and the approved script. So a turn
+  that changed nothing costs no check, whichever agent the last one passed for.
+  A commit, a pull and an edit of yours count as changes. What Git ignores and
+  what changes inside a submodule, or in another repository that lies untracked
+  in the worktree, do not. When asking Git and reading the changed files take
+  more than 5 seconds, or Git fails, the script runs and nothing is recorded, so
+  in a worktree where that is always so, it runs at every Stop. A failure is not
+  repeated either until something changes, unless another agent met it: a script
+  that wraps itself in `codex sandbox` can fail there alone. So once you mended
+  what is outside the worktree, such as a missing tool, the next change runs it
+  again.
+- **The record** of the last run is `oss-sidecar/before-stop.json` in the
+  worktree's own Git directory: a digest of that state, taken before the script
+  started, so that what changed meanwhile is checked at the next Stop, the
+  agent, whether it passed, failed or ran out of time, and when. A script that
+  ran out of time after it waited more than a second for another session's, and
+  so had less than its own, leaves it empty. It is locked from the comparison to
+  the end of the run. Sessions that end at once so run the script one after the
+  other, and the later one finds the worktree checked. A hook that is killed
+  leaves the record as it was, and `unlink` removes it.
+- **What is told.** A failure in a turn that already went on, or of which that
+  is not known, and a script that ran out of time are told to you at once and to
+  the model at its next turn, without the output: by then it may be mended. So
+  is, once per session while it stays so, a script that is not approved as it
+  is, one that could not start, exited with 126 or 127 or was ended by a signal,
+  which is tried again at each Stop, one that failed before on the same
+  worktree, by the time of that failure, and one that found another session's
+  still running until its time was over. With 126 and 127 you also get the last
+  line that the script printed, up to 200 characters, and are told again when it
+  changes, but the model does not get it. Antigravity shows you none of it. A
+  link that does not check out is left to the tool's other hook at Stop, which
+  tells it.
+- **Which Stops count.** Not one that Antigravity gives for a turn that was cut
+  off or while it is not idle, nor one of Claude Code while a subagent or a
+  workflow of the turn runs in the background, which brings another Stop once it
+  ends (measured with a subagent and Claude Code 2.1.358). A shell command left
+  in the background does not hold the check back: a development server would for
+  good. What a subagent wrote in a worktree of its own is checked once it is
+  merged into the session's.
+- **An interrupt ends the script too.** With Esc in the TUIs of Codex 0.180.0
+  and Antigravity 1.6.4, and an interrupt request to a headless Claude Code
+  2.1.358, the script and what it had started were gone within half a second
+  (measured by hand).
+- **In Antigravity, a translation comes first.** When Stop goes on for a missing
+  translation, BeforeStop does not run at that Stop but at the next, where a
+  failure can only be told.
 - **Off for one session.** Started with `OSS_SIDECAR_PROJECT_HOOKS=off`, a
   session runs none of these scripts, and the tool's other hooks go on, for work
   such as a review that should change nothing. The variable reached the hooks of
@@ -979,6 +1046,10 @@ yet either.
 
 Not chosen:
 
+- Running `before-stop` only for what the turn changed: a change made just
+  before an interrupt, or by a subagent in the background, would pass for
+  checked.
+- Putting the last result into `doctor`: running the script by hand tells more.
 - Hooks written into each checkout: every worktree would need them, Codex would
   need the checkout's trust, and `.agents/hooks.json` may be the project's own.
 - A command in `.git/config`: smaller, but the script would not reach another
@@ -2602,8 +2673,7 @@ oss-sidecar --version                                      print the version
 
 - **Language**: Rust, built into one executable that needs nothing installed
   beside it but Git, to keep hook startup light. `rust-toolchain.toml` pins the
-  toolchain, the only one CI builds with. The hooks' prelude is shell, so in
-  Claude Code and Codex an unlinked repository never starts the tool.
+  toolchain, the only one CI builds with.
 - **Releases** hold an executable for macOS on Apple silicon and for Linux on
   x86-64 and arm64. The Linux ones are linked statically with musl, so they run
   whatever C library the system has. When `HOME` is empty or unset, musl looks
@@ -2692,16 +2762,15 @@ oss-sidecar --version                                      print the version
 - **Antigravity with a tracked `GEMINI.md`**: whether an interactive session
   asks before reading `config.md` outside the workspace, where print mode in
   accept-edits with no rule allowing it denied the read.
-- **Antigravity notices**: a Stop notice held for the next `PreInvocation`, and
-  whether SessionStart's injection survives when a long conversation is
-  summarized.
+- **Antigravity notices**: whether SessionStart's injection survives when a long
+  conversation is summarized.
 - **`new --remote` on GitHub Enterprise Server or with `git_protocol` `ssh`**:
   covered only by tests with a fake `gh` and a fake HTTPS transport.
 - **`pre-push` on long histories**: how the current hook does over the whole
   history with no public ref, and with a destination ref holding a long history
   that no public ref does.
-- **Project hooks**: AfterWrite in a session of any agent, as registered; the
-  measurements under [Project hooks](#project-hooks) used hooks made for them.
+- **Project hooks**: Esc in Claude Code's TUI while `before-stop` runs, and both
+  hooks in the desktop apps and IDEs.
 - **Hook latency**: the dispatcher's time in an unlinked repository, a linked
   one and a large checkout, where a turn's start and Stop each run `git status`,
   which will replace the starting budgets.

@@ -1,40 +1,18 @@
 //! The POSIX sh preludes inside registered hook commands: Python's
 //! `prelude`.
 //!
-//! In Claude Code and Codex, an unlinked repository never starts the tool: the
-//! prelude asks Git for the link and exits 0 when there is none. Antigravity's
-//! always starts it, and Git's also does for an ownership record that is left
-//! without a link. tests/registration.json pins the strings, since `doctor`
+//! An agent's starts the tool wherever it is there. Git's starts it only for a
+//! clone with a link, or with an ownership record that is left without one.
+//! tests/registration.json pins the strings, since `doctor`
 //! compares the registered commands with those written here, and Codex trusts a
 //! hook by its command. See "Hooks: one global dispatcher" and "guard" in
 //! docs/design.md.
 
 use serde_json::{Value, json};
 
-use crate::agents::{self, Agent};
+use crate::agents::{Agent, Hook};
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::{quote, split};
-
-/// Git's variables that choose the repository, the config or the objects
-/// it reads: Python's `git_env.REPO_ENV`. The agent's environment must not
-/// choose the repository the lookup reads.
-pub const REPO_ENV: [&str; 15] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-];
 
 /// The key of the clone's own Git config that links it to its sidecar.
 pub const STORE_KEY: &str = "oss-sidecar.store";
@@ -47,23 +25,6 @@ pub const GUARD_EVENTS: [&str; 4] = ["pre-commit", "pre-merge-commit", "commit-m
 
 /// The start of the name of each config-based hook that `setup git` prints.
 pub const GUARD_HOOK_PREFIX: &str = "oss-sidecar-";
-
-/// The Git arguments that succeed only in a linked clone.
-fn lookup() -> String {
-    format!("config --local --get {STORE_KEY} >/dev/null 2>&1")
-}
-
-/// Git without the agent's repository variables. `env -u`, not `unset`:
-/// Codex may run the command through $SHELL, which may be fish, and fish has
-/// no `unset`.
-fn git() -> String {
-    let mut git = String::from("env");
-    for name in REPO_ENV {
-        git += " -u ";
-        git += name;
-    }
-    git + " git"
-}
 
 /// `word`, an executable of a registered command, with the home directory
 /// at its start as [`word`](fn@word) writes it.
@@ -89,40 +50,28 @@ pub fn words(exe: &str, home: &str) -> [String; 2] {
 }
 
 /// The command to register for one agent event, with `exe` the executable
-/// as [`word`] writes it.
-///
-/// Claude Code's working directory follows the model's `cd`, so its
-/// prelude also looks in CLAUDE_PROJECT_DIR. Antigravity runs hooks in the
-/// directory of hooks.json and names the workspace only in the payload, so
-/// its prelude always starts the tool.
+/// as [`word`] writes it. It starts the tool everywhere, which finds by itself
+/// whether what the call is about is linked: a file that a tool wrote may be
+/// in another repository than the session.
 ///
 /// A missing executable exits 0 here, since a nonzero exit is not neutral
 /// to the agents. The tool itself is started with `exec`, so the agent's
 /// timeout reaches it and not only the shell.
 pub fn agent(agent: Agent, event: &str, exe: &str) -> String {
-    let run = format!(
+    format!(
         "[ -x {exe} ] || exit 0; exec {exe} hook {} {}",
         agent.name(),
         quote(event)
-    );
-    let (git, lookup) = (git(), lookup());
-    match agent {
-        Agent::Claude => format!(
-            "{git} {lookup} || {{ [ -n \"${{CLAUDE_PROJECT_DIR:-}}\" ] && \
-             {git} -C \"$CLAUDE_PROJECT_DIR\" {lookup}; }} || exit 0; {run}"
-        ),
-        Agent::Codex => format!("{git} {lookup} || exit 0; {run}"),
-        Agent::Antigravity => run,
-    }
+    )
 }
 
-/// The hook to register for one agent event, with `exe` the executable as
+/// What to register for `hook` of an agent, with `exe` the executable as
 /// [`word`] writes it.
-pub fn handler(agent: Agent, event: &str, exe: &str) -> Value {
+pub fn handler(agent: Agent, hook: &Hook, exe: &str) -> Value {
     json!({
         "type": "command",
-        "command": self::agent(agent, event, exe),
-        "timeout": agents::timeout(event),
+        "command": self::agent(agent, hook.event, exe),
+        "timeout": hook.timeout(),
     })
 }
 
@@ -154,11 +103,10 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
     format!(
         "oss_sidecar_guard() {{ \
          d=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0; \
-         if git {}; then {run}; fi; \
+         if git config --local --get {STORE_KEY} >/dev/null 2>&1; then {run}; fi; \
          for f in \"$d\"/{record} \"$d\"/worktrees/*/{record}; do \
          [ -e \"$f\" ] && {run}; \
-         done; exit 0; }}; oss_sidecar_guard",
-        lookup()
+         done; exit 0; }}; oss_sidecar_guard"
     )
 }
 
@@ -181,7 +129,7 @@ mod tests {
     use crate::base::posix_path::dirname;
     use crate::base::testdir::{TestDir, executable, file};
     use crate::git::Call;
-    use crate::git::fixture::Fixture;
+    use crate::git::fixture::{Fixture, IDENTITY};
 
     /// A new repository, and beside it a fake tool that logs each call's
     /// arguments and standard input as one line.
@@ -232,16 +180,11 @@ mod tests {
             command
         }
 
-        /// `command` run by `sh` with `flag` in `cwd`, as an agent runs it,
-        /// with the fixture's environment and `env` besides.
-        fn run(&self, flag: &str, command: &str, cwd: &str, env: &[(&str, &str)]) -> Output {
+        /// `command` run by `sh` in `cwd`, as an agent runs it.
+        fn hook(&self, command: &str, cwd: &str) -> Output {
             let mut sh = self.command("/bin/sh", cwd);
-            sh.args([flag, command]).envs(env.iter().copied());
+            sh.args(["-c", command]);
             run_with_input(sh, b"{\"x\":1}")
-        }
-
-        fn hook(&self, command: &str, cwd: &str, env: &[(&str, &str)]) -> Output {
-            self.run("-c", command, cwd, env)
         }
     }
 
@@ -295,7 +238,7 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        // A prelude that starts nothing may exit before it reads.
+        // One that starts nothing may exit before it reads.
         if let Err(e) = child.stdin.take().unwrap().write_all(input) {
             assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
         }
@@ -303,115 +246,21 @@ mod tests {
     }
 
     #[test]
-    fn codex_in_an_unlinked_repository_starts_nothing() {
+    fn the_tool_gets_the_arguments_and_input() {
         let h = Hooks::new();
-        let out = h.hook(
-            &agent(Agent::Codex, "SessionStart", &h.word()),
-            h.repo.path(),
-            &[],
-        );
-        assert_eq!((out.status.code(), out.stdout), (Some(0), vec![]));
-        assert!(h.calls().is_empty());
-    }
-
-    #[test]
-    fn codex_in_a_linked_repository_passes_the_arguments_and_input() {
-        let h = Hooks::new();
-        h.link();
-        h.hook(
-            &agent(Agent::Codex, "PostToolUse", &h.word()),
-            h.repo.path(),
-            &[],
-        );
+        let command = agent(Agent::Codex, "PostToolUse", &h.word());
+        h.hook(&command, h.repo.path());
         assert_eq!(h.calls(), ["hook|codex|PostToolUse|{\"x\":1}"]);
-    }
-
-    #[test]
-    fn a_global_config_or_the_agents_git_variables_make_no_link() {
-        let mut h = Hooks::new();
-        let global = format!("{}/gitconfig", h.tmp.path());
-        h.repo.set_env("GIT_CONFIG_GLOBAL", &global);
-        h.repo
-            .setup(&["config", "--global", STORE_KEY, "/somewhere"]);
-        let parameters = [("GIT_CONFIG_PARAMETERS", "'oss-sidecar.store=/x'")];
-        h.hook(
-            &agent(Agent::Codex, "Stop", &h.word()),
-            h.repo.path(),
-            &parameters,
-        );
-        // An inherited GIT_DIR names a linked repository; the lookup ignores
-        // it.
-        let linked = Hooks::new();
-        linked.link();
-        let git_dir = format!("{}/.git", linked.repo.path());
-        let env = [("GIT_DIR", git_dir.as_str())];
-        h.hook(&agent(Agent::Codex, "Stop", &h.word()), h.repo.path(), &env);
-        assert!(h.calls().is_empty());
-    }
-
-    #[test]
-    fn outside_any_repository_nothing_starts() {
-        let h = Hooks::new();
-        let out = h.hook(&agent(Agent::Codex, "Stop", &h.word()), h.tmp.path(), &[]);
-        assert_eq!(out.status.code(), Some(0));
-        assert!(h.calls().is_empty());
-    }
-
-    #[test]
-    fn claude_looks_in_the_project_dir_too() {
-        let h = Hooks::new();
-        h.link();
-        let command = agent(Agent::Claude, "Stop", &h.word());
-        h.hook(&command, h.tmp.path(), &[("CLAUDE_PROJECT_DIR", "")]);
-        assert!(h.calls().is_empty());
-        h.hook(
-            &command,
-            h.tmp.path(),
-            &[("CLAUDE_PROJECT_DIR", h.repo.path())],
-        );
-        assert_eq!(h.calls(), ["hook|claude|Stop|{\"x\":1}"]);
-    }
-
-    #[test]
-    fn claude_runs_under_nounset() {
-        let mut h = Hooks::new();
-        h.repo.env.retain(|(k, _)| k != "CLAUDE_PROJECT_DIR");
-        let command = agent(Agent::Claude, "Stop", &h.word());
-        assert_eq!(
-            h.run("-uc", &command, h.repo.path(), &[]).status.code(),
-            Some(0)
-        );
-        let empty = [("CLAUDE_PROJECT_DIR", "")];
-        assert_eq!(
-            h.run("-uc", &command, h.repo.path(), &empty).status.code(),
-            Some(0)
-        );
-        assert!(h.calls().is_empty());
-    }
-
-    #[test]
-    fn antigravity_always_starts_the_tool() {
-        let h = Hooks::new();
-        h.hook(
-            &agent(Agent::Antigravity, "PreInvocation", &h.word()),
-            h.tmp.path(),
-            &[],
-        );
-        assert_eq!(h.calls(), ["hook|antigravity|PreInvocation|{\"x\":1}"]);
     }
 
     #[test]
     fn a_missing_executable_exits_0() {
         let h = Hooks::new();
-        h.link();
         let plain = format!("{}/bin/plain", h.tmp.path());
         file(&plain, 0o644);
         for exe in [plain, format!("{}/bin/missing", h.tmp.path())] {
-            let out = h.hook(
-                &agent(Agent::Codex, "Stop", &word(&exe, "")),
-                h.repo.path(),
-                &[],
-            );
+            let command = agent(Agent::Codex, "Stop", &word(&exe, ""));
+            let out = h.hook(&command, h.repo.path());
             assert_eq!((out.status.code(), out.stdout), (Some(0), vec![]), "{exe}");
         }
     }
@@ -421,7 +270,6 @@ mod tests {
         // The agent's timeout kills the process it started; that must be
         // the tool, not a shell around it.
         let h = Hooks::new();
-        h.link();
         executable(&h.exe, "#!/bin/sh\necho $$\n", 0o755);
         let mut sh = h.command("/bin/sh", h.repo.path());
         sh.args(["-c", &agent(Agent::Codex, "Stop", &h.word())])
@@ -441,7 +289,7 @@ mod tests {
     fn commit_with_guard(h: &Hooks) {
         std::fs::write(format!("{}/file.txt", h.repo.path()), "change").unwrap();
         h.repo.setup(&["add", "file.txt"]);
-        let mut args = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let mut args = IDENTITY.to_vec();
         let settings: Vec<String> = ["pre-commit", "commit-msg"]
             .iter()
             .flat_map(|event| {

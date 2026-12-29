@@ -4,10 +4,12 @@
 //! The call always exits 0 and writes stdout once, with one JSON object. On
 //! an error or at the deadline it writes `{}`, or what the call prepared
 //! so far, and, where a link exists, one notice for the user that names
-//! `oss-sidecar doctor`. Nothing about a failure reaches the
-//! model. The watchdog of [`Watch`] ends the call at its deadline. See
-//! "Hooks: one global dispatcher" and "Injected context" in docs/design.md.
+//! `oss-sidecar doctor`, after that of a failed check for which the turn would
+//! have gone on. Nothing about a failure reaches the model. The watchdog of
+//! [`Watch`] ends the call at its deadline. See "Hooks: one global dispatcher"
+//! and "Injected context" in docs/design.md.
 
+mod before_stop;
 mod events;
 mod project;
 pub mod repair;
@@ -27,7 +29,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use crate::NAME;
-use crate::agents::{self, AFTER_WRITE, Agent};
+use crate::agents::{AFTER_WRITE_EVENT, Agent, BEFORE_STOP_EVENT, Hook};
 use crate::base::json::loads_payload;
 use crate::base::posix_path;
 use crate::base::text::one_line;
@@ -56,10 +58,18 @@ pub(crate) struct Call<'w> {
     pub store: Option<String>,
     pub context: Vec<String>,
     pub notices: Vec<String>,
-    /// At Stop, why the turn goes on, for the model: given only once the
-    /// session's state is saved, never with a failure.
-    block: Option<String>,
+    /// At Stop, what makes the turn go on.
+    block: Option<Block>,
     watch: &'w Watch,
+}
+
+/// What makes a turn go on at Stop, unless the call fails.
+struct Block {
+    /// Why, for the model. One that rests on the session's state being saved
+    /// comes by [`Call::give_saved`].
+    reason: String,
+    /// What the user is told in its place when the call fails.
+    instead: Option<String>,
 }
 
 impl Call<'_> {
@@ -79,6 +89,10 @@ impl Call<'_> {
     /// The output, given the failure that ended the call, if any.
     fn output(&self, failure: Option<&str>) -> Vec<u8> {
         let mut notices = self.notices.clone();
+        let mut block = self.block.as_ref();
+        if failure.is_some() {
+            notices.extend(block.take().and_then(|block| block.instead.clone()));
+        }
         if let Some(failure) = failure.filter(|_| self.linked) {
             let failure = one_line(failure);
             notices.push(format!(
@@ -86,8 +100,8 @@ impl Call<'_> {
             ));
         }
         let context = self.context.join("\n");
-        let block = self.block.as_deref().filter(|_| failure.is_none());
-        let out = self.agent.render(&self.event, &context, &notices, block);
+        let reason = block.map(|block| block.reason.as_str());
+        let out = self.agent.render(&self.event, &context, &notices, reason);
         rendered(&out)
     }
 
@@ -119,7 +133,10 @@ impl Call<'_> {
         };
         self.context.extend(context);
         self.notices.extend(notices);
-        self.block = block;
+        self.block = block.map(|reason| Block {
+            reason,
+            instead: None,
+        });
         self.publish();
         self.publish_saved();
         given
@@ -157,14 +174,18 @@ fn rendered(out: &Value) -> Vec<u8> {
 /// `hook`, and exits 0. `started` is when the process started, from which
 /// the call's time counts.
 pub fn main(started: Instant, args: &[OsString]) -> ! {
-    let call = match args {
-        [agent, event] => Agent::named(agent).zip(event.to_str()),
+    let known = match args {
+        [agent, event] => Agent::named(agent).and_then(|agent| {
+            let hook = agent.hook(event.to_str()?)?;
+            Some((agent, hook))
+        }),
         _ => None,
     };
-    let Some((agent, event)) = call else {
+    let Some((agent, hook)) = known else {
         Watch::new(started).finish(b"{}\n");
     };
-    let watch = Arc::new(Watch::new(started + budget(event)));
+    let event = hook.event;
+    let watch = Arc::new(Watch::new(started + budget(&hook)));
     if watch.start().is_err() {
         // No deadline can be kept.
         watch.finish(b"{}\n");
@@ -198,9 +219,9 @@ fn panicked(why: &(dyn Any + Send)) -> String {
     }
 }
 
-/// The time a call for `event` may take. A debug build takes it from
+/// The time a call of `hook` may take. A debug build takes it from
 /// `OSS_SIDECAR_HOOK_BUDGET_MS` when that is set, for the tests.
-fn budget(event: &str) -> Duration {
+fn budget(hook: &Hook) -> Duration {
     #[cfg(debug_assertions)]
     if let Some(millis) = std::env::var("OSS_SIDECAR_HOOK_BUDGET_MS")
         .ok()
@@ -208,23 +229,19 @@ fn budget(event: &str) -> Duration {
     {
         return Duration::from_millis(millis);
     }
-    agents::budget(event)
+    hook.budget
 }
 
 fn dispatch(call: &mut Call, git: &Git, env: &[(OsString, OsString)]) -> Result<()> {
     let payload = read_payload()?;
-    if call.event == AFTER_WRITE {
-        return project::after_write(call, &payload, git, env, &posix_path::abspath(".")?);
-    }
-    if !call.agent.events().contains(&call.event.as_str()) {
-        return Ok(());
-    }
     let cwd = posix_path::abspath(".")?;
-    if call.event == "SessionStart" {
-        session_start::run(call, &payload, git, env, &cwd)
-    } else {
-        events::run(call, &payload, git, env, &cwd)
-    }
+    let run = match call.event.as_str() {
+        "SessionStart" => session_start::run,
+        AFTER_WRITE_EVENT => project::after_write,
+        BEFORE_STOP_EVENT => before_stop::run,
+        _ => events::run,
+    };
+    run(call, &payload, git, env, &cwd)
 }
 
 /// The payload on stdin: a JSON object, or nothing at all.
@@ -325,6 +342,30 @@ mod tests {
         call.take_back(given);
         assert_eq!(decision(&watch.published().0), None);
         assert_eq!(decision(&call.output(None)), None);
+    }
+
+    #[test]
+    fn a_failed_call_tells_what_the_turn_would_have_gone_on_for() {
+        let watch = Watch::new(Instant::now());
+        let mut call = Call::new(Agent::Claude, BEFORE_STOP_EVENT, &watch);
+        call.linked = true;
+        call.block = Some(Block {
+            reason: "go on".into(),
+            instead: Some("the check failed".into()),
+        });
+        call.publish();
+        let read = |out: &[u8]| -> Value { serde_json::from_slice(out).unwrap() };
+        for out in [watch.published().0, call.output(Some("boom"))] {
+            let out = read(&out);
+            let notices = out["systemMessage"].as_str().unwrap();
+            assert!(notices.starts_with("the check failed\n"), "{notices}");
+            assert_eq!(out.get("decision"), None);
+        }
+        let out = read(&call.output(None));
+        assert_eq!(
+            out,
+            serde_json::json!({"decision": "block", "reason": "go on"})
+        );
     }
 
     #[test]

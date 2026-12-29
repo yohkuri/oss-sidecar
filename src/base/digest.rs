@@ -6,11 +6,27 @@ use sha2::{Digest, Sha256};
 
 /// The digest of `data`.
 pub fn sha256(data: &[u8]) -> String {
-    let mut digest = String::with_capacity(64);
-    for byte in Sha256::digest(data) {
-        write!(digest, "{byte:02x}").expect("a string takes any text");
+    let mut digester = Digester::default();
+    digester.add(data);
+    digester.finish()
+}
+
+/// Makes the digest of data that comes in parts.
+#[derive(Default)]
+pub struct Digester(Sha256);
+
+impl Digester {
+    pub fn add(&mut self, data: &[u8]) {
+        self.0.update(data);
     }
-    digest
+
+    pub fn finish(self) -> String {
+        let mut digest = String::with_capacity(64);
+        for byte in self.0.finalize() {
+            write!(digest, "{byte:02x}").expect("a string takes any text");
+        }
+        digest
+    }
 }
 
 /// Whether `text` is a digest in that form.

@@ -9,7 +9,7 @@ use crate::base::posix_path::{dirname, join, realpath};
 /// directory itself, or where a `gitdir:` file leads. None when there is no
 /// marker or it cannot be read.
 pub fn git_dir_from_marker(top: &str) -> Option<String> {
-    let dot = join(top, ".git");
+    let dot = realpath(&join(top, ".git")).ok()?;
     if fs::metadata(&dot).ok()?.is_dir() {
         return Some(dot);
     }
@@ -49,7 +49,13 @@ mod tests {
     fn a_directory_is_the_git_directory() {
         let dir = TestDir::new();
         fs::create_dir_all(dir.at("wt/.git")).unwrap();
-        assert_eq!(git_dir_from_marker(&dir.at("wt")), Some(dir.at("wt/.git")));
+        let real = fs::canonicalize(dir.at("wt/.git")).unwrap();
+        let real = real.to_str().map(str::to_owned);
+        assert_eq!(git_dir_from_marker(&dir.at("wt")), real);
+        // Also where a symlink leads to it.
+        fs::create_dir(dir.at("other")).unwrap();
+        symlink("../wt/.git", dir.at("other/.git")).unwrap();
+        assert_eq!(git_dir_from_marker(&dir.at("other")), real);
         assert_eq!(git_dir_from_marker(&dir.at("none")), None);
     }
 

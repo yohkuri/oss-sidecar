@@ -1,7 +1,9 @@
-//! AfterWrite: runs the `after-write` that the sidecar brings, as the user
-//! approved it, for each file that a tool call wrote.
+//! The scripts that the sidecar brings, as the user approved them: what
+//! AfterWrite and BeforeStop share, and AfterWrite, which runs `after-write`
+//! for each file that a tool call wrote. BeforeStop is in
+//! [`super::before_stop`].
 //!
-//! The script gets the file's content on its stdin and prints what the file
+//! `after-write` gets the file's content on its stdin and prints what the file
 //! should hold. It never writes the file itself: what it printed takes the
 //! file's place only if the file still holds what the script got. A script
 //! that fails, or prints nothing, leaves the file as it is and nothing is
@@ -19,20 +21,108 @@ use serde_json::{Map, Value};
 
 use super::workspace::{Found, find_link, home, verify, written_files};
 use super::{Call, Result, log};
+use crate::agents::Agent;
 use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
 use crate::base::posix_path::{basename, dirname, join};
 use crate::connection::{codex, settings};
 use crate::fsx::{Component, Dir, Edit, FileType, path_kind};
 use crate::git::{Git, environment_fetching};
-use crate::rt::script::{self, Script};
+use crate::rt::Deadline;
+use crate::rt::script::{self, End, Script, Streams};
 
 /// Turns the project's hooks off for a session that is started with it as
 /// `off`, such as one that only reviews.
 const SWITCH: &str = "OSS_SIDECAR_PROJECT_HOOKS";
 /// Tells the script which agent the call is from.
 const AGENT: &str = "OSS_SIDECAR_AGENT";
-const OUT_OF_TIME: &str = "ran out of time";
+
+/// Whether the session was started without the project's hooks.
+pub(super) fn off(env: &[(OsString, OsString)]) -> bool {
+    var(env, SWITCH).is_some_and(|switch| switch == "off")
+}
+
+/// The sidecar that the link of the worktree `found` leads to, for one of its
+/// scripts: None when it needs a newer tool, and when the link does not check
+/// out, which a notice then tells.
+pub(super) fn sidecar(
+    call: &mut Call,
+    git: &Git,
+    env: &[(OsString, OsString)],
+    found: &Found,
+) -> Result<Option<String>> {
+    call.linked = true;
+    call.publish();
+    let linked = verify(call, git, &home(env)?, found)?;
+    let target = linked.map(|linked| linked.target);
+    let known = target.filter(|target| !target.manifest.newer());
+    Ok(known.map(|target| target.store))
+}
+
+/// An approved script, to run in a worktree.
+pub(super) struct Runner {
+    /// Its name.
+    name: &'static str,
+    /// The approved copy.
+    program: String,
+    /// The worktree's root, where it runs.
+    pub top: String,
+    /// The sidecar that it came from.
+    pub store: String,
+    /// The script's environment.
+    env: Vec<(OsString, OsString)>,
+    /// The common Git directory, in whose [`OWN`] the files for its streams
+    /// and its result are made.
+    common_dir: String,
+}
+
+impl Runner {
+    /// The approved copy of `name`, for the worktree `found` and `agent`, if
+    /// there is one that runs. `store` is the sidecar.
+    pub fn new(agent: Agent, found: &Found, store: String, name: &'static str) -> Option<Runner> {
+        let program = approval::runnable(&found.common_dir, name)?;
+        // The user's own, without what the tool sets for its own Git
+        // commands.
+        let mut env = environment_fetching();
+        env.push((AGENT.into(), agent.name().into()));
+        Some(Runner {
+            name,
+            program,
+            top: found.top.clone(),
+            store,
+            env,
+            common_dir: found.common_dir.clone(),
+        })
+    }
+
+    /// Whether the approval still holds: the sidecar has the script, and the
+    /// clone the copy.
+    pub fn in_force(&self) -> bool {
+        approval::still_offered(&self.store, self.name)
+            && approval::runnable(&self.common_dir, self.name).is_some()
+    }
+
+    /// What the approved copy holds.
+    pub fn content(&self) -> io::Result<Vec<u8>> {
+        std::fs::read(&self.program)
+    }
+
+    /// The directory for the files of its streams, and of its result.
+    pub fn own(&self) -> io::Result<Dir> {
+        Dir::open_under(&self.common_dir, &[OWN], None)
+    }
+
+    pub fn run(&self, deadline: &Deadline, args: &[&str], streams: Streams) -> io::Result<End> {
+        let script = Script {
+            program: &self.program,
+            args,
+            cwd: &self.top,
+            env: &self.env,
+            streams,
+        };
+        script::run(deadline, script)
+    }
+}
 
 /// Formats each file that the tool call in `payload` wrote, in the worktree
 /// that the file is in, wherever the session is.
@@ -43,7 +133,7 @@ pub(super) fn after_write(
     env: &[(OsString, OsString)],
     cwd: &str,
 ) -> Result<()> {
-    if var(env, SWITCH).is_some_and(|switch| switch == "off") {
+    if off(env) {
         return Ok(());
     }
     let agent = call.agent;
@@ -63,7 +153,7 @@ pub(super) fn after_write(
                 continue;
             }
         };
-        if let Err(why) = formatter.format(git, file) {
+        if let Err(why) = format(formatter, git, file) {
             let why = format!("{AFTER_WRITE} for {file}: {why}");
             let _ = log(git, &formatter.store, agent, &call.event, &why);
             if script::out_of_time(git.deadline()) {
@@ -82,9 +172,9 @@ fn find<'f>(
     call: &mut Call,
     git: &Git,
     env: &[(OsString, OsString)],
-    known: &'f mut BTreeMap<String, Option<Formatter>>,
+    known: &'f mut BTreeMap<String, Option<Runner>>,
     file: &str,
-) -> Result<Option<&'f Formatter>> {
+) -> Result<Option<&'f Runner>> {
     let Some(found) = find_link(git, &[dirname(file).to_owned()])? else {
         return Ok(None);
     };
@@ -102,129 +192,91 @@ fn find<'f>(
     Ok(formatter.as_ref())
 }
 
-/// The approved `after-write` of a worktree.
-struct Formatter {
-    program: String,
-    /// The worktree's root, where it runs.
-    top: String,
-    /// The common Git directory, in whose [`OWN`] the files for its streams
-    /// and its result are made.
-    common_dir: String,
-    /// The sidecar, where failures are logged.
-    store: String,
-    /// The script's environment.
-    env: Vec<(OsString, OsString)>,
-}
-
-/// The formatter of the worktree `found`: None without an approved one, when
-/// the sidecar needs a newer tool, and when the link does not check out,
-/// which a notice then tells.
+/// The approved `after-write` of the worktree `found`, if any is to run.
 fn formatter(
     call: &mut Call,
     git: &Git,
     env: &[(OsString, OsString)],
     found: &Found,
-) -> Result<Option<Formatter>> {
+) -> Result<Option<Runner>> {
     // First, since most calls end here.
-    let Some(program) = approval::runnable(&found.common_dir, AFTER_WRITE) else {
-        return Ok(None);
-    };
-    call.linked = true;
-    call.publish();
-    let Some(linked) = verify(call, git, &home(env)?, found)? else {
-        return Ok(None);
-    };
-    let target = linked.target;
-    if target.manifest.newer() {
+    if approval::runnable(&found.common_dir, AFTER_WRITE).is_none() {
         return Ok(None);
     }
-    // The user's own, without what the tool sets for its own Git commands.
-    let mut env = environment_fetching();
-    env.push((AGENT.into(), call.agent.name().into()));
-    Ok(Some(Formatter {
-        program,
-        top: found.top.clone(),
-        common_dir: found.common_dir.clone(),
-        store: target.store,
-        env,
-    }))
+    let Some(store) = sidecar(call, git, env, found)? else {
+        return Ok(None);
+    };
+    Ok(Runner::new(call.agent, found, store, AFTER_WRITE))
 }
 
-impl Formatter {
-    /// Puts what the script makes of `file` in its place. An error is why
-    /// the script could not do its work, not that it failed.
-    fn format(&self, git: &Git, file: &str) -> std::result::Result<(), String> {
-        let failed = |e: io::Error| e.to_string();
-        let own = Dir::open_under(&self.common_dir, &[OWN], None).map_err(failed)?;
-        // It was a real path: a symlink on the way took the place of a
-        // directory since, and is not followed.
-        let parent = dirname(file);
-        // Git may write the root in another case than the file has it.
-        let below = parent.strip_prefix(&self.top);
-        let (root, below) = below.map_or(("/", parent), |below| (&self.top, below));
-        let parents = below.split('/').filter(|name| !name.is_empty());
-        let parents: Vec<Component> = parents.map(Component::of).collect();
-        let dir = Dir::open_under(root, &parents, None).map_err(failed)?;
-        let change = |content: Option<&[u8]>| {
-            let Some(content) = content else {
-                return (Edit::Keep, Ok(()));
-            };
-            match self.run(git, &own, file, content) {
-                Ok(edit) => (edit, Ok(())),
-                Err(why) => (Edit::Keep, Err(why)),
-            }
+/// Puts what the script makes of `file` in its place. An error is why the
+/// script could not do its work, not that it failed.
+fn format(formatter: &Runner, git: &Git, file: &str) -> std::result::Result<(), String> {
+    let failed = |e: io::Error| e.to_string();
+    let own = formatter.own().map_err(failed)?;
+    // It was a real path: a symlink on the way took the place of a directory
+    // since, and is not followed.
+    let parent = dirname(file);
+    // Git may write the root in another case than the file has it.
+    let below = parent.strip_prefix(&formatter.top);
+    let (root, below) = below.map_or(("/", parent), |below| (&formatter.top, below));
+    let parents = below.split('/').filter(|name| !name.is_empty());
+    let parents: Vec<Component> = parents.map(Component::of).collect();
+    let dir = Dir::open_under(root, &parents, None).map_err(failed)?;
+    let change = |content: Option<&[u8]>| {
+        let Some(content) = content else {
+            return (Edit::Keep, Ok(()));
         };
-        dir.edit_from(&own, Component::of(basename(file)), change)
-            .map_err(failed)?
-    }
-
-    /// What the script makes of `file`, which holds `content`: nothing when
-    /// it fails or prints nothing, or when the sidecar has none by now.
-    fn run(
-        &self,
-        git: &Git,
-        own: &Dir,
-        file: &str,
-        content: &[u8],
-    ) -> std::result::Result<Edit, String> {
-        if !approval::still_offered(&self.store, AFTER_WRITE) {
-            return Ok(Edit::Keep);
+        match formatted(formatter, &own, git, file, content) {
+            Ok(edit) => (edit, Ok(())),
+            Err(why) => (Edit::Keep, Err(why)),
         }
-        let failed = |e: io::Error| format!("could not run: {e}");
-        let unnamed = || own.unnamed().map_err(failed);
-        let (mut stdin, stdout, stderr) = (unnamed()?, unnamed()?, unnamed()?);
-        let given = stdin.write_all(content).and_then(|()| stdin.rewind());
-        given.map_err(failed)?;
-        let script = Script {
-            program: &self.program,
-            args: &[file],
-            cwd: &self.top,
-            env: &self.env,
-            stdin: &stdin,
-            stdout: &stdout,
-            stderr: &stderr,
-        };
-        let code = script::run(git.deadline(), script).map_err(failed)?;
-        match code.ok_or(OUT_OF_TIME)? {
-            0 => match read(stdout).map_err(failed)? {
-                new if new.is_empty() => Ok(Edit::Keep),
-                new => Ok(Edit::Write(new)),
-            },
-            // As a shell has it, what the script names cannot be run.
-            code @ (126 | 127) => {
-                let said = read(stderr).map_err(failed)?;
-                let said = String::from_utf8_lossy(&said);
-                let said = said.lines().rfind(|line| !line.trim().is_empty());
-                let said = said.map_or_else(String::new, |said| format!(": {said}"));
-                Err(format!("exited with {code}{said}"))
-            }
-            _ => Ok(Edit::Keep),
+    };
+    dir.edit_from(&own, Component::of(basename(file)), change)
+        .map_err(failed)?
+}
+
+/// What the script makes of `file`, which holds `content`: nothing when it
+/// fails or prints nothing, or when it is no longer to run.
+fn formatted(
+    formatter: &Runner,
+    own: &Dir,
+    git: &Git,
+    file: &str,
+    content: &[u8],
+) -> std::result::Result<Edit, String> {
+    if !formatter.in_force() {
+        return Ok(Edit::Keep);
+    }
+    let failed = |e: io::Error| format!("could not run: {e}");
+    let stream = || own.unnamed().map_err(failed);
+    let (mut stdin, stdout, stderr) = (stream()?, stream()?, stream()?);
+    let given = stdin.write_all(content).and_then(|()| stdin.rewind());
+    given.map_err(failed)?;
+    let streams = Streams {
+        stdin: &stdin,
+        stdout: &stdout,
+        stderr: &stderr,
+    };
+    match formatter
+        .run(git.deadline(), &[file], streams)
+        .map_err(failed)?
+    {
+        End::Exited(0) => match read(&stdout).map_err(failed)? {
+            new if new.is_empty() => Ok(Edit::Keep),
+            new => Ok(Edit::Write(new)),
+        },
+        End::Exited(_) | End::Killed(_) => Ok(Edit::Keep),
+        End::OutOfTime => Err("ran out of time".to_owned()),
+        End::NotRun { why, said } => {
+            let said = said.map(|said| format!(": {said}"));
+            Err(why + &said.unwrap_or_default())
         }
     }
 }
 
 /// All that `file` holds, from its start.
-fn read(mut file: File) -> io::Result<Vec<u8>> {
+pub(super) fn read(mut file: &File) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     file.rewind()?;
     file.read_to_end(&mut data)?;

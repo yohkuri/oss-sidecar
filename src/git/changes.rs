@@ -16,6 +16,10 @@ pub struct Changes {
     /// The changed and untracked paths, from the worktree's root, without
     /// unmerged ones and the sources of renames and copies.
     pub paths: Vec<String>,
+    /// The paths of the unmerged files.
+    pub unmerged: Vec<String>,
+    /// All that Git printed of it.
+    pub raw: String,
 }
 
 impl Git<'_> {
@@ -37,31 +41,35 @@ impl Git<'_> {
             ..Call::CHECKED
         };
         let output = self.run(&args, top, call)?;
+        let raw = decode(&output.stdout)?;
         let mut changes = Changes {
             head: None,
             detached: false,
             paths: Vec::new(),
+            unmerged: Vec::new(),
+            raw: raw.to_owned(),
         };
-        let mut fields = decode(&output.stdout)?.split('\0');
-        while let Some(entry) = fields.next() {
-            if entry == "# branch.head (detached)" {
-                changes.detached = true;
-            } else if let Some(id) = entry.strip_prefix("# branch.oid ") {
-                // `(initial)` before the first commit.
-                changes.head = is_object_id(id).then(|| id.to_owned());
-            } else if entry.starts_with("1 ") || entry.starts_with("2 ") {
-                // The path is the last field, after 8 others or, for a rename
-                // or copy, 9; its source follows in a field of its own.
-                let renamed = entry.starts_with("2 ");
-                let columns = if renamed { 10 } else { 9 };
-                changes
-                    .paths
-                    .extend(entry.splitn(columns, ' ').last().map(str::to_owned));
-                if renamed {
+        let mut fields = raw.split('\0');
+        while let Some(line) = fields.next() {
+            // The path is the last field, after the number of others.
+            let path = |others| line.splitn(others + 1, ' ').nth(others).map(str::to_owned);
+            match line.split_once(' ') {
+                Some(("#", "branch.head (detached)")) => changes.detached = true,
+                Some(("#", header)) => {
+                    if let Some(id) = header.strip_prefix("branch.oid ") {
+                        // `(initial)` before the first commit.
+                        changes.head = is_object_id(id).then(|| id.to_owned());
+                    }
+                }
+                Some(("1", _)) => changes.paths.extend(path(8)),
+                Some(("2", _)) => {
+                    changes.paths.extend(path(9));
+                    // Its source is in a field of its own.
                     fields.next();
                 }
-            } else if let Some(path) = entry.strip_prefix("? ") {
-                changes.paths.push(path.to_owned());
+                Some(("u", _)) => changes.unmerged.extend(path(10)),
+                Some(("?", path)) => changes.paths.push(path.to_owned()),
+                _ => {}
             }
         }
         Ok(changes)
@@ -134,7 +142,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::git::fixture::Fixture;
+    use crate::git::fixture::{Fixture, IDENTITY};
 
     const LONG: Duration = Duration::from_secs(10);
 
@@ -186,9 +194,14 @@ mod tests {
         commit("other");
         fx.setup(&["checkout", "-q", "main"]);
         commit("main");
-        let merge = git.run(&["merge", "other"], fx.path(), Call::UNCHECKED);
-        assert_ne!(merge.unwrap().code, 0);
-        assert!(git.changes(fx.path(), &[], LONG).unwrap().paths.is_empty());
+        // Without an identity it can stop before the conflict.
+        let merge = [&IDENTITY[..], &["merge", "other"]].concat();
+        let merge = git.run(&merge, fx.path(), Call::UNCHECKED);
+        assert_eq!(merge.unwrap().code, 1);
+        let changes = git.changes(fx.path(), &[], LONG).unwrap();
+        assert!(changes.paths.is_empty());
+        assert_eq!(changes.unmerged, ["doc.md"]);
+        assert!(changes.raw.contains(&fx.head()), "{}", changes.raw);
     }
 
     #[test]

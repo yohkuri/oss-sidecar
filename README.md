@@ -14,6 +14,9 @@ the sidecar enters the public repository.
 - 🌐 **Translations that keep up, if you turn them on** — when a turn changes
   a public Markdown file, the agent is asked to update its translation before
   the turn ends.
+- 🪝 **Your own formatter and check, if you add them** — two scripts in the
+  sidecar run in this project alone: one formats each file an agent writes, one
+  checks the work before a turn ends.
 - 🛡️ **A guard on commit and push** — Git hooks stop a commit or push that
   would carry the sidecar's path, its name or words you forbid into the public
   repository.
@@ -45,10 +48,9 @@ once per machine: each agent's global hooks run oss-sidecar hook <agent> <event>
 - **The link is one line in the checkout's `.git/config`.** Git never pushes
   it, and every worktree of the clone shares it.
 - **Global hooks connect the agents.** You register them once per machine. In a
-  repository with no link they exit at once; for Claude Code and Codex, before
-  the tool even starts. In a linked one they tell the agent where `config.md`
-  and the branch's handoff note are, and keep the handoff and the translations
-  in view.
+  repository with no link they exit at once. In a linked one they tell the agent
+  where `config.md` and the branch's handoff note are, keep the handoff and the
+  translations in view, and run the scripts you approved.
 - **The tool never edits your global configuration.** `oss-sidecar setup` prints
   what to add, and you add it, for example with your dotfiles manager.
 
@@ -63,9 +65,9 @@ public checkout tracks, or has not added yet and does not ignore.
 - Git 2.54 or later, the first to run the guard's hooks from your global Git
   config
 - One or more of Claude Code, Codex and Antigravity. What the tool relies on
-  was measured with Claude Code up to 2.1.340, codex-cli up to 0.179.0 and the
-  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.5.27 in its
-  print mode; the Antigravity IDE, Antigravity 2.0 and other versions are
+  was measured with Claude Code up to 2.1.358, codex-cli up to 0.180.0 and the
+  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.6.4, mostly
+  in its print mode; the Antigravity IDE, Antigravity 2.0 and other versions are
   untested.
 - Optional: the GitHub CLI (`gh`), logged in, for `new --remote` and for
   checking that the sidecar's remote is private. Without it, or for a remote
@@ -186,6 +188,7 @@ result, then start your agents there as usual. Start Codex through
 | Path | In Git | What it is |
 | --- | --- | --- |
 | `.sidecar/manifest.toml` | yes | The public repository and the modules in use |
+| `.sidecar/hooks/` | yes | Your own scripts for this project, `after-write` and `before-stop` (see [Project hooks](#project-hooks)) |
 | `config.md` | yes | Your instructions for every agent, read with the same authority as `AGENTS.md` |
 | `handoff` | yes | One handoff note per branch, `<name>.md` |
 | `.untranslated` | yes | Public documents to leave untranslated, one path per line |
@@ -436,6 +439,55 @@ the only copy of a translation, as of a version on a branch you have not
 fetched; an agent can make it again from the source. `prune` lists the rest, for
 you to remove by hand if you do not need it.
 
+## Project hooks
+
+Two scripts of yours can run in one project, whichever agent works there. Put
+them, executable, in the sidecar's `.sidecar/hooks/`:
+
+| | `after-write` | `before-stop` |
+| --- | --- | --- |
+| Runs | after a file tool wrote a file, once for each | when a turn ends, if the worktree changed since the last run |
+| Gets | the file's path as `$1`, its content on stdin | nothing |
+| Prints | the content the file should have | what went wrong, if anything |
+| Exit 0 | the file gets that content; if there is none, it stays | the turn ends |
+| Any other exit | the file stays as it is, and nobody is told | the turn goes on once, with the end of the output as the reason |
+| Time | 60 seconds for all files of one tool call | 600 seconds |
+
+Both run at the root of the worktree, with `OSS_SIDECAR_AGENT` set to `claude`,
+`codex` or `antigravity`. For a Rust project they could be:
+
+```sh
+#!/bin/sh
+# .sidecar/hooks/after-write
+case $1 in
+  *.rs) exec rustfmt --edition 2024 ;;
+esac
+```
+
+```sh
+#!/bin/sh
+# .sidecar/hooks/before-stop
+cargo clippy --quiet --locked --all-targets -- -D warnings
+```
+
+Then run `oss-sidecar approve` in the checkout, at a terminal. It shows the
+scripts and asks; hooks run only what you approved, so run it again after you
+change one. The approval counts for this clone, until you link it to another
+sidecar or run `unlink`. A script that you remove from the sidecar no longer
+runs; `approve` then takes back its approval too, which would otherwise count
+again for a new script of that name.
+
+- **Approving lets code in the checkout run by itself**, outside the agent's
+  sandbox and permission checks. An agent or a branch you check out can change
+  what the scripts call, such as `build.rs`. Look at other people's branches in
+  another clone, where nothing is approved. In Codex, a script can start itself
+  again under `codex sandbox` to write only in the checkout.
+- **A failure that is not mended is told**, to you at once and to the agent at
+  its next turn; in Antigravity, only to the agent. The check does not run again
+  until something changes.
+- **For a session that should change nothing**, such as a review, start the
+  agent with `OSS_SIDECAR_PROJECT_HOOKS=off`.
+
 ## The guard
 
 The snippet from `oss-sidecar setup git` runs the guard on `pre-commit`,
@@ -477,6 +529,7 @@ not fetched the public repository, the first push checks the whole history.
 | `oss-sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays. `--dry-run` prints the actions without taking them |
 | `oss-sidecar doctor` | Says what is wrong with the link, the connection, the sidecar and the guard's hooks in this clone; changes nothing |
 | `oss-sidecar doctor --global` | Checks the hook registration of each agent and of Git, and asks Codex whether it runs the hooks. Codex then writes logs and databases of its own, in its home unless configured otherwise |
+| `oss-sidecar approve` | Shows the sidecar's hook scripts, asks, and lets hooks run them in this clone (see [Project hooks](#project-hooks)) |
 | `oss-sidecar codex [args...]` | Checks `.codex/`, then starts Codex with the sidecar writable (see [Codex](#codex)) |
 | `oss-sidecar handoff check` / `lint` | Checks the current branch's note, or every note (see [Handoff notes](#handoff-notes)) |
 | `oss-sidecar tr status` / `record` / `promote` / `prune` | Manages translations (see [Translations](#translations)) |
@@ -579,10 +632,11 @@ tool's. Changing a template does not change sidecars made from it.
 - **A `CLAUDE.local.md` can stop Claude Code from reading the project's
   `AGENTS.md`.** The tool does not use one, and `link` and `doctor` report one
   that points into the sidecar.
-- **Hooks hold an agent only briefly.** A hook that fails or runs out of time
-  lets the agent go on and names `oss-sidecar doctor`. Failures go to the
-  sidecar's `.state/hook-errors.log`, but for running out of time, which only
-  the notice tells; `doctor` reports them until you delete the file.
+- **Hooks hold an agent only briefly**, but for your own scripts. A hook that
+  fails or runs out of time lets the agent go on and names `oss-sidecar doctor`.
+  Failures go to the sidecar's `.state/hook-errors.log`, but for running out of
+  time, which only the notice tells; `doctor` reports them until you delete the
+  file.
 
 ## Documentation
 

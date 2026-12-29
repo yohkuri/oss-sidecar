@@ -125,8 +125,8 @@ fn consent(clone: &str, store: &str, scripts: &[(&str, String)]) -> String {
     text + &format!(
         "---\n\
          Approved, these run by themselves in the clone {}:\n\
-         - in all of its worktrees, and in every session of Claude Code, Codex and Antigravity\n\
-         \x20 there, also one that was started only to read\n\
+         - in all of its worktrees, for every session of Claude Code, Codex and Antigravity that\n\
+         \x20 works or writes there, also one that was started only to read\n\
          - with whatever they call in the checkout, such as its scripts, build.rs or tools in\n\
          \x20 target/, as it is at that time: an agent, or a branch of someone else's, can change it\n\
          - outside the agent's sandbox and its permission checks: they can write wherever you can,\n\
