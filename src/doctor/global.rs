@@ -91,7 +91,10 @@ pub fn check(env: Env, home: &str, report: &mut Report) {
 
 /// A registered handler that runs this tool.
 struct Hit {
+    /// What it calls the tool for.
     hook: Hook,
+    /// The agent's event that it is registered for.
+    on: String,
     /// The executable it runs.
     exe: String,
     /// The file that registers it.
@@ -180,30 +183,34 @@ fn load(path: &str) -> Result<Value, String> {
 fn hits(agent: Agent, path: &str, lists: &Value, home: &str) -> Vec<Hit> {
     let mut found = Vec::new();
     for hook in agent.hooks() {
-        let entries = lists[hook.on].as_array().into_iter().flatten();
-        for (entry, content) in entries.enumerate() {
-            let mut add = |handler: &Value, index: Option<usize>| {
-                let command = handler["command"].as_str();
-                let exe = command.and_then(|c| prelude::agent_exe(c, agent, hook.event, home));
-                if let Some(exe) = exe {
-                    found.push(Hit {
-                        hook,
-                        exe,
-                        file: path.to_owned(),
-                        handler: handler.clone(),
-                        matcher: content.get("matcher").cloned(),
-                        entry,
-                        index,
-                    });
-                }
-            };
-            match content["hooks"].as_array() {
-                Some(handlers) => {
-                    for (index, handler) in handlers.iter().enumerate() {
-                        add(handler, Some(index));
+        // Under every event, since the command alone says what the tool does.
+        for (on, entries) in lists.as_object().into_iter().flatten() {
+            let entries = entries.as_array().into_iter().flatten();
+            for (entry, content) in entries.enumerate() {
+                let mut add = |handler: &Value, index: Option<usize>| {
+                    let command = handler["command"].as_str();
+                    let exe = command.and_then(|c| prelude::agent_exe(c, agent, hook.event, home));
+                    if let Some(exe) = exe {
+                        found.push(Hit {
+                            hook,
+                            on: on.clone(),
+                            exe,
+                            file: path.to_owned(),
+                            handler: handler.clone(),
+                            matcher: content.get("matcher").cloned(),
+                            entry,
+                            index,
+                        });
                     }
+                };
+                match content["hooks"].as_array() {
+                    Some(handlers) => {
+                        for (index, handler) in handlers.iter().enumerate() {
+                            add(handler, Some(index));
+                        }
+                    }
+                    None => add(content, None),
                 }
-                None => add(content, None),
             }
         }
     }
@@ -267,6 +274,12 @@ fn check_events(agent: Agent, registered: &Registered, home: &str, report: &mut 
                      replace it with what {prints}"
                 );
                 report.problem("outdated", why);
+            } else if hit.on != hook.on {
+                let why = format!(
+                    "{name} {event}: registered for {} instead of {}; {prints} it",
+                    hit.on, hook.on
+                );
+                report.problem("misplaced", why);
             } else if !as_printed(agent, hit, home) {
                 let why = format!("{name} {event}: differs from what {prints} now; replace it");
                 report.problem("outdated", why);
@@ -322,8 +335,8 @@ fn ask_codex(hits: &[Hit], env: Env, report: &mut Report) {
     }
     let mut unloaded = false;
     for (hit, index) in hits {
-        let Hook { on, event, .. } = hit.hook;
-        let Some(status) = answer.status(&hit.file, on, hit.entry, index) else {
+        let event = hit.hook.event;
+        let Some(status) = answer.status(&hit.file, &hit.on, hit.entry, index) else {
             let why = format!("codex {event}: Codex does not load this hook, so it does not run");
             report.problem("undiscovered", why);
             unloaded = true;

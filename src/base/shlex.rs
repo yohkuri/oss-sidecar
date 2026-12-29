@@ -1,5 +1,5 @@
-//! Python's `shlex.quote`, and `shlex.split` as the tool calls it: POSIX
-//! rules, with `#` an ordinary character.
+//! Python's `shlex.quote`, and the words of a command line as a shell has
+//! them, with `#` an ordinary character.
 
 use std::borrow::Cow;
 
@@ -17,6 +17,12 @@ pub fn quote(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether `word`, as [`split`] gives it, stands between commands or before a
+/// file, and so is none to run.
+pub fn is_separator(word: &str) -> bool {
+    matches!(word, ";" | "&" | "|" | "<" | ">" | "(" | ")")
+}
+
 /// Where `split` is in its input.
 #[derive(Clone, Copy)]
 enum State {
@@ -26,7 +32,8 @@ enum State {
     Double,
 }
 
-/// `shlex.split(text)`. Words are separated by spaces, tabs, carriage
+/// `shlex.split(text)`, but with each of `;&|<>()` outside quotes a word of its
+/// own, as in `a; b`. Other words are separated by spaces, tabs, carriage
 /// returns and line feeds only. Outside quotes a backslash keeps the next
 /// character; in double quotes it does so only before `"` or `\`, and stays
 /// otherwise; in single quotes it is an ordinary character. Quotes may join
@@ -39,9 +46,16 @@ pub fn split(text: &str) -> Option<Vec<String>> {
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         state = match (state, c) {
-            (State::Between, ' ' | '\t' | '\r' | '\n') => State::Between,
-            (State::Word, ' ' | '\t' | '\r' | '\n') => {
-                words.push(std::mem::take(&mut word));
+            (
+                State::Between | State::Word,
+                ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')',
+            ) => {
+                if matches!(state, State::Word) {
+                    words.push(std::mem::take(&mut word));
+                }
+                if !c.is_ascii_whitespace() {
+                    words.push(c.to_string());
+                }
                 State::Between
             }
             (State::Between | State::Word, '\'') => State::Single,
@@ -113,6 +127,11 @@ mod tests {
         assert_eq!(words("a#b # c"), ["a#b", "#", "c"]);
         assert_eq!(words("a\u{a0}b\x0bc"), ["a\u{a0}b\x0bc"]);
         assert_eq!(words("\\\n"), ["\n"]);
+        assert_eq!(words("a;b 2>&1"), ["a", ";", "b", "2", ">", "&", "1"]);
+        assert_eq!(
+            words(r"(a<b) 'c;d' e\;f"),
+            ["(", "a", "<", "b", ")", "c;d", "e;f"]
+        );
     }
 
     #[test]

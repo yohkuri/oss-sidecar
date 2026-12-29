@@ -996,12 +996,13 @@ ends.
   its group, only the script is stopped.
 - **`before-stop`** runs at the root of the session's worktree when a turn ends,
   with nothing on stdin, no argument and the environment that `after-write`
-  gets. Exit 0 passes. Any other exit makes the turn go on once, with the last
-  4,000 bytes of what the script printed, on stdout and stderr, as the reason,
-  without colors and other terminal sequences. The text calls it output rather
-  than instructions, since Codex hands the reason on as a message of the user's,
-  and asks the model to leave alone what its changes did not break, since
-  another session may be at work in the same worktree.
+  gets. Exit 0 passes. Any other exit but 126 and 127, which tell that the script
+  could not run, makes the turn go on once, with the last 4,000 bytes of what the
+  script printed, on stdout and stderr, as the reason, without colors and other
+  terminal sequences. The text calls it output rather than instructions, since
+  Codex hands the reason on as a message of the user's, and asks the model to
+  leave alone what its changes did not break, since another session may be at
+  work in the same worktree.
 - **When it runs.** Only when the worktree is not as it was before the script
   last ran: HEAD and what `git status` prints, the content, permissions and
   target of each changed or untracked file, and the approved script. So a turn
@@ -1022,20 +1023,25 @@ ends.
   ran out of time after it waited more than a second for another session's, and
   so had less than its own, leaves it empty. It is locked from the comparison to
   the end of the run. Sessions that end at once so run the script one after the
-  other, and the later one finds the worktree checked. A hook that is killed
-  leaves the record as it was, and `unlink` removes it.
+  other, and the later one finds the worktree checked. Right before the script
+  starts, the approval has to hold still, and the worktree has to be the one
+  that the hook found: another repository may have taken its place meanwhile. A
+  hook that is killed while the script runs leaves the record as it was, and
+  `unlink` removes it. A result that cannot be saved is told to you and logged
+  for `doctor`, and the turn goes on for a failure all the same.
 - **What is told.** A failure in a turn that already went on, or of which that
   is not known, and a script that ran out of time are told to you at once and to
   the model at its next turn, without the output: by then it may be mended. So
-  is, once per session while it stays so, a script that is not approved as it
-  is, one that could not start, exited with 126 or 127 or was ended by a signal,
-  which is tried again at each Stop, one that failed before on the same
-  worktree, by the time of that failure, and one that found another session's
-  still running until its time was over. With 126 and 127 you also get the last
-  line that the script printed, up to 200 characters, and are told again when it
-  changes, but the model does not get it. Antigravity shows you none of it. A
-  link that does not check out is left to the tool's other hook at Stop, which
-  tells it.
+  is, once per session while it stays so, a script that is not approved as it is
+  or whose approved copy cannot be read (a `before-stop` does not run then), or
+  that cannot be looked for, `after-write` included, a `before-stop` that could
+  not start, exited with 126 or 127 or was ended by a signal, which is tried
+  again at each Stop, one that failed before on the same worktree, by the time
+  of that failure, and one that found another session's still running until its
+  time was over. With 126 and 127 you also get the last line that the script
+  printed, up to 200 characters, and are told again when it changes, but the
+  model does not get it. Antigravity shows you none of it. A link that does not
+  check out is left to the tool's other hook at Stop, which tells it.
 - **Which Stops count.** Not one that Antigravity gives for a turn that was cut
   off or while it is not idle, nor one of Claude Code while a subagent or a
   workflow of the turn runs in the background, which brings another Stop once it
@@ -1715,19 +1721,19 @@ same path (see [Connection per agent](#connection-per-agent)).
   missing, the instructions drop out. Codex warns at startup about hooks that
   need review (docs); the desktop app 26.1201.41126 did not, and skipped a hook
   changed since it was last trusted until it was trusted in the TUI's `/hooks`
-  (measured). A hook missing from the configuration leaves no sign.
-  `doctor --global` checks that each hook is registered, in `hooks.json` or
+  (measured). A hook missing from the configuration leaves no sign. `doctor
+  --global` checks that each hook is registered, in `hooks.json` or
   `config.toml`, that the script exists, and that Codex has the hook enabled and
-  trusted. A registration that differs from what `setup` prints now is also
-  reported, as is a hook outside a matcher group, which Codex does not load and
-  gives no warning of (measured), and a `CODEX_HOME` that is not a directory or
-  no home at all, with either of which Codex refuses to start. The tool finds
-  Codex's home from the environment Codex starts with, as Codex does:
-  `CODEX_HOME` unless it is empty or not UTF-8, which Codex ignores (codex-cli
-  0.173.0, measured), and otherwise `.codex` in `HOME`, or in the account's home
-  when `HOME` is empty or unset (source). Codex then loads the `.env` in that
-  home, which can set `HOME` before Codex looks for its home again; the tool
-  does not follow that (source).
+  trusted. A registration that differs from what `setup` prints now, or is under
+  another of the agent's events, is also reported, as is a hook outside a
+  matcher group, which Codex does not load and gives no warning of (measured),
+  and a `CODEX_HOME` that is not a directory or no home at all, with either of
+  which Codex refuses to start. The tool finds Codex's home from the environment
+  Codex starts with, as Codex does: `CODEX_HOME` unless it is empty or not
+  UTF-8, which Codex ignores (codex-cli 0.173.0, measured), and otherwise
+  `.codex` in `HOME`, or in the account's home when `HOME` is empty or unset
+  (source). Codex then loads the `.env` in that home, which can set `HOME`
+  before Codex looks for its home again; the tool does not follow that (source).
 - Codex keeps a trust record for each hook, under the path of its file, its
   event and its indexes there, with a hash of the definition (source). A hook
   added or removed before another therefore moves that hook to a key with no

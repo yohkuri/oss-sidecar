@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::agents::{Agent, Hook};
 use crate::base::posix_path::{below, join};
-use crate::base::shlex::{quote, split};
+use crate::base::shlex::{is_separator, quote, split};
 
 /// The key of the clone's own Git config that links it to its sidecar.
 pub const STORE_KEY: &str = "oss-sidecar.store";
@@ -77,11 +77,12 @@ pub fn handler(agent: Agent, hook: &Hook, exe: &str) -> Value {
 
 /// The executable that `command`, registered for one agent event, runs as its
 /// hook, whether or not it is what [`agent`] writes: `<exe> hook <agent>
-/// <event>` anywhere in it. None when it runs none.
+/// <event>` anywhere in it, whatever the shell reads after that. None when it
+/// runs none.
 pub fn agent_exe(command: &str, agent: Agent, event: &str, home: &str) -> Option<String> {
     let words = split(command)?;
     let mut runs = words.windows(4);
-    let run = runs.find(|w| w[1] == "hook" && w[2] == agent.name() && w[3] == event)?;
+    let run = runs.find(|w| w[1..] == ["hook", agent.name(), event] && !is_separator(&w[0]))?;
     Some(expand_home(&run[0], home))
 }
 
@@ -116,7 +117,9 @@ pub fn git_guard(hook: &str, exe: &str) -> String {
 pub fn git_guard_exe(command: &str, home: &str) -> Option<String> {
     let words = split(command)?;
     let mut runs = words.windows(3);
-    let run = runs.find(|w| w[1] == "guard" && GUARD_EVENTS.contains(&w[2].as_str()))?;
+    let run = runs.find(|w| {
+        w[1] == "guard" && GUARD_EVENTS.contains(&w[2].as_str()) && !is_separator(&w[0])
+    })?;
     Some(expand_home(&run[0], home))
 }
 
@@ -201,10 +204,25 @@ mod tests {
         // Changed by hand.
         let logged = agent(Agent::Codex, "Stop", "/x") + " 2>> /tmp/log";
         assert_eq!(exe(&logged).as_deref(), Some("/x"));
+        for more in [
+            "; exit 0",
+            ";exit 0",
+            "&& echo",
+            ">>/tmp/log",
+            "</dev/null",
+            " | cat",
+        ] {
+            let command = format!("/x hook codex Stop{more}");
+            assert_eq!(exe(&command).as_deref(), Some("/x"), "{command}");
+        }
         for command in [
+            "/x hook codex Stopped",
+            "/x hook codex 'Stop;x'",
+            r"/x hook codex Stop\;x",
             "/x hook claude Stop",
             "/x hook codex PostToolUse",
             "hook codex Stop",
+            "true;hook codex Stop",
             "echo 'unbalanced",
         ] {
             assert_eq!(exe(command), None, "{command}");
@@ -223,6 +241,7 @@ mod tests {
         assert_eq!(exe(by_hand).as_deref(), Some("sidecar"));
         for command in [
             "guard pre-commit",
+            "true;guard pre-commit",
             "/x guard post-commit",
             "/x guard",
             "/x guard pre-commit 'unbalanced",

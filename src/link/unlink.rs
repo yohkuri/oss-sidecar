@@ -5,19 +5,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io;
+use std::io::{self, ErrorKind};
 
 use super::connect::{
     AmongTheirs, IN_PLACE, LEADS, UNKNOWN, among_theirs, gives_away, hidden, leads_to_sidecar,
     remove_codex, remove_config, report_settings, settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
-use crate::approval::{self, SCRIPTS};
-use crate::base::posix_path::join;
+use crate::approval::{self, OWN, SCRIPTS};
+use crate::base::posix_path::{basename, below, join};
 use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
-use crate::fsx::{path_kind, same_path};
+use crate::fsx::{Component, Dir, path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
 use crate::ownership::{self, CHECK_PATH, Codex, Gemini, Record, Records};
 use crate::prelude::STORE_KEY;
@@ -105,13 +105,24 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             report.did(Action::Removed, approval::approved_path(common_dir, name));
         }
         for git_dir in records.git_dirs() {
-            let path = join(git_dir, CHECK_PATH);
-            if path_kind(&path)?.is_some() {
-                if !report.dry_run {
-                    std::fs::remove_file(&path)?;
+            // Through a symlink it would not be the tool's, which follows none,
+            // nor does Git have a worktree there.
+            let parts = below(git_dir, common_dir).unwrap_or_default().split('/');
+            let parts = parts.filter_map(Component::new).chain([OWN]);
+            let own = match Dir::open_under(common_dir, &parts.collect::<Vec<_>>(), None) {
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    continue;
                 }
-                report.did(Action::Removed, path);
+                own => own?,
+            };
+            let name = Component::of(basename(CHECK_PATH));
+            if !own.has(name)? {
+                continue;
             }
+            if !report.dry_run {
+                own.unlink(name)?;
+            }
+            report.did(Action::Removed, join(git_dir, CHECK_PATH));
         }
         let per_worktree = match &checkout.main {
             Some(main) => settings::per_worktree(main, home)?,
