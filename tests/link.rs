@@ -1130,6 +1130,44 @@ fn what_others_put_in_the_tools_codex_goes_into_the_sidecar() {
 }
 
 #[test]
+fn a_codex_that_became_a_repository_of_its_own_stays_whole() {
+    let fx = Fresh::linked();
+    fx.git(&["-C", "foo/.codex", "init", "-q"]);
+    put(&fx.at("foo/.codex/a"), "a\n");
+    let ran = fx.link("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    for name in [".git", "a"] {
+        ran.says(
+            "foreign",
+            &[&format!(".codex/{name}"), "repository of its own"],
+        );
+        assert!(fx.exists(&format!("foo/.codex/{name}")));
+    }
+    // It is not in order, though the config is.
+    let ok = |(state, message): &(String, String)| state == "ok" && message.ends_with(".codex/");
+    assert!(!ran.lines.iter().any(ok), "{ran:?}");
+}
+
+#[test]
+fn a_copy_of_the_sidecars_config_is_not_the_users_draft() {
+    let fx = Fresh::linked();
+    let config = fx.read("foo-local/config.md");
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/GEMINI.md"), config);
+    let ran = fx.link("foo", &[]);
+    ran.says("foreign", &["GEMINI.md", "do not add it to Git"]);
+    assert!(
+        !ran.lines
+            .iter()
+            .any(|(_, line)| line.contains("git add -f")),
+        "{ran:?}"
+    );
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "do not add it to Git"]);
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
 fn without_a_place_in_the_sidecar_it_stays() {
     let fx = Fresh::linked();
     put(&fx.at("foo/.codex/config.toml"), "mine\n");

@@ -85,8 +85,12 @@ impl Ours {
     }
 
     /// Moves `name` out of the directory, into the sidecar at `store`, and
-    /// returns its new path.
+    /// returns its new path. Nothing goes once the directory is a repository
+    /// of its own, which would come apart.
     pub fn move_aside(&self, git: &Git, store: &str, name: &str) -> io::Result<String> {
+        if self.dir.stat_nofollow(Component::of(".git")).is_ok() {
+            return Err(io::Error::other(".codex/ is a repository of its own"));
+        }
         let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
         Aside::open(git, store)?.take(&self.dir, name)
     }

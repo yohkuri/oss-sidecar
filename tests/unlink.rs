@@ -303,6 +303,55 @@ fn a_config_that_git_tracks_is_told_while_it_holds_the_sidecars_path() {
     }
 }
 
+#[test]
+fn a_symlink_in_place_of_the_projects_file_is_told() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/GEMINI.md"), "theirs\n");
+    fx.commit_item("GEMINI.md");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    symlink(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "before you commit it"]);
+}
+
+#[test]
+fn what_someone_puts_back_during_it_is_told_and_stays_hidden() {
+    let fx = Fresh::linked();
+    let (config, gemini) = (fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md"));
+    let back = format!("ln -s '{config}' '{gemini}'");
+    let ran = fx.unlink_with("foo", &before_writing(".codex/config.toml", &back));
+    ran.says("removed", &["GEMINI.md"]);
+    ran.says("left", &["GEMINI.md", "do not add it to Git"]);
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn a_pattern_that_git_said_nothing_of_goes_with_a_later_unlink() {
+    let fx = Fresh::linked();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    put(&fx.at("foo/GEMINI.md"), "mine\n");
+    // Only the last look at what is left asks for that alone.
+    let fails = "case \"$*\" in *'ls-files -z'*')GEMINI.md') echo no >&2; exit 128;; esac";
+    let ran = fx.unlink_with("foo", fails);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert_eq!(fx.excluded(), ["/GEMINI.md"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(!fx.read("foo/.git/info/exclude").contains("GEMINI.md"));
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn settings_that_the_project_tracks_need_not_be_json() {
+    let fx = Fresh::linked();
+    put(&fx.at(&format!("foo/{SETTINGS}")), "// theirs\n{}\n");
+    fx.commit_item(SETTINGS);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(!fx.has_record());
+}
+
 /// The record lets go of an item on the branch that is checked out, and not
 /// all of the clone's branches need to be as clean.
 #[test]

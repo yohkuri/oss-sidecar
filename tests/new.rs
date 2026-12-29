@@ -436,6 +436,32 @@ fn a_failure_removes_nothing_that_took_the_place_of_what_it_made() {
 }
 
 #[test]
+fn a_failure_keeps_what_a_link_moved_there_meanwhile() {
+    let fx = checkout();
+    assert_eq!(new(&fx, &["foo"]).code, Some(0));
+    // The link still names the place of the one that is gone.
+    fs::remove_dir_all(fx.at("foo-local")).unwrap();
+    put(&fx.at("foo/.codex/mine"), "mine\n");
+    let link = format!(
+        "case $PWD in *-local) unset GIT_DIR GIT_INDEX_FILE; '{}' link ../foo;; esac; exit 1",
+        env!("CARGO_BIN_EXE_oss-sidecar")
+    );
+    fx.hook("pre-commit", &link);
+    let ran = new(&fx, &["foo"]);
+    failed(&ran, "stays, since a link moved files of yours there: ");
+    let kept = ran.err.trim_end().rsplit(": ").next().unwrap();
+    assert_eq!(fs::read_to_string(kept).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_config_around_it_that_does_not_read_stops_it() {
+    let fx = checkout();
+    fx.git(&["init", "-q", "."]);
+    put(&fx.at(".git/config"), "[broken\n");
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "bad config line");
+}
+
+#[test]
 fn a_tracked_private_directory_stops_it() {
     let fx = checkout();
     fx.hook(

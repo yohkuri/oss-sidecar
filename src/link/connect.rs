@@ -365,7 +365,8 @@ fn config_beside_theirs(
 
 /// Whether what is at the item's `path` in the worktree at `top`, though not
 /// the tool's, leads to one of the sidecars at `stores`, as one made by hand
-/// does.
+/// does. So does a `GEMINI.md` with all that the sidecar's `config.md` holds:
+/// a copy of the checkout may have followed the symlink.
 pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
     let file = match path {
         codex::PATH => codex::CONFIG_PATH,
@@ -381,8 +382,16 @@ pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
         };
         return stores.iter().any(leads);
     }
-    let found = read_regular(top, file);
-    matches!(found, Ok(Found::File(data)) if stores.iter().any(|store| holds(&data, store)))
+    let Ok(Found::File(data)) = read_regular(top, file) else {
+        return false;
+    };
+    let copied = |store: &str| {
+        let theirs = fs::read(gemini::target(store));
+        path == gemini::PATH && !data.is_empty() && theirs.is_ok_and(|theirs| theirs == data)
+    };
+    stores
+        .iter()
+        .any(|store| holds(&data, store) || copied(store))
 }
 
 /// What to tell of the item with these paths in the worktree, which stands as
@@ -892,15 +901,17 @@ impl Connection<'_> {
         path: &str,
         ours: &codex::Ours,
     ) -> std::result::Result<(), connection::Error> {
+        let mut alone = true;
         for name in ours.extra()? {
-            self.move_aside(path, ours, &name);
+            alone &= self.move_aside(path, ours, &name);
         }
         // Only now: where the file system ignores case, one of those may
         // have been config.toml in another spelling.
         let config = ours.config()?;
         let name = codex::CONFIG.as_str();
         match config {
-            codex::Config::Current => self.report.add("ok", path),
+            codex::Config::Current if alone => self.report.add("ok", path),
+            codex::Config::Current => {}
             codex::Config::Changed if !self.move_aside(path, ours, name) => return Ok(()),
             _ => {
                 ours.write()?;
@@ -957,7 +968,7 @@ impl Connection<'_> {
             let planned = owned.planned(&changed);
             self.records
                 .change_worktree(&tree.git_dir, |record| record.settings = Some(planned))?;
-            changed = match settings.apply(&change) {
+            changed = match settings.apply(&change, self.common_dir) {
                 Err(e) => {
                     // Nothing was written: an entry that the user makes later
                     // stays the user's.

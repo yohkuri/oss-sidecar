@@ -29,6 +29,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// it.
 const KEYS: &str = r"^oss-sidecar\.";
 
+/// What to do about a file that the project tracks, once it leads to the
+/// sidecar in the worktree.
+const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's path, so take that out of \
+                            it before you commit it";
+
 /// A worktree whose directory is there and is that worktree.
 struct Tree {
     top: String,
@@ -128,7 +133,8 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         match hidden {
             // The record stays, so that a later unlink goes on with it.
             Err(e) => unlinking.report.unchecked("error", e.to_string()),
-            Ok(()) if unlinking.report.dry_run => {}
+            // Nor is anything over while a pattern is kept.
+            Ok(()) if unlinking.report.dry_run || !unlinking.kept.is_empty() => {}
             Ok(()) => unlinking.records.close()?,
         }
         for store in &stores {
@@ -222,7 +228,7 @@ struct Unlinking<'a> {
     /// The items left, and the settings that keep entries of the tool's,
     /// each by its own path, by the Git directory of their worktree.
     kept: BTreeMap<String, BTreeSet<&'static str>>,
-    /// What is gone, or would be.
+    /// What would be gone, in a dry run.
     gone: BTreeSet<String>,
     /// Whether the main worktree's root is known from here.
     main_known: bool,
@@ -296,6 +302,14 @@ impl Unlinking<'_> {
         }
     }
 
+    /// Takes `path` for gone in a dry run. Otherwise what is there tells, also
+    /// what someone put there again.
+    fn would_go(&mut self, path: String) {
+        if self.report.dry_run {
+            self.gone.insert(path);
+        }
+    }
+
     fn keep(&mut self, git_dir: &str, path: &'static str) {
         self.kept
             .entry(git_dir.to_owned())
@@ -347,7 +361,7 @@ impl Unlinking<'_> {
             return self.failed(&path, e);
         }
         self.report.did(Action::Removed, path.as_str());
-        self.gone.insert(path);
+        self.would_go(path);
         true
     }
 
@@ -374,7 +388,7 @@ impl Unlinking<'_> {
                     return false;
                 }
                 Ok(AmongTheirs::Config(ours)) => remove_config(ours, top, self.report).map(|()| {
-                    self.gone.insert(join(top, codex::CONFIG_PATH));
+                    self.would_go(join(top, codex::CONFIG_PATH));
                     true
                 }),
             },
@@ -384,7 +398,7 @@ impl Unlinking<'_> {
                 }
                 remove_codex(ours, top, self.report).inspect(|gone| {
                     if *gone {
-                        self.gone.insert(path.clone());
+                        self.would_go(path.clone());
                     }
                 })
             }
@@ -438,11 +452,8 @@ impl Unlinking<'_> {
         owned: &Owned,
         deny: bool,
     ) -> std::result::Result<Option<Owned>, settings::Error> {
-        let settings = Settings::open(top)?;
-        let path = settings.path();
-        let change = owned.release(deny);
-        let changed = settings.preview(&change)?;
         let found = standing(self.git, top, standing::SETTINGS);
+        // First, since the project's own need not be what the tool reads.
         if matches!(found, Ok(Standing::Tracked)) {
             // The project's own, a rule against editing `.codex/` included,
             // but for the sidecar's path. The user's entries may be in it too.
@@ -450,12 +461,17 @@ impl Unlinking<'_> {
                 let why = "the project tracks it, and it holds the sidecar's path in the worktree, \
                            though not in Git; take that out of it, and leave your own entries \
                            there, then unlink again";
+                let path = join(top, settings::PATH);
                 self.report.problem("kept", format!("{path}: {why}"));
                 return Ok(Some(owned.clone()));
             }
             // Nothing of the tool's is in it, so the record lets go of it.
             return Ok(None);
         }
+        let settings = Settings::open(top)?;
+        let path = settings.path();
+        let change = owned.release(deny);
+        let changed = settings.preview(&change)?;
         if changed.is_empty() && !changed.deleted {
             return Ok(owned.released(deny, &changed));
         }
@@ -465,12 +481,12 @@ impl Unlinking<'_> {
         let changed = if self.report.dry_run {
             changed
         } else {
-            settings.apply(&change)?
+            settings.apply(&change, self.common_dir)?
         };
         report_settings(self.report, &changed, path);
         if changed.deleted {
             self.report.did(Action::Removed, path);
-            self.gone.insert(path.to_owned());
+            self.would_go(path.to_owned());
         }
         Ok(owned.released(deny, &changed))
     }
@@ -558,14 +574,26 @@ impl Unlinking<'_> {
         let tracked = match self.git.tracked_among(&tree.top, &present) {
             Ok(tracked) => tracked,
             Err(e) => {
-                // What may hide them stays.
+                // What may hide them stays, for a later unlink to go on with.
                 let why = format!("{}: {e}", tree.top);
                 self.report.unchecked("error", why);
+                let kept = self.kept.entry(tree.git_dir.clone()).or_default();
+                kept.extend(&present);
                 still.extend(present);
                 return;
             }
         };
         let kept = self.kept.get(&tree.git_dir);
+        // Put there in place of the project's own, and no record's to tell of.
+        for path in [gemini::PATH, settings::PATH] {
+            if tracked.contains(&path)
+                && !kept.is_some_and(|kept| kept.contains(path))
+                && names_sidecar(&tree.top, path, self.stores)
+            {
+                let at = join(&tree.top, path);
+                self.report.add("left", format!("{at}: {TRACKED_LEAD}"));
+            }
+        }
         // Beside files of the project's, where only the file may be the user's.
         let config = join(&tree.top, codex::CONFIG_PATH);
         if tracked.contains(&codex::PATH)
@@ -575,9 +603,7 @@ impl Unlinking<'_> {
         {
             let found = standing(self.git, &tree.top, standing::CODEX_CONFIG);
             let why = if matches!(found, Ok(Standing::Tracked)) {
-                "Git tracks it, and it holds the sidecar's path, so take that out of it before you \
-                 commit it"
-                    .to_owned()
+                TRACKED_LEAD.to_owned()
             } else {
                 still.insert(codex::PATH);
                 format!("not the tool's; unlink leaves it{LEADS}")
