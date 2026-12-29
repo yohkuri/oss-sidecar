@@ -450,6 +450,7 @@ them, executable, in the sidecar's `.sidecar/hooks/`:
 | Gets | the file's path as `$1`, its content on stdin | nothing |
 | Prints | the content the file should have | what went wrong, if anything |
 | Exit 0 | the file gets that content; if there is none, it stays | the turn ends |
+| Exit 126 or 127, as for a command that cannot run | the file stays as it is, and `doctor` tells it | the turn ends, you are told, and it runs again at the next end of a turn |
 | Any other exit | the file stays as it is, and nobody is told | the turn goes on once, with the end of the output as the reason |
 | Time | 60 seconds for all files of one tool call | 600 seconds |
 
@@ -481,10 +482,11 @@ again for a new script of that name.
   sandbox and permission checks. An agent or a branch you check out can change
   what the scripts call, such as `build.rs`. Look at other people's branches in
   another clone, where nothing is approved. In Codex, a script can start itself
-  again under `codex sandbox` to write only in the checkout.
+  again under `codex sandbox` to write only in the checkout and the temporary
+  directories.
 - **A failure that is not mended is told**, to you at once and to the agent at
   its next turn; in Antigravity, only to the agent. The check does not run again
-  until something changes.
+  until something changes, unless another agent ends a turn there.
 - **For a session that should change nothing**, such as a review, start the
   agent with `OSS_SIDECAR_PROJECT_HOOKS=off`.
 

@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::fs::FileExt;
 
 use rustix::io::Errno;
 
@@ -55,6 +56,14 @@ fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Opti
     file.read_to_end(&mut data).ok()?;
     let now = now().ok()?;
     now.unchanged(&before).then_some(data)
+}
+
+/// What `file` holds from the byte `start` on. Its offset is neither used nor
+/// moved, since a process that inherited it may still be writing there.
+pub fn read_from(file: &File, start: u64) -> io::Result<Vec<u8>> {
+    let mut data = vec![0; file.metadata()?.len().saturating_sub(start) as usize];
+    file.read_exact_at(&mut data, start)?;
+    Ok(data)
 }
 
 /// The file at `path` below `root`, opened through no symlink; None when

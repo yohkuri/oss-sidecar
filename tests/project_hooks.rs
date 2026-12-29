@@ -783,8 +783,16 @@ fn call(mut command: Command, payload: &Value) -> Out {
 
 /// The BeforeStop of `agent` in the checkout.
 fn stop(fx: &Fx, agent: &str, continued: bool) -> Out {
-    let command = fx.command(agent, "BeforeStop", &fx.at("foo"));
-    call(command, &stop_payload(fx, agent, continued))
+    stop_in(fx, "foo", agent, continued, ROOMY)
+}
+
+/// The BeforeStop of `agent` in the worktree `at`, with `budget` milliseconds.
+fn stop_in(fx: &Fx, at: &str, agent: &str, continued: bool, budget: &str) -> Out {
+    let mut command = fx.command(agent, "BeforeStop", &fx.at(at));
+    command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
+    let mut payload = stop_payload(fx, agent, continued);
+    extend(&mut payload, Fx::payload(agent, &fx.at(at)));
+    call(command, &payload)
 }
 
 fn says_nothing(out: &Out) {
@@ -830,7 +838,7 @@ fn before_stop_runs_again_only_once_something_changed() {
     let git = |args: &[&str]| {
         fx.git(&[&["-C", "foo"], args].concat());
     };
-    let changes: [(&str, &dyn Fn()); 11] = [
+    let changes: [(&str, &dyn Fn()); 12] = [
         ("a tracked file", &|| put(&fx.at("foo/README.md"), "x\n")),
         ("its content again", &|| put(&fx.at("foo/README.md"), "y\n")),
         ("a new file", &|| put(&fx.at("foo/new.sh"), "x\n")),
@@ -847,7 +855,9 @@ fn before_stop_runs_again_only_once_something_changed() {
         ("a deletion", &|| {
             fs::remove_file(fx.at("foo/READ.md")).unwrap()
         }),
-        ("HEAD", &|| fx.commit("x")),
+        ("a commit", &|| fx.commit("x")),
+        // With nothing staged, so that it is all that changes.
+        ("HEAD", &|| fx.commit("y")),
         ("the approved script", &|| {
             script(&fx, "before-stop", &format!("{CHECK}\n# changed"));
             assert_eq!(approve(&fx, "y\n").code, Some(0));
@@ -1092,6 +1102,7 @@ fn a_check_that_cannot_run_is_told_once_and_tried_again() {
             "echo its-words >&2; exit 127",
             "did not run (exited with 127) ",
         ),
+        ("echo its-words; exit 126", "did not run (exited with 126) "),
         ("kill -KILL $$", "was ended by signal 9"),
     ] {
         let fx = approved_as("before-stop", CHECK);
@@ -1188,14 +1199,15 @@ const WAITS: &str = "echo $$ > \"$HOME/pid\"; \
 /// `meanwhile`, 3 seconds later: also a hook that starts slowly waits more than
 /// one of them.
 fn stop_beside(fx: &Fx, budget: &str, meanwhile: impl FnOnce()) -> [Out; 2] {
+    stop_beside_in(fx, "foo", budget, meanwhile)
+}
+
+/// [`stop_beside`] in the worktree `at`.
+fn stop_beside_in(fx: &Fx, at: &str, budget: &str, meanwhile: impl FnOnce()) -> [Out; 2] {
     std::thread::scope(|scope| {
-        let first = scope.spawn(|| stop(fx, "claude", false));
+        let first = scope.spawn(|| stop_in(fx, at, "claude", false, ROOMY));
         written(&fx.at("home/pid"));
-        let second = scope.spawn(|| {
-            let mut command = fx.command("codex", "BeforeStop", &fx.at("foo"));
-            command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
-            call(command, &stop_payload(fx, "codex", false))
-        });
+        let second = scope.spawn(|| stop_in(fx, at, "codex", false, budget));
         std::thread::sleep(Duration::from_secs(3));
         meanwhile();
         put(&fx.at("home/go"), "");
@@ -1261,14 +1273,35 @@ fn a_check_that_is_taken_back_during_a_wait_does_not_run() {
 }
 
 #[test]
+fn a_clone_that_took_the_worktrees_place_during_a_wait_is_not_checked() {
+    let fx = fails_late();
+    fx.worktree("wt");
+    let [first, out] = stop_beside_in(&fx, "wt", ROOMY, || {
+        fx.git(&["-C", "foo", "worktree", "move", "../wt", "../moved"]);
+        fx.clone("wt", None);
+    });
+    assert_eq!(first.json["decision"], "block");
+    says_nothing(&out);
+    assert_eq!(runs(&fx), 1);
+}
+
+#[test]
+fn unlink_removes_no_record_through_a_symlink() {
+    let fx = approved_as("before-stop", CHECK);
+    fx.worktree("wt");
+    put(&fx.at("theirs/before-stop.json"), "theirs\n");
+    symlink(fx.at("theirs"), fx.at("foo/.git/worktrees/wt/oss-sidecar")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.read("theirs/before-stop.json"), "theirs\n");
+}
+
+#[test]
 fn unlink_takes_the_records_away_also_during_a_check() {
     let fx = approved_as("before-stop", &format!("{CHECK}\n{WAITS}"));
     fx.worktree("wt");
     put(&fx.at("home/go"), "");
-    let mut payload = stop_payload(&fx, "claude", false);
-    payload["cwd"] = fx.at("wt").into();
-    let command = fx.command("claude", "BeforeStop", &fx.at("wt"));
-    says_nothing(&call(command, &payload));
+    says_nothing(&stop_in(&fx, "wt", "claude", false, ROOMY));
     let other = "foo/.git/worktrees/wt/oss-sidecar/before-stop.json";
     assert!(fx.exists(other) && !fx.exists(RECORD));
     for file in ["home/go", "home/pid"] {
@@ -1324,4 +1357,17 @@ fn a_check_that_is_not_approved_as_it_is_is_told_once() {
     put(&fx.at("foo/bad.txt"), "y\n");
     says_nothing(&call(command, &stop_payload(&fx, "claude", false)));
     assert_eq!(runs(&fx), 2);
+}
+
+#[test]
+fn an_after_write_that_is_not_approved_as_it_is_is_told_at_the_end_of_a_turn() {
+    let fx = approved(CAPITALS);
+    says_nothing(&stop(&fx, "claude", false));
+    // Without a `before-stop`, there is nothing to record.
+    assert!(!fx.exists(RECORD));
+    script(&fx, "after-write", "exec /bin/cat");
+    let changed = "after-write: changed since it was approved";
+    told(&stop(&fx, "claude", false), &[changed]);
+    assert!(next_turn(&fx, "claude").contains(changed));
+    says_nothing(&stop(&fx, "claude", false));
 }

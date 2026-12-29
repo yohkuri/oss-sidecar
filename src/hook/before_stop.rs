@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::project::{Runner, off, read, sidecar};
+use super::project::{Runner, off, sidecar};
 use super::session::{self, NEXT_TURN};
 use super::workspace::find_link;
-use super::{Block, Call, PREFIX, Result, utc_now};
-use crate::approval::{self, BEFORE_STOP, OWN};
+use super::{Block, Call, PREFIX, Result, log, utc_now};
+use crate::approval::{self, BEFORE_STOP, OWN, SCRIPTS};
 use crate::base::digest::Digester;
 use crate::base::posix_path::{basename, isabs, join};
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
@@ -56,7 +56,8 @@ pub(super) fn run(
         return Ok(());
     };
     // Before the link is checked, since most calls end here.
-    if !isabs(&found.linked) || !approval::still_offered(&found.linked, BEFORE_STOP) {
+    let offered = |name| approval::still_offered(&found.linked, name);
+    if !isabs(&found.linked) || !SCRIPTS.into_iter().any(offered) {
         return Ok(());
     }
     let Some(store) = sidecar(call, git, env, &found)? else {
@@ -66,15 +67,18 @@ pub(super) fn run(
         return Ok(());
     };
     call.store = Some(store.clone());
-    let standing = approval::standing(&store, &found.common_dir, BEFORE_STOP)?;
-    let problem = standing.problem(&approval::offered_path(&store, BEFORE_STOP));
     let mut told = Vec::new();
-    if let Some(problem) = problem {
-        // The user may have approved it by the model's next turn.
-        let found = format!("found at the end of a turn in {}: {problem}", found.top);
-        told.push(Notice::once(found));
+    // Of `after-write` too, which has no place to tell of itself.
+    for name in SCRIPTS {
+        let standing = approval::standing(&store, &found.common_dir, name)?;
+        if let Some(problem) = standing.problem(&approval::offered_path(&store, name)) {
+            // The user may have approved it by the model's next turn.
+            let found = format!("found at the end of a turn in {}: {problem}", found.top);
+            told.push(Notice::once(found));
+        }
     }
-    let checked = match Runner::new(agent, &found, store.clone(), BEFORE_STOP) {
+    let runner = Runner::new(agent, &found, store.clone(), BEFORE_STOP);
+    let checked = match runner.filter(Runner::in_force) {
         Some(runner) => check(call, payload, git, &runner, &mut told),
         None => Ok(()),
     };
@@ -139,8 +143,9 @@ fn check(
         return Ok(());
     };
     let waited = asked.elapsed() > SHORT_WAIT;
-    if !runner.in_force() {
-        // Taken back meanwhile.
+    let here = git_dir_from_marker(top).as_ref() == Some(&git_dir);
+    if !here || !runner.in_force() {
+        // Taken back meanwhile, or another clone took the worktree's place.
         return Ok(());
     }
     // As it is before the script runs: what changes meanwhile is for the next
@@ -224,7 +229,13 @@ fn check(
         at: utc_now(),
     });
     // One of an earlier state would be wrong once the worktree is so again.
-    Ok(record.write(ran.as_ref())?)
+    if let Err(e) = record.write(ran.as_ref()) {
+        // How the script ended holds all the same.
+        let why = format!("the result of `{BEFORE_STOP}` in {top} could not be saved: {e}");
+        let _ = log(git, &runner.store, agent, &call.event, &why);
+        call.notices.push(format!("{PREFIX}{why}."));
+    }
+    Ok(())
 }
 
 /// Why the turn goes on, for the model: the script failed as `how` says, and
@@ -382,7 +393,7 @@ impl Record {
 
     /// The last run, None when it says of none.
     fn read(&self) -> Option<Ran> {
-        serde_json::from_slice(&read(&self.0).ok()?).ok()
+        serde_json::from_slice(&fsx::read_from(&self.0, 0).ok()?).ok()
     }
 
     /// Makes `ran` the last run, None for none.

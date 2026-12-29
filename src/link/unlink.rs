@@ -12,12 +12,12 @@ use super::connect::{
     remove_config, report_settings, settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
-use crate::approval::{self, SCRIPTS};
+use crate::approval::{self, OWN, SCRIPTS};
 use crate::base::posix_path::join;
 use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
-use crate::fsx::{path_kind, same_path};
+use crate::fsx::{FileType, path_kind, same_path};
 use crate::git::{self, Git, NoWorktree};
 use crate::ownership::{self, CHECK_PATH, Codex, Gemini, Record, Records};
 use crate::prelude::STORE_KEY;
@@ -100,7 +100,9 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
         }
         for git_dir in records.git_dirs() {
             let path = join(git_dir, CHECK_PATH);
-            if path_kind(&path)?.is_some() {
+            // Through a symlink it would not be the tool's, which follows none.
+            let own = path_kind(&join(git_dir, OWN.as_str()))? == Some(FileType::Directory);
+            if own && path_kind(&path)?.is_some() {
                 if !report.dry_run {
                     std::fs::remove_file(&path)?;
                 }

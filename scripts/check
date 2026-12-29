@@ -12,6 +12,8 @@ set -e
 CDPATH= cd -- "$(dirname -- "$0")/.."
 # ty would look for modules in both, before probes/ in the second
 unset VIRTUAL_ENV PYTHONPATH
+# each would have the pattern for Markdown below match less, or nothing
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM

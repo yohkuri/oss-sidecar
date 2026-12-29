@@ -242,6 +242,19 @@ fn a_registration_that_differs_is_told() {
 
     register(&fx, "claude", file, |snippet| {
         let hooks = &mut snippet["hooks"];
+        let check = hooks["Stop"][1].clone();
+        hooks["PostToolUse"].as_array_mut().unwrap().push(check);
+    });
+    assert_eq!(
+        found(&fx, "misplaced"),
+        [
+            "claude BeforeStop: registered for PostToolUse instead of Stop; oss-sidecar setup claude \
+          prints it"
+        ]
+    );
+
+    register(&fx, "claude", file, |snippet| {
+        let hooks = &mut snippet["hooks"];
         hooks["SessionStart"][0]["hooks"][0]["if"] = "Bash(git *)".into();
         // Beside another's, and with a matcher that is none, it is the same.
         let other = json!({"type": "command", "command": "other"});
