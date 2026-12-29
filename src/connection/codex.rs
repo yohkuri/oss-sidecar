@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io;
+use std::path::Path;
 
 use super::aside::Aside;
 use super::{Error, changed_just_now, not_made};
@@ -101,9 +102,11 @@ impl Ours {
     /// Moves `name` out of the directory, into the sidecar at `store`, and
     /// returns its new path.
     pub fn move_aside(&self, git: &Git, store: &str, name: &str) -> io::Result<String> {
-        self.still_whole()?;
         let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
-        Aside::open(git, store)?.take(&self.dir, name)
+        let aside = Aside::open(git, store)?;
+        // Last, since that asks Git.
+        self.still_whole()?;
+        aside.take(&self.dir, name)
     }
 
     /// Removes `config.toml`, if it is still as the tool wrote it.
@@ -232,6 +235,15 @@ pub fn inspect(top: &str, item: Option<&Codex>, store: &str) -> io::Result<State
     } else {
         State::Foreign
     })
+}
+
+/// What in the worktree at `top` may lead to the sidecar: the `config.toml`, or
+/// `.codex` itself where that is a symlink.
+pub fn place(top: &str) -> &'static str {
+    match Path::new(&join(top, NAME)).is_symlink() {
+        true => NAME,
+        false => CONFIG_PATH,
+    }
 }
 
 /// Whether the `.codex/` in the worktree at `top` holds a `config.toml`,

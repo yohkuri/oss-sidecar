@@ -15,7 +15,7 @@ use super::{Checkout, Reach, astray, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::{aside, exclude};
-use crate::fsx::{Component, Dir, FileType, fstat, path_kind};
+use crate::fsx::{Component, Dir, path_kind};
 use crate::git::{Call, Git};
 use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
@@ -32,9 +32,6 @@ pub const COMMIT_MESSAGE: &str = "chore: initialize sidecar";
 /// The rules that the sidecar's root `.gitignore` needs, for the
 /// directories that hold per-machine files.
 const RULES: [&str; 2] = ["/.state/", "/translations/"];
-
-/// Where a clone linked to the sidecar puts what it keeps there.
-const STATE: &str = ".state";
 
 pub(super) const GITIGNORE: &str = ".gitignore";
 
@@ -57,11 +54,12 @@ pub struct Wanted<'a> {
 /// directory.
 ///
 /// What would stop it before the link stops it before it writes anything,
-/// and a sidecar left half made is removed, after Ctrl-C too. What was done
-/// goes to `report`, also before an error stops it; a link that fails leaves
-/// the sidecar, and says how to resume. So does a repository on GitHub that
-/// could not be made or pushed to, which does not stop the link. Returns the
-/// roots of the worktrees that the link reached.
+/// and a sidecar that could not be finished stays, which the error says, or
+/// after Ctrl-C a line on stderr. What was done goes to `report`, also before
+/// an error stops it; a link that fails leaves the sidecar, and says how to
+/// resume. So does a repository on GitHub that could not be made or pushed to,
+/// which does not stop the link. Returns the roots of the worktrees that the
+/// link reached.
 pub fn new(
     git: &Git,
     home: &str,
@@ -149,22 +147,21 @@ pub fn new(
     let made = parent.make(component, Mode::from(0o777));
     let made = made.map_err(|e| format!("{real}: {e}"))?;
     if let Err(why) = build(git, &real, &made, files) {
-        return Err(match remove_made(&parent, component, &made, &real) {
-            Ok(true) => why,
-            Ok(false) => {
-                let moved = aside::moved(&real).unwrap_or_default();
-                let yours = match moved.is_empty() {
-                    true => String::new(),
-                    false => format!("; files of yours are there: {}", moved.join(", ")),
-                };
-                format!(
-                    "{why}; {real} stays, since something was put in its {STATE}/ meanwhile, as \
-                     by a clone that was linked there before{yours}"
-                )
-                .into()
-            }
-            Err(e) => format!("{why}; could not remove {real}: {e}").into(),
-        });
+        // Nothing is removed: another program may have put something there by now.
+        let moved = aside::moved(&real).unwrap_or_default();
+        let yours = match moved.is_empty() {
+            true => String::new(),
+            false => format!(", once you have moved your files out: {}", moved.join(", ")),
+        };
+        let stays = format!(
+            "{real} stays, not finished; to start over, rm -rf {}{yours}",
+            quote(&real)
+        );
+        // An interrupted command ends with the hold.
+        if interrupt::pending() {
+            let _ = writeln!(io::stderr(), "{} new: {stays}", crate::NAME);
+        }
+        return Err(format!("{why}; {stays}").into());
     }
     drop(making);
     report.add(
@@ -311,14 +308,29 @@ fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
     files.insert(GITIGNORE.to_owned(), gitignore);
     // Whatever the template's and the user's own ignore rules say, but not what
     // a link or a hook puts there meanwhile.
-    let mut add = vec!["--literal-pathspecs", "add", "--force", "--"];
+    let mut paths = Vec::new();
     for (path, file) in &files {
-        add.push(path);
+        paths.extend_from_slice(path.as_bytes());
+        paths.push(0);
         create(dir, path, file.executable)
             .and_then(|mut made| made.write_all(&file.content))
             .map_err(|e| format!("{store}/{path}: {e}"))?;
     }
-    git.run(&add, store, Call::CHECKED)?;
+    // Not in a repository around it, should this one's be gone.
+    let within = git.env_with(&[("GIT_CEILING_DIRECTORIES", dirname(store))]);
+    let git = &Git::new(git.deadline(), &within);
+    let add = [
+        "--literal-pathspecs",
+        "add",
+        "--force",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    let call = Call {
+        input: Some(&paths),
+        ..Call::CHECKED
+    };
+    git.run(&add, store, call)?;
     git.run(
         &["commit", "--quiet", "-m", COMMIT_MESSAGE],
         store,
@@ -373,84 +385,9 @@ pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
     missing
 }
 
-/// Removes the directory at `path` that this run made, and holds open as
-/// `made`, `name` in `parent`, if the path still names that one, and returns
-/// whether nothing is left to tell of. It stays once it has a `.state/`: a clone
-/// linked to that path before finds a sidecar there already, and what it puts
-/// there may be the user's.
-fn remove_made(parent: &Dir, name: Component, made: &Dir, path: &str) -> Result<bool> {
-    if !fstat(&Dir::open(path)?)?.same_file(&fstat(made)?) {
-        return Ok(true);
-    }
-    // By its name, which may be in another case. The names come first, so that
-    // one that comes to be there later is not among them.
-    let names = made.names()?;
-    let used = || made.has(Component::of(STATE));
-    if used()? {
-        return Ok(false);
-    }
-    remove_all(made, &names)?;
-    match parent.remove_dir(name) {
-        Err(_) if used()? => Ok(false),
-        removed => Ok(removed.map(|()| true)?),
-    }
-}
-
-/// Removes `names` in `dir`, each with what is in it, through no symlink.
-fn remove_all(dir: &Dir, names: &[String]) -> io::Result<()> {
-    for name in names {
-        let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
-        if dir.stat_nofollow(name)?.kind() == FileType::Directory {
-            let below = dir.child(name, None)?;
-            remove_all(&below, &below.names()?)?;
-            dir.remove_dir(name)?;
-        } else {
-            dir.unlink(name)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::symlink;
-
     use super::*;
-    use crate::base::testdir::{TestDir, names};
-
-    #[test]
-    fn what_was_not_finished_goes_unless_a_clone_uses_it() {
-        let unfinished = |dir: &TestDir| {
-            fs::create_dir_all(dir.at("s/.git/objects/ab")).unwrap();
-            fs::create_dir(dir.at("theirs")).unwrap();
-            for path in ["s/config.md", "s/.git/objects/ab/c", "theirs/a"] {
-                fs::write(dir.at(path), "").unwrap();
-            }
-            symlink(dir.at("theirs"), dir.at("s/link")).unwrap();
-        };
-        let remove = |dir: &TestDir| {
-            let parent = Dir::open(dir.path()).unwrap();
-            let name = Component::of("s");
-            let made = parent.child(name, None).unwrap();
-            remove_made(&parent, name, &made, &dir.at("s")).unwrap()
-        };
-        let dir = TestDir::new();
-        unfinished(&dir);
-        assert!(remove(&dir));
-        assert_eq!(names(dir.path()), ["theirs"]);
-        assert_eq!(names(&dir.at("theirs")), ["a"]);
-        for state in [".state", ".STATE"] {
-            let dir = TestDir::new();
-            unfinished(&dir);
-            fs::create_dir(dir.at(&format!("s/{state}"))).unwrap();
-            // The other is one only where the file system ignores case.
-            if fs::exists(dir.at("s/.state")).unwrap() {
-                assert!(!remove(&dir));
-                assert_eq!(names(&dir.at("s")).len(), 4);
-            }
-        }
-    }
 
     #[test]
     fn rules_that_are_not_there_come_last() {

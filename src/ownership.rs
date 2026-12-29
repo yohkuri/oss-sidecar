@@ -62,6 +62,7 @@ impl std::error::Error for Error {}
 /// What a record holds: what the tool made in its worktree and, in the common
 /// one, the sidecars.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)] // one that has more is no record of the tool's
 pub struct Record {
     version: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,10 +71,10 @@ pub struct Record {
     pub codex: Option<Codex>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
-    /// Whether an `unlink` could not tell what is there, though not the tool's:
-    /// it may lead to the sidecar, and so need hiding.
+    /// Whether something there, though not the tool's, leads to the sidecar or
+    /// may do so, and so needs hiding, as an `unlink` that is not over left it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unread: bool,
+    pub unsettled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     store: Option<String>,
     /// The sidecars that the clone was linked to before, since a `link` that
@@ -142,7 +143,7 @@ impl Record {
             gemini: None,
             codex: None,
             settings: None,
-            unread: false,
+            unsettled: false,
             store: None,
             earlier: Vec::new(),
             exclude: None,
@@ -159,7 +160,11 @@ impl Record {
         let data: Value = serde_json::from_slice(&data).map_err(broken)?;
         // First, since another version may have another shape.
         match data["version"].as_u64() {
-            Some(VERSION) => serde_json::from_value(data).map_err(broken),
+            Some(VERSION) => {
+                let mut record: Record = serde_json::from_value(data).map_err(broken)?;
+                record.earlier.retain(|store| may_be_store(store));
+                Ok(record)
+            }
             Some(newer) if newer > VERSION => {
                 let name = crate::NAME;
                 let why = format!(
@@ -216,7 +221,7 @@ impl Record {
 
     /// Whether anything of the tool's is in the worktree, or may be.
     pub fn has_items(&self) -> bool {
-        self.gemini.is_some() || self.codex.is_some() || self.settings.is_some() || self.unread
+        self.gemini.is_some() || self.codex.is_some() || self.settings.is_some() || self.unsettled
     }
 
     /// The real path of the sidecar that the last `link` verified.
@@ -247,11 +252,9 @@ impl Record {
 
     /// Lists `store` among the earlier sidecars while a `link` writes for
     /// it, so that one cut off midway leaves its path known even after the
-    /// sidecar moves on; [`Record::set_store`] takes it out again. What is no
-    /// absolute path, as an empty value in the Git config, names no sidecar, and
-    /// would be found in every file.
+    /// sidecar moves on; [`Record::set_store`] takes it out again.
     pub fn plan_store(&mut self, store: &str) {
-        if isabs(store) && !self.stores().any(|path| path == store) {
+        if may_be_store(store) && !self.stores().any(|path| path == store) {
             self.earlier.push(store.to_owned());
         }
     }
@@ -262,6 +265,13 @@ impl Record {
         self.store = None;
         self.earlier.clear();
     }
+}
+
+/// Whether `path` may be a sidecar's: an absolute path, and not the root. The
+/// root, or an empty value in the Git config, would be found in nearly every
+/// file.
+fn may_be_store(path: &str) -> bool {
+    isabs(path) && !path.trim_matches('/').is_empty()
 }
 
 /// The records of a clone: the one in its common Git directory, and those of

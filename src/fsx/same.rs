@@ -10,6 +10,8 @@ use std::io::{
 };
 use std::os::unix::fs::OpenOptionsExt;
 
+use rustix::io::Errno;
+
 use super::Stat;
 use crate::base::posix_path::{dirname, realpath};
 
@@ -57,6 +59,8 @@ pub fn holds_just(path: &str, data: &[u8]) -> io::Result<bool> {
     let alike = |found: Metadata| found.is_file() && found.len() == data.len() as u64;
     match fs::metadata(path) {
         Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Ok(false),
+        // A symlink that leads back to itself.
+        Err(e) if Errno::from_io_error(&e) == Some(Errno::LOOP) => return Ok(false),
         found => {
             if !alike(found?) {
                 return Ok(false);

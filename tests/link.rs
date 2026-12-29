@@ -1592,13 +1592,29 @@ fn a_config_unread_in_a_repository_of_its_own_keeps_its_record() {
 }
 
 #[test]
-fn a_link_that_names_no_path_is_no_sidecar_of_before() {
+fn a_link_that_names_no_sidecar_is_none_of_before() {
+    for store in ["", "/", "//"] {
+        let fx = Fresh::new();
+        put(&fx.at("foo/GEMINI.md"), "see /usr\n");
+        fx.git(&["-C", "foo", "config", "oss-sidecar.store", store]);
+        // As a version before this one kept it.
+        let record = format!(r#"{{"version": 2, "earlier": ["{store}"]}}"#);
+        put(&fx.at("foo/.git/oss-sidecar/owned.json"), record);
+        let ran = fx.link("foo-local", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        assert!(!fx.excluded().contains(&"/GEMINI.md".to_owned()));
+    }
+}
+
+#[test]
+fn a_file_with_more_than_a_record_is_not_taken_for_one() {
     let fx = Fresh::new();
-    put(&fx.at("foo/GEMINI.md"), "draft\n");
-    fx.git(&["-C", "foo", "config", "oss-sidecar.store", ""]);
+    let theirs = r#"{"version": 2, "memo": "mine"}"#;
+    put(&fx.at("foo/.git/oss-sidecar/owned.json"), theirs);
     let ran = fx.link("foo-local", &[]);
-    assert_eq!(ran.code, Some(1), "{ran:?}");
-    assert!(!fx.excluded().contains(&"/GEMINI.md".to_owned()));
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(ran.err.contains("memo"), "{ran:?}");
+    assert_eq!(fx.read("foo/.git/oss-sidecar/owned.json"), theirs);
 }
 
 #[test]
@@ -1612,9 +1628,42 @@ fn the_checkouts_own_file_is_no_copy_of_a_sidecars() {
     // Another use of the place where the sidecar was.
     fs::create_dir(fx.at("foo-local")).unwrap();
     symlink(&gemini, fx.at("foo-local/config.md")).unwrap();
+    let exclude = fx.read("foo/.git/info/exclude").replace("/GEMINI.md\n", "");
+    put(&fx.at("foo/.git/info/exclude"), exclude);
     let ran = fx.link("foo", &[]);
     let told = ran.lines.iter().find(|(state, _)| state == "foreign");
     assert!(!told.unwrap().1.contains("leads to the sidecar"), "{ran:?}");
+    assert_eq!(fx.untracked("foo"), "GEMINI.md");
+}
+
+#[test]
+fn a_file_that_cannot_be_compared_with_the_sidecars_is_told_as_unknown() {
+    let fx = Fresh::new();
+    if fx.as_root() {
+        return; // Root reads it all the same.
+    }
+    fs::copy(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    fx.chmod("foo-local/config.md", 0);
+    let ran = fx.link("foo-local", &[]);
+    fx.chmod("foo-local/config.md", 0o644);
+    let parts = [
+        "GEMINI.md: not the tool's",
+        "foo-local/config.md: Permission denied",
+        "see that it is no copy",
+    ];
+    ran.says("foreign", &parts);
+}
+
+#[test]
+fn a_symlink_in_place_of_the_projects_codex_has_no_file_of_the_sidecars_moved() {
+    let fx = Fresh::new();
+    symlink("src", fx.at("foo/.codex")).unwrap();
+    fx.git(&["-C", "foo", "add", ".codex"]);
+    fs::remove_file(fx.at("foo/.codex")).unwrap();
+    symlink(fx.at("foo-local"), fx.at("foo/.codex")).unwrap();
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("note", &["foo/.codex/: the project tracks it"]);
 }
 
 #[test]

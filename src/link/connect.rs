@@ -51,6 +51,10 @@ pub(crate) const IN_PLACE: &str = "the project tracks it, but what the tool wrot
 /// What to add on something of the user's that leads to the sidecar.
 pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to Git";
 
+/// What to know of a file that could not be compared with the sidecar's.
+pub(super) const UNKNOWN: &str =
+    "see that it is no copy of a sidecar's config.md before you add it to Git";
+
 /// Why the tool writes no settings that stand as [`Standing::Apart`].
 pub(crate) const APART: &str = "in a repository of its own, whose Git would show the sidecar's \
                                 path there; nothing is written, so add the sidecar with \
@@ -402,7 +406,8 @@ pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
     let mut unread = None;
     for theirs in stores.iter().map(|store| gemini::target(store)) {
         // Of a sidecar whose file is the checkout's own, it is no copy.
-        if same_path(&theirs, &join(top, path)).unwrap_or(false) {
+        if Path::new(&theirs).is_symlink() && same_path(&theirs, &join(top, path)).unwrap_or(false)
+        {
             continue;
         }
         match holds_just(&theirs, &data) {
@@ -415,14 +420,13 @@ pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
 }
 
 /// Whether the symlink `at` leads to one of the sidecars at `stores`, or says
-/// so, which is what Git takes: the sidecar's own file may be a symlink out of
-/// it.
+/// so, which is what Git takes: what it passes on the way may be a symlink out
+/// of the sidecar.
 fn symlink_leads(at: &str, stores: &[&str]) -> io::Result<bool> {
     let said = Path::new(dirname(at)).join(fs::read_link(at)?);
-    let beside = said.parent().and_then(Path::to_str).unwrap_or(at);
-    let reals: Vec<String> = [at, beside]
-        .into_iter()
-        .filter_map(|path| realpath(path).ok())
+    let reals: Vec<String> = said
+        .ancestors()
+        .filter_map(|path| realpath(path.to_str()?).ok())
         .collect();
     let leads = |store: &&str| {
         // By the path too, since Git would take the symlink of a sidecar that is
@@ -448,8 +452,13 @@ pub(crate) fn foreign(
     then: &str,
 ) -> String {
     let path = join(&tree.top, paths.item);
-    let leads = names_sidecar(&tree.top, paths.item, stores);
-    let mut more = if leads { LEADS } else { "" }.to_owned();
+    let found = leads_to_sidecar(&tree.top, paths.item, stores);
+    let mut more = match &found {
+        Ok(true) => LEADS.to_owned(),
+        Ok(false) => String::new(),
+        Err(e) => format!("; {e}, so {UNKNOWN}"),
+    };
+    let leads = matches!(found, Ok(true));
     let (it, losable) = match paths.item {
         codex::PATH => {
             // The Git of a repository of its own goes by no pattern of the clone's.
@@ -534,8 +543,9 @@ pub(crate) fn among_theirs<'f>(
         // Nor can Git be asked about it where `.codex` is a submodule.
         return Ok(AmongTheirs::Nothing);
     }
-    let left = |why| AmongTheirs::Left(format!("{}: {why}", join(top, codex::CONFIG_PATH)));
-    if !git.tracked_among(top, &[codex::CONFIG_PATH])?.is_empty() {
+    let place = codex::place(top);
+    let left = |why| AmongTheirs::Left(format!("{}: {why}", join(top, place)));
+    if !git.tracked_among(top, &[place])?.is_empty() {
         return Ok(match written {
             true => left(IN_PLACE),
             false => AmongTheirs::Nothing,

@@ -334,10 +334,17 @@ fn an_unreadable_record_stops_it_before_it_writes() {
 // --- the first commit --------------------------------------------------------
 
 #[test]
-fn a_failed_commit_removes_only_what_it_made() {
+fn a_failed_commit_leaves_the_sidecar_and_says_how_to_start_over() {
     let fx = checkout();
     fx.hook("pre-commit", "exit 1");
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "commit");
+    let ran = new(&fx, &["foo"]);
+    let store = fx.at("foo-local");
+    failed(&ran, "commit");
+    failed(
+        &ran,
+        &format!("; {store} stays, not finished; to start over, rm -rf {store}\n"),
+    );
+    assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
     assert!(fs::exists(fx.at("foo/.git")).unwrap());
     // Nothing of the link either.
     assert!(!git_in(&fx, "foo", &["config", "--local", "--list"]).contains("oss-sidecar"));
@@ -436,7 +443,7 @@ fn a_failure_removes_nothing_that_took_the_place_of_what_it_made() {
 }
 
 #[test]
-fn a_failure_keeps_what_a_link_moved_there_meanwhile() {
+fn a_failure_tells_of_what_a_link_moved_there_meanwhile() {
     let fx = checkout();
     assert_eq!(new(&fx, &["foo"]).code, Some(0));
     // The link still names the place of the one that is gone.
@@ -448,23 +455,10 @@ fn a_failure_keeps_what_a_link_moved_there_meanwhile() {
     );
     fx.hook("pre-commit", &link);
     let ran = new(&fx, &["foo"]);
-    failed(
-        &ran,
-        "stays, since something was put in its .state/ meanwhile, as by a clone that was linked there before; files of yours are there: ",
-    );
+    failed(&ran, "foo-local, once you have moved your files out: ");
     let kept = ran.err.trim_end().rsplit(": ").next().unwrap();
     assert_eq!(fs::read_to_string(kept).unwrap(), "mine\n");
     assert!(fs::exists(fx.at("foo-local/.git/HEAD")).unwrap());
-}
-
-#[test]
-fn a_failure_does_not_wait_for_a_link() {
-    let fx = checkout();
-    fs::create_dir(fx.at("foo/.git/oss-sidecar")).unwrap();
-    let lock = fs::File::create(fx.at("foo/.git/oss-sidecar/lock")).unwrap();
-    lock.lock().unwrap();
-    fx.hook("pre-commit", "exit 1");
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "commit");
 }
 
 #[test]
@@ -485,6 +479,28 @@ fn what_a_link_moves_there_meanwhile_is_not_committed() {
         held.contains("config.md") && !held.contains(".state"),
         "{held}"
     );
+}
+
+#[test]
+fn a_repository_around_it_gets_nothing_when_its_own_goes() {
+    let fx = checkout();
+    fx.around();
+    let top = fx.clone("p/foo", Some("https://github.com/example/foo.git"));
+    put(&fx.at(".git/info/exclude"), "foo-local/\n");
+    let taken = format!(
+        "case \"$*\" in *' add '*) PATH=/usr/bin:/bin; mv .git '{}';; esac",
+        fx.at("taken")
+    );
+    let git = fx.git_after("wrapped", &taken);
+    // As outside of the tests, where nothing ends the search.
+    let mut command = fx.command(".", &["new", &top]);
+    let ran = Ran::of(
+        command
+            .env("PATH", git)
+            .env_remove("GIT_CEILING_DIRECTORIES"),
+    );
+    failed(&ran, "not a git repository");
+    assert_eq!(git_in(&fx, ".", &["ls-files"]), "");
 }
 
 #[test]
@@ -514,11 +530,6 @@ fn a_tracked_private_directory_stops_it() {
     );
     let ran = new(&fx, &["foo"]);
     failed(&ran, ".state/ is not an ignored, untracked directory");
-    // As what a clone linked there before puts there.
-    failed(
-        &ran,
-        "stays, since something was put in its .state/ meanwhile",
-    );
     assert!(fs::exists(fx.at("foo-local/.state/log")).unwrap());
     assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
 }

@@ -26,6 +26,7 @@ pub use dir::{Component, Dir};
 pub use lock::{lock_exclusive, lock_exclusive_within};
 pub use regular::{Found, open_regular, read_regular, read_settled};
 pub use replace::{Edit, Prepared, edit_file, read_file, replace_file};
+use rustix::fs::Gid;
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 pub use same::{contains, holds_just, same_path, stat};
@@ -42,6 +43,11 @@ impl Stat {
     /// The size in bytes.
     pub fn size(&self) -> u64 {
         u64::try_from(self.0.st_size).unwrap_or(0)
+    }
+
+    /// The entry's group.
+    fn group(&self) -> Gid {
+        Gid::from_raw(self.0.st_gid)
     }
 
     /// The permission bits, with the set-id and sticky ones.

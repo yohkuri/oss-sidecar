@@ -7,6 +7,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use rustix::fs::fchmod;
 
@@ -343,12 +344,13 @@ impl Settings {
 /// Opens the tool's directory in `common_dir`, the common Git directory, and
 /// closes it to others, as `.claude` may be.
 fn open_own(common_dir: &str) -> io::Result<Dir> {
-    let Ok(own) = Dir::open_under(common_dir, &[OWN], None) else {
-        // Through a symlink it is the user's, who chose who may read it.
-        return Dir::open(&format!("{common_dir}/{}/", OWN.as_str()));
-    };
-    let closed = fstat(&own)?.mode().difference(Mode::RWXG | Mode::RWXO);
-    fchmod(&own, closed)?;
+    let path = join(common_dir, OWN.as_str());
+    let own = Dir::open(&format!("{path}/"))?;
+    // Through a symlink it is the user's, who chose who may read it.
+    if !Path::new(&path).is_symlink() {
+        let closed = fstat(&own)?.mode().difference(Mode::RWXG | Mode::RWXO);
+        fchmod(&own, closed)?;
+    }
     Ok(own)
 }
 

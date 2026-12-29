@@ -8,8 +8,8 @@ use std::fmt;
 use std::io;
 
 use super::connect::{
-    AmongTheirs, IN_PLACE, LEADS, among_theirs, gives_away, hidden, leads_to_sidecar, remove_codex,
-    remove_config, report_settings, settings_failed,
+    AmongTheirs, IN_PLACE, LEADS, UNKNOWN, among_theirs, gives_away, hidden, leads_to_sidecar,
+    remove_codex, remove_config, report_settings, settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::approval::{self, SCRIPTS};
@@ -136,7 +136,7 @@ pub fn unlink(git: &Git, home: &str, top: &str, report: &mut Report) -> Result<(
             Err(e) => unlinking.report.unchecked("error", e.to_string()),
             // Nor is anything over while a pattern is kept.
             Ok(()) if unlinking.report.dry_run || !unlinking.kept.is_empty() => {}
-            Ok(()) => unlinking.records.close()?,
+            Ok(()) => unlinking.close()?,
         }
         for store in &stores {
             for path in aside::moved(store)? {
@@ -252,6 +252,11 @@ impl Unlinking<'_> {
                 continue;
             };
             let top = tree.top.clone();
+            if !self.report.dry_run {
+                // Until it is known what is there once the items are let go of.
+                self.records
+                    .change_worktree(&git_dir, |record| record.unsettled = true)?;
+            }
             if let Some(item) = &record.gemini {
                 if !self.gemini(&top, item, &store) {
                     self.keep(&git_dir, gemini::PATH);
@@ -295,7 +300,7 @@ impl Unlinking<'_> {
         // also one that the user made. With the settings alone, the others are
         // most likely the project's, and their patterns could hide a draft in
         // another worktree.
-        let items = record.gemini.is_some() || record.codex.is_some() || record.unread;
+        let items = record.gemini.is_some() || record.codex.is_some() || record.unsettled;
         for paths in standing::ITEMS {
             if items || paths.item == settings::PATH {
                 self.keep(git_dir, paths.item);
@@ -502,11 +507,19 @@ impl Unlinking<'_> {
     fn exclude(&mut self) -> Result<()> {
         let mut still = BTreeSet::new();
         for index in 0..self.trees.len() {
-            let unread = self.left_behind(index, &mut still);
-            let git_dir = self.trees[index].git_dir.clone();
+            let (mut leads, mut unread) = self.left_behind(index, &mut still);
+            let Tree { top, git_dir } = &self.trees[index];
+            let (top, git_dir) = (top.clone(), git_dir.clone());
+            let now = git::git_dir_from_marker(&top);
+            if !now.is_some_and(|now| same_path(&now, &git_dir).unwrap_or(false)) {
+                // Then what was not found may be where it is now.
+                self.failed(&top, "moved away meanwhile");
+                unread = standing::ITEMS.map(|paths| paths.item).to_vec();
+            }
+            leads |= !unread.is_empty();
             if !self.report.dry_run {
                 self.records
-                    .change_worktree(&git_dir, |record| record.unread = !unread.is_empty())?;
+                    .change_worktree(&git_dir, |record| record.unsettled = leads)?;
             }
             for path in unread {
                 self.keep(&git_dir, path);
@@ -562,15 +575,26 @@ impl Unlinking<'_> {
         Ok(())
     }
 
+    /// Closes the records once nothing is kept. The pattern of what leads to the
+    /// sidecar is the user's from then on.
+    fn close(&mut self) -> Result<()> {
+        for Tree { git_dir, .. } in &self.trees {
+            self.records
+                .change_worktree(git_dir, |record| record.unsettled = false)?;
+        }
+        Ok(self.records.close()?)
+    }
+
     /// Adds to `still` the paths in the worktree `self.trees[index]` that
     /// are there after all, untracked, and need hiding, and reports those that
-    /// are not the tool's. Returns those that it could not read, which may need
-    /// hiding until a later unlink can.
+    /// are not the tool's. Returns whether any of them leads to the sidecar, and
+    /// those that it could not read, which may need hiding until a later unlink
+    /// can.
     fn left_behind(
         &mut self,
         index: usize,
         still: &mut BTreeSet<&'static str>,
-    ) -> Vec<&'static str> {
+    ) -> (bool, Vec<&'static str>) {
         let Tree { top, git_dir } = &self.trees[index];
         let (top, git_dir) = (top.clone(), git_dir.clone());
         let mut present: Vec<&'static str> = Vec::new();
@@ -598,7 +622,7 @@ impl Unlinking<'_> {
             Err(e) => {
                 self.failed(&top, e);
                 unread.extend(present);
-                return unread;
+                return (false, unread);
             }
         };
         if let Some(kept) = self.kept.get(&git_dir) {
@@ -624,13 +648,9 @@ impl Unlinking<'_> {
         }
         // Beside files of the project's, where only the file may be the user's,
         // unless the project tracks a symlink there.
-        let symlink = std::path::Path::new(&join(&top, codex::NAME)).is_symlink();
-        let path = if symlink {
-            codex::NAME
-        } else {
-            codex::CONFIG_PATH
-        };
+        let path = codex::place(&top);
         let at = join(&top, path);
+        let mut hidden = false;
         if tracked.contains(&codex::PATH)
             && leading.contains(codex::PATH)
             && !self.gone.contains(&at)
@@ -641,6 +661,7 @@ impl Unlinking<'_> {
                 }
                 Ok(_) => {
                     still.insert(codex::PATH);
+                    hidden = true;
                     let why = format!("not the tool's; unlink leaves it{LEADS}");
                     self.report.add("left", format!("{at}: {why}"));
                 }
@@ -653,8 +674,12 @@ impl Unlinking<'_> {
         present.retain(|path| !tracked.contains(path) && !unread.contains(path));
         for path in present {
             let leads = leading.contains(path);
+            // The tool's pattern is for what is in the directory.
+            let shown = path == codex::PATH && codex::place(&top) == codex::NAME;
+            let hides = leads && !shown;
+            hidden |= hides;
             // Git overwrites a file that it ignores without asking.
-            if leads || path == settings::PATH {
+            if hides || path == settings::PATH {
                 still.insert(path);
             }
             // A dry run finds the tool's own entries still in the settings.
@@ -663,11 +688,24 @@ impl Unlinking<'_> {
             }
             let at = join(&top, path);
             // The guard no longer looks for it.
-            let leads = if leads { LEADS } else { "" };
-            let why = format!("{at}: not the tool's; unlink leaves it{leads}");
+            let more = match leads {
+                true if shown => format!("{LEADS}, which does not ignore it"),
+                true => LEADS.to_owned(),
+                // It may be a copy from a sidecar that is gone.
+                false if path == gemini::PATH && !self.comparable() => format!("; {UNKNOWN}"),
+                false => String::new(),
+            };
+            let why = format!("{at}: not the tool's; unlink leaves it{more}");
             self.report.add("left", why);
         }
-        unread
+        (hidden, unread)
+    }
+
+    /// Whether each sidecar still has a `config.md` to compare a file with.
+    fn comparable(&self) -> bool {
+        let there =
+            |store: &&str| path_kind(&gemini::target(store)).is_ok_and(|kind| kind.is_some());
+        self.stores.iter().all(there)
     }
 }
 
