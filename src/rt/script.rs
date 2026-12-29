@@ -10,12 +10,13 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use super::Deadline;
 use super::proc::{GRACE, code, exits_by, signal};
+use crate::fsx::read_range;
 
 /// The time of the call that is left to stop a script, and to tell of it.
 const RESERVE: Duration = Duration::from_secs(5);
@@ -70,7 +71,7 @@ pub enum End {
 }
 
 /// Runs the script to its end. An error is one that kept it from being waited
-/// for, or its output from being read.
+/// for.
 pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     let left = limit(deadline);
     if left == Some(Duration::ZERO) {
@@ -101,7 +102,7 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
     }
     Ok(match code(child.wait()?) {
         code @ (126 | 127) => {
-            let said = tail(streams.stderr, LOOKED_THROUGH)?;
+            let said = tail(streams.stderr, LOOKED_THROUGH).unwrap_or_default();
             let said = said.lines().rfind(|line| !line.trim().is_empty());
             End::NotRun {
                 why: format!("exited with {code}"),
@@ -116,13 +117,12 @@ pub fn run(deadline: &Deadline, script: Script) -> io::Result<End> {
 /// The last lines of what `file` holds, at most `limit` bytes of them, as
 /// [`plain`] text. Only a line that is longer by itself, or with the empty
 /// ones after it, is cut, between two characters.
-pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
-    let start = file.seek(SeekFrom::End(0))?.saturating_sub(limit);
+pub fn tail(file: &File, limit: u64) -> io::Result<String> {
+    let end = file.metadata()?.len();
+    let start = end.saturating_sub(limit);
     // With the byte before, which tells whether a line starts there.
     let cut = start > 0;
-    file.seek(SeekFrom::Start(start - u64::from(cut)))?;
-    let mut data = Vec::new();
-    file.take(limit + u64::from(cut)).read_to_end(&mut data)?;
+    let data = read_range(file, start - u64::from(cut)..end)?;
     let shown = |rest: &[u8]| plain(&String::from_utf8_lossy(rest));
     if !cut {
         return Ok(shown(&data));
@@ -132,9 +132,10 @@ pub fn tail(mut file: &File, limit: u64) -> io::Result<String> {
     Ok(match lines {
         Some(lines) if !lines.trim().is_empty() => lines,
         _ => {
+            let rest = &data[1..];
             let inside = |byte: &u8| byte & 0xc0 == 0x80;
-            let skip = data[1..].iter().take_while(|byte| inside(byte)).count();
-            shown(&data[1 + skip.min(3)..])
+            let skip = rest.iter().take_while(|byte| inside(byte)).count();
+            shown(&rest[skip.min(3)..])
         }
     })
 }
@@ -201,7 +202,7 @@ fn stop(child: &mut Child) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{Seek, Write};
 
     use super::*;
     use crate::base::testdir::TestDir;
@@ -214,7 +215,11 @@ mod tests {
         let tail_of = |text: &[u8], limit| {
             let mut file = dir.unnamed().unwrap();
             file.write_all(text).unwrap();
-            tail(&file, limit).unwrap()
+            // Where a process that was left behind writes on.
+            file.rewind().unwrap();
+            let shown = tail(&file, limit).unwrap();
+            assert_eq!(file.stream_position().unwrap(), 0);
+            shown
         };
         for (text, limit, expected) in [
             ("", 4, ""),

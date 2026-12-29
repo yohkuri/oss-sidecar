@@ -2,6 +2,8 @@
 
 use std::fs::File;
 use std::io::{self, Read};
+use std::ops::Range;
+use std::os::unix::fs::FileExt;
 
 use rustix::io::Errno;
 
@@ -55,6 +57,21 @@ fn settled(opened: io::Result<File>, now: impl Fn() -> io::Result<Stat>) -> Opti
     file.read_to_end(&mut data).ok()?;
     let now = now().ok()?;
     now.unchanged(&before).then_some(data)
+}
+
+/// The bytes of `file` in `range`; an error when it ends before that, as one
+/// made shorter just now does. Its offset is neither used nor moved, since a
+/// process that inherited it may still be writing there.
+pub fn read_range(file: &File, range: Range<u64>) -> io::Result<Vec<u8>> {
+    let length = usize::try_from(range.end - range.start).map_err(io::Error::other)?;
+    let mut data = vec![0; length];
+    file.read_exact_at(&mut data, range.start)?;
+    Ok(data)
+}
+
+/// All that `file` holds by now, as [`read_range`] reads it.
+pub fn read_whole(file: &File) -> io::Result<Vec<u8>> {
+    read_range(file, 0..file.metadata()?.len())
 }
 
 /// The file at `path` below `root`, opened through no symlink; None when
@@ -162,6 +179,18 @@ mod tests {
         ] {
             assert_eq!(settled(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn a_range_is_read_whole_or_not_at_all() {
+        let dir = TestDir::new();
+        fs::write(dir.at("file"), "0123456789").unwrap();
+        let file = File::open(dir.at("file")).unwrap();
+        assert_eq!(read_range(&file, 2..5).unwrap(), b"234");
+        assert_eq!(read_whole(&file).unwrap(), b"0123456789");
+        // As once a process that is left behind made it shorter.
+        let short = read_range(&file, 8..12).unwrap_err();
+        assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

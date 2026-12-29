@@ -57,10 +57,12 @@ impl Git<'_> {
         Ok(Some(stdout_text(output.stdout)?).filter(|top| !top.is_empty()))
     }
 
-    /// [`Git::find_toplevel`] with [`Git::common_dir`], in one call.
-    pub fn find_worktree(&self, cwd: &str) -> Result<Option<[String; 2]>, Error> {
-        let found = self.find_paths(["--show-toplevel", "--git-common-dir"], cwd)?;
-        Ok(found.filter(|[top, _]| !top.is_empty()))
+    /// [`Git::find_toplevel`] with the worktree's own Git directory and
+    /// [`Git::common_dir`], in one call.
+    pub fn find_worktree(&self, cwd: &str) -> Result<Option<[String; 3]>, Error> {
+        let options = ["--show-toplevel", "--git-dir", "--git-common-dir"];
+        let found = self.find_paths(options, cwd)?;
+        Ok(found.filter(|[top, ..]| !top.is_empty()))
     }
 
     /// What `git rev-parse` gives for `options`, each an absolute path, or
@@ -229,17 +231,26 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_and_the_common_dir_are_found_in_one_call() {
+    fn a_worktree_and_its_git_directories_are_found_in_one_call() {
         let fx = Fixture::repo_with_commit();
         fx.setup(&["worktree", "add", "-q", "--detach", "one two"]);
         let top = root(&fx);
         let git = fx.git();
-        for tree in [top.clone(), format!("{top}/one two")] {
+        let common_dir = format!("{top}/.git");
+        let linked = format!("{common_dir}/worktrees/one-two");
+        let trees = [
+            (top.clone(), &common_dir),
+            (format!("{top}/one two"), &linked),
+        ];
+        for (tree, git_dir) in trees {
             let sub = format!("{tree}/sub");
             fs::create_dir(&sub).unwrap();
             for cwd in [&tree, &sub] {
                 let found = git.find_worktree(cwd).unwrap();
-                assert_eq!(found, Some([tree.clone(), format!("{top}/.git")]));
+                assert_eq!(
+                    found,
+                    Some([tree.clone(), git_dir.clone(), common_dir.clone()])
+                );
             }
         }
         assert_eq!(git.find_worktree(&format!("{top}/.git")).unwrap(), None);

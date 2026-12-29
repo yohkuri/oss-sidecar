@@ -48,6 +48,8 @@ pub(super) fn written_files(
 pub(super) struct Found {
     /// The worktree's root.
     pub top: String,
+    /// The worktree's own Git directory.
+    pub git_dir: String,
     /// The clone's common Git directory.
     pub common_dir: String,
     pub linked: String,
@@ -61,9 +63,10 @@ pub(super) fn find_link(git: &Git, candidates: &[String]) -> Result<Option<Found
         let Some(linked) = link_in(git, directory)? else {
             continue;
         };
-        if let Some([top, common_dir]) = git.find_worktree(directory)? {
+        if let Some([top, git_dir, common_dir]) = git.find_worktree(directory)? {
             return Ok(Some(Found {
                 top,
+                git_dir,
                 common_dir,
                 linked,
             }));

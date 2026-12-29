@@ -14,8 +14,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Seek, Write};
 
 use serde_json::{Map, Value};
 
@@ -26,7 +25,7 @@ use crate::approval::{self, AFTER_WRITE, OWN};
 use crate::base::env::var;
 use crate::base::posix_path::{basename, dirname, join};
 use crate::connection::{codex, settings};
-use crate::fsx::{Component, Dir, Edit, FileType, path_kind};
+use crate::fsx::{Component, Dir, Edit, FileType, path_kind, read_whole};
 use crate::git::{Git, environment_fetching};
 use crate::rt::Deadline;
 use crate::rt::script::{self, End, Script, Streams};
@@ -71,8 +70,8 @@ pub(super) struct Runner {
     pub store: String,
     /// The script's environment.
     env: Vec<(OsString, OsString)>,
-    /// The common Git directory, in whose [`OWN`] the files for its streams
-    /// and its result are made.
+    /// The common Git directory of the clone that it is approved in, in whose
+    /// [`OWN`] the files for its streams and its result are made.
     common_dir: String,
 }
 
@@ -262,7 +261,7 @@ fn formatted(
         .run(git.deadline(), &[file], streams)
         .map_err(failed)?
     {
-        End::Exited(0) => match read(&stdout).map_err(failed)? {
+        End::Exited(0) => match read_whole(&stdout).map_err(failed)? {
             new if new.is_empty() => Ok(Edit::Keep),
             new => Ok(Edit::Write(new)),
         },
@@ -273,12 +272,4 @@ fn formatted(
             Err(why + &said.unwrap_or_default())
         }
     }
-}
-
-/// All that `file` holds, from its start.
-pub(super) fn read(mut file: &File) -> io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    file.rewind()?;
-    file.read_to_end(&mut data)?;
-    Ok(data)
 }
