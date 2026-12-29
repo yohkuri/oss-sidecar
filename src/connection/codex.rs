@@ -84,15 +84,34 @@ impl Ours {
         })
     }
 
+    /// Whether the directory is a Git repository of its own by now, which would
+    /// come apart without what is in it, and which may track the file.
+    fn apart(&self) -> io::Result<bool> {
+        // By its name, which may be in another case.
+        match self.dir.stat_nofollow(Component::of(".git")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            found => found.map(|_| true),
+        }
+    }
+
+    fn still_whole(&self) -> io::Result<()> {
+        match self.apart()? {
+            true => Err(io::Error::other("became a Git repository of its own")),
+            false => Ok(()),
+        }
+    }
+
     /// Moves `name` out of the directory, into the sidecar at `store`, and
     /// returns its new path.
     pub fn move_aside(&self, git: &Git, store: &str, name: &str) -> io::Result<String> {
+        self.still_whole()?;
         let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
         Aside::open(git, store)?.take(&self.dir, name)
     }
 
     /// Removes `config.toml`, if it is still as the tool wrote it.
     pub fn remove_config(&self) -> io::Result<()> {
+        self.still_whole()?;
         match self.config()?.is_written() {
             true => self.dir.unlink(CONFIG),
             false => Err(changed_just_now()),
@@ -102,6 +121,7 @@ impl Ours {
     /// Writes `config.toml` where there is none, or one that the tool wrote
     /// before. Any other stays, also one made just now.
     pub fn write(&self) -> io::Result<()> {
+        self.still_whole()?;
         match self.config()? {
             Config::Current => return Ok(()),
             Config::Missing => {}
@@ -187,12 +207,15 @@ pub fn inspect(top: &str, item: Option<&Codex>, store: &str) -> io::Result<State
         want: config(store),
         recorded: item.and_then(|item| item.sha256.clone()),
     };
-    let names = found.dir.names()?;
-    // A repository of its own by now, which would come apart without what is in
-    // it, and which may track the file.
-    if names.iter().any(|name| name == ".git") {
+    if found.apart()? {
+        if item.is_some() {
+            // Its record goes with this, so not while the file may still hold
+            // the sidecar's path unseen.
+            found.config()?;
+        }
         return Ok(State::Foreign);
     }
+    let names = found.dir.names()?;
     let Some(item) = item else {
         // Of a directory that no record lists, only one with nothing else
         // counts.

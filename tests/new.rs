@@ -139,7 +139,7 @@ fn from_a_linked_worktree_it_goes_beside_the_main_checkout() {
 fn a_place_in_another_working_tree_is_refused() {
     let fx = checkout();
     // As the parent of a submodule has it.
-    fx.git(&["init", "-q", "."]);
+    fx.around();
     let ran = new(&fx, &["foo"]);
     let why = format!(
         "foo-local would be in the working tree of {}, whose git add",
@@ -448,9 +448,13 @@ fn a_failure_keeps_what_a_link_moved_there_meanwhile() {
     );
     fx.hook("pre-commit", &link);
     let ran = new(&fx, &["foo"]);
-    failed(&ran, "stays, since a link moved files of yours there: ");
+    failed(
+        &ran,
+        "stays, since something was put in its .state/ meanwhile, as by a clone that was linked there before; files of yours are there: ",
+    );
     let kept = ran.err.trim_end().rsplit(": ").next().unwrap();
     assert_eq!(fs::read_to_string(kept).unwrap(), "mine\n");
+    assert!(fs::exists(fx.at("foo-local/.git/HEAD")).unwrap());
 }
 
 #[test]
@@ -467,9 +471,10 @@ fn a_failure_does_not_wait_for_a_link() {
 fn what_a_link_moves_there_meanwhile_is_not_committed() {
     let fx = checkout();
     let mine = ".state/moved/1/mine";
+    // As a hook of that clone keeps its state there too.
     let link = format!(
-        "case \"$*\" in *'add --all'*) PATH=/usr/bin:/bin; mkdir -p .state/moved/1; \
-         echo mine > {mine};; esac"
+        "case \"$*\" in *' add '*) PATH=/usr/bin:/bin; mkdir -p .state/moved/1 .state/sessions; \
+         echo mine | tee {mine} > .state/sessions/x;; esac"
     );
     let git = fx.git_after("wrapped", &link);
     let ran = Ran::of(fx.command(".", &["new", "foo"]).env("PATH", git));
@@ -485,7 +490,7 @@ fn what_a_link_moves_there_meanwhile_is_not_committed() {
 #[test]
 fn a_working_tree_past_the_ceiling_of_the_search_is_seen() {
     let fx = checkout();
-    fx.git(&["init", "-q", "."]);
+    fx.around();
     // The environment of the tests keeps Git from looking up into it.
     let top = fx.clone("p/foo", Some("https://github.com/example/foo.git"));
     failed(&new(&fx, &[&top]), "whose git add would take it");
@@ -495,7 +500,7 @@ fn a_working_tree_past_the_ceiling_of_the_search_is_seen() {
 #[test]
 fn a_config_around_it_that_does_not_read_stops_it() {
     let fx = checkout();
-    fx.git(&["init", "-q", "."]);
+    fx.around();
     put(&fx.at(".git/config"), "[broken\n");
     failed_without_sidecar(&fx, &new(&fx, &["foo"]), "bad config line");
 }
@@ -507,8 +512,14 @@ fn a_tracked_private_directory_stops_it() {
         "pre-commit",
         "case $PWD in *-local) mkdir .state && echo x > .state/log && git add -f .state/log;; esac",
     );
-    let why = ".state/ is not an ignored, untracked directory";
-    failed_without_sidecar(&fx, &new(&fx, &["foo"]), why);
+    let ran = new(&fx, &["foo"]);
+    failed(&ran, ".state/ is not an ignored, untracked directory");
+    // As what a clone linked there before puts there.
+    failed(
+        &ran,
+        "stays, since something was put in its .state/ meanwhile",
+    );
+    assert!(fs::exists(fx.at("foo-local/.state/log")).unwrap());
     assert!(!fs::exists(fx.at("foo/GEMINI.md")).unwrap());
 }
 

@@ -1508,3 +1508,105 @@ fn it_needs_a_git_working_tree() {
         ran.err
     );
 }
+
+#[test]
+fn a_codex_that_became_a_repository_of_its_own_is_left_whole() {
+    let fx = Fresh::linked();
+    fx.git(&["-C", "foo/.codex", "init", "-q"]);
+    let config = fx.read("foo/.codex/config.toml");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &[".codex/: not the tool's", "leads to the sidecar"]);
+    assert!(fx.exists("foo/.codex/.git/HEAD"));
+    assert_eq!(fx.read("foo/.codex/config.toml"), config);
+    let exclude = fx.read("foo/.git/info/exclude");
+    assert!(exclude.contains("/.codex/config.toml"));
+}
+
+#[test]
+fn a_symlink_by_a_relative_path_is_told_wherever_it_ends() {
+    let fx = Fresh::linked();
+    let config = fx.at("foo-local/config.md");
+    fs::rename(&config, fx.at("rules.md")).unwrap();
+    symlink(fx.at("rules.md"), &config).unwrap();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    symlink("../foo-local/config.md", fx.at("foo/GEMINI.md")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "leads to the sidecar"]);
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn a_symlink_in_place_of_the_projects_codex_is_told() {
+    for target in ["foo-local", "foo-local/none", "foo-local/config.md"] {
+        let fx = Fresh::new();
+        symlink("src", fx.at("foo/.codex")).unwrap();
+        fx.commit_item(".codex");
+        assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+        fs::remove_file(fx.at("foo/.codex")).unwrap();
+        symlink(fx.at(target), fx.at("foo/.codex")).unwrap();
+        let ran = fx.unlink("foo", &[]);
+        ran.says("left", &["foo/.codex: ", "before you commit it"]);
+    }
+}
+
+#[test]
+fn a_copy_of_a_config_that_cannot_be_read_stays_hidden() {
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return; // Root reads it all the same.
+    }
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    fs::copy(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    fx.chmod("foo-local/config.md", 0);
+    let ran = fx.unlink("foo", &[]);
+    fx.chmod("foo-local/config.md", 0o644);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &["foo-local/config.md: Permission denied"]);
+    assert_eq!(fx.excluded(), ["/GEMINI.md"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &["GEMINI.md", "leads to the sidecar"]);
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn what_was_not_read_stays_hidden_while_its_worktree_is_away() {
+    let fx = Fresh::new();
+    if fx.as_root() {
+        return; // Root reads it all the same.
+    }
+    fx.worktree("wt");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    fs::remove_file(fx.at("wt/GEMINI.md")).unwrap();
+    fs::copy(fx.at("foo-local/config.md"), fx.at("wt/GEMINI.md")).unwrap();
+    fx.chmod("wt/GEMINI.md", 0);
+    assert_eq!(fx.unlink("foo", &[]).code, Some(2));
+    fs::rename(fx.at("wt"), fx.at("away")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("kept", &["worktrees/wt: ", "git worktree repair"]);
+    fs::rename(fx.at("away"), fx.at("wt")).unwrap();
+    fx.chmod("wt/GEMINI.md", 0o644);
+    assert_eq!(fx.untracked("wt"), "");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &["wt/GEMINI.md", "leads to the sidecar"]);
+}
+
+#[test]
+fn a_config_that_git_does_not_answer_for_keeps_the_record() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/.codex/rules/x.rules"), "allow\n");
+    fx.commit_item(".codex/rules/x.rules");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    put(&fx.at("foo/.codex/config.toml"), fx.at("foo-local"));
+    let first =
+        "case \"$*\" in *'ls-files'*'(icase).codex/config.toml') echo no >&2; exit 128;; esac";
+    let ran = fx.unlink_with("foo", first);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(fx.has_record());
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &[".codex/config.toml", "leads to the sidecar"]);
+    assert!(!fx.has_record());
+}

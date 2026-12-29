@@ -1547,3 +1547,89 @@ fn git_may_fetch_what_it_needs() {
     let calls = fx.git_calls(&mut link, "${GIT_NO_LAZY_FETCH-unset}");
     assert!(calls.lines().all(|call| call == "unset"), "{calls}");
 }
+
+#[test]
+fn a_codex_that_becomes_a_repository_of_its_own_meanwhile_stays_whole() {
+    let fx = Fresh::linked();
+    put(&fx.at("foo/.codex/a"), "a\n");
+    let (git, codex) = (fx.at("bin/git"), fx.at("foo/.codex"));
+    let first = before_writing(".codex/config.toml", &format!("'{git}' init -q '{codex}'"));
+    let ran = fx.link_with("foo", &[], &first);
+    assert_ne!(ran.code, Some(0), "{ran:?}");
+    ran.says("foreign", &["became a Git repository of its own"]);
+    for name in [".git", "a", "config.toml"] {
+        assert!(fx.exists(&format!("foo/.codex/{name}")), "{name}");
+    }
+}
+
+#[test]
+fn a_repository_in_another_case_is_one_where_the_file_system_ignores_it() {
+    let fx = Fresh::linked();
+    fx.git(&["-C", "foo/.codex", "init", "-q"]);
+    fs::rename(fx.at("foo/.codex/.git"), fx.at("foo/.codex/x")).unwrap();
+    fs::rename(fx.at("foo/.codex/x"), fx.at("foo/.codex/.GIT")).unwrap();
+    if fx.exists("foo/.codex/.git") {
+        let ran = fx.link("foo", &[]);
+        ran.says("foreign", &[".codex/: not the tool's; left alone"]);
+        assert!(fx.exists("foo/.codex/.git/HEAD"));
+    }
+}
+
+#[test]
+fn a_config_unread_in_a_repository_of_its_own_keeps_its_record() {
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return; // Root reads it all the same.
+    }
+    fx.git(&["-C", "foo/.codex", "init", "-q"]);
+    fx.chmod("foo/.codex/config.toml", 0);
+    let ran = fx.link("foo", &[]);
+    fx.chmod("foo/.codex/config.toml", 0o600);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &[".codex/: Permission denied"]);
+    assert_eq!(fx.recorded(), [".codex", "GEMINI.md"]);
+    assert_eq!(fx.settings()["permissions"]["deny"], json!([DENY]));
+    // Once it reads, nothing is said of a pattern that its Git does not go by.
+    let ran = fx.link("foo", &[]);
+    let told = ran.lines.iter().find(|(state, _)| state == "foreign");
+    let (_, told) = told.unwrap();
+    assert!(told.contains("it leads to the sidecar") && !told.contains("Git ignores"));
+}
+
+#[test]
+fn a_link_that_names_no_path_is_no_sidecar_of_before() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/GEMINI.md"), "draft\n");
+    fx.git(&["-C", "foo", "config", "oss-sidecar.store", ""]);
+    let ran = fx.link("foo-local", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    assert!(!fx.excluded().contains(&"/GEMINI.md".to_owned()));
+}
+
+#[test]
+fn the_checkouts_own_file_is_no_copy_of_a_sidecars() {
+    let fx = Fresh::linked();
+    let store = fx.move_sidecar("bar-local");
+    assert_eq!(fx.link("bar-local", &[]).code, Some(0));
+    let gemini = fx.at("foo/GEMINI.md");
+    fs::remove_file(&gemini).unwrap();
+    put(&gemini, "draft\n");
+    // Another use of the place where the sidecar was.
+    fs::create_dir(fx.at("foo-local")).unwrap();
+    symlink(&gemini, fx.at("foo-local/config.md")).unwrap();
+    let ran = fx.link("foo", &[]);
+    let told = ran.lines.iter().find(|(state, _)| state == "foreign");
+    assert!(!told.unwrap().1.contains("leads to the sidecar"), "{ran:?}");
+    assert!(fs::exists(store).unwrap());
+}
+
+#[test]
+fn a_directory_of_the_users_for_the_tools_files_keeps_its_permissions() {
+    let fx = Fresh::new();
+    fs::create_dir(fx.at("shared")).unwrap();
+    fx.chmod("shared", 0o775);
+    symlink(fx.at("shared"), fx.at("foo/.git/oss-sidecar")).unwrap();
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    assert_eq!(mode(&fx.at("shared")), 0o775);
+    fx.connected("foo", "foo-local");
+}

@@ -28,7 +28,7 @@ pub use regular::{Found, open_regular, read_regular, read_settled};
 pub use replace::{Edit, Prepared, edit_file, read_file, replace_file};
 pub use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
-pub use same::{contains, same_path, stat};
+pub use same::{contains, holds_just, same_path, stat};
 
 /// What `fstat` or `fstatat` returned about an entry.
 pub struct Stat(rustix::fs::Stat);

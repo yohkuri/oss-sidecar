@@ -1,8 +1,16 @@
 //! Whether two paths lead to the same place, by device and inode where they
 //! exist, so that neither symlinks nor the case of a name on a file system
-//! that ignores it matter.
+//! that ignores it matter; and whether one holds given data.
 
-use std::io;
+use std::fs::{self, File, Metadata};
+use std::io::{
+    self,
+    ErrorKind::{NotADirectory, NotFound},
+    Read,
+};
+use std::os::unix::fs::OpenOptionsExt;
+
+use rustix::fs::OFlags;
 
 use super::Stat;
 use crate::base::posix_path::{dirname, realpath};
@@ -44,9 +52,33 @@ pub fn contains(parent: &str, child: &str) -> io::Result<bool> {
     }
 }
 
+/// Whether there is a regular file at `path`, or where a symlink there leads,
+/// that holds `data` and no more. It waits for no writer of a FIFO, and an
+/// error is one that leaves the answer unknown.
+pub fn holds_just(path: &str, data: &[u8]) -> io::Result<bool> {
+    let alike = |found: Metadata| found.is_file() && found.len() == data.len() as u64;
+    match fs::metadata(path) {
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Ok(false),
+        found => {
+            if !alike(found?) {
+                return Ok(false);
+            }
+        }
+    }
+    let mut options = File::options();
+    let nonblocking = OFlags::NONBLOCK.bits().cast_signed();
+    let file = options.read(true).custom_flags(nonblocking).open(path)?;
+    if !alike(file.metadata()?) {
+        return Ok(false);
+    }
+    let mut held = Vec::with_capacity(data.len() + 1);
+    file.take(data.len() as u64 + 1).read_to_end(&mut held)?;
+    Ok(held == data)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, Permissions};
+    use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;

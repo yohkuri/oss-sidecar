@@ -10,14 +10,14 @@ use std::path::Path;
 
 use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
 use crate::approval::{self, SCRIPTS, approved_path};
-use crate::base::posix_path::{basename, join, realpath};
+use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::settings::{self, Changed, Deny, Settings};
 use crate::connection::standing::{
     self, Paths, Standing, Standings, in_repository, standing, standings,
 };
 use crate::connection::{self, codex, exclude, gemini};
-use crate::fsx::{FileType, Found, contains, path_kind, read_regular};
+use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular, same_path};
 use crate::git::{self, Git, NoWorktree, holds};
 use crate::ownership::{self, Record, Records};
 use crate::prelude::STORE_KEY;
@@ -378,40 +378,57 @@ fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
 /// a copy of the checkout may have followed the symlink. An error is one that
 /// keeps the file from being read.
 pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Result<bool> {
-    let file = match path {
-        codex::PATH => codex::CONFIG_PATH,
-        path => path,
+    let paths = match path {
+        // The directory may be the symlink.
+        codex::PATH => &[codex::NAME, codex::CONFIG_PATH][..],
+        _ => &[path],
     };
-    let at = join(top, file);
-    if Path::new(&at).is_symlink() {
-        // By its path too, since Git would take the symlink of a sidecar that
-        // is gone all the same, and by what it says, which is what Git takes:
-        // the sidecar's own file may be a symlink out of it.
-        let target = realpath(&at).unwrap_or_default();
-        let said = fs::read_link(&at)?;
-        let leads = |store: &&str| {
-            Path::new(&target).starts_with(store)
-                || said.starts_with(store)
-                || contains(store, &at).unwrap_or(false)
-        };
-        return Ok(stores.iter().any(leads));
+    for path in paths {
+        let at = join(top, path);
+        if Path::new(&at).is_symlink() && symlink_leads(&at, stores)? {
+            return Ok(true);
+        }
     }
-    let Found::File(data) = read_regular(top, file)? else {
+    let path = paths[paths.len() - 1];
+    let Found::File(data) = read_regular(top, path)? else {
         return Ok(false);
     };
-    // Not a FIFO, whose writer it would wait for.
-    let as_long = |path: &str| {
-        let found = fs::metadata(path);
-        found.is_ok_and(|found| found.is_file() && found.len() == data.len() as u64)
+    if stores.iter().any(|store| holds(&data, store)) {
+        return Ok(true);
+    }
+    if path != gemini::PATH || data.is_empty() {
+        return Ok(false);
+    }
+    let mut unread = None;
+    for theirs in stores.iter().map(|store| gemini::target(store)) {
+        // Of a sidecar whose file is the checkout's own, it is no copy.
+        if same_path(&theirs, &join(top, path)).unwrap_or(false) {
+            continue;
+        }
+        match holds_just(&theirs, &data) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(e) => unread = Some(io::Error::new(e.kind(), format!("{theirs}: {e}"))),
+        }
+    }
+    unread.map_or(Ok(false), Err)
+}
+
+/// Whether the symlink `at` leads to one of the sidecars at `stores`, or says
+/// so, which is what Git takes: the sidecar's own file may be a symlink out of
+/// it.
+fn symlink_leads(at: &str, stores: &[&str]) -> io::Result<bool> {
+    let said = Path::new(dirname(at)).join(fs::read_link(at)?);
+    let beside = said.parent().and_then(Path::to_str).unwrap_or(at);
+    let leads = |store: &&str| {
+        // By the path too, since Git would take the symlink of a sidecar that is
+        // gone all the same.
+        said.starts_with(store)
+            || [at, beside].iter().any(|path| {
+                contains(store, path).unwrap_or(false)
+                    || realpath(path).is_ok_and(|real| Path::new(&real).starts_with(store))
+            })
     };
-    let copied = |store: &str| {
-        let theirs = gemini::target(store);
-        path == gemini::PATH
-            && !data.is_empty()
-            && as_long(&theirs)
-            && fs::read(theirs).is_ok_and(|theirs| theirs == data)
-    };
-    let leads = |store: &&str| holds(&data, store) || copied(store);
     Ok(stores.iter().any(leads))
 }
 
@@ -435,7 +452,10 @@ pub(crate) fn foreign(
         // Nothing is lost with a symlink to the sidecar.
         _ => ("it", !leads || !Path::new(&path).is_symlink()),
     };
-    if standing == Standing::Ignored && hidden(block, paths) && losable {
+    // The Git of a repository of its own goes by no pattern of the clone's.
+    let apart =
+        paths.item == codex::PATH && in_repository(&join(&tree.top, codex::NAME)).unwrap_or(false);
+    if standing == Standing::Ignored && hidden(block, paths) && losable && !apart {
         more += &format!(
             "; Git ignores {it} by the tool's pattern, and so may overwrite it, as on a pull"
         );

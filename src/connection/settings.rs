@@ -285,11 +285,20 @@ impl Settings {
                 return Err(Error::failed(path, why));
             }
         }
-        // Closed to others, as `.claude` may be.
-        let own = Dir::open(&format!("{common_dir}/{}/", crate::NAME)).and_then(|own| {
-            fchmod(&own, fstat(&own)?.mode() & Mode::RWXU)?;
-            Ok(own)
-        });
+        const OWN: Component = Component::of(crate::NAME);
+        let own = match Dir::open_under(common_dir, &[OWN], None) {
+            // Closed to others, as `.claude` may be.
+            Ok(own) => fstat(&own)
+                .and_then(|found| {
+                    Ok(fchmod(
+                        &own,
+                        found.mode().difference(Mode::RWXG | Mode::RWXO),
+                    )?)
+                })
+                .map(|()| own),
+            // Through a symlink it is the user's, who chose who may read it.
+            Err(_) => Dir::open(&format!("{common_dir}/{}/", crate::NAME)),
+        };
         let own = own.map_err(|e| Error::failed(common_dir, e))?;
         let changed = self.edit(directory.as_ref(), change, Some(&own))?;
         if changed.deleted {

@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::base::json::Value;
-use crate::base::posix_path::{dirname, join};
+use crate::base::posix_path::{dirname, isabs, join};
 use crate::fsx::{self, Dir};
 use crate::prelude::RECORD_PATH;
 
@@ -70,6 +70,10 @@ pub struct Record {
     pub codex: Option<Codex>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
+    /// Whether an `unlink` could not tell what is there, though not the tool's:
+    /// it may lead to the sidecar, and so need hiding.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     store: Option<String>,
     /// The sidecars that the clone was linked to before, since a `link` that
@@ -138,6 +142,7 @@ impl Record {
             gemini: None,
             codex: None,
             settings: None,
+            unread: false,
             store: None,
             earlier: Vec::new(),
             exclude: None,
@@ -209,9 +214,9 @@ impl Record {
         *self == Record::empty()
     }
 
-    /// Whether anything of the tool's is in the worktree.
+    /// Whether anything of the tool's is in the worktree, or may be.
     pub fn has_items(&self) -> bool {
-        self.gemini.is_some() || self.codex.is_some() || self.settings.is_some()
+        self.gemini.is_some() || self.codex.is_some() || self.settings.is_some() || self.unread
     }
 
     /// The real path of the sidecar that the last `link` verified.
@@ -242,9 +247,11 @@ impl Record {
 
     /// Lists `store` among the earlier sidecars while a `link` writes for
     /// it, so that one cut off midway leaves its path known even after the
-    /// sidecar moves on; [`Record::set_store`] takes it out again.
+    /// sidecar moves on; [`Record::set_store`] takes it out again. What is no
+    /// absolute path, as an empty value in the Git config, names no sidecar, and
+    /// would be found in every file.
     pub fn plan_store(&mut self, store: &str) {
-        if !self.stores().any(|path| path == store) {
+        if isabs(store) && !self.stores().any(|path| path == store) {
             self.earlier.push(store.to_owned());
         }
     }

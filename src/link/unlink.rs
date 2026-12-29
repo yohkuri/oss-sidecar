@@ -295,7 +295,7 @@ impl Unlinking<'_> {
         // also one that the user made. With the settings alone, the others are
         // most likely the project's, and their patterns could hide a draft in
         // another worktree.
-        let items = record.gemini.is_some() || record.codex.is_some();
+        let items = record.gemini.is_some() || record.codex.is_some() || record.unread;
         for paths in standing::ITEMS {
             if items || paths.item == settings::PATH {
                 self.keep(git_dir, paths.item);
@@ -501,7 +501,12 @@ impl Unlinking<'_> {
     fn exclude(&mut self) -> Result<()> {
         let mut still: BTreeSet<&str> = self.kept.values().flatten().copied().collect();
         for index in 0..self.trees.len() {
-            self.left_behind(index, &mut still);
+            let unread = self.left_behind(index, &mut still);
+            if !self.report.dry_run {
+                let git_dir = &self.trees[index].git_dir;
+                self.records
+                    .change_worktree(git_dir, |record| record.unread = unread)?;
+            }
         }
         let Some(listed) = self.records.common().exclude.clone() else {
             unrecorded(self.common_dir, self.report)?;
@@ -554,22 +559,29 @@ impl Unlinking<'_> {
 
     /// Adds to `still` the paths in the worktree `self.trees[index]` that
     /// are there after all, untracked, and need hiding, and reports those that
-    /// are not the tool's.
-    fn left_behind(&mut self, index: usize, still: &mut BTreeSet<&'static str>) {
+    /// are not the tool's. Returns whether it could not tell for one, which then
+    /// needs hiding until a later unlink can.
+    fn left_behind(&mut self, index: usize, still: &mut BTreeSet<&'static str>) -> bool {
         let Tree { top, git_dir } = &self.trees[index];
         let (top, git_dir) = (top.clone(), git_dir.clone());
         let mut present: Vec<&'static str> = Vec::new();
+        let mut unread = false;
         for path in standing::ITEMS.map(|paths| paths.item) {
             let at = join(&top, path);
             match path_kind(&at) {
+                _ if self.gone.contains(&at) => {}
+                // Also one of a directory's name that leads to none.
+                _ if std::path::Path::new(at.trim_end_matches('/')).is_symlink() => {
+                    present.push(path)
+                }
                 Ok(None) => {}
                 // Nothing can be below what is no directory.
                 Err(e) if e.kind() == io::ErrorKind::NotADirectory => {}
-                Ok(Some(_)) if self.gone.contains(&at) => {}
                 Ok(Some(_)) => present.push(path),
                 Err(e) => {
                     // What cannot be looked at may still need hiding.
                     self.failed(&at, e);
+                    unread = true;
                     self.keep(&git_dir, path);
                     still.insert(path);
                 }
@@ -584,7 +596,7 @@ impl Unlinking<'_> {
                     self.keep(&git_dir, path);
                     still.insert(path);
                 }
-                return;
+                return true;
             }
         };
         let mut leading = BTreeSet::new();
@@ -598,12 +610,12 @@ impl Unlinking<'_> {
                 Ok(false) => {}
                 Err(e) => {
                     self.failed(&join(&top, path), e);
+                    unread = true;
                     self.keep(&git_dir, path);
                     still.insert(path);
                 }
             }
         }
-        let kept = self.kept.get(&git_dir);
         // Put there in place of the project's own, and no record's to tell of.
         for path in [gemini::PATH, settings::PATH] {
             if tracked.contains(&path) && leading.contains(path) {
@@ -611,21 +623,37 @@ impl Unlinking<'_> {
                 self.report.add("left", format!("{at}: {TRACKED_LEAD}"));
             }
         }
-        // Beside files of the project's, where only the file may be the user's.
-        let config = join(&top, codex::CONFIG_PATH);
+        // Beside files of the project's, where only the file may be the user's,
+        // unless the project tracks a symlink there.
+        let symlink = std::path::Path::new(&join(&top, codex::NAME)).is_symlink();
+        let path = if symlink {
+            codex::NAME
+        } else {
+            codex::CONFIG_PATH
+        };
+        let at = join(&top, path);
         if tracked.contains(&codex::PATH)
             && leading.contains(codex::PATH)
-            && !self.gone.contains(&config)
+            && !self.gone.contains(&at)
         {
-            let found = standing(self.git, &top, standing::CODEX_CONFIG);
-            let why = if matches!(found, Ok(Standing::Tracked)) {
-                TRACKED_LEAD.to_owned()
-            } else {
-                still.insert(codex::PATH);
-                format!("not the tool's; unlink leaves it{LEADS}")
-            };
-            self.report.add("left", format!("{config}: {why}"));
+            match self.git.tracked_among(&top, &[path]) {
+                Ok(tracked) if !tracked.is_empty() => {
+                    self.report.add("left", format!("{at}: {TRACKED_LEAD}"));
+                }
+                Ok(_) => {
+                    still.insert(codex::PATH);
+                    let why = format!("not the tool's; unlink leaves it{LEADS}");
+                    self.report.add("left", format!("{at}: {why}"));
+                }
+                Err(e) => {
+                    self.failed(&at, e);
+                    unread = true;
+                    self.keep(&git_dir, codex::PATH);
+                    still.insert(codex::PATH);
+                }
+            }
         }
+        let kept = self.kept.get(&git_dir);
         for path in present.into_iter().filter(|path| !tracked.contains(path)) {
             if kept.is_some_and(|kept| kept.contains(path)) {
                 still.insert(path);
@@ -646,6 +674,7 @@ impl Unlinking<'_> {
             let why = format!("{at}: not the tool's; unlink leaves it{leads}");
             self.report.add("left", why);
         }
+        unread
     }
 }
 
