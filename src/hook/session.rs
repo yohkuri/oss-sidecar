@@ -59,13 +59,14 @@ pub fn file_name(agent: Agent, session_id: Option<&Value>) -> Option<String> {
     valid.then(|| format!("{}-{id}.json", agent.name()))
 }
 
-/// Keeps `messages` under `key` for a later call, the newest
+/// Keeps `messages` under `key` for a later call, each once, the newest
 /// [`HELD_MAX`] of those held.
 pub fn hold(state: &mut State, key: &str, messages: &[String]) {
     if messages.is_empty() {
         return;
     }
     let mut held = take(state, key);
+    held.retain(|message| !messages.contains(message));
     held.extend_from_slice(messages);
     held.drain(..held.len().saturating_sub(HELD_MAX));
     state.insert(key.into(), held.into());
@@ -460,6 +461,10 @@ mod tests {
         hold(&mut state, NEXT_TURN, &["new".to_owned()]);
         assert_eq!(state[NEXT_TURN][0], "m6");
         assert_eq!(state[NEXT_TURN][HELD_MAX - 1], "new");
+        // One that is held already moves to the end.
+        hold(&mut state, NEXT_TURN, &["m10".to_owned()]);
+        assert_eq!(state[NEXT_TURN][HELD_MAX - 1], "m10");
+        assert_eq!(state[NEXT_TURN][4], "m11");
         assert_eq!(take(&mut state, NEXT_TURN).len(), HELD_MAX);
         assert!(state.is_empty());
     }

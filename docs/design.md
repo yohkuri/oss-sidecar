@@ -1019,9 +1019,10 @@ ends.
   which is tried again at each Stop, one that failed before on the same
   worktree, by the time of that failure, and one that found another session's
   still running until its time was over. With 126 and 127 you also get the last
-  line that the script printed, up to 200 characters, but the model does not.
-  Antigravity shows you none of it. A link that does not check out is left to
-  the tool's other hook at Stop, which tells it.
+  line that the script printed, up to 200 characters, and are told again when it
+  changes, but the model does not get it. Antigravity shows you none of it. A
+  link that does not check out is left to the tool's other hook at Stop, which
+  tells it.
 - **Which Stops count.** Not one that Antigravity gives for a turn that was cut
   off or while it is not idle, nor one of Claude Code while a subagent or a
   workflow of the turn runs in the background, which brings another Stop once it

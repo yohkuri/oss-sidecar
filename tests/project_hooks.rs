@@ -1003,6 +1003,24 @@ fn a_failure_is_told_when_the_sessions_state_cannot_be_saved() {
 }
 
 #[test]
+fn a_check_counts_also_when_what_was_told_cannot_be_forgotten() {
+    let fx = approved_as(
+        "before-stop",
+        &format!("[ ! -e fixed.txt ] || exit 0\n{CHECK}"),
+    );
+    put(&fx.at("foo/bad.txt"), "x\n");
+    for _ in 0..2 {
+        stop(&fx, "claude", false);
+    }
+    // From here on, Git cannot tell whether the state may be kept.
+    put(&fx.at("foo-local/.git/index"), "junk");
+    put(&fx.at("foo/bad.txt"), "y\n");
+    assert_eq!(stop(&fx, "claude", false).json["decision"], "block");
+    put(&fx.at("foo/fixed.txt"), "");
+    says_nothing(&stop(&fx, "claude", false));
+}
+
+#[test]
 fn a_link_that_does_not_hold_is_left_to_the_tools_own_stop() {
     let fx = approved_as("before-stop", CHECK);
     let other = "https://github.com/example/bar.git";
@@ -1167,7 +1185,8 @@ const WAITS: &str = "echo $$ > \"$HOME/pid\"; \
 
 /// Starts the BeforeStop of Codex with `budget` milliseconds once the script
 /// of Claude Code's runs, and gives what both got. `$HOME/go` comes after
-/// `meanwhile`, 1.5 seconds later.
+/// `meanwhile`, 3 seconds later: also a hook that starts slowly waits more than
+/// one of them.
 fn stop_beside(fx: &Fx, budget: &str, meanwhile: impl FnOnce()) -> [Out; 2] {
     std::thread::scope(|scope| {
         let first = scope.spawn(|| stop(fx, "claude", false));
@@ -1177,7 +1196,7 @@ fn stop_beside(fx: &Fx, budget: &str, meanwhile: impl FnOnce()) -> [Out; 2] {
             command.env("OSS_SIDECAR_HOOK_BUDGET_MS", budget);
             call(command, &stop_payload(fx, "codex", false))
         });
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_secs(3));
         meanwhile();
         put(&fx.at("home/go"), "");
         [first, second].map(|out| out.join().unwrap())
@@ -1216,10 +1235,7 @@ fn fails_late() -> Fx {
 #[test]
 fn a_check_that_a_wait_left_too_little_time_is_not_recorded() {
     let fx = fails_late();
-    // Long enough for a hook that starts slowly to wait more than a second too.
-    let [first, out] = stop_beside(&fx, &(RESERVE + 5000).to_string(), || {
-        std::thread::sleep(Duration::from_millis(1500));
-    });
+    let [first, out] = stop_beside(&fx, &(RESERVE + 5000).to_string(), || {});
     assert_eq!(first.json["decision"], "block");
     told(
         &out,

@@ -78,8 +78,11 @@ pub(super) fn run(
         Some(runner) => check(call, payload, git, &runner, &mut told),
         None => Ok(()),
     };
-    // What there is to tell does not depend on a record that was not saved.
-    tell(call, payload, git, &store, &found.top, told).and(checked)
+    let nothing = told.is_empty();
+    let said = tell(call, payload, git, &store, &found.top, told);
+    // What there is to tell does not depend on a record that was not saved,
+    // nor how the check ended on forgetting what was told.
+    if nothing { checked } else { said.and(checked) }
 }
 
 /// What the user is told now, and the model at its next turn.
