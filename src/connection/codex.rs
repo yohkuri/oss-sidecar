@@ -85,12 +85,8 @@ impl Ours {
     }
 
     /// Moves `name` out of the directory, into the sidecar at `store`, and
-    /// returns its new path. Nothing goes once the directory is a repository
-    /// of its own, which would come apart.
+    /// returns its new path.
     pub fn move_aside(&self, git: &Git, store: &str, name: &str) -> io::Result<String> {
-        if self.dir.stat_nofollow(Component::of(".git")).is_ok() {
-            return Err(io::Error::other(".codex/ is a repository of its own"));
-        }
         let name = Component::new(name).ok_or(io::ErrorKind::InvalidFilename)?;
         Aside::open(git, store)?.take(&self.dir, name)
     }
@@ -192,6 +188,11 @@ pub fn inspect(top: &str, item: Option<&Codex>, store: &str) -> io::Result<State
         recorded: item.and_then(|item| item.sha256.clone()),
     };
     let names = found.dir.names()?;
+    // A repository of its own by now, which would come apart without what is in
+    // it, and which may track the file.
+    if names.iter().any(|name| name == ".git") {
+        return Ok(State::Foreign);
+    }
     let Some(item) = item else {
         // Of a directory that no record lists, only one with nothing else
         // counts.

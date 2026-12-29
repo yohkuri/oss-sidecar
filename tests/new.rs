@@ -454,6 +454,45 @@ fn a_failure_keeps_what_a_link_moved_there_meanwhile() {
 }
 
 #[test]
+fn a_failure_does_not_wait_for_a_link() {
+    let fx = checkout();
+    fs::create_dir(fx.at("foo/.git/oss-sidecar")).unwrap();
+    let lock = fs::File::create(fx.at("foo/.git/oss-sidecar/lock")).unwrap();
+    lock.lock().unwrap();
+    fx.hook("pre-commit", "exit 1");
+    failed_without_sidecar(&fx, &new(&fx, &["foo"]), "commit");
+}
+
+#[test]
+fn what_a_link_moves_there_meanwhile_is_not_committed() {
+    let fx = checkout();
+    let mine = ".state/moved/1/mine";
+    let link = format!(
+        "case \"$*\" in *'add --all'*) PATH=/usr/bin:/bin; mkdir -p .state/moved/1; \
+         echo mine > {mine};; esac"
+    );
+    let git = fx.git_after("wrapped", &link);
+    let ran = Ran::of(fx.command(".", &["new", "foo"]).env("PATH", git));
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(fx.read(&format!("foo-local/{mine}")), "mine\n");
+    let held = git_in(&fx, "foo-local", &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(
+        held.contains("config.md") && !held.contains(".state"),
+        "{held}"
+    );
+}
+
+#[test]
+fn a_working_tree_past_the_ceiling_of_the_search_is_seen() {
+    let fx = checkout();
+    fx.git(&["init", "-q", "."]);
+    // The environment of the tests keeps Git from looking up into it.
+    let top = fx.clone("p/foo", Some("https://github.com/example/foo.git"));
+    failed(&new(&fx, &[&top]), "whose git add would take it");
+    assert!(!fs::exists(fx.at("p/foo-local")).unwrap());
+}
+
+#[test]
 fn a_config_around_it_that_does_not_read_stops_it() {
     let fx = checkout();
     fx.git(&["init", "-q", "."]);

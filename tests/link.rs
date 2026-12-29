@@ -1131,21 +1131,26 @@ fn what_others_put_in_the_tools_codex_goes_into_the_sidecar() {
 
 #[test]
 fn a_codex_that_became_a_repository_of_its_own_stays_whole() {
-    let fx = Fresh::linked();
-    fx.git(&["-C", "foo/.codex", "init", "-q"]);
-    put(&fx.at("foo/.codex/a"), "a\n");
-    let ran = fx.link("foo", &[]);
-    assert_eq!(ran.code, Some(1), "{ran:?}");
-    for name in [".git", "a"] {
-        ran.says(
-            "foreign",
-            &[&format!(".codex/{name}"), "repository of its own"],
-        );
-        assert!(fx.exists(&format!("foo/.codex/{name}")));
+    // With the tool's file, and without it.
+    for held in [true, false] {
+        let fx = Fresh::linked();
+        let config = "foo/.codex/config.toml";
+        fx.git(&["-C", "foo/.codex", "init", "-q"]);
+        put(&fx.at("foo/.codex/a"), "a\n");
+        if !held {
+            fs::remove_file(fx.at(config)).unwrap();
+        }
+        let (_, out, _) = fx.run("foo", &["doctor"]);
+        assert!(!out.contains("link moves it aside"), "{out}");
+        let ran = fx.link("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("foreign", &[".codex/: not the tool's; left alone"]);
+        fx.unlink("foo", &[]);
+        for name in [".git", "a"] {
+            assert!(fx.exists(&format!("foo/.codex/{name}")));
+        }
+        assert_eq!(fx.exists(config), held);
     }
-    // It is not in order, though the config is.
-    let ok = |(state, message): &(String, String)| state == "ok" && message.ends_with(".codex/");
-    assert!(!ran.lines.iter().any(ok), "{ran:?}");
 }
 
 #[test]
@@ -1165,6 +1170,23 @@ fn a_copy_of_the_sidecars_config_is_not_the_users_draft() {
     let ran = fx.unlink("foo", &[]);
     ran.says("left", &["GEMINI.md", "do not add it to Git"]);
     assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn nor_is_a_copy_of_an_earlier_sidecars_config() {
+    let fx = Fresh::linked();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    fs::copy(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    let copied = Command::new("cp")
+        .args(["-R", &fx.at("foo-local"), &fx.at("other-local")])
+        .status();
+    assert!(copied.unwrap().success());
+    put(&fx.at("other-local/config.md"), "others\n");
+    let ran = fx.link("other-local", &["../foo"]);
+    ran.says("foreign", &["GEMINI.md", "do not add it to Git"]);
+    let (_, out, _) = fx.run("foo", &["doctor"]);
+    let advice = "git add -f";
+    assert!(!format!("{ran:?}{out}").contains(advice), "{ran:?} {out}");
 }
 
 #[test]

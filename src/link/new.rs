@@ -15,11 +15,11 @@ use super::{Checkout, Reach, astray, connect, replaces};
 use crate::base::posix_path::{basename, dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::{aside, exclude};
-use crate::fsx::{Component, Dir, Stat, fstat, path_kind};
+use crate::fsx::{Component, Dir, fstat, path_kind};
 use crate::git::{Call, Git};
 use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
-use crate::ownership::{self, Records};
+use crate::ownership::Records;
 use crate::prelude::STORE_KEY;
 use crate::public::{PROVISIONAL_KEY, RepoId, any_remote_matches, parse_public, portable_id};
 use crate::report::Report;
@@ -103,8 +103,10 @@ pub fn new(
     if let Some(why) = checkout.overlap(&real, home)? {
         return Err(why.into());
     }
-    // Not as if there were none where the config around it does not read.
-    if let Some(outer) = git.toplevel(&parent)?
+    // Not as if there were none where the config around it does not read, nor
+    // where the environment ends the search below it: a git add there will not.
+    let unbounded = git.env_with(&[("GIT_CEILING_DIRECTORIES", "")]);
+    if let Some(outer) = Git::new(git.deadline(), &unbounded).toplevel(&parent)?
         && shows(git, &outer, &real)?
     {
         let name = crate::NAME;
@@ -139,10 +141,8 @@ pub fn new(
     let making = interrupt::hold();
     let made = parent.make(component, Mode::from(0o777));
     let made = made.map_err(|e| format!("{real}: {e}"))?;
-    let identity = fstat(&made)?;
     if let Err(why) = build(git, &real, &made, files) {
-        drop(made);
-        return Err(match remove_made(&checkout.common_dir, &identity, &real) {
+        return Err(match remove_made(&made, &real) {
             Ok(moved) if moved.is_empty() => why,
             Ok(moved) => {
                 let moved = moved.join(", ");
@@ -300,8 +300,11 @@ fn build(git: &Git, store: &str, dir: &Dir, mut files: Files) -> Result<()> {
             .and_then(|mut made| made.write_all(&file.content))
             .map_err(|e| format!("{store}/{path}: {e}"))?;
     }
-    // Whatever the template's and the user's own ignore rules say.
-    git.run(&["add", "--all", "--force"], store, Call::CHECKED)?;
+    // Whatever the template's and the user's own ignore rules say, but not what
+    // a link moves there meanwhile.
+    let moved = format!(":(exclude){}", aside::MOVED);
+    let add = ["add", "--all", "--force", "--", &moved];
+    git.run(&add, store, Call::CHECKED)?;
     git.run(
         &["commit", "--quiet", "-m", COMMIT_MESSAGE],
         store,
@@ -356,18 +359,15 @@ pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
     missing
 }
 
-/// Removes the directory at `path` that this run made, with the identity
-/// `made`, if the path still names that one. It stays, and what is returned
-/// is not empty, when it holds what a link moved out of the clone with this
-/// common Git directory: one that names the path from before finds a sidecar
-/// there already, and works under the lock that this takes.
-fn remove_made(common_dir: &str, made: &Stat, path: &str) -> Result<Vec<String>> {
-    let _lock = ownership::lock(common_dir)?;
-    let moved = aside::moved(path)?;
-    if moved.is_empty() && fstat(&Dir::open(path)?)?.same_file(made) {
-        fs::remove_dir_all(path)?;
+/// Removes the directory at `path` that this run made, and holds open as
+/// `made`, if the path still names that one. What is returned is not empty when
+/// it stays, since a link moved files of the user's there: one that names the
+/// path from before finds a sidecar there already.
+fn remove_made(made: &Dir, path: &str) -> Result<Vec<String>> {
+    if fstat(&Dir::open(path)?)?.same_file(&fstat(made)?) {
+        return Ok(aside::remove_unless_moved(path)?);
     }
-    Ok(moved)
+    Ok(Vec::new())
 }
 
 #[cfg(test)]

@@ -198,13 +198,15 @@ impl Linked {
 
     /// What the commands of the tests set in their environment, with Git
     /// from the directory `path`.
-    pub fn env(&self, path: &str) -> [(&'static str, String); 5] {
+    pub fn env(&self, path: &str) -> [(&'static str, String); 6] {
         [
             ("PATH", path.to_owned()),
             ("HOME", self.at("home")),
             ("GIT_CONFIG_GLOBAL", self.at(GLOBAL_CONFIG)),
             ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
             ("GIT_CEILING_DIRECTORIES", self.root.clone()),
+            // Some tests look for what Git says.
+            ("LC_ALL", "C".to_owned()),
         ]
     }
 

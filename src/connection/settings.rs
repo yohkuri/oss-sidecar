@@ -8,9 +8,11 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 
+use rustix::fs::fchmod;
+
 use crate::base::json::{self, Map, Value};
 use crate::base::posix_path::{dirname, join};
-use crate::fsx::{self, Component, Dir, Edit, FileType};
+use crate::fsx::{self, Component, Dir, Edit, FileType, Mode, fstat};
 pub use crate::ownership::Settings as Owned;
 
 /// Where the file is, in the worktree.
@@ -62,7 +64,7 @@ impl Error {
         Error::Refused(format!("{path}: {why}"))
     }
 
-    fn failed(path: &str, why: impl fmt::Display) -> Error {
+    pub fn failed(path: &str, why: impl fmt::Display) -> Error {
         Error::Failed(format!("{path}: {why}"))
     }
 }
@@ -283,16 +285,13 @@ impl Settings {
                 return Err(Error::failed(path, why));
             }
         }
-        // One that a rename does not reach leaves no other place.
-        let near = |directory: &Dir| -> io::Result<Option<Dir>> {
-            let own = Dir::open(&format!("{common_dir}/{}/", crate::NAME))?;
-            let near = own.metadata()?.dev() == directory.metadata()?.dev();
-            Ok(near.then_some(own))
-        };
-        let own = directory.as_ref().map(near).transpose();
-        let own = own.map_err(|e| Error::failed(common_dir, e))?.flatten();
-        let staging = own.as_ref().or(directory.as_ref());
-        let changed = self.edit(directory.as_ref(), change, staging)?;
+        // Closed to others, as `.claude` may be.
+        let own = Dir::open(&format!("{common_dir}/{}/", crate::NAME)).and_then(|own| {
+            fchmod(&own, fstat(&own)?.mode() & Mode::RWXU)?;
+            Ok(own)
+        });
+        let own = own.map_err(|e| Error::failed(common_dir, e))?;
+        let changed = self.edit(directory.as_ref(), change, Some(&own))?;
         if changed.deleted {
             // Only when nothing else is in it.
             let _ = fs::remove_dir(dirname(&self.path));
@@ -331,7 +330,16 @@ impl Settings {
             Err(why) => (Edit::Keep, Err(why)),
         };
         let changed = match directory {
-            Some(directory) => directory.edit_from(staging.unwrap_or(directory), NAME, edit),
+            Some(directory) => {
+                let changed = directory.edit_from(staging.unwrap_or(directory), NAME, edit);
+                match changed {
+                    // No other place is left, as also below a mount.
+                    Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                        directory.edit(NAME, edit)
+                    }
+                    changed => changed,
+                }
+            }
             None => Ok(edit(None).1),
         };
         let changed = changed.map_err(|e| Error::failed(&self.path, e))?;
@@ -440,7 +448,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::base::testdir::{TestDir, fifo, names};
+    use crate::base::testdir::{TestDir, fifo, mode, names};
 
     #[test]
     fn the_file_is_with_each_worktree_where_the_main_one_is_not_usable() {
@@ -639,6 +647,10 @@ mod tests {
         fs::set_permissions(&own, Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(done, Err(Error::Failed(_))), "{done:?}");
         assert_eq!(content(&dir), "{}");
+        // Where others cannot read it either.
+        fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+        settings.apply(&change, common_dir.path()).unwrap();
+        assert_eq!(mode(&own), 0o700);
     }
 
     #[test]

@@ -306,6 +306,7 @@ pub(crate) fn unhidden(
     block: &[String],
 ) -> std::result::Result<BTreeMap<&'static str, Vec<String>>, git::Error> {
     let mut found: BTreeMap<_, Vec<String>> = BTreeMap::new();
+    let stores = stores(records, store);
     for tree in worktrees {
         let record = records.worktree(&tree.git_dir);
         for (paths, standing) in items(&tree.standings) {
@@ -317,18 +318,15 @@ pub(crate) fn unhidden(
                 (gemini::PATH, Standing::Shown) => {
                     let found = gemini::inspect(&tree.top, record.gemini.as_ref(), store);
                     matches!(found, Ok(gemini::State::Foreign))
-                        && !names_sidecar(&tree.top, gemini::PATH, &[store])
+                        && !names_sidecar(&tree.top, gemini::PATH, &stores)
                 }
                 (codex::PATH, Standing::Shown) => {
                     let found = codex::inspect(&tree.top, record.codex.as_ref(), store);
                     matches!(found, Ok(codex::State::Foreign))
                         && codex::has_config(&tree.top)
-                        && !names_sidecar(&tree.top, codex::PATH, &[store])
+                        && !names_sidecar(&tree.top, codex::PATH, &stores)
                 }
-                (codex::PATH, Standing::Tracked) => {
-                    let stores: Vec<&str> = records.common().stores().chain([store]).collect();
-                    config_beside_theirs(git, &tree.top, &stores)?
-                }
+                (codex::PATH, Standing::Tracked) => config_beside_theirs(git, &tree.top, &stores)?,
                 // The user's own settings, too, are for this machine alone.
                 _ => false,
             };
@@ -363,11 +361,23 @@ fn config_beside_theirs(
     Ok(standing(git, top, standing::CODEX_CONFIG)? == Standing::Shown)
 }
 
+/// The sidecars that what is in the clone may lead to: that at `store`, and
+/// those that the clone's record names.
+pub(crate) fn stores<'a>(records: &'a Records, store: &'a str) -> Vec<&'a str> {
+    records.common().stores().chain([store]).collect()
+}
+
+/// [`leads_to_sidecar`], but not where that is unknown.
+fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
+    leads_to_sidecar(top, path, stores).unwrap_or(false)
+}
+
 /// Whether what is at the item's `path` in the worktree at `top`, though not
 /// the tool's, leads to one of the sidecars at `stores`, as one made by hand
 /// does. So does a `GEMINI.md` with all that the sidecar's `config.md` holds:
-/// a copy of the checkout may have followed the symlink.
-pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
+/// a copy of the checkout may have followed the symlink. An error is one that
+/// keeps the file from being read.
+pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Result<bool> {
     let file = match path {
         codex::PATH => codex::CONFIG_PATH,
         path => path,
@@ -375,38 +385,50 @@ pub(super) fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
     let at = join(top, file);
     if Path::new(&at).is_symlink() {
         // By its path too, since Git would take the symlink of a sidecar that
-        // is gone all the same.
+        // is gone all the same, and by what it says, which is what Git takes:
+        // the sidecar's own file may be a symlink out of it.
         let target = realpath(&at).unwrap_or_default();
+        let said = fs::read_link(&at)?;
         let leads = |store: &&str| {
-            Path::new(&target).starts_with(store) || contains(store, &at).unwrap_or(false)
+            Path::new(&target).starts_with(store)
+                || said.starts_with(store)
+                || contains(store, &at).unwrap_or(false)
         };
-        return stores.iter().any(leads);
+        return Ok(stores.iter().any(leads));
     }
-    let Ok(Found::File(data)) = read_regular(top, file) else {
-        return false;
+    let Found::File(data) = read_regular(top, file)? else {
+        return Ok(false);
+    };
+    // Not a FIFO, whose writer it would wait for.
+    let as_long = |path: &str| {
+        let found = fs::metadata(path);
+        found.is_ok_and(|found| found.is_file() && found.len() == data.len() as u64)
     };
     let copied = |store: &str| {
-        let theirs = fs::read(gemini::target(store));
-        path == gemini::PATH && !data.is_empty() && theirs.is_ok_and(|theirs| theirs == data)
+        let theirs = gemini::target(store);
+        path == gemini::PATH
+            && !data.is_empty()
+            && as_long(&theirs)
+            && fs::read(theirs).is_ok_and(|theirs| theirs == data)
     };
-    stores
-        .iter()
-        .any(|store| holds(&data, store) || copied(store))
+    let leads = |store: &&str| holds(&data, store) || copied(store);
+    Ok(stores.iter().any(leads))
 }
 
 /// What to tell of the item with these paths in the worktree, which stands as
-/// `standing` and is not the tool's. `then` is what comes of it, and `block`
-/// the patterns of the tool's in the clone's exclude file.
+/// `standing` and is not the tool's. `stores` are the sidecars that it may lead
+/// to, `then` is what comes of it, and `block` the patterns of the tool's in the
+/// clone's exclude file.
 pub(crate) fn foreign(
     tree: &Worktree,
     paths: Paths,
     standing: Standing,
-    store: &str,
+    stores: &[&str],
     block: &[String],
     then: &str,
 ) -> String {
     let path = join(&tree.top, paths.item);
-    let leads = names_sidecar(&tree.top, paths.item, &[store]);
+    let leads = names_sidecar(&tree.top, paths.item, stores);
     let mut more = if leads { LEADS } else { "" }.to_owned();
     let (it, losable) = match paths.item {
         codex::PATH => ("its config.toml", codex::has_config(&tree.top)),
@@ -418,7 +440,8 @@ pub(crate) fn foreign(
             "; Git ignores {it} by the tool's pattern, and so may overwrite it, as on a pull"
         );
         if !leads {
-            more += ": to have the project track it, git add -f it";
+            // It may be a copy from a sidecar that is gone.
+            more += ": to have the project track it, if nothing in it is private, git add -f it";
         }
     }
     format!("{path}: not the tool's; left alone{then}{more}. Once it is gone, link makes its own")
@@ -707,7 +730,8 @@ impl Connection<'_> {
     /// the tool's; the record of the worktree then does not list the item.
     fn foreign(&mut self, tree: &Worktree, paths: Paths, standing: Standing) -> Result<()> {
         self.let_go(tree, paths)?;
-        let why = foreign(tree, paths, standing, self.store, &self.block, "");
+        let stores = stores(&self.records, self.store);
+        let why = foreign(tree, paths, standing, &stores, &self.block, "");
         self.report.problem("foreign", why);
         Ok(())
     }

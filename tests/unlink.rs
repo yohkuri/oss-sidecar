@@ -5,6 +5,7 @@ mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::process::Command;
 
 use oss_sidecar::connection::aside::moved;
 use serde_json::json;
@@ -313,6 +314,55 @@ fn a_symlink_in_place_of_the_projects_file_is_told() {
     symlink(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
     let ran = fx.unlink("foo", &[]);
     ran.says("left", &["GEMINI.md", "before you commit it"]);
+}
+
+#[test]
+fn a_symlink_that_says_the_sidecars_path_is_told_wherever_it_ends() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/GEMINI.md"), "theirs\n");
+    fx.commit_item("GEMINI.md");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    let config = fx.at("foo-local/config.md");
+    fs::rename(&config, fx.at("rules.md")).unwrap();
+    symlink(fx.at("rules.md"), &config).unwrap();
+    fs::remove_file(fx.at("foo/GEMINI.md")).unwrap();
+    symlink(&config, fx.at("foo/GEMINI.md")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "before you commit it"]);
+}
+
+#[test]
+fn a_copy_in_place_of_the_projects_file_is_told_as_one() {
+    let fx = Fresh::new();
+    put(&fx.at("foo/GEMINI.md"), "theirs\n");
+    fx.commit_item("GEMINI.md");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    fs::copy(fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "a copy of its config.md"]);
+}
+
+#[test]
+fn a_config_that_is_a_fifo_is_not_waited_for() {
+    let fx = Fresh::linked();
+    let (config, gemini) = (fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md"));
+    for path in [&config, &gemini] {
+        fs::remove_file(path).unwrap();
+    }
+    assert!(
+        Command::new("mkfifo")
+            .arg(&config)
+            .status()
+            .unwrap()
+            .success()
+    );
+    put(&gemini, "mine\n");
+    // With something of the user's, so that the file stays.
+    let mut settings = fx.settings();
+    settings["model"] = json!("x");
+    put(&fx.at(&format!("foo/{SETTINGS}")), settings.to_string());
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
 }
 
 #[test]
@@ -785,8 +835,14 @@ fn what_a_lost_record_cannot_tell_of_stays_hidden() {
     let fx = Fresh::linked();
     fs::remove_file(fx.at("foo/.git/oss-sidecar/owned.json")).unwrap();
     fx.chmod("foo/.codex/config.toml", 0);
-    unlinked("foo", &fx);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &[".codex/"]);
     fx.chmod("foo/.codex/config.toml", 0o600);
+    assert_eq!(fx.untracked("foo"), "");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    ran.says("left", &["info/exclude", "no record"]);
     assert_eq!(fx.untracked("foo"), "");
 
     // Nothing is written then, so it need not be possible.
@@ -1071,6 +1127,48 @@ fn settings_that_cannot_be_looked_at_keep_their_pattern() {
     assert_eq!(ran.code, Some(0), "{ran:?}");
     fx.clean("foo");
     assert!(!fx.has_record());
+}
+
+#[test]
+fn what_cannot_be_looked_at_keeps_its_pattern_for_a_later_unlink() {
+    let fx = Fresh::new();
+    if fx.as_root() {
+        return;
+    }
+    fx.worktree("wt");
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    // Which the record of that worktree does not list.
+    put(&fx.at(&format!("wt/{SETTINGS}")), "{}\n");
+    fx.chmod("wt/.claude", 0o000);
+    let ran = fx.unlink("foo", &[]);
+    fx.chmod("wt/.claude", 0o755);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert_eq!(fx.excluded(), ["/.claude/settings.local.json"]);
+    fs::remove_dir_all(fx.at("wt/.claude")).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(!fx.read("foo/.git/info/exclude").contains("settings"));
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn settings_that_the_project_tracks_and_that_do_not_read_stay_in_the_record() {
+    let fx = Fresh::linked();
+    if fx.as_root() {
+        return;
+    }
+    let settings = fx.settings();
+    put(&fx.at(&format!("foo/{SETTINGS}")), "{}\n");
+    fx.commit_item(SETTINGS);
+    put(&fx.at(&format!("foo/{SETTINGS}")), settings.to_string());
+    fx.chmod(&format!("foo/{SETTINGS}"), 0o000);
+    let ran = fx.unlink("foo", &[]);
+    fx.chmod(&format!("foo/{SETTINGS}"), 0o644);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    ran.says("error", &[SETTINGS]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("kept", &[SETTINGS, "it holds the sidecar's path"]);
 }
 
 #[test]

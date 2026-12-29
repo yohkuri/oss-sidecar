@@ -3,10 +3,12 @@
 //! overwritten or copied: a copy removed afterwards would lose what was
 //! written to the original meanwhile.
 
+use std::fs;
 use std::io::{
     self,
     ErrorKind::{NotADirectory, NotFound},
 };
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::standing::{STATE, Standing, standing};
@@ -15,6 +17,8 @@ use crate::fsx::{Component, Dir, Mode};
 use crate::git::Git;
 
 const PRIVATE: Mode = Mode::from_raw_mode(0o700);
+/// Where the place is in the sidecar.
+pub const MOVED: &str = ".state/moved";
 
 /// The place in the sidecar for what is moved out of a worktree.
 #[derive(Debug)]
@@ -40,7 +44,7 @@ impl Aside {
         }
         let mut dir = Dir::open(store)?;
         let mut path = store.to_owned();
-        for part in [".state", "moved"] {
+        for part in MOVED.split('/') {
             path = join(&path, part);
             dir = dir
                 .child(Component::of(part), Some(PRIVATE))
@@ -92,19 +96,53 @@ pub fn moved(store: &str) -> io::Result<Vec<String>> {
         Err(e) => Err(io::Error::new(e.kind(), format!("{path}: {e}"))),
     };
     let mut found = Vec::new();
-    for number in below(&join(store, ".state/moved"))? {
+    for number in below(&join(store, MOVED))? {
         found.extend(below(&number)?);
     }
     Ok(found)
 }
 
+/// Removes the sidecar at `store`, which was never finished, unless something
+/// was moved into it, which is returned. What is moved there meanwhile, by a link
+/// of whichever clone, stays too: only directories that are empty by then go
+/// from there.
+pub fn remove_unless_moved(store: &str) -> io::Result<Vec<String>> {
+    let found = moved(store)?;
+    if !found.is_empty() {
+        return Ok(found);
+    }
+    let way: Vec<&str> = MOVED.split('/').collect();
+    match remove_but(store.as_ref(), &way) {
+        Ok(()) => Ok(Vec::new()),
+        Err(e) => match moved(store)? {
+            found if found.is_empty() => Err(e),
+            found => Ok(found),
+        },
+    }
+}
+
+/// Removes the directory at `path`, but nothing that is in a directory of the
+/// one that the names `way` lead to from there.
+fn remove_but(path: &Path, way: &[&str]) -> io::Result<()> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let (at, directory) = (entry.path(), entry.file_type()?.is_dir());
+        match way {
+            [] => fs::remove_dir(at)?,
+            [next, rest @ ..] if directory && entry.file_name() == *next => remove_but(&at, rest)?,
+            _ if directory => fs::remove_dir_all(at)?,
+            _ => fs::remove_file(at)?,
+        }
+    }
+    fs::remove_dir(path)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::os::unix::fs::symlink;
 
     use super::*;
-    use crate::base::testdir::names;
+    use crate::base::testdir::{TestDir, names};
     use crate::git::fixture::Fixture;
 
     /// A sidecar that ignores `.state/`, beside the directory `from`.
@@ -117,6 +155,34 @@ mod tests {
 
     fn open(fx: &Fixture) -> io::Result<Aside> {
         Aside::open(&fx.git(), fx.path())
+    }
+
+    #[test]
+    fn what_is_moved_into_it_outlives_a_sidecar_that_was_not_finished() {
+        let make = |moved: bool| {
+            let dir = TestDir::new();
+            fs::create_dir_all(dir.at("s/.state/moved/1")).unwrap();
+            for path in ["s/.git/objects", "s/.state/sessions"] {
+                fs::create_dir_all(dir.at(path)).unwrap();
+            }
+            for path in ["s/config.md", "s/.git/HEAD", "s/.state/log"] {
+                fs::write(dir.at(path), "").unwrap();
+            }
+            if moved {
+                fs::write(dir.at("s/.state/moved/1/mine"), "mine").unwrap();
+            }
+            dir
+        };
+        let dir = make(false);
+        assert!(remove_unless_moved(&dir.at("s")).unwrap().is_empty());
+        assert!(names(dir.path()).is_empty());
+        let (dir, mine) = (make(true), "s/.state/moved/1/mine");
+        assert_eq!(remove_unless_moved(&dir.at("s")).unwrap(), [dir.at(mine)]);
+        assert!(fs::exists(dir.at("s/.git/HEAD")).unwrap());
+        // As where it came after that was looked for.
+        let way: Vec<&str> = MOVED.split('/').collect();
+        remove_but(dir.at("s").as_ref(), &way).unwrap_err();
+        assert_eq!(fs::read(dir.at(mine)).unwrap(), b"mine");
     }
 
     #[test]

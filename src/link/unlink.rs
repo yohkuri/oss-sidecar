@@ -8,7 +8,7 @@ use std::fmt;
 use std::io;
 
 use super::connect::{
-    AmongTheirs, IN_PLACE, LEADS, among_theirs, gives_away, hidden, names_sidecar, remove_codex,
+    AmongTheirs, IN_PLACE, LEADS, among_theirs, gives_away, hidden, leads_to_sidecar, remove_codex,
     remove_config, report_settings, settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
@@ -31,8 +31,9 @@ const KEYS: &str = r"^oss-sidecar\.";
 
 /// What to do about a file that the project tracks, once it leads to the
 /// sidecar in the worktree.
-const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's path, so take that out of \
-                            it before you commit it";
+const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's path or a copy of its \
+                            config.md, so take that out of it, or restore the project's own, \
+                            before you commit it";
 
 /// A worktree whose directory is there and is that worktree.
 struct Tree {
@@ -457,7 +458,8 @@ impl Unlinking<'_> {
         if matches!(found, Ok(Standing::Tracked)) {
             // The project's own, a rule against editing `.codex/` included,
             // but for the sidecar's path. The user's entries may be in it too.
-            if names_sidecar(top, settings::PATH, self.stores) {
+            let leads = leads_to_sidecar(top, settings::PATH, self.stores);
+            if leads.map_err(|e| settings::Error::failed(&join(top, settings::PATH), e))? {
                 let why = "the project tracks it, and it holds the sidecar's path in the worktree, \
                            though not in Git; take that out of it, and leave your own entries \
                            there, then unlink again";
@@ -554,10 +556,11 @@ impl Unlinking<'_> {
     /// are there after all, untracked, and need hiding, and reports those that
     /// are not the tool's.
     fn left_behind(&mut self, index: usize, still: &mut BTreeSet<&'static str>) {
-        let tree = &self.trees[index];
+        let Tree { top, git_dir } = &self.trees[index];
+        let (top, git_dir) = (top.clone(), git_dir.clone());
         let mut present: Vec<&'static str> = Vec::new();
         for path in standing::ITEMS.map(|paths| paths.item) {
-            let at = join(&tree.top, path);
+            let at = join(&top, path);
             match path_kind(&at) {
                 Ok(None) => {}
                 // Nothing can be below what is no directory.
@@ -566,42 +569,55 @@ impl Unlinking<'_> {
                 Ok(Some(_)) => present.push(path),
                 Err(e) => {
                     // What cannot be looked at may still need hiding.
-                    self.report.unchecked("error", format!("{at}: {e}"));
+                    self.failed(&at, e);
+                    self.keep(&git_dir, path);
                     still.insert(path);
                 }
             }
         }
-        let tracked = match self.git.tracked_among(&tree.top, &present) {
+        let tracked = match self.git.tracked_among(&top, &present) {
             Ok(tracked) => tracked,
             Err(e) => {
                 // What may hide them stays, for a later unlink to go on with.
-                let why = format!("{}: {e}", tree.top);
-                self.report.unchecked("error", why);
-                let kept = self.kept.entry(tree.git_dir.clone()).or_default();
-                kept.extend(&present);
-                still.extend(present);
+                self.failed(&top, e);
+                for path in present {
+                    self.keep(&git_dir, path);
+                    still.insert(path);
+                }
                 return;
             }
         };
-        let kept = self.kept.get(&tree.git_dir);
+        let mut leading = BTreeSet::new();
+        for path in present.iter().copied() {
+            let kept = self.kept.get(&git_dir);
+            if kept.is_some_and(|kept| kept.contains(path)) {
+                continue; // told already
+            }
+            match leads_to_sidecar(&top, path, self.stores) {
+                Ok(true) => _ = leading.insert(path),
+                Ok(false) => {}
+                Err(e) => {
+                    self.failed(&join(&top, path), e);
+                    self.keep(&git_dir, path);
+                    still.insert(path);
+                }
+            }
+        }
+        let kept = self.kept.get(&git_dir);
         // Put there in place of the project's own, and no record's to tell of.
         for path in [gemini::PATH, settings::PATH] {
-            if tracked.contains(&path)
-                && !kept.is_some_and(|kept| kept.contains(path))
-                && names_sidecar(&tree.top, path, self.stores)
-            {
-                let at = join(&tree.top, path);
+            if tracked.contains(&path) && leading.contains(path) {
+                let at = join(&top, path);
                 self.report.add("left", format!("{at}: {TRACKED_LEAD}"));
             }
         }
         // Beside files of the project's, where only the file may be the user's.
-        let config = join(&tree.top, codex::CONFIG_PATH);
+        let config = join(&top, codex::CONFIG_PATH);
         if tracked.contains(&codex::PATH)
+            && leading.contains(codex::PATH)
             && !self.gone.contains(&config)
-            && !kept.is_some_and(|kept| kept.contains(codex::PATH))
-            && names_sidecar(&tree.top, codex::PATH, self.stores)
         {
-            let found = standing(self.git, &tree.top, standing::CODEX_CONFIG);
+            let found = standing(self.git, &top, standing::CODEX_CONFIG);
             let why = if matches!(found, Ok(Standing::Tracked)) {
                 TRACKED_LEAD.to_owned()
             } else {
@@ -615,7 +631,7 @@ impl Unlinking<'_> {
                 still.insert(path);
                 continue;
             }
-            let leads = names_sidecar(&tree.top, path, self.stores);
+            let leads = leading.contains(path);
             // Git overwrites a file that it ignores without asking.
             if leads || path == settings::PATH {
                 still.insert(path);
@@ -624,7 +640,7 @@ impl Unlinking<'_> {
             if path == settings::PATH && (!leads || self.report.dry_run) {
                 continue;
             }
-            let at = join(&tree.top, path);
+            let at = join(&top, path);
             // The guard no longer looks for it.
             let leads = if leads { LEADS } else { "" };
             let why = format!("{at}: not the tool's; unlink leaves it{leads}");
