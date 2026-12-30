@@ -97,12 +97,14 @@ pub(super) fn run(
             .transpose()?;
         repair::codex_drifted(top, store.as_deref())
     };
-    let mut notes = handoff::written_notes(&written, &found.linked)?;
     let root = realpath(top)?;
-    let (mut docs, mut set_files) = if written.is_empty() {
+    let (mut notes, (mut docs, mut set_files)) = if written.is_empty() {
         Default::default()
     } else {
-        translations::written_paths(&written, &root, &found.linked)?
+        (
+            handoff::written_notes(&written, &found.linked)?,
+            translations::written_paths(&written, &root, &found.linked)?,
+        )
     };
     let documents = !docs.is_empty() || !set_files.is_empty();
     if post_tool && !drifted && notes.is_empty() && !(documents && translations_on(&found.linked)) {
@@ -210,6 +212,17 @@ pub(super) fn run(
 /// this early read.
 fn translations_on(linked: &str) -> bool {
     isabs(linked) && manifest::load(linked).is_ok_and(|found| found.translations.is_some())
+}
+
+/// A notice when the note at `path` is no longer as the session last saw it,
+/// which then counts as seen.
+fn changed_note(state: &mut State, path: &str) -> Option<String> {
+    handoff::update_seen_version(state, path).then(|| {
+        format!(
+            "{PREFIX}the handoff note {path} changed since this session last read or wrote it; \
+             re-read it before rewriting it."
+        )
+    })
 }
 
 /// A call in the worktree `top`, whose real path is `root` and whose link
@@ -355,11 +368,11 @@ impl Event<'_> {
         Ok((notices, stopped.reason))
     }
 
-    /// When the branch or HEAD changed since the session started, a note
-    /// that is missing or stale, once for each branch, HEAD and verdict,
-    /// for the user alone: the next turn's context tells the model how the
-    /// note is by then. And a note that changed since the session last read
-    /// or wrote it, for both.
+    /// When the branch or HEAD changed since the session started, or since a
+    /// Stop last found the note fresh, a note that is missing or stale, once
+    /// for each branch, HEAD and verdict, for the user alone: the next turn's
+    /// context tells the model how the note is by then. And a note that
+    /// changed since the session last read or wrote it, for both.
     fn handoff_at_stop(&self, state: &mut State) -> Result<(Option<String>, Option<String>)> {
         let Told::Branch {
             full_ref,
@@ -380,7 +393,11 @@ impl Event<'_> {
             Some(false) => {}
             Some(true) => {
                 let found = handoff::verdict(&path, &full_ref, || Ok(head.clone()))?;
-                if matches!(found, Verdict::Missing | Verdict::Stale) {
+                if found == Verdict::Fresh {
+                    // So that a return to where the session started counts.
+                    state.insert("start".into(), json!([full_ref, head]));
+                    state.remove("noticed");
+                } else if matches!(found, Verdict::Missing | Verdict::Stale) {
                     let key = json!([full_ref, head, found.as_str()]);
                     if state.get("noticed") != Some(&key) {
                         note = Some(format!(
@@ -395,13 +412,7 @@ impl Event<'_> {
                 }
             }
         }
-        let changed = handoff::update_seen_version(state, &path).then(|| {
-            format!(
-                "{PREFIX}the handoff note {path} changed since this session last read or wrote \
-                 it; re-read it before rewriting it."
-            )
-        });
-        Ok((note, changed))
+        Ok((note, changed_note(state, &path)))
     }
 
     /// A notice when the sidecar's uncommitted changes, by path and state,
@@ -439,8 +450,9 @@ impl Event<'_> {
             more => format!(" and {more} more"),
         };
         let shown = paths[..shown].join(", ");
+        // By the model's next turn, they may be committed.
         Ok(vec![format!(
-            "{PREFIX}the sidecar {} has uncommitted changes: {shown}{more}.",
+            "{PREFIX}at the end of a turn, the sidecar {} had uncommitted changes: {shown}{more}.",
             self.store
         )])
     }
@@ -460,8 +472,9 @@ impl Event<'_> {
     }
 
     /// The context of a call that is no tool call or Stop: what waits for
-    /// the next call, and at a turn's start, what waits for the next turn
-    /// and the branch's note when it differs from what the session was told.
+    /// the next call, and at a turn's start, what waits for the next turn,
+    /// the branch's note when it differs from what the session was told, and
+    /// that it changed since the session last read or wrote it.
     fn next_context(&self, state: &mut State, turn_start: bool) -> Result<Vec<String>> {
         let mut context = take(state, NEXT_CALL);
         if !turn_start {
@@ -473,10 +486,18 @@ impl Event<'_> {
         }
         let told = Told::current(self.git, self.store, self.top)?;
         let (full_ref, note) = told.parts();
+        let checked = matches!(self.handoff, Handoff::On(_));
+        // Before a write of the turn makes that version the session's own.
+        if let Some(changed) = note
+            .filter(|_| checked)
+            .and_then(|note| changed_note(state, note))
+            && !context.contains(&changed)
+        {
+            context.push(changed);
+        }
         if handoff::was_told(state, full_ref, note) {
             return Ok(context);
         }
-        let checked = matches!(self.handoff, Handoff::On(_));
         let verdict = match &told {
             Told::Branch { full_ref, note } if checked => handoff::verdict(note, full_ref, || {
                 handoff::head_snapshot(self.git, self.top)

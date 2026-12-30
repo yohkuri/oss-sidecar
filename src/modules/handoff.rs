@@ -600,7 +600,9 @@ pub fn lint_all(store: &str, settings: &HandoffSettings, report: &mut Report) {
 }
 
 /// Reports each note of the sidecar `store` whose name is not in `live`, those
-/// that the clone's branches derive, with the branch that its header names.
+/// that the clone's branches derive, with the branch that its header names. One
+/// that names a branch of the clone is left to `handoff lint`, which tells the
+/// name it should have.
 pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report) {
     let paths = match notes(store) {
         Ok(paths) => paths,
@@ -612,6 +614,10 @@ pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report
     };
     for path in paths.iter().filter(|path| !is_live(path)) {
         let named = match read_header(path) {
+            Ok(Some(Header {
+                branch: Some(branch),
+                ..
+            })) if live.contains(&note_name(&branch)) => continue,
             Ok(Some(Header {
                 branch: Some(branch),
                 ..

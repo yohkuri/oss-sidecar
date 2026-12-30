@@ -82,6 +82,15 @@ fn start_with_note(fx: &Fx) {
     claude(fx, "SessionStart");
 }
 
+/// What tells that another changed this branch's note.
+fn changed_note(fx: &Fx) -> String {
+    format!(
+        "oss-sidecar: the handoff note {} changed since this session last read or wrote it; \
+         re-read it before rewriting it.",
+        fx.note()
+    )
+}
+
 fn switch(fx: &Fx, args: &[&str]) {
     fx.git(&[&["-C", "foo", "checkout", "-q"][..], args].concat());
 }
@@ -483,11 +492,7 @@ fn a_note_changed_by_another_session_is_told_once() {
     // Never a decision or context at Stop.
     let keys: Vec<_> = out.json.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["systemMessage"]);
-    let want = format!(
-        "oss-sidecar: the handoff note {} changed since this session last read or wrote it; \
-         re-read it before rewriting it.",
-        fx.note()
-    );
+    let want = changed_note(&fx);
     assert_eq!(out.notices(), want);
     assert_eq!(claude(&fx, "Stop").json, json!({}));
     // The model hears it with the next prompt, once.
@@ -522,7 +527,7 @@ fn the_next_turn_hears_how_the_note_is_by_then() {
     // Another session wrote it meanwhile.
     fx.write_note(&fx.head());
     let context = claude(&fx, "UserPromptSubmit").context();
-    assert_eq!(context, [line_for(&fx.note(), "fresh")]);
+    assert_eq!(context, [changed_note(&fx), line_for(&fx.note(), "fresh")]);
     assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
 }
 
@@ -561,6 +566,28 @@ fn a_new_commit_makes_the_note_stale_until_rewritten() {
 }
 
 #[test]
+fn a_return_to_the_start_makes_a_rewritten_note_stale() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    let stale = |file: &str| {
+        commit_checkout(&fx, file);
+        fx.write_note(&fx.head());
+        call(&fx, "claude", "PostToolUse", write_payload(&fx.note()));
+        fx.commit_sidecar(file);
+        assert_eq!(claude(&fx, "Stop").json, json!({}));
+        fx.git(&["-C", "foo", "reset", "-q", "--soft", "HEAD~1"]);
+        let notices = claude(&fx, "Stop").notices();
+        assert!(notices.contains("note for main is stale"), "{notices}");
+        assert_eq!(claude(&fx, "Stop").json, json!({}));
+        let context = claude(&fx, "UserPromptSubmit").context();
+        assert_eq!(context, [line_for(&fx.note(), "stale")]);
+    };
+    stale("a.txt");
+    // Told once for this commit already, before the note was fresh again.
+    stale("b.txt");
+}
+
+#[test]
 fn uncommitted_changes_are_told_when_they_change() {
     let fx = Fx::new();
     draft(&fx, "x\n");
@@ -568,7 +595,10 @@ fn uncommitted_changes_are_told_when_they_change() {
     let out = claude(&fx, "Stop");
     assert_eq!(
         out.notices(),
-        format!("oss-sidecar: the sidecar {store} has uncommitted changes: draft.md.")
+        format!(
+            "oss-sidecar: at the end of a turn, the sidecar {store} had uncommitted changes: \
+             draft.md."
+        )
     );
     // The same path and state.
     draft(&fx, "y\n");
@@ -623,9 +653,8 @@ fn a_note_changed_before_a_compaction_is_told_all_the_same() {
     claude(&fx, "UserPromptSubmit");
     theirs("two");
     switch(&fx, &["main"]);
-    claude(&fx, "UserPromptSubmit");
-    let notices = claude(&fx, "Stop").notices();
-    assert!(notices.contains(changed), "{notices}");
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert!(context.contains(&changed_note(&fx)), "{context:?}");
     assert_eq!(claude(&fx, "Stop").json, json!({}));
 }
 
@@ -740,6 +769,30 @@ fn a_branch_change_is_told_once_at_the_next_prompt() {
     let context = claude(&fx, "UserPromptSubmit").context();
     assert_eq!(context, [line_for(&fx.note_at("topic.md"), "missing")]);
     assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
+}
+
+#[test]
+fn a_note_changed_between_turns_is_told_before_it_can_be_rewritten() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    let theirs = |text: &str| {
+        fx.write_note(&fx.head());
+        let note = fs::read_to_string(fx.note()).unwrap();
+        put(&fx.note(), format!("{note}{text}\n"));
+        fx.commit_sidecar(text);
+    };
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    theirs("one");
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context, [changed_note(&fx)]);
+    assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    // Once, also where Stop told of an earlier change.
+    theirs("two");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    theirs("three");
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context, [changed_note(&fx)]);
 }
 
 #[test]
@@ -1113,7 +1166,7 @@ fn antigravity_hears_of_a_tracked_codex_at_its_next_turn() {
         call(&fx, "antigravity", "Stop", stop);
         let context = antigravity_context(&invocation(&fx, 0));
         assert!(
-            context.contains("the current branch tracks"),
+            context.contains("the branch main tracks"),
             "{before_start}: {context}"
         );
     }
@@ -1142,7 +1195,20 @@ fn stop_warns_after_a_branch_switch_once() {
     assert_eq!(tracked(&fx, &wt, "SessionStart").len(), 1);
     fx.git(&["-C", &wt, "switch", "-q", "-c", "plain", "main"]);
     assert_eq!(tracked(&fx, &wt, "Stop"), Vec::<String>::new());
-    fx.git(&["-C", &wt, "switch", "-q", "foo-wt"]);
-    assert_eq!(tracked(&fx, &wt, "Stop").len(), 1);
-    assert_eq!(tracked(&fx, &wt, "Stop"), Vec::<String>::new());
+    // Each that tracks one, whichever was told of before.
+    for (args, at) in [
+        (&["foo-wt"][..], "the branch foo-wt"),
+        (&["-c", "other"], "the branch other"),
+        (&["--detach"], "the detached HEAD"),
+        (&["foo-wt"], "the branch foo-wt"),
+    ] {
+        fx.git(&[&["-C", &wt, "switch", "-q"], args].concat());
+        let told = tracked(&fx, &wt, "Stop");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains(&format!("{at} tracks {wt}/.codex/")),
+            "{told:?}"
+        );
+        assert_eq!(tracked(&fx, &wt, "Stop"), Vec::<String>::new());
+    }
 }

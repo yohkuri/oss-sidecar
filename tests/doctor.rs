@@ -1794,6 +1794,8 @@ fn notes_that_no_branch_has_are_told() {
         "refs/remotes/origin/there",
         "HEAD",
     ]);
+    // Of a branch that is there, though misnamed: `handoff lint` says so.
+    note("Main 2", "branch: refs/heads/main\nhead: x\n");
     fx.commit_sidecar("a");
     finds(&fx, 0, &[]);
 

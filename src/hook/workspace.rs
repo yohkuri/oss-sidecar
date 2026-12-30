@@ -11,6 +11,7 @@ use crate::codex::trust::{self, Level};
 use crate::connection::codex;
 use crate::git::{self, Git};
 use crate::link::{self, Linked};
+use crate::modules::handoff;
 use crate::prelude::STORE_KEY;
 use crate::rt::Expired;
 
@@ -136,13 +137,22 @@ pub(super) fn tracked_warning(
     let Some(decision) = config.decide(top).filter(|d| d.level == Level::Trusted) else {
         return Ok(Some(Vec::new()));
     };
-    match git.tracked_among(top, &[codex::NAME]) {
-        Ok(tracked) if tracked.is_empty() => Ok(Some(Vec::new())),
-        Ok(_) => {
+    let tracked_at = git.tracked_among(top, &[codex::NAME]).and_then(|tracked| {
+        let branch = || handoff::current_branch(git, top);
+        (!tracked.is_empty()).then(branch).transpose()
+    });
+    match tracked_at {
+        Ok(None) => Ok(Some(Vec::new())),
+        Ok(Some(branch)) => {
+            // By name, so that another branch that tracks its own is told of too.
+            let at = match &branch {
+                Some(full_ref) => format!("the branch {}", handoff::branch_name(full_ref)),
+                None => "the detached HEAD".to_owned(),
+            };
             let (path, key) = (join(top, codex::NAME), decision.key);
             Ok(Some(vec![format!(
-                "{PREFIX}the current branch tracks {path}/, and Codex trusts {key}, so Codex \
-                 sessions load it; the tool never overwrites it. Review it before starting Codex."
+                "{PREFIX}{at} tracks {path}/, and Codex trusts {key}, so Codex sessions load it; \
+                 the tool never overwrites it. Review it before starting Codex."
             )]))
         }
         Err(git::Error::Expired) => Err(Expired.into()),

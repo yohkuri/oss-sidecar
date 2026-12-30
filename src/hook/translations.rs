@@ -635,18 +635,18 @@ pub fn at_stop(
             candidates.push((rel, real, shown, line));
             continue;
         }
-        let fact = format!(
-            "its translation goes in {target}, and {command} records one made for this version"
-        );
         if stop.as_deref() == Some(BLOCKED) {
             stopped.user.push(format!(
                 "{PREFIX}{shown} still has no matching translation after the turn went on for \
-                 it; {fact}."
+                 it; its translation goes in {target}, and {command} records one made for this \
+                 version."
             ));
             written.shift_remove(real);
         } else {
+            // Without a path or command: the next turn may be on another branch.
             stopped.held.push(format!(
-                "{PREFIX}{shown}, which this session wrote, has no matching translation; {fact}."
+                "{PREFIX}{shown}, which this session wrote, has no matching translation; `{NAME} \
+                 tr status` lists it."
             ));
             let entry = written[real.as_str()]
                 .as_object_mut()

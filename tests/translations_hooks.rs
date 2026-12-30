@@ -196,6 +196,17 @@ impl Tx {
         format!("`oss-sidecar tr record --source-sha {digest} -- {readme}`")
     }
 
+    /// Asserts that `line`, for a later turn too, names nothing that depends
+    /// on the branch, and asks for nothing.
+    fn assert_leaves_the_branch_open(&self, line: &str) {
+        let want = format!(
+            "{}, which this session wrote, has no matching translation; `oss-sidecar tr status` \
+             lists it.",
+            self.readme()
+        );
+        assert!(line.contains(&want), "{line}");
+    }
+
     /// Asserts that `line` tells where the translation goes and how to
     /// record it, without asking for it.
     fn assert_a_fact(&self, line: &str) {
@@ -645,13 +656,13 @@ fn after_another_hook_continued_only_a_notice() {
         "which this session wrote, has no matching translation",
     );
     assert_eq!(told.len(), 1, "{:?}", out.json);
-    tx.assert_a_fact(&told[0]);
+    tx.assert_leaves_the_branch_open(&told[0]);
     assert_eq!(tx.stop(true).json, json!({}));
     // Held for the next turn, since the model has not heard of it.
     let context = tx.begin("claude", "p2").context().join("\n");
     let held = lines_with(&context, "no matching translation");
     assert_eq!(held.len(), 1, "{context}");
-    tx.assert_a_fact(&held[0]);
+    tx.assert_leaves_the_branch_open(&held[0]);
     assert_eq!(decision(&tx.stop(false)), Some("block"));
     // And after a block, for a write since.
     tx.edit("# foo\n\nOther.\n");
@@ -807,7 +818,7 @@ fn antigravity_continues_only_a_turn_that_stopped_normally() {
     let context = antigravity_context(&tx.invocation(0));
     let held = lines_with(&context, "no matching translation");
     assert_eq!(held.len(), 1, "{context}");
-    tx.assert_a_fact(&held[0]);
+    tx.assert_leaves_the_branch_open(&held[0]);
     let tx = Tx::new();
     tx.edit_as("antigravity", &tx.readme(), "# foo\n\nMore.\n", "");
     let out = tx.call("antigravity", "Stop", json!({"executionNum": 0}));
