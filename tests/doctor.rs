@@ -1162,7 +1162,7 @@ fn held(fx: &Linked, path: &str) -> String {
     let path = fx.at(path);
     format!(
         "tracked: {path}: the index or HEAD holds the sidecar's path or a copy of its config.md; \
-         take the file out"
+         if only the index does"
     )
 }
 
@@ -1229,6 +1229,17 @@ fn a_copy_of_the_config_in_the_projects_file_is_told() {
     put(&gemini, "rules\nof theirs\n");
     fx.git(&["-C", "foo", "add", "GEMINI.md"]);
     finds(&fx, 0, &[&theirs]);
+
+    // Of what the project says itself, it is none of the sidecar's.
+    put(&fx.at("foo/AGENTS.md"), "rules\nof theirs\n");
+    fs::remove_file(fx.at("foo-local/config.md")).unwrap();
+    symlink("../foo/AGENTS.md", fx.at("foo-local/config.md")).unwrap();
+    fx.commit_sidecar("theirs");
+    let path_only = format!(
+        "path-only: {}: it is a symlink",
+        fx.at("foo-local/config.md")
+    );
+    finds(&fx, 1, &[&theirs, &path_only]);
 }
 
 #[test]

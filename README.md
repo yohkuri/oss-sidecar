@@ -181,7 +181,8 @@ tells agents to keep the sidecar private and how to write the handoff note;
 add your own instructions to it. Without `--remote`, add a private remote to the
 sidecar yourself. Run `oss-sidecar doctor` in the checkout to check the result,
 and push the sidecar only once it says that the repository it pushes to is
-private. Then start your agents in the checkout as usual, Codex through
+private, or, where it cannot tell, as without `gh`, once you checked that
+yourself. Then start your agents in the checkout as usual, Codex through
 `oss-sidecar codex` (see [Codex](#codex)).
 
 ## What the sidecar holds
@@ -503,7 +504,8 @@ you commit or push contains:
   also where your home directory is a symlink
 - the sidecar's directory name
 - a word in the manifest's `[guard] forbid`
-- the sidecar's `config.md`, under any name, but only all of it as it is now
+- the sidecar's `config.md`, under any name, but only all of it as it is now,
+  and not when it cannot be read or is a symlink
 
 It does not know the name of the sidecar's own repository. Where that differs
 from the directory name, add it to `forbid`.
@@ -598,7 +600,8 @@ tool's. Changing a template does not change sidecars made from it.
   the guard takes what the private one held as published, and does not check it.
   So it does with what you pushed, before the guard was set up, through a remote
   that fetches from the public repository and pushes to a private one: give the
-  private one a remote of its own.
+  private one a remote of its own, and then run that command for the public one
+  too.
 - **A sidecar built by hand.** `oss-sidecar adopt <sidecar> <checkout>` adds a
   manifest and links it. It needs a `config.md` at the sidecar's root, and
   refuses a sidecar whose remote is not private. With `--template <name>` it
@@ -615,17 +618,19 @@ tool's. Changing a template does not change sidecars made from it.
 - **Unlinking.** `oss-sidecar unlink` works from any worktree and acts on the
   whole clone. It removes only items that still match what the tool made, and
   lists the rest. While one of them holds the sidecar's path or a copy of
-  `config.md` in the index or at HEAD, it changes nothing and says so; it does
-  not look into earlier commits, which the guard no longer checks afterwards.
-  Commit and push nothing until it exits 0: once the link is gone, the guard no
-  longer looks for the words in `[guard] forbid`. A stash that it names brings
-  the connection back when you pop it, also after a later `unlink` exits 0 and
-  with no guard left, so take only your own files out of it. A `GEMINI.md` or
-  `.codex/config.toml` of yours that the tool's pattern hid is in sight of Git
-  afterwards, as an untracked file, unless it leads to the sidecar. Run it in
-  the checkout, not in the sidecar. It keeps the sidecar, the project's
-  `.gitignore`, the global hooks and Codex's trust in the checkout. Open
-  sessions keep the instructions already in their context.
+  `config.md` in the index or at HEAD, it changes nothing and says so; it looks
+  into no other file and no earlier commit, which the guard no longer checks
+  afterwards. Nor does it find a copy when `config.md` cannot be read, as when
+  the sidecar is gone: look into the index and HEAD yourself first. Until it
+  exits 0, push nothing, and commit only what takes such a thing out: once the
+  link is gone, the guard no longer looks for the words in `[guard] forbid`. A
+  stash that it names brings the connection back when you pop it, also after a
+  later `unlink` exits 0 and with no guard left, so take only your own files out
+  of it. A `GEMINI.md` or `.codex/config.toml` of yours that the tool's pattern
+  hid is in sight of Git afterwards, as an untracked file, unless it leads to
+  the sidecar. Run it in the checkout, not in the sidecar. It keeps the sidecar,
+  the project's `.gitignore`, the global hooks and Codex's trust in the
+  checkout. Open sessions keep the instructions already in their context.
 
 ## Things to know
 

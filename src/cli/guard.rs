@@ -33,7 +33,8 @@ pub(super) fn run(hook: &str, args: &[OsString]) -> Result<Printed> {
             }
             let (what, remedy) = if hook == "pre-push" {
                 let remedy = "For a ref, push to another name; for a commit that is public \
-                              already, fetch from the public repository's remote; for another \
+                              already, fetch from the public repository's remote, which counts \
+                              only while oss-sidecar doctor finds the link in order; for another \
                               commit or a tag, rewrite it and each tag that names it, since a \
                               later commit that removes them leaves them in the history";
                 ("push", remedy)

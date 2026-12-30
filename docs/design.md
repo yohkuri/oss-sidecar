@@ -574,11 +574,11 @@ Git 2.54).
   1. `unlink` first reads every ownership record and looks for every worktree,
      so that an unreadable record, or running in a worktree that Git has
      elsewhere (see [CLI](#cli)), stops it before it changes anything. So does
-     the sidecar's path in the index or at HEAD of a worktree, in its
-     `GEMINI.md`, `.codex/` or `.claude/settings.local.json`, or a `GEMINI.md`
-     there that is a copy of `config.md`, since the guard has to go on until it
-     is out of there. No record needs to list the item: it may have let go of it
-     on another branch than the one that holds the path. Of what `unlink` takes
+     the sidecar's path or a copy of `config.md`, as the guard finds one, in the
+     index or at HEAD of a worktree, in its `GEMINI.md`, `.codex/` or
+     `.claude/settings.local.json`, since the guard has to go on until it is out
+     of there. No record needs to list the item: it may have let go of it on
+     another branch than the one that holds the path. Of what `unlink` takes
      away, the link and the clone's other `oss-sidecar.*` keys go first, so
      hooks stop injecting and repairing, and then the scripts approved for the
      clone and the records of their checks. If the link cannot be taken away,
@@ -2152,12 +2152,15 @@ recorded.
   escaped in a JSON or TOML string; the same of the sidecars that the clone was
   linked to before (see [Ownership](#ownership)); its directory name; and each
   word in the manifest's `guard.forbid` (for example `handoff/`). Also a file
-  that is a copy of the sidecar's `config.md`, under any name, since your
-  instructions need not hold any of these words. The guard compares object IDs,
-  so it finds only all of the file as it is now, and nothing when `config.md` is
-  empty, cannot be read, or is a symlink, which may lead to the project's own
-  file. The directory name comes from the verified link, not from the manifest,
-  so each machine checks its own. For a name that the project holds on purpose,
+  that is a copy of the `config.md` of one of these sidecars, under any name,
+  since your instructions need not hold any of these words. The guard compares
+  object IDs, so it finds only all of the file as it is now, or, where its lines
+  end in CRLF, that with LF, as Git stores it where an attribute says so. It
+  finds nothing when `config.md` is blank, cannot be read, or is a symlink,
+  which may lead to the project's own file. Of such a copy it tells no words
+  that its lines hold, since to allow them would not let it pass. The directory
+  name comes from the verified link, not from the manifest, so each machine
+  checks its own. For a name that the project holds on purpose,
   `link --allow-name` records in the clone's `.git/config` that this clone skips
   it. The record, `oss-sidecar.allowName`, holds the name itself, so a link to a
   sidecar under another name checks that one. It stays until `unlink`, or until
@@ -2571,7 +2574,7 @@ oss-sidecar --version                                      print the version
   its record; what the records of worktrees out of reach keep, `unlink` tells. A
   tracked connection path is reported as a leak, in every reachable worktree,
   when a file there or below it, in the index or at HEAD, holds the sidecar's
-  path, or is a `GEMINI.md` that is a copy of `config.md`, whatever is in the
+  path or is a copy of `config.md`, as the guard finds one, whatever is in the
   worktree and in the record: a branch can track a file of its own there. A
   tracked `GEMINI.md` of which only the version in the worktree does either is
   told of too. As for the guard, a longer path that starts with it counts too.

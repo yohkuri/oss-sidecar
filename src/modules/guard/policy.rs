@@ -3,8 +3,7 @@
 use super::{Problem, Repo, Result, Stop, WayOut};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
-use crate::connection::gemini::CONFIG_MD;
-use crate::fsx::{Found, read_regular};
+use crate::connection::gemini;
 use crate::git::{Call, Git, holds};
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
@@ -24,7 +23,7 @@ enum Kind {
     EarlierPath,
     Name,
     Forbidden,
-    /// The object ID of the sidecar's `config.md`, which a copy of it has too.
+    /// The object ID of a copy of a sidecar's `config.md`.
     Config,
 }
 
@@ -37,7 +36,7 @@ impl Word {
             Kind::EarlierPath => holds("the sidecar's earlier path"),
             Kind::Name => holds("the sidecar's directory name"),
             Kind::Forbidden => holds("the forbidden word"),
-            Kind::Config => format!("is a copy of the sidecar's {CONFIG_MD}"),
+            Kind::Config => format!("is a copy of the sidecar's {}", gemini::CONFIG_MD),
         };
         Problem {
             text: format!("{place}: {what}"),
@@ -137,16 +136,15 @@ impl Policy {
                 add(Kind::Name, directory.to_owned());
             }
         }
-        // One that is a symlink may be the project's own file.
-        if let Ok(Found::File(data)) = read_regular(current, CONFIG_MD)
-            && !data.is_empty()
-        {
+        for copy in record.stores().flat_map(gemini::copies) {
             let call = Call {
-                input: Some(&data),
+                input: Some(&copy),
                 ..Call::CHECKED
             };
-            let id = git.out(&["hash-object", "--stdin"], &repo.top, call)?;
-            add(Kind::Config, id);
+            words.push(Word {
+                kind: Kind::Config,
+                text: git.out(&["hash-object", "--stdin"], &repo.top, call)?,
+            });
         }
         Ok(Some(Policy {
             words,

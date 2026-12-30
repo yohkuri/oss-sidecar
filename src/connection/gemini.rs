@@ -7,7 +7,7 @@ use std::os::unix::fs::symlink;
 
 use super::{Error, changed_just_now, not_made};
 use crate::base::posix_path::join;
-use crate::fsx::{FileType, path_kind};
+use crate::fsx::{FileType, Found, path_kind, read_regular};
 use crate::ownership::{Gemini, Records};
 
 /// Where the symlink is, in the worktree.
@@ -56,6 +56,27 @@ impl State {
 /// Where the tool's symlink points for the sidecar at `store`.
 pub fn target(store: &str) -> String {
     join(store, CONFIG_MD)
+}
+
+/// What a copy of the `config.md` of the sidecar at `store` holds: all of it,
+/// or, where its lines end in CRLF, that with LF, as Git may store it. Nothing
+/// when there is only white space in it or it cannot be read, or when it is a
+/// symlink, which may lead to the project's own file.
+pub fn copies(store: &str) -> Vec<Vec<u8>> {
+    let Ok(Found::File(data)) = read_regular(store, CONFIG_MD) else {
+        return Vec::new();
+    };
+    if data.trim_ascii().is_empty() {
+        return Vec::new();
+    }
+    let mut stored = data.clone();
+    let mut next = data.iter().skip(1);
+    stored.retain(|&byte| next.next() != Some(&b'\n') || byte != b'\r');
+    if stored == data {
+        vec![data]
+    } else {
+        vec![data, stored]
+    }
 }
 
 /// What is wrong with a `config.md` of `size` bytes, which messages call
@@ -176,6 +197,21 @@ mod tests {
             symlink(current, dir.at(PATH)).unwrap();
         }
         inspect(dir.path(), item.as_ref(), STORE).unwrap()
+    }
+
+    #[test]
+    fn a_copy_may_have_other_line_ends() {
+        let dir = TestDir::new();
+        let copies = |text: &str| {
+            fs::write(dir.at(CONFIG_MD), text).unwrap();
+            let copies = copies(dir.path()).into_iter();
+            copies
+                .map(|copy| String::from_utf8(copy).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(copies("a\nb\r"), ["a\nb\r"]);
+        assert_eq!(copies("a\r\n\r\nb\n"), ["a\r\n\r\nb\n", "a\n\nb\n"]);
+        assert_eq!(copies(" \r\n"), [""; 0]);
     }
 
     #[test]

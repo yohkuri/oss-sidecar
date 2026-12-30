@@ -17,7 +17,7 @@ use crate::connection::standing::{
     self, Paths, Standing, Standings, in_repository, standing, standings,
 };
 use crate::connection::{self, codex, exclude, gemini};
-use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular, same_path};
+use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular};
 use crate::git::{self, Git, NoWorktree, holds};
 use crate::ownership::{self, Record, Records};
 use crate::prelude::STORE_KEY;
@@ -406,14 +406,13 @@ pub(crate) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
     if stores.iter().any(|store| holds(&data, store)) {
         return Ok(true);
     }
-    if path != gemini::PATH || data.is_empty() {
+    if path != gemini::PATH || data.trim_ascii().is_empty() {
         return Ok(false);
     }
     let mut unread = None;
     for theirs in stores.iter().map(|store| gemini::target(store)) {
         // Of a sidecar whose file is the checkout's own, it is no copy.
-        if Path::new(&theirs).is_symlink() && same_path(&theirs, &join(top, path)).unwrap_or(false)
-        {
+        if Path::new(&theirs).is_symlink() && contains(top, &theirs).unwrap_or(false) {
             continue;
         }
         match holds_just(&theirs, &data) {
@@ -488,9 +487,9 @@ pub(crate) fn foreign(
 
 /// Whether the index or HEAD of the worktree at `top` gives one of the
 /// sidecars at `stores` away at `path`, or may, and tells of each file that
-/// does: one that holds its path, or a `GEMINI.md` that is a copy of its
-/// `config.md`. What is in the worktree does not say: a branch may track a file
-/// of its own there, and a leak may be gone from it.
+/// does: one that holds its path, or is a copy of its `config.md`. What is in
+/// the worktree does not say: a branch may track a file of its own there, and a
+/// leak may be gone from it.
 pub(crate) fn gives_away(
     git: &Git,
     top: &str,
@@ -498,17 +497,7 @@ pub(crate) fn gives_away(
     stores: &[&str],
     report: &mut Report,
 ) -> bool {
-    let mut copies = Vec::new();
-    if path == gemini::PATH {
-        for store in stores {
-            // One that is a symlink may be the project's own file.
-            if let Ok(Found::File(data)) = read_regular(store, gemini::CONFIG_MD)
-                && !data.is_empty()
-            {
-                copies.push(data);
-            }
-        }
-    }
+    let copies: Vec<_> = stores.iter().flat_map(|s| gemini::copies(s)).collect();
     let files = match git.committed_with(top, path, stores, &copies) {
         Ok(files) => files,
         // As where a partial clone lacks a blob.
@@ -520,11 +509,11 @@ pub(crate) fn gives_away(
         }
     };
     for file in &files {
-        let why = "the index or HEAD holds the sidecar's path or a copy of its config.md; take \
-                   the file out of the index with git rm --cached if it is still there, or only \
-                   that out of a file of the project's own, and amend or rebase the commits that \
-                   hold it. Push none of them, and unlink only after that: the guard then stops \
-                   checking the clone";
+        let why = "the index or HEAD holds the sidecar's path or a copy of its config.md; if only \
+                   the index does, git restore --staged takes it out. Else take the file out with \
+                   git rm --cached, or only that out of a file of the project's own, and amend or \
+                   rebase the commits that hold it. Push none of them, and unlink only after \
+                   that: the guard then stops checking the clone";
         report.problem("tracked", format!("{}: {why}", join(top, file)));
     }
     !files.is_empty()

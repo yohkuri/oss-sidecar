@@ -569,7 +569,7 @@ fn a_leak_that_no_record_lists_is_told_as_doctor_tells_it() {
     let ran = fx.link("foo-local", &[]);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     ran.says("tracked", &["GEMINI.md", "git rm --cached"]);
-    let said = |line: &(String, String)| line.1.contains("git restore");
+    let said = |line: &(String, String)| line.1.contains("git restore puts");
     assert!(!ran.lines.iter().any(said), "{ran:?}");
 
     // Also in a .codex/ that is the project's, and so not taken for the tool's.

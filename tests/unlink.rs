@@ -361,14 +361,36 @@ fn a_copy_that_git_holds_in_the_projects_file_stops_it() {
     fs::copy(fx.at("foo-local/config.md"), &gemini).unwrap();
     fx.git(&["-C", "foo", "add", "GEMINI.md"]);
     put(&gemini, "theirs\n");
-    let ran = fx.unlink("foo", &[]);
-    assert_eq!(ran.code, Some(1), "{ran:?}");
-    ran.says("tracked", &[&gemini, "a copy of its config.md"]);
-    ran.says("kept", &["nothing was changed"]);
+    let (config, record) = (fx.config(), fx.record());
+    let stops = || {
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("tracked", &[&gemini, "a copy of its config.md"]);
+        ran.says("kept", &["nothing was changed"]);
+        assert_eq!((fx.config(), fx.record()), (config.clone(), record.clone()));
+    };
+    stops();
     assert_eq!(fx.guard(), Some(1));
+    // At HEAD alone.
+    fx.commit("copy");
     fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    stops();
+    fx.commit("theirs");
     assert_eq!(fx.unlink("foo", &[]).code, Some(0));
     assert!(!fx.has_record());
+}
+
+#[test]
+fn a_copy_that_git_holds_in_another_items_place_stops_it() {
+    for item in [".codex/config.toml", SETTINGS] {
+        let fx = Fresh::linked();
+        fs::copy(fx.at("foo-local/config.md"), fx.at(&format!("foo/{item}"))).unwrap();
+        fx.git(&["-C", "foo", "add", "-f", item]);
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("tracked", &[item, "a copy of its config.md"]);
+        ran.says("kept", &["nothing was changed"]);
+    }
 }
 
 #[test]

@@ -96,17 +96,23 @@ fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
     // `:<mode> <mode> <id> <id> <status>`, then a path or, for a rename, two
     while let Some(entry) = rest.strip_prefix(b":") {
         let (about, after) = cut(entry, 0)?;
-        let status = about.rsplit(|&b| b == b' ').next()?.first()?;
+        let about: Vec<&[u8]> = about.split(|&b| b == b' ').collect();
+        let [_, _, old, new, status] = about[..] else {
+            return None;
+        };
+        let status = status.first()?;
         let (mut path, mut after) = cut(after, 0)?;
         if matches!(status, b'R' | b'C') {
             (path, after) = cut(after, 0)?;
         }
-        if matches!(status, b'A' | b'R' | b'C') {
+        let new_path = matches!(status, b'A' | b'R' | b'C');
+        if new_path {
             added.push((Place::Path(path), path));
         }
-        // Before the status, the new ID.
-        let id = about.rsplit(|&b| b == b' ').nth(1)?;
-        added.push((Place::Content(path), id));
+        // Not where only the mode is new.
+        if new_path || old != new {
+            added.push((Place::Content(path), new));
+        }
         rest = after;
     }
     if rest.is_empty() {
@@ -199,8 +205,13 @@ impl<'d, 'w> Matches<'d, 'w> {
         self.0.is_empty()
     }
 
-    /// The problems, with `of` before each place.
+    /// The problems, with `of` before each place. Of a file that is a copy,
+    /// what its lines hold is none: to allow a word would not let it pass.
     pub fn problems(&self, of: &str) -> Vec<Problem> {
+        let in_copy = |(place, _): &&(Place, &Word)| match place {
+            Place::Line(file, _) => self.0.iter().any(|(at, _)| *at == Place::Content(file)),
+            Place::Path(_) | Place::Content(_) => false,
+        };
         let problem = |(place, word): &(Place, &Word)| {
             word.found(&match place {
                 Place::Path(path) => format!("{of}{} (path)", String::from_utf8_lossy(path)),
@@ -208,7 +219,8 @@ impl<'d, 'w> Matches<'d, 'w> {
                 Place::Line(file, at) => format!("{of}{}:{at}", String::from_utf8_lossy(file)),
             })
         };
-        self.0.iter().map(problem).collect()
+        let told = self.0.iter().filter(|found| !in_copy(found));
+        told.map(problem).collect()
     }
 }
 
@@ -230,7 +242,8 @@ mod tests {
 
     #[test]
     fn hunks_are_read_by_their_counts() {
-        let output = ":100644 100644 a b M\0a b.txt\0:100644 100644 a b R090\0old\0new\0\
+        let output = ":100644 100644 a b M\0a b.txt\0:100644 100755 a a M\0run\0\
+            :100644 100644 a b R090\0old\0new\0\
             :000000 100644 0 b A\0c\0\0diff --git a/a b.txt b/a b.txt\n\
             --- a/a b.txt\t\n+++ b/a b.txt\t\n\
             @@ -1,2 +1 @@ x\n--- one\n-two\n+++ b/fake\n\
