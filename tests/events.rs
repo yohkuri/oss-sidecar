@@ -1150,6 +1150,20 @@ fn a_warning_that_cleared_is_told_again_at_stop() {
 }
 
 #[test]
+fn a_tracked_codex_is_warned_of_without_the_branch_name_too() {
+    let fx = Fx::new();
+    // Which asks for the branch as well.
+    fx.manifest(1, "");
+    let foo = fx.at("foo");
+    trust(&fx, &foo, "");
+    track(&fx, &foo);
+    let first = "case \"$*\" in *symbolic-ref*) exit 128;; esac";
+    let told = claude_with(&fx, "Stop", first, ROOMY).tracked_warnings();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("the current branch tracks"), "{told:?}");
+}
+
+#[test]
 fn antigravity_hears_of_a_tracked_codex_at_its_next_turn() {
     for before_start in [true, false] {
         let fx = Fx::new();

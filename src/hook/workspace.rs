@@ -137,17 +137,16 @@ pub(super) fn tracked_warning(
     let Some(decision) = config.decide(top).filter(|d| d.level == Level::Trusted) else {
         return Ok(Some(Vec::new()));
     };
-    let tracked_at = git.tracked_among(top, &[codex::NAME]).and_then(|tracked| {
-        let branch = || handoff::current_branch(git, top);
-        (!tracked.is_empty()).then(branch).transpose()
-    });
-    match tracked_at {
-        Ok(None) => Ok(Some(Vec::new())),
-        Ok(Some(branch)) => {
+    match git.tracked_among(top, &[codex::NAME]) {
+        Ok(tracked) if tracked.is_empty() => Ok(Some(Vec::new())),
+        Ok(_) => {
             // By name, so that another branch that tracks its own is told of too.
-            let at = match &branch {
-                Some(full_ref) => format!("the branch {}", handoff::branch_name(full_ref)),
-                None => "the detached HEAD".to_owned(),
+            let at = match handoff::current_branch(git, top) {
+                Ok(Some(full_ref)) => format!("the branch {}", handoff::branch_name(&full_ref)),
+                Ok(None) => "the detached HEAD".to_owned(),
+                Err(git::Error::Expired) => return Err(Expired.into()),
+                // Told all the same.
+                Err(_) => "the current branch".to_owned(),
             };
             let (path, key) = (join(top, codex::NAME), decision.key);
             Ok(Some(vec![format!(
