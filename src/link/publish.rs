@@ -361,10 +361,7 @@ impl Publication<'_> {
             "push", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "--quiet",
             &self.url, &refspec,
         ];
-        let call = Call {
-            timeout: Some(PUSH_TIMEOUT),
-            ..Call::UNCHECKED
-        };
+        let call = Call::UNCHECKED.within(PUSH_TIMEOUT);
         match self.git.run(&args, self.store, call) {
             Ok(output) if output.code == 0 => Ok(()),
             Ok(output) => Err(format!("failed: {}", last_lines(&output))),

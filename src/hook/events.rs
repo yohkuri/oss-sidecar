@@ -39,10 +39,6 @@ const SHOWN: usize = 5;
 /// The time that `git status` may take in the sidecar at Stop, so that a slow
 /// one costs none of what else Stop tells.
 const STATUS_LIMIT: Duration = Duration::from_millis(1500);
-/// The session state's key for the version of the note that the start of the
-/// turn told of. It counts as seen only at Stop, since the user can take the
-/// prompt back before the model gets it.
-const NOTE_TOLD: &str = "note-told";
 /// What the state keeps for a `git status` that failed or took too long.
 const STATUS_FAILED: &str = "failed";
 
@@ -102,14 +98,11 @@ pub(super) fn run(
         repair::codex_drifted(top, store.as_deref())
     };
     let root = realpath(top)?;
-    let (mut notes, (mut docs, mut set_files)) = if written.is_empty() {
-        Default::default()
-    } else {
-        (
-            handoff::written_notes(&written, &found.linked)?,
-            translations::written_paths(&written, &root, &found.linked)?,
-        )
-    };
+    let (mut notes, mut docs, mut set_files) = (Vec::new(), Vec::new(), Vec::new());
+    if !written.is_empty() {
+        notes = handoff::written_notes(&written, &found.linked)?;
+        (docs, set_files) = translations::written_paths(&written, &root, &found.linked)?;
+    }
     let documents = !docs.is_empty() || !set_files.is_empty();
     if post_tool && !drifted && notes.is_empty() && !(documents && translations_on(&found.linked)) {
         // Neither a watched write nor a repair: no link check.
@@ -154,10 +147,10 @@ pub(super) fn run(
     } else {
         None
     };
-    // All of it, unless the session's state says what was told.
+    // All of it, unless the session's state is saved and says what was told.
     let before = call.notices.len();
-    call.notices.extend(problems.iter().flatten().cloned());
-    call.notices.extend(tracked.iter().flatten().cloned());
+    let all = problems.iter().chain(&tracked).flatten();
+    call.notices.extend(all.cloned());
     call.publish();
     if !session::state_usable(git, store)? {
         return Ok(());
@@ -199,15 +192,17 @@ pub(super) fn run(
             // every turn, so one that cleared is told again later.
             notices.extend(session::fresh_notices(state, repair::TOLD, top, problems));
         }
-        call.notices.truncate(before);
-        given = Some(call.give_saved(context, notices, block));
+        let all = call.notices.split_off(before);
+        given = Some((call.give_saved(context, notices, block), all));
         Ok(())
     });
     if saved.is_err()
-        && let Some(given) = given
+        && let Some((given, all)) = given
     {
         // Also at a deadline that comes while the failure is logged.
         call.take_back(given);
+        call.notices.extend(all);
+        call.publish();
     }
     saved
 }
@@ -397,33 +392,31 @@ impl Event<'_> {
             None => handoff::remember_start(state, Some(&full_ref), || Ok(head))?,
             Some(false) => {}
             Some(true) => {
-                let found = handoff::verdict(&path, &full_ref, || Ok(head.clone()))?;
-                if found == Verdict::Fresh {
-                    // From now on, a stale note counts wherever HEAD is, also
-                    // where the session started.
-                    state.insert("start".into(), json!([null, null]));
-                    state.remove("noticed");
-                } else if matches!(found, Verdict::Missing | Verdict::Stale) {
-                    let key = json!([full_ref, head, found.as_str()]);
-                    if state.get("noticed") != Some(&key) {
-                        note = Some(format!(
-                            "{PREFIX}the branch or HEAD changed in this session, and the \
-                             handoff note for {} is {}: {path}.",
-                            handoff::branch_name(&full_ref),
-                            found.as_str()
-                        ));
-                        state.insert("noticed".into(), key);
-                        handoff::forget_note(state);
+                match handoff::verdict(&path, &full_ref, || Ok(head.clone()))? {
+                    Verdict::Fresh => {
+                        // From now on, a stale note counts wherever HEAD is,
+                        // also where the session started.
+                        handoff::leave_start(state);
+                        state.remove("noticed");
                     }
+                    found @ (Verdict::Missing | Verdict::Stale) => {
+                        let key = json!([full_ref, head, found.as_str()]);
+                        if state.get("noticed") != Some(&key) {
+                            note = Some(format!(
+                                "{PREFIX}the branch or HEAD changed in this session, and the \
+                                 handoff note for {} is {}: {path}.",
+                                handoff::branch_name(&full_ref),
+                                found.as_str()
+                            ));
+                            state.insert("noticed".into(), key);
+                            handoff::forget_note(state);
+                        }
+                    }
+                    Verdict::Unknown => {}
                 }
             }
         }
-        let told = state.remove(NOTE_TOLD);
-        let changed = handoff::unseen_version(state, &path).and_then(|version| {
-            let told = told.as_ref() == Some(&version);
-            handoff::see_version(state, &path, version);
-            (!told).then(|| changed_note(&path))
-        });
+        let changed = handoff::changed_at_stop(state, &path).then(|| changed_note(&path));
         Ok((note, changed))
     }
 
@@ -436,10 +429,7 @@ impl Event<'_> {
             return Ok(Vec::new());
         };
         let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
-        let call = GitCall {
-            timeout: Some(timeout),
-            ..GitCall::UNCHECKED
-        };
+        let call = GitCall::UNCHECKED.within(timeout);
         let output = match self.git.run(&args, self.store, call) {
             Ok(output) if output.code == 0 => output,
             Ok(_) => return Ok(self.unknown_status(state, "failed")),
@@ -486,8 +476,8 @@ impl Event<'_> {
 
     /// The context of a call that is no tool call or Stop: what waits for
     /// the next call, and at a turn's start, what waits for the next turn,
-    /// the branch's note when it differs from what the session was told, and
-    /// that it changed since the session last read or wrote it.
+    /// that the branch's note changed since the session last read or wrote it,
+    /// and the note when it differs from what the session was told.
     fn next_context(&self, state: &mut State, turn_start: bool) -> Result<Vec<String>> {
         let mut context = take(state, NEXT_CALL);
         if !turn_start {
@@ -501,10 +491,10 @@ impl Event<'_> {
         let (full_ref, note) = told.parts();
         let checked = matches!(self.handoff, Handoff::On(_));
         // Before a write of the turn makes that version the session's own.
-        if let Some(note) = note.filter(|_| checked)
-            && let Some(version) = handoff::unseen_version(state, note)
+        if checked
+            && let Some(note) = note
+            && handoff::changed_at_turn_start(state, note)
         {
-            state.insert(NOTE_TOLD.into(), version);
             let changed = changed_note(note);
             if !context.contains(&changed) {
                 context.push(changed);

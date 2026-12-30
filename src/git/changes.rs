@@ -37,11 +37,7 @@ impl Git<'_> {
             "--",
         ];
         args.extend(specs);
-        let call = Call {
-            timeout: Some(timeout),
-            ..Call::CHECKED
-        };
-        let output = self.run(&args, top, call)?;
+        let output = self.run(&args, top, Call::CHECKED.within(timeout))?;
         let raw = decode(&output.stdout)?;
         let mut changes = Changes {
             head: None,

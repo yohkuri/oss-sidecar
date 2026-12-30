@@ -20,7 +20,8 @@ use crate::rt::Expired;
 /// The session state's key for the tracked `.codex/` last warned of, by
 /// worktree.
 pub(super) const TRACKED_TOLD: &str = "codex-tracked";
-/// The time that asking for the name of the branch may take.
+/// The time that asking for the name of the branch may take, and at least what
+/// it leaves for the rest.
 const NAME_LIMIT: Duration = Duration::from_secs(1);
 
 /// The user's home directory, as `HOME` in `env` gives it.
@@ -146,19 +147,11 @@ pub(super) fn tracked_warning(
         Ok(_) => {
             // By name, so that another branch that tracks its own is told of too.
             // The one checked out, not the one a rebase or bisect started from.
-            let found = time_for(git, NAME_LIMIT, NAME_LIMIT).map(|timeout| {
-                let call = git::Call {
-                    timeout: Some(timeout),
-                    ..git::Call::UNCHECKED
-                };
-                git.run(&["symbolic-ref", "-q", "HEAD"], top, call)
-            });
+            let found = time_for(git, NAME_LIMIT, NAME_LIMIT)
+                .map(|limit| git.ask_text_within(&["symbolic-ref", "-q", "HEAD"], top, limit));
             let at = match found {
-                Some(Ok(found)) if found.code == 0 => {
-                    let name = String::from_utf8_lossy(&found.stdout);
-                    format!("the branch {}", handoff::branch_name(name.trim_end()))
-                }
-                Some(Ok(found)) if found.code == 1 => "the detached HEAD".to_owned(),
+                Some(Ok(Some(name))) => format!("the branch {}", handoff::branch_name(&name)),
+                Some(Ok(None)) => "the detached HEAD".to_owned(),
                 // Told all the same.
                 _ => "the current branch".to_owned(),
             };

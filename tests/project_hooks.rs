@@ -1524,7 +1524,7 @@ fn a_submodule_counts_by_its_commit() {
     }
     let quiet = "advice.addEmbeddedRepo=false";
     fx.git(&["-C", "foo", "-c", quiet, "add", "sub"]);
-    fx.git(&[&IDENTITY[..], &["-C", "foo", "commit", "-q", "-m", "sub"]].concat());
+    fx.commit("sub");
     // To another than the index has, and from there to a third.
     for n in 1..=2 {
         commit_in("foo/sub");

@@ -234,6 +234,10 @@ pub fn verdict(
 
 // --- What sessions record --------------------------------------------------
 
+/// The session state's key for the note, and its version, that the start of the
+/// turn told of.
+const TURN_TOLD: &str = "note-told";
+
 /// Those of the real paths `paths`, each given once, that are Markdown
 /// notes directly in the handoff directory of the sidecar `store`.
 pub fn written_notes(paths: &[String], store: &str) -> io::Result<Vec<String>> {
@@ -248,8 +252,8 @@ pub fn digest(path: &str) -> Option<String> {
     Some(sha256(&data))
 }
 
-/// The branch and HEAD that a session's state says it started from; nulls,
-/// which are like none, once Stop found the note fresh elsewhere.
+/// The branch and HEAD that a session's state says it started from, or nulls,
+/// which differ from any ([`leave_start`]).
 pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
     let start = state.get("start")?.as_array()?;
     (start.len() == 2).then_some(start.as_slice())
@@ -262,7 +266,7 @@ pub fn remember_version(state: &mut Map<String, Value>, path: &str) {
 }
 
 /// Records in a session's state that it saw `version` of the note at `path`.
-pub fn see_version(state: &mut Map<String, Value>, path: &str, version: Value) {
+fn see_version(state: &mut Map<String, Value>, path: &str, version: Value) {
     let mut seen = match state.remove("seen") {
         Some(Value::Object(seen)) => seen,
         _ => Map::new(),
@@ -288,12 +292,40 @@ pub fn remember_start(
     Ok(())
 }
 
+/// Has a session count as started elsewhere, wherever it is.
+pub fn leave_start(state: &mut Map<String, Value>) {
+    state.insert("start".into(), json!([null, null]));
+}
+
 /// The version of the note at `path`, for [`see_version`], when it is not the
 /// one that a session's state says it saw, if it saw one.
-pub fn unseen_version(state: &Map<String, Value>, path: &str) -> Option<Value> {
+fn unseen_version(state: &Map<String, Value>, path: &str) -> Option<Value> {
     let known = state.get("seen")?.get(path)?;
     let version = Value::from(digest(path));
     (*known != version).then_some(version)
+}
+
+/// Whether the note at `path` changed since the session last saw it, for the
+/// start of a turn to tell. That version counts as seen only at Stop, since the
+/// user can take the prompt back before the model gets it.
+pub fn changed_at_turn_start(state: &mut Map<String, Value>, path: &str) -> bool {
+    let Some(version) = unseen_version(state, path) else {
+        return false;
+    };
+    state.insert(TURN_TOLD.into(), json!([path, version]));
+    true
+}
+
+/// Whether the note at `path` changed since the session last saw it, unless the
+/// start of the turn told of that version. It counts as seen from now on.
+pub fn changed_at_stop(state: &mut Map<String, Value>, path: &str) -> bool {
+    let told = state.remove(TURN_TOLD);
+    let Some(version) = unseen_version(state, path) else {
+        return false;
+    };
+    let known = told == Some(json!([path, version]));
+    see_version(state, path, version);
+    !known
 }
 
 /// What a session's state keeps of the branch `full_ref` and the note
@@ -613,13 +645,12 @@ pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report
             Ok(Some(Header {
                 branch: Some(branch),
                 ..
-            })) if branch.starts_with("refs/heads/") && live.contains(&note_name(&branch)) => {
-                continue;
+            })) => {
+                if branch.starts_with("refs/heads/") && live.contains(&note_name(&branch)) {
+                    continue;
+                }
+                format!("its header names {branch}")
             }
-            Ok(Some(Header {
-                branch: Some(branch),
-                ..
-            })) => format!("its header names {branch}"),
             Ok(_) => "it names no branch".to_owned(),
             Err(e) => format!("its header cannot be read: {e}"),
         };

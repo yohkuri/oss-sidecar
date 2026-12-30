@@ -845,21 +845,20 @@ where the two are the same.
   `.state/sessions/<agent>-<session id>.json`: the documents the session wrote
   with their digests, the notices given per turn, the changed Markdown files as
   the turn began, the branch and HEAD at its first SessionStart, which resume
-  and compaction run again, until Stop finds the note fresh after they changed,
-  the version of each note it last saw, the one that the start of the turn told
-  of, the branch and note it was last told, and what it holds for the next turn.
-  Each write takes an `flock` on that file and replaces it by one rename. A
-  context that carries held notices is ready before the state that drops them is
-  saved, so a deadline during the save gives them twice rather than never. A
-  hook writes into `.state/` only when it is ignored and untracked in the
-  sidecar, and a session's file only for a session id of letters, digits, `-`
-  and `_`, at most 128 of them; without that file, the notices that depend on it
-  are not given. Where the sidecar does not ignore `.state/`, SessionStart says
-  so in Claude Code and Codex, and so do `link` and `doctor`. No session's file
-  is ever deleted by the tool. With no session open, you can delete all of
-  `sessions/`; a session resumed later then starts without what it knew. Beside
-  it are `hook-errors.log`, for you to delete once you read it, and `moved/`,
-  which holds files of yours that were in `.codex/`.
+  and compaction run again, the version of each note it last saw, the one that
+  the start of the turn told of, the branch and note it was last told, and what
+  it holds for the next turn. Each write takes an `flock` on that file and
+  replaces it by one rename. A context that carries held notices is ready before
+  the state that drops them is saved, so a deadline during the save gives them
+  twice rather than never. A hook writes into `.state/` only when it is ignored
+  and untracked in the sidecar, and a session's file only for a session id of
+  letters, digits, `-` and `_`, at most 128 of them; without that file, the
+  notices that depend on it are not given. Where the sidecar does not ignore
+  `.state/`, SessionStart says so in Claude Code and Codex, and so do `link` and
+  `doctor`. No session's file is ever deleted by the tool. With no session open,
+  you can delete all of `sessions/`; a session resumed later then starts without
+  what it knew. Beside it are `hook-errors.log`, for you to delete once you read
+  it, and `moved/`, which holds files of yours that were in `.codex/`.
 
 ### Event mapping
 
@@ -902,16 +901,16 @@ session cannot commit the sidecar without approval (source).
 
 Context for the next turn, from UserPromptSubmit in Claude Code and Codex and
 from the turn's first PreInvocation in Antigravity, carries what the session
-holds for the model: notices from the previous turn's Stop; that the current note
-changed since the session last read or wrote it; and, when the worktree's branch
-or note differs from what the session was last told, the current note's path and
-verdict. Otherwise it carries nothing. Where
-`[translations]` is set, the turn's start also keeps the base Stop compares with
-(see Blocking scope in [translations](#translations)); its `git status` and the
-digests run before the state's lock, only when the state can be used, and within
-a second and the call's budget, so a slow one costs the turn no other context.
-In a checkout of 50,000 tracked files, 5,000 of them Markdown, with four
-changed, it took about 50 ms with warm caches (measured by hand).
+holds for the model: notices from the previous turn's Stop; that the current
+note changed since the session last read or wrote it; and, when the worktree's
+branch or note differs from what the session was last told, the current note's
+path and verdict. Otherwise it carries nothing. Where `[translations]` is set,
+the turn's start also keeps the base Stop compares with (see Blocking scope in
+[translations](#translations)); its `git status` and the digests run before the
+state's lock, only when the state can be used, and within a second and the
+call's budget, so a slow one costs the turn no other context. In a checkout of
+50,000 tracked files, 5,000 of them Markdown, with four changed, it took about
+50 ms with warm caches (measured by hand).
 
 ### Project hooks
 
@@ -1859,16 +1858,16 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     change of branch, after one of its own writes or when it was last told of a
     change: re-read it before rewriting. A SessionStart after compaction or on
     resume does not count as seeing it, since the model may go on from what it
-    knew before. The start of a turn looks as well and tells the model alone,
-    since a write in the turn makes the note's version this session's own, and
-    Stop then sees no change. Stop does not tell of that version again. Until a
-    Stop or a write, each turn's start does, since a prompt taken back with Esc
-    while the hooks run never reaches the model (Claude Code's docs). A change
-    between the turn's start and that write is not told. Of two sessions writing
-    one note, the later write wins; Claude Code's Edit and Write tools do not
-    refuse to overwrite a file changed since it was read (docs). The hook does
-    not see a write through a shell command, or one that spells the note's
-    directory in another case, so such a write counts as another's
+    knew before. The start of a turn looks as well, since a write in the turn
+    makes the note's version this session's own. It tells the model alone, at
+    each turn's start until a Stop or a write, since a prompt taken back with
+    Esc while the hooks run never reaches the model (Claude Code's docs); Stop
+    does not tell of that version again. A change between the turn's start and
+    that write is not told. Of two sessions writing one note, the later write
+    wins; Claude Code's Edit and Write tools do not refuse to overwrite a file
+    changed since it was read (docs). The hook does not see a write through a
+    shell command, or one that spells the note's directory in another case, so
+    such a write counts as another's
 
 - **Writes to another branch's note.** After a file-tool write to a note other
   than the current branch's, the hook gives a notice right away, as for a write

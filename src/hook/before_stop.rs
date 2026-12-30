@@ -357,7 +357,8 @@ fn look(git: &Git, runner: &Runner) -> Option<Look> {
 
 /// What tells whether the file at `path` below `top` changed: what it is, and
 /// what it holds. One that cannot be read counts as it is, since the script
-/// cannot read it either. None when `until` comes first.
+/// cannot read it either. None when `until` comes first, or Git does not say
+/// where a submodule is.
 fn file(git: &Git, top: &str, path: &str, until: Instant) -> Option<String> {
     Some(match fsx::open_regular(top, path) {
         Ok(Found::File(file)) => {
@@ -384,10 +385,8 @@ fn file(git: &Git, top: &str, path: &str, until: Instant) -> Option<String> {
                 // A submodule, by its commit: Git says only that it is another.
                 // With a slash, it is a repository that is not tracked.
                 Ok(Some(FileType::Directory)) if !path.ends_with('/') => {
-                    let call = git::Call {
-                        timeout: Some(until.saturating_duration_since(Instant::now())),
-                        ..git::Call::UNCHECKED
-                    };
+                    let left = until.saturating_duration_since(Instant::now());
+                    let call = git::Call::UNCHECKED.within(left);
                     git.out(&["rev-parse", "HEAD"], &path, call).ok()?
                 }
                 kind => format!("{kind:?}"),
