@@ -1248,34 +1248,65 @@ fn a_copy_of_what_the_project_says_itself_is_none_of_the_sidecars() {
     fx.commit("a");
     fx.git(&["-C", "foo", "worktree", "add", "-q", "../wt"]);
     link(&fx, "foo-local");
-    let (_, found) = wrong(&fx, "wt");
-    let leaks = found.iter().filter(|line| line.starts_with("tracked: "));
-    assert_eq!(leaks.count(), 0, "{found:?}");
+    let wt = fx.at("wt/GEMINI.md");
+    let theirs_in_wt = format!("note: {wt}: the project tracks it, so link writes nothing");
+    finds(&fx, 1, &[&theirs, &theirs_in_wt, &path_only]);
 
-    // From another clone, too.
-    fx.git(&["clone", "-q", "foo", "again"]);
-    let url = "https://github.com/example/foo.git";
-    fx.git(&["-C", "again", "remote", "set-url", "origin", url]);
-    let (code, out, err) = fx.run("foo-local", &["link", "../again"]);
-    assert_eq!(code, Some(0), "{out}{err}");
-    let (_, found) = wrong(&fx, "again");
-    let leaks = found.iter().filter(|line| line.starts_with("tracked: "));
-    assert_eq!(leaks.count(), 0, "{found:?}");
+    // Whatever line ends the worktree has.
+    fx.stage(".gitattributes", "*.md text eol=crlf\n");
+    fx.commit("b");
+    for name in ["foo/AGENTS.md", "foo/GEMINI.md"] {
+        put(&fx.at(name), "theirs\r\n");
+    }
+    finds(&fx, 1, &[&theirs, &theirs_in_wt, &path_only]);
+}
 
-    // But not a private file, even at the same path of a repository and once
-    // Git holds the copy.
-    fx.clone("dotfiles", None);
-    let private = fx.at("dotfiles/AGENTS.md");
-    put(&private, "private\n");
-    fs::remove_file(&config).unwrap();
-    symlink(&private, &config).unwrap();
+#[test]
+fn a_copy_of_a_private_file_that_config_md_leads_to_is_told() {
+    let fx = unlinked();
+    fx.stage("AGENTS.md", "theirs\n");
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.commit("a");
+    link(&fx, "foo-local");
+    let config = fx.at("foo-local/config.md");
+    let gemini = fx.at("foo/GEMINI.md");
     let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
-    fx.stage("GEMINI.md", "private\n");
-    let (_, found) = wrong(&fx, "foo");
-    assert!(
-        found.iter().any(|line| line.starts_with(&leads)),
-        "{found:?}"
-    );
+    fx.clone("dotfiles", None);
+    // Even once Git holds the copy, at the same path or not.
+    for name in ["AGENTS.md", "GEMINI.md"] {
+        let private = fx.at(&format!("dotfiles/{name}"));
+        put(&private, "private\n");
+        fx.git(&["-C", "dotfiles", "add", name]);
+        fs::remove_file(&config).unwrap();
+        symlink(&private, &config).unwrap();
+        fx.stage("GEMINI.md", "private\n");
+        for ours in ["theirs\n", "private\n"] {
+            fx.stage("AGENTS.md", ours);
+            let (_, found) = wrong(&fx, "foo");
+            let told = found.iter().any(|line| line.starts_with(&leads));
+            assert!(told, "{name} {ours}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_of_an_untracked_file_in_another_worktree_is_told() {
+    let fx = unlinked();
+    fx.commit("a");
+    let config = fx.at("foo-local/config.md");
+    put(&fx.at("foo/GEMINI.md"), "private\n");
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/GEMINI.md", &config).unwrap();
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "../wt"]);
+    fx.run("foo-local", &["link", "../foo"]);
+    let gemini = fx.at("wt/GEMINI.md");
+    fs::remove_file(&gemini).ok();
+    put(&gemini, "private\n");
+    fx.git(&["-C", "wt", "add", "-f", "GEMINI.md"]);
+    let (_, found) = wrong(&fx, "wt");
+    let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
+    let told = found.iter().any(|line| line.starts_with(&leads));
+    assert!(told, "{found:?}");
 }
 
 #[test]

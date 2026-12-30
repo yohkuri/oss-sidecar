@@ -18,7 +18,7 @@ use crate::connection::standing::{
     self, Paths, Standing, Standings, in_repository, standing, standings,
 };
 use crate::connection::{self, codex, exclude, gemini};
-use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular};
+use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular, same_path};
 use crate::git::{self, Git, NoWorktree, holds};
 use crate::ownership::{self, Record, Records};
 use crate::prelude::STORE_KEY;
@@ -441,8 +441,8 @@ pub(crate) fn leads_to_sidecar(
 }
 
 /// Whether a `GEMINI.md` with `data`, all that `config` holds too, is no copy,
-/// since `config` is a symlink to it, or to a file of the project's: one that
-/// Git holds just so at the same path of the worktree at `top`.
+/// since `config` is a symlink to it, or to a file of the project's: one in a
+/// worktree of this clone, which Git holds there as it is.
 fn is_theirs(git: &Git, top: &str, config: &str, data: &[u8]) -> bool {
     let theirs = || {
         let real = realpath(config).ok()?;
@@ -450,9 +450,14 @@ fn is_theirs(git: &Git, top: &str, config: &str, data: &[u8]) -> bool {
             return Some(true);
         }
         let around = git::nearest_dot_git(dirname(&real))?;
-        let path = Path::new(&real).strip_prefix(around).ok()?.to_str()?;
-        let held = git.committed_with(top, path, |held| held == data).ok()?;
-        Some(!held.is_empty())
+        let [ours, its] = [top, &around].map(|top| git.common_dir(top).ok());
+        if !same_path(&ours?, &its?).ok()? {
+            return Some(false);
+        }
+        let path = Path::new(&real).strip_prefix(&around).ok()?.to_str()?;
+        let forms = gemini::forms(data.to_owned());
+        let held = |held: &[u8]| forms.iter().any(|form| form == held);
+        Some(!git.committed_with(&around, path, held).ok()?.is_empty())
     };
     Path::new(config).is_symlink() && theirs().unwrap_or(false)
 }

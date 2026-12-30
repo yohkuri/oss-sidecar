@@ -59,10 +59,10 @@ pub fn target(store: &str) -> String {
     join(store, CONFIG_MD)
 }
 
-/// What a copy of the `config.md` of the sidecar at `store` holds: all of it,
-/// or, where its lines end in CRLF, that with LF, as Git may store it. Nothing
-/// when there is only white space in it or it cannot be read, or when it is a
-/// symlink, which may lead to the project's own file.
+/// What a copy of the `config.md` of the sidecar at `store` holds: all of it, in
+/// one of its [`forms`]. Nothing when there is only white space in it or it
+/// cannot be read, or when it is a symlink, which may lead to the project's own
+/// file.
 pub fn copies(store: &str) -> Vec<Vec<u8>> {
     let Ok(Found::File(data)) = read_regular(store, CONFIG_MD) else {
         return Vec::new();
@@ -70,6 +70,11 @@ pub fn copies(store: &str) -> Vec<Vec<u8>> {
     if data.trim_ascii().is_empty() {
         return Vec::new();
     }
+    forms(data)
+}
+
+/// `data`, and, where its lines end in CRLF, that with LF, as Git may store it.
+pub fn forms(data: Vec<u8>) -> Vec<Vec<u8>> {
     if !holds(&data, "\r\n") {
         return vec![data];
     }
