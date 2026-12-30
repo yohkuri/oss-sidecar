@@ -645,8 +645,8 @@ pub fn at_stop(
         } else {
             // Without a path or command: the next turn may be on another branch.
             stopped.held.push(format!(
-                "{PREFIX}{shown}, which this session wrote, has no matching translation; `{NAME} \
-                 tr status` lists it."
+                "{PREFIX}when a turn was about to end, {shown}, which this session wrote, had no \
+                 matching translation; `{NAME} tr status` in the checkout tells how it is now."
             ));
             let entry = written[real.as_str()]
                 .as_object_mut()

@@ -1801,6 +1801,7 @@ fn notes_that_no_branch_has_are_told() {
 
     let bare = note("bare", "no header\n");
     let gone = note("gone", "branch: refs/heads/gone\nhead: x\n");
+    let short = note("old", "branch: main\nhead: x\n");
     let told = |path: &str, header: &str| {
         format!("unmatched: {path}: no branch of this clone has this note, and {header}; it may")
     };
@@ -1810,6 +1811,7 @@ fn notes_that_no_branch_has_are_told() {
         &[
             &told(&bare, "it names no branch"),
             &told(&gone, "its header names refs/heads/gone"),
+            &told(&short, "its header names main"),
         ],
     );
     // A directory that does not read, and one that the manifest leaves out.

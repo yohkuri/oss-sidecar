@@ -39,6 +39,10 @@ const SHOWN: usize = 5;
 /// The time that `git status` may take in the sidecar at Stop, so that a slow
 /// one costs none of what else Stop tells.
 const STATUS_LIMIT: Duration = Duration::from_millis(1500);
+/// The session state's key for the version of the note that the start of the
+/// turn told of. It counts as seen only at Stop, since the user can take the
+/// prompt back before the model gets it.
+const NOTE_TOLD: &str = "note-told";
 /// What the state keeps for a `git status` that failed or took too long.
 const STATUS_FAILED: &str = "failed";
 
@@ -150,10 +154,12 @@ pub(super) fn run(
     } else {
         None
     };
+    // All of it, unless the session's state says what was told.
+    let before = call.notices.len();
+    call.notices.extend(problems.iter().flatten().cloned());
+    call.notices.extend(tracked.iter().flatten().cloned());
+    call.publish();
     if !session::state_usable(git, store)? {
-        // Without state, told each time.
-        call.notices.extend(problems.into_iter().flatten());
-        call.notices.extend(tracked.into_iter().flatten());
         return Ok(());
     }
     // Before the state's lock, and bounded, so that the turn's other
@@ -193,6 +199,7 @@ pub(super) fn run(
             // every turn, so one that cleared is told again later.
             notices.extend(session::fresh_notices(state, repair::TOLD, top, problems));
         }
+        call.notices.truncate(before);
         given = Some(call.give_saved(context, notices, block));
         Ok(())
     });
@@ -214,15 +221,12 @@ fn translations_on(linked: &str) -> bool {
     isabs(linked) && manifest::load(linked).is_ok_and(|found| found.translations.is_some())
 }
 
-/// A notice when the note at `path` is no longer as the session last saw it,
-/// which then counts as seen.
-fn changed_note(state: &mut State, path: &str) -> Option<String> {
-    handoff::update_seen_version(state, path).then(|| {
-        format!(
-            "{PREFIX}the handoff note {path} changed since this session last read or wrote it; \
-             re-read it before rewriting it."
-        )
-    })
+/// What tells that the note at `path` is no longer as the session last saw it.
+fn changed_note(path: &str) -> String {
+    format!(
+        "{PREFIX}the handoff note {path} changed since this session last read or wrote it; \
+         re-read it before rewriting it."
+    )
 }
 
 /// A call in the worktree `top`, whose real path is `root` and whose link
@@ -368,11 +372,12 @@ impl Event<'_> {
         Ok((notices, stopped.reason))
     }
 
-    /// When the branch or HEAD changed since the session started, or since a
-    /// Stop last found the note fresh, a note that is missing or stale, once
+    /// When the branch or HEAD is not where the session started, or a Stop
+    /// found the note fresh elsewhere, a note that is missing or stale, once
     /// for each branch, HEAD and verdict, for the user alone: the next turn's
     /// context tells the model how the note is by then. And a note that
-    /// changed since the session last read or wrote it, for both.
+    /// changed since the session last read or wrote it, for both, unless the
+    /// start of the turn told the model.
     fn handoff_at_stop(&self, state: &mut State) -> Result<(Option<String>, Option<String>)> {
         let Told::Branch {
             full_ref,
@@ -394,8 +399,9 @@ impl Event<'_> {
             Some(true) => {
                 let found = handoff::verdict(&path, &full_ref, || Ok(head.clone()))?;
                 if found == Verdict::Fresh {
-                    // So that a return to where the session started counts.
-                    state.insert("start".into(), json!([full_ref, head]));
+                    // From now on, a stale note counts wherever HEAD is, also
+                    // where the session started.
+                    state.insert("start".into(), json!([null, null]));
                     state.remove("noticed");
                 } else if matches!(found, Verdict::Missing | Verdict::Stale) {
                     let key = json!([full_ref, head, found.as_str()]);
@@ -412,7 +418,13 @@ impl Event<'_> {
                 }
             }
         }
-        Ok((note, changed_note(state, &path)))
+        let told = state.remove(NOTE_TOLD);
+        let changed = handoff::unseen_version(state, &path).and_then(|version| {
+            let told = told.as_ref() == Some(&version);
+            handoff::see_version(state, &path, version);
+            (!told).then(|| changed_note(&path))
+        });
+        Ok((note, changed))
     }
 
     /// A notice when the sidecar's uncommitted changes, by path and state,
@@ -450,9 +462,10 @@ impl Event<'_> {
             more => format!(" and {more} more"),
         };
         let shown = paths[..shown].join(", ");
-        // By the model's next turn, they may be committed.
+        // The turn may go on, and they may be committed by the model's next one.
         Ok(vec![format!(
-            "{PREFIX}at the end of a turn, the sidecar {} had uncommitted changes: {shown}{more}.",
+            "{PREFIX}when a turn was about to end, the sidecar {} had uncommitted changes: \
+             {shown}{more}.",
             self.store
         )])
     }
@@ -488,12 +501,14 @@ impl Event<'_> {
         let (full_ref, note) = told.parts();
         let checked = matches!(self.handoff, Handoff::On(_));
         // Before a write of the turn makes that version the session's own.
-        if let Some(changed) = note
-            .filter(|_| checked)
-            .and_then(|note| changed_note(state, note))
-            && !context.contains(&changed)
+        if let Some(note) = note.filter(|_| checked)
+            && let Some(version) = handoff::unseen_version(state, note)
         {
-            context.push(changed);
+            state.insert(NOTE_TOLD.into(), version);
+            let changed = changed_note(note);
+            if !context.contains(&changed) {
+                context.push(changed);
+            }
         }
         if handoff::was_told(state, full_ref, note) {
             return Ok(context);

@@ -2,7 +2,9 @@
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::time::Duration;
 
+use super::translations::time_for;
 use super::{Call, PREFIX, Result};
 use crate::NAME;
 use crate::base::env::var;
@@ -18,6 +20,8 @@ use crate::rt::Expired;
 /// The session state's key for the tracked `.codex/` last warned of, by
 /// worktree.
 pub(super) const TRACKED_TOLD: &str = "codex-tracked";
+/// The time that asking for the name of the branch may take.
+const NAME_LIMIT: Duration = Duration::from_secs(1);
 
 /// The user's home directory, as `HOME` in `env` gives it.
 pub(super) fn home(env: &[(OsString, OsString)]) -> Result<String> {
@@ -141,12 +145,22 @@ pub(super) fn tracked_warning(
         Ok(tracked) if tracked.is_empty() => Ok(Some(Vec::new())),
         Ok(_) => {
             // By name, so that another branch that tracks its own is told of too.
-            let at = match handoff::current_branch(git, top) {
-                Ok(Some(full_ref)) => format!("the branch {}", handoff::branch_name(&full_ref)),
-                Ok(None) => "the detached HEAD".to_owned(),
-                Err(git::Error::Expired) => return Err(Expired.into()),
+            // The one checked out, not the one a rebase or bisect started from.
+            let found = time_for(git, NAME_LIMIT, NAME_LIMIT).map(|timeout| {
+                let call = git::Call {
+                    timeout: Some(timeout),
+                    ..git::Call::UNCHECKED
+                };
+                git.run(&["symbolic-ref", "-q", "HEAD"], top, call)
+            });
+            let at = match found {
+                Some(Ok(found)) if found.code == 0 => {
+                    let name = String::from_utf8_lossy(&found.stdout);
+                    format!("the branch {}", handoff::branch_name(name.trim_end()))
+                }
+                Some(Ok(found)) if found.code == 1 => "the detached HEAD".to_owned(),
                 // Told all the same.
-                Err(_) => "the current branch".to_owned(),
+                _ => "the current branch".to_owned(),
             };
             let (path, key) = (join(top, codex::NAME), decision.key);
             Ok(Some(vec![format!(

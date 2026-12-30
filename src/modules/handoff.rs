@@ -248,7 +248,8 @@ pub fn digest(path: &str) -> Option<String> {
     Some(sha256(&data))
 }
 
-/// The branch and HEAD that a session's state says it started from.
+/// The branch and HEAD that a session's state says it started from; nulls,
+/// which are like none, once Stop found the note fresh elsewhere.
 pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
     let start = state.get("start")?.as_array()?;
     (start.len() == 2).then_some(start.as_slice())
@@ -257,11 +258,16 @@ pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
 /// Records in a session's state the version of the note at `path` that it
 /// saw.
 pub fn remember_version(state: &mut Map<String, Value>, path: &str) {
+    see_version(state, path, digest(path).into());
+}
+
+/// Records in a session's state that it saw `version` of the note at `path`.
+pub fn see_version(state: &mut Map<String, Value>, path: &str, version: Value) {
     let mut seen = match state.remove("seen") {
         Some(Value::Object(seen)) => seen,
         _ => Map::new(),
     };
-    seen.insert(path.to_owned(), digest(path).into());
+    seen.insert(path.to_owned(), version);
     state.insert("seen".into(), Value::Object(seen));
 }
 
@@ -282,22 +288,12 @@ pub fn remember_start(
     Ok(())
 }
 
-/// Updates the version of the note at `path` that a session's state says
-/// it saw, if it saw one; whether that changed.
-pub fn update_seen_version(state: &mut Map<String, Value>, path: &str) -> bool {
-    let Some(known) = state
-        .get_mut("seen")
-        .and_then(Value::as_object_mut)
-        .and_then(|seen| seen.get_mut(path))
-    else {
-        return false;
-    };
+/// The version of the note at `path`, for [`see_version`], when it is not the
+/// one that a session's state says it saw, if it saw one.
+pub fn unseen_version(state: &Map<String, Value>, path: &str) -> Option<Value> {
+    let known = state.get("seen")?.get(path)?;
     let version = Value::from(digest(path));
-    if *known == version {
-        return false;
-    }
-    *known = version;
-    true
+    (*known != version).then_some(version)
 }
 
 /// What a session's state keeps of the branch `full_ref` and the note
@@ -617,7 +613,9 @@ pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report
             Ok(Some(Header {
                 branch: Some(branch),
                 ..
-            })) if live.contains(&note_name(&branch)) => continue,
+            })) if branch.starts_with("refs/heads/") && live.contains(&note_name(&branch)) => {
+                continue;
+            }
             Ok(Some(Header {
                 branch: Some(branch),
                 ..

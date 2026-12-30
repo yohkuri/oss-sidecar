@@ -200,8 +200,8 @@ impl Tx {
     /// on the branch, and asks for nothing.
     fn assert_leaves_the_branch_open(&self, line: &str) {
         let want = format!(
-            "{}, which this session wrote, has no matching translation; `oss-sidecar tr status` \
-             lists it.",
+            "when a turn was about to end, {}, which this session wrote, had no matching \
+             translation; `oss-sidecar tr status` in the checkout tells how it is now.",
             self.readme()
         );
         assert!(line.contains(&want), "{line}");
@@ -653,7 +653,7 @@ fn after_another_hook_continued_only_a_notice() {
     assert_eq!(decision(&out), None);
     let told = lines_with(
         &out.notices(),
-        "which this session wrote, has no matching translation",
+        "which this session wrote, had no matching translation",
     );
     assert_eq!(told.len(), 1, "{:?}", out.json);
     tx.assert_leaves_the_branch_open(&told[0]);
@@ -670,7 +670,7 @@ fn after_another_hook_continued_only_a_notice() {
     assert_eq!(decision(&out), None);
     assert!(
         out.notices()
-            .contains("which this session wrote, has no matching translation")
+            .contains("which this session wrote, had no matching translation")
     );
     assert_eq!(decision(&tx.stop(false)), Some("block"));
 }
@@ -682,7 +682,7 @@ fn a_stop_that_cannot_tell_whether_the_turn_went_on_never_blocks() {
     let out = tx.claude("Stop", json!({}));
     assert_eq!(decision(&out), None);
     assert!(
-        out.notices().contains("has no matching translation"),
+        out.notices().contains("had no matching translation"),
         "{:?}",
         out.json
     );
@@ -1081,7 +1081,7 @@ fn a_later_stop_counts_what_changed_since() {
     let out = tx.stop(true);
     let notices = out.notices();
     assert!(
-        notices.contains("which this session wrote, has no matching translation"),
+        notices.contains("which this session wrote, had no matching translation"),
         "{notices}"
     );
     // Antigravity's, however it ended.
