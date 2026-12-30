@@ -364,10 +364,33 @@ fn a_copy_of_a_private_file_in_the_checkout_stays_hidden() {
     symlink("../foo/CLAUDE.local.md", &config).unwrap();
     assert_eq!(fx.link("foo-local", &[]).code, Some(0));
     fs::remove_file(&gemini).unwrap();
+    // As a hard link, too, it is not the file that config.md leads to.
+    fs::hard_link(fx.at("foo/CLAUDE.local.md"), &gemini).unwrap();
+    let ran = fx.unlink("foo", &["--dry-run"]);
+    ran.says("left", &["GEMINI.md", "do not add it to Git"]);
+    fs::remove_file(&gemini).unwrap();
     fs::copy(&config, &gemini).unwrap();
     let ran = fx.unlink("foo", &[]);
     ran.says("left", &["GEMINI.md", "do not add it to Git"]);
     assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn the_projects_file_is_no_copy_in_a_checkout_without_a_remote() {
+    let fx = Fresh::new();
+    fx.git(&["-C", "foo", "remote", "remove", "origin"]);
+    let config = fx.at("foo-local/config.md");
+    fx.stage("AGENTS.md", "theirs\n");
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.commit("a");
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/AGENTS.md", &config).unwrap();
+    assert_eq!(fx.link("foo-local", &["../foo"]).code, Some(0));
+    let ran = fx.unlink("foo", &[]);
+    assert!(
+        !ran.lines.iter().any(|(state, _)| state == "left"),
+        "{ran:?}"
+    );
 }
 
 #[test]

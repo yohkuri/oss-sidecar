@@ -18,9 +18,8 @@ use crate::connection::standing::{
     self, Paths, Standing, Standings, in_repository, standing, standings,
 };
 use crate::connection::{self, codex, exclude, gemini};
-use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular, same_path};
+use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular};
 use crate::git::{self, Git, NoWorktree, holds};
-use crate::manifest;
 use crate::ownership::{self, Record, Records};
 use crate::prelude::STORE_KEY;
 use crate::public::{PROVISIONAL_KEY, mismatch};
@@ -59,7 +58,8 @@ pub(crate) const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's
 /// [`TRACKED_LEAD`] for the settings, which may hold the user's own entries.
 pub(crate) const TRACKED_SETTINGS: &str = "the project tracks it, and it holds the sidecar's path \
                                            in the worktree, though not in Git; take that out of \
-                                           it, and leave your own entries there";
+                                           it, and leave your own entries there, or, if it is \
+                                           a symlink, restore the project's own";
 
 /// What to add on something of the user's that leads to the sidecar.
 pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to Git";
@@ -429,7 +429,7 @@ pub(crate) fn leads_to_sidecar(
     for store in stores {
         let theirs = gemini::target(store);
         match holds_just(&theirs, &data) {
-            Ok(true) if is_theirs(git, store, &join(top, path)) => {}
+            Ok(true) if is_theirs(git, top, &theirs, &data) => {}
             Ok(true) => return Ok(true),
             // With other line ends, as the guard finds one.
             Ok(false) if gemini::copies(store).contains(&data) => return Ok(true),
@@ -440,21 +440,21 @@ pub(crate) fn leads_to_sidecar(
     unread.map_or(Ok(false), Err)
 }
 
-/// Whether the `config.md` of the sidecar at `store` is a symlink to `file`
-/// itself, or to one that its public project tracks, in any clone of it, and so
-/// makes no copy of `file`. What the project does not track may be private.
-fn is_theirs(git: &Git, store: &str, file: &str) -> bool {
-    let config = gemini::target(store);
-    let tracked = || {
-        let real = realpath(&config).ok()?;
-        let top = git::nearest_dot_git(dirname(&real))?;
-        let public = manifest::load(store).ok()?.public;
-        let ours = mismatch(git, &public, &top).ok()?.is_none();
-        let name = Path::new(&real).strip_prefix(&top).ok()?.to_str()?;
-        Some(ours && !git.tracked_files(&top, &[name], &[name]).ok()?.is_empty())
+/// Whether a `GEMINI.md` with `data`, all that `config` holds too, is no copy,
+/// since `config` is a symlink to it, or to a file of the project's: one that
+/// Git holds just so at the same path of the worktree at `top`.
+fn is_theirs(git: &Git, top: &str, config: &str, data: &[u8]) -> bool {
+    let theirs = || {
+        let real = realpath(config).ok()?;
+        if realpath(&join(top, gemini::PATH)).ok()? == real {
+            return Some(true);
+        }
+        let around = git::nearest_dot_git(dirname(&real))?;
+        let path = Path::new(&real).strip_prefix(around).ok()?.to_str()?;
+        let held = git.committed_with(top, path, |held| held == data).ok()?;
+        Some(!held.is_empty())
     };
-    Path::new(&config).is_symlink()
-        && (same_path(&config, file).unwrap_or(false) || tracked().unwrap_or(false))
+    Path::new(config).is_symlink() && theirs().unwrap_or(false)
 }
 
 /// Whether the symlink `at` leads to one of the sidecars at `stores`, or says

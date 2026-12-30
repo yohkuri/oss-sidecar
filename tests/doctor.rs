@@ -1262,11 +1262,16 @@ fn a_copy_of_what_the_project_says_itself_is_none_of_the_sidecars() {
     let leaks = found.iter().filter(|line| line.starts_with("tracked: "));
     assert_eq!(leaks.count(), 0, "{found:?}");
 
-    // But not of a file that the project does not have.
-    fx.git(&["-C", "foo", "rm", "-q", "--cached", "AGENTS.md"]);
-    fx.commit("private");
-    let (_, found) = wrong(&fx, "foo");
+    // But not a private file, even at the same path of a repository and once
+    // Git holds the copy.
+    fx.clone("dotfiles", None);
+    let private = fx.at("dotfiles/AGENTS.md");
+    put(&private, "private\n");
+    fs::remove_file(&config).unwrap();
+    symlink(&private, &config).unwrap();
     let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
+    fx.stage("GEMINI.md", "private\n");
+    let (_, found) = wrong(&fx, "foo");
     assert!(
         found.iter().any(|line| line.starts_with(&leads)),
         "{found:?}"
