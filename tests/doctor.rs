@@ -1233,7 +1233,7 @@ fn a_copy_of_the_config_in_the_projects_file_is_told() {
 fn a_copy_of_what_the_project_says_itself_is_none_of_the_sidecars() {
     let fx = unlinked();
     fx.stage("GEMINI.md", "theirs\n");
-    put(&fx.at("foo/AGENTS.md"), "theirs\n");
+    fx.stage("AGENTS.md", "theirs\n");
     let config = fx.at("foo-local/config.md");
     fs::remove_file(&config).unwrap();
     symlink("../foo/AGENTS.md", &config).unwrap();
@@ -1251,6 +1251,40 @@ fn a_copy_of_what_the_project_says_itself_is_none_of_the_sidecars() {
     let (_, found) = wrong(&fx, "wt");
     let leaks = found.iter().filter(|line| line.starts_with("tracked: "));
     assert_eq!(leaks.count(), 0, "{found:?}");
+
+    // From another clone, too.
+    fx.git(&["clone", "-q", "foo", "again"]);
+    let url = "https://github.com/example/foo.git";
+    fx.git(&["-C", "again", "remote", "set-url", "origin", url]);
+    let (code, out, err) = fx.run("foo-local", &["link", "../again"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (_, found) = wrong(&fx, "again");
+    let leaks = found.iter().filter(|line| line.starts_with("tracked: "));
+    assert_eq!(leaks.count(), 0, "{found:?}");
+
+    // But not of a file that the project does not have.
+    fx.git(&["-C", "foo", "rm", "-q", "--cached", "AGENTS.md"]);
+    fx.commit("private");
+    let (_, found) = wrong(&fx, "foo");
+    let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
+    assert!(
+        found.iter().any(|line| line.starts_with(&leads)),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_copy_with_other_line_ends_is_told() {
+    let fx = unlinked();
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.commit("a");
+    put(&fx.at("foo-local/config.md"), "one\r\ntwo\r\n");
+    fx.commit_sidecar("b");
+    link(&fx, "foo-local");
+    let gemini = fx.at("foo/GEMINI.md");
+    put(&gemini, "one\ntwo\n");
+    let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
+    finds(&fx, 1, &[&leads]);
 }
 
 #[test]
@@ -1263,13 +1297,19 @@ fn what_leads_to_the_sidecar_in_the_projects_settings_is_told() {
     let settings = fx.at(SETTINGS);
     let theirs = format!("tracked: {settings}: the project tracks it, so link does not add");
     finds(&fx, 1, &[&theirs]);
-    let leads = format!("tracked: {settings}: Git tracks it, and it holds the sidecar's path or a");
     let store = fx.at("foo-local");
-    put(
-        &settings,
-        format!("{{\"additionalDirectories\": [\"{store}\"]}}\n"),
-    );
-    finds(&fx, 1, &[&theirs, &leads]);
+    let leak = format!("{{\"additionalDirectories\": [\"{store}\"]}}\n");
+    put(&settings, &leak);
+    let holds = "the project tracks it, and it holds the sidecar's path in the worktree";
+    finds(&fx, 1, &[&format!("tracked: {settings}: {holds}")]);
+    put(&settings, "{}\n");
+
+    // Also where Claude Code does not read them.
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "../wt"]);
+    fx.run("foo-local", &["link", "../foo"]);
+    let other = fx.at("wt/.claude/settings.local.json");
+    put(&other, &leak);
+    finds(&fx, 1, &[&format!("tracked: {other}: {holds}"), &theirs]);
 }
 
 #[test]

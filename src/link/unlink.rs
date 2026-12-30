@@ -8,8 +8,9 @@ use std::fmt;
 use std::io::{self, ErrorKind};
 
 use super::connect::{
-    AmongTheirs, IN_PLACE, LEADS, TRACKED_LEAD, UNKNOWN, among_theirs, gives_away, hidden,
-    leads_to_sidecar, remove_codex, remove_config, report_settings, settings_failed,
+    AmongTheirs, IN_PLACE, LEADS, TRACKED_LEAD, TRACKED_SETTINGS, UNKNOWN, among_theirs,
+    gives_away, hidden, leads_to_sidecar, remove_codex, remove_config, report_settings,
+    settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::approval::{self, OWN, SCRIPTS};
@@ -469,14 +470,12 @@ impl Unlinking<'_> {
         if matches!(found, Ok(Standing::Tracked)) {
             // The project's own, a rule against editing `.codex/` included,
             // but for the sidecar's path. The user's entries may be in it too.
-            match leads_to_sidecar(top, settings::PATH, self.stores) {
+            match leads_to_sidecar(self.git, top, settings::PATH, self.stores) {
                 // Nothing of the tool's is in it, so the record lets go of it.
                 Ok(false) => return Ok(None),
                 Ok(true) => {
-                    let why = "the project tracks it, and it holds the sidecar's path in the \
-                               worktree, though not in Git; take that out of it, and leave your \
-                               own entries there, then unlink again";
-                    self.report.problem("kept", format!("{path}: {why}"));
+                    let why = format!("{path}: {TRACKED_SETTINGS}, then unlink again");
+                    self.report.problem("kept", why);
                 }
                 Err(e) => _ = self.failed(&path, e),
             }
@@ -635,7 +634,7 @@ impl Unlinking<'_> {
         }
         let mut leading = BTreeSet::new();
         for path in present.iter().copied() {
-            match leads_to_sidecar(&top, path, self.stores) {
+            match leads_to_sidecar(self.git, &top, path, self.stores) {
                 Ok(true) => _ = leading.insert(path),
                 Ok(false) => {}
                 Err(e) => {
@@ -645,10 +644,14 @@ impl Unlinking<'_> {
             }
         }
         // Put there in place of the project's own, and no record's to tell of.
-        for path in [gemini::PATH, settings::PATH] {
+        let items = [
+            (gemini::PATH, TRACKED_LEAD),
+            (settings::PATH, TRACKED_SETTINGS),
+        ];
+        for (path, why) in items {
             if tracked.contains(&path) && leading.contains(path) {
                 let at = join(&top, path);
-                self.report.add("left", format!("{at}: {TRACKED_LEAD}"));
+                self.report.add("left", format!("{at}: {why}"));
             }
         }
         // Beside files of the project's, where only the file may be the user's,

@@ -588,8 +588,8 @@ tool's. Changing a template does not change sidecars made from it.
   permissions stay per machine.
 - **The sidecar moved.** Run `oss-sidecar link <checkout>` in it, where it is
   now. Until then agents get nothing from it, and `doctor` says so; the guard
-  still looks for its old path and name, but not for the new ones or the words
-  in `[guard] forbid`.
+  still looks for its old path and name, but not for the new ones, the words in
+  `[guard] forbid` or a copy of `config.md`.
 - **The public repository got another name.** Change the remote's URL and
   `public` in the manifest together, and commit `public`. While no remote
   matches `public`, the guard stops every commit. In a checkout that has no
@@ -621,8 +621,9 @@ tool's. Changing a template does not change sidecars made from it.
   - While one of these items holds the sidecar's path or a copy of `config.md`
     in the index or at HEAD, it changes nothing and says so; it looks into no
     other file and no earlier commit, which the guard no longer checks
-    afterwards. Nor does it find a copy when `config.md` cannot be read, as when
-    the sidecar is gone: look into the index and HEAD yourself first.
+    afterwards. Nor does it find a copy when `config.md` is a symlink or cannot
+    be read, as when the sidecar is gone: look into the index and HEAD yourself
+    first.
   - **Until it exits 0, push nothing**, and commit only what takes such a path
     or copy out: once the link is gone, the guard no longer looks for the words
     in `[guard] forbid`.

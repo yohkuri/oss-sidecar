@@ -2,7 +2,6 @@
 //! that run after every tool call.
 
 use std::fs;
-use std::io::ErrorKind;
 
 use crate::base::posix_path::{dirname, join, realpath};
 
@@ -20,17 +19,6 @@ pub fn git_dir_from_marker(top: &str) -> Option<String> {
         .strip_prefix("gitdir: ")?;
     // As Git does: relative to the worktree, symlinks resolved before `..`.
     realpath(&join(top, target)).ok()
-}
-
-/// The Git directory that the worktree at `top` shares with the others of its
-/// clone, which only that of a linked one names. None as for its own.
-pub fn common_dir_from_marker(top: &str) -> Option<String> {
-    let own = git_dir_from_marker(top)?;
-    match fs::read_to_string(join(&own, "commondir")) {
-        Ok(text) => realpath(&join(&own, text.trim_end_matches('\n'))).ok(),
-        Err(e) if e.kind() == ErrorKind::NotFound => Some(own),
-        Err(_) => None,
-    }
 }
 
 /// The nearest of `directory` and its parents that holds a `.git` marker
@@ -54,7 +42,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
-    use super::{common_dir_from_marker, git_dir_from_marker};
+    use super::git_dir_from_marker;
     use crate::base::testdir::TestDir;
 
     #[test]
@@ -87,24 +75,5 @@ mod tests {
         );
         fs::write(dir.at("link/.git"), "not a marker\n").unwrap();
         assert_eq!(git_dir_from_marker(&dir.at("link")), None);
-    }
-
-    /// Also where the clones are in a directory of that name.
-    #[test]
-    fn only_the_worktrees_of_a_clone_share_a_directory() {
-        let dir = TestDir::new();
-        for name in ["a", "b"] {
-            fs::create_dir_all(dir.at(&format!("worktrees/{name}/.git/worktrees/wt"))).unwrap();
-        }
-        let own = dir.at("worktrees/a/.git/worktrees/wt");
-        fs::write(format!("{own}/commondir"), "../..\n").unwrap();
-        fs::create_dir(dir.at("wt")).unwrap();
-        fs::write(dir.at("wt/.git"), format!("gitdir: {own}\n")).unwrap();
-        let common = |name: &str| common_dir_from_marker(&dir.at(name));
-        let real = fs::canonicalize(dir.at("worktrees/a/.git")).unwrap();
-        assert_eq!(common("wt").as_deref(), real.to_str());
-        assert_eq!(common("worktrees/a"), common("wt"));
-        assert_ne!(common("worktrees/b"), common("wt"));
-        assert_eq!(common("none"), None);
     }
 }

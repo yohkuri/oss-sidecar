@@ -12,9 +12,9 @@ use crate::connection::standing::{self, Paths, Standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
-    APART, AmongTheirs, IN_PLACE, TRACKED_LEAD, Worktree, among_theirs, foreign, gives_away,
-    hidden, leads_to_sidecar, legacy, reachable, report_used, settings_failed, shown_for, stores,
-    unhidden,
+    APART, AmongTheirs, IN_PLACE, TRACKED_LEAD, TRACKED_SETTINGS, Worktree, among_theirs, foreign,
+    gives_away, hidden, leads_to_sidecar, legacy, reachable, report_used, settings_failed,
+    shown_for, stores, unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -77,7 +77,7 @@ pub fn check(
         }
         // Of every worktree, whether or not Claude Code reads them there.
         let given_away =
-            tree.standings.settings == Standing::Tracked && items.gives_away(tree, settings::PATH);
+            tree.standings.settings == Standing::Tracked && items.settings_give_away(tree);
         owns_codex.push((tree, owns, given_away));
         legacy(store, &tree.top, items.report)?;
     }
@@ -119,6 +119,25 @@ impl Items<'_> {
     fn gives_away(&mut self, tree: &Worktree, path: &str) -> bool {
         let stores = stores(self.records, self.store);
         gives_away(self.git, &tree.top, path, &stores, self.report)
+    }
+
+    /// Whether the tracked settings give the sidecar away, or in the worktree
+    /// are about to, or may.
+    fn settings_give_away(&mut self, tree: &Worktree) -> bool {
+        if self.gives_away(tree, settings::PATH) {
+            return true;
+        }
+        let path = join(&tree.top, settings::PATH);
+        let stores = stores(self.records, self.store);
+        match leads_to_sidecar(self.git, &tree.top, settings::PATH, &stores) {
+            Ok(false) => return false,
+            Ok(true) => {
+                let why = format!("{path}: {TRACKED_SETTINGS}");
+                self.report.problem("tracked", why);
+            }
+            Err(e) => self.unread(&path, e),
+        }
+        true
     }
 
     /// Whether Git shows the item with these paths, which stands as
@@ -223,7 +242,7 @@ impl Items<'_> {
     /// `then` is what comes of it.
     fn foreign(&mut self, tree: &Worktree, paths: Paths, standing: Standing, then: &str) {
         let stores = stores(self.records, self.store);
-        let why = foreign(tree, paths, standing, &stores, self.block, then);
+        let why = foreign(self.git, tree, paths, standing, &stores, self.block, then);
         self.report.problem("foreign", why);
     }
 
@@ -236,7 +255,7 @@ impl Items<'_> {
                 Err(e) => self.unread(&path, e),
                 Ok(found) => {
                     let stores = stores(self.records, self.store);
-                    let left = match leads_to_sidecar(&tree.top, gemini::PATH, &stores) {
+                    let left = match leads_to_sidecar(self.git, &tree.top, gemini::PATH, &stores) {
                         _ if found.leads_to_sidecar() => Some(IN_PLACE),
                         // One that says or copies what the sidecar holds.
                         Ok(leads) => leads.then_some(TRACKED_LEAD),
@@ -357,15 +376,6 @@ impl Items<'_> {
             let why = "the project tracks it, so link does not add the sidecar for Claude Code";
             self.report
                 .problem("tracked", format!("{}: {why}", settings.path()));
-            let stores = stores(self.records, self.store);
-            match leads_to_sidecar(&tree.top, settings::PATH, &stores) {
-                Err(e) => self.unread(settings.path(), e),
-                Ok(false) => {}
-                Ok(true) => {
-                    let why = format!("{}: {TRACKED_LEAD}", settings.path());
-                    self.report.problem("tracked", why);
-                }
-            }
             return Ok(());
         }
         if standing == Standing::Apart {

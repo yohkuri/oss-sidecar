@@ -355,6 +355,22 @@ fn a_copy_in_place_of_the_projects_file_is_told_as_one() {
 }
 
 #[test]
+fn a_copy_of_a_private_file_in_the_checkout_stays_hidden() {
+    let fx = Fresh::new();
+    let (config, gemini) = (fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md"));
+    fx.stage(".gitignore", "/CLAUDE.local.md\n");
+    fx.commit("a");
+    fs::rename(&config, fx.at("foo/CLAUDE.local.md")).unwrap();
+    symlink("../foo/CLAUDE.local.md", &config).unwrap();
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    fs::remove_file(&gemini).unwrap();
+    fs::copy(&config, &gemini).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "do not add it to Git"]);
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
 fn a_copy_that_git_holds_in_the_projects_file_stops_it() {
     let fx = tracked_gemini();
     let gemini = fx.at("foo/GEMINI.md");

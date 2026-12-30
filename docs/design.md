@@ -2580,39 +2580,40 @@ oss-sidecar --version                                      print the version
   path or is a copy of `config.md`, as the guard finds one, whatever is in the
   worktree and in the record: a branch can track a file of its own there. A
   tracked `GEMINI.md` of which only the version in the worktree does either is
-  told of too, and so are tracked settings that hold the path there. As for the
-  guard, a longer path that starts with it counts too. Where Git cannot read
-  what a tracked path holds, as in a partial clone, only that item is left
-  unchecked. It does not look at earlier commits, which the guard checks before
-  a push. Otherwise a tracked path is noted, but tracked settings need
-  attention, since nothing else gives Claude Code the sidecar. What `link` or a
-  hook moved out of a `.codex/` is noted until you delete it, as the sidecar's
-  `.state/moved/` holds it, whichever clone it is from. From a linked worktree
-  of a clone with a separate Git directory, the main checkout's settings cannot
-  be checked, which counts as not checked. Run in the sidecar, it checks the
-  sidecar alone: the manifest, `config.md`, that `.state/`, and `translations/`
-  where the manifest turns that module on, is an ignored and untracked
-  directory, uncommitted changes to `config.md` or the manifest, failures in
-  `.state/hook-errors.log`, one per line, which you delete once read and which
-  it reads only while `.state/` is such a directory, and whether what it pushes
-  to is private, as below. In a clone with no link but ownership records, it
-  reports the unfinished `unlink` and checks the guard's hooks. Elsewhere it
-  fails, unless `--global` asks only for the hook registration: for each agent
-  whose configuration directory exists, every event the snippet registers, its
-  executable, and whether the handler and its matcher still equal what `setup`
-  prints. A hook changed by hand counts as one that differs, as long as its
-  command still runs the tool for that event. A registered executable that is
-  not the one that runs `doctor` is noted, for the guard's hooks too, since an
-  older one left in another directory passes otherwise. It also looks at Claude
-  Code's `disableAllHooks` and Project instructions; a disabled Antigravity
-  entry; for Codex the hooks in `hooks.json` and in `config.toml`, what is under
-  [Weak points](#weak-points) and, where one is registered, that
-  `$SHELL -c true` exits 0 and prints nothing; and, outside a clone the guard
-  checks, the guard's hooks in the global and system Git config. A hook that
-  `hook.<name>.enabled` turns off is told apart from one that is not registered,
-  and so is an event that `hook.<event>.enabled` turns off as a whole, which
-  `git hook list` marks since Git 2.55 (source). Each module adds its own
-  checks.
+  told of too, and so are tracked settings that hold the path there. Where
+  `config.md` is a symlink to a file that the project tracks, in any clone of
+  it, a `GEMINI.md` like it is no copy. As for the guard, a longer path that
+  starts with it counts too. Where Git cannot read what a tracked path holds, as
+  in a partial clone, only that item is left unchecked. It does not look at
+  earlier commits, which the guard checks before a push. Otherwise a tracked
+  path is noted, but tracked settings need attention, since nothing else gives
+  Claude Code the sidecar. What `link` or a hook moved out of a `.codex/` is
+  noted until you delete it, as the sidecar's `.state/moved/` holds it,
+  whichever clone it is from. From a linked worktree of a clone with a separate
+  Git directory, the main checkout's settings cannot be checked, which counts as
+  not checked. Run in the sidecar, it checks the sidecar alone: the manifest,
+  `config.md`, that `.state/`, and `translations/` where the manifest turns that
+  module on, is an ignored and untracked directory, uncommitted changes to
+  `config.md` or the manifest, failures in `.state/hook-errors.log`, one per
+  line, which you delete once read and which it reads only while `.state/` is
+  such a directory, and whether what it pushes to is private, as below. In a
+  clone with no link but ownership records, it reports the unfinished `unlink`
+  and checks the guard's hooks. Elsewhere it fails, unless `--global` asks only
+  for the hook registration: for each agent whose configuration directory
+  exists, every event the snippet registers, its executable, and whether the
+  handler and its matcher still equal what `setup` prints. A hook changed by
+  hand counts as one that differs, as long as its command still runs the tool
+  for that event. A registered executable that is not the one that runs `doctor`
+  is noted, for the guard's hooks too, since an older one left in another
+  directory passes otherwise. It also looks at Claude Code's `disableAllHooks`
+  and Project instructions; a disabled Antigravity entry; for Codex the hooks in
+  `hooks.json` and in `config.toml`, what is under [Weak points](#weak-points)
+  and, where one is registered, that `$SHELL -c true` exits 0 and prints
+  nothing; and, outside a clone the guard checks, the guard's hooks in the
+  global and system Git config. A hook that `hook.<name>.enabled` turns off is
+  told apart from one that is not registered, and so is an event that
+  `hook.<event>.enabled` turns off as a whole, which `git hook list` marks since
+  Git 2.55 (source). Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what

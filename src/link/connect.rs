@@ -18,8 +18,9 @@ use crate::connection::standing::{
     self, Paths, Standing, Standings, in_repository, standing, standings,
 };
 use crate::connection::{self, codex, exclude, gemini};
-use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular};
+use crate::fsx::{FileType, Found, contains, holds_just, path_kind, read_regular, same_path};
 use crate::git::{self, Git, NoWorktree, holds};
+use crate::manifest;
 use crate::ownership::{self, Record, Records};
 use crate::prelude::STORE_KEY;
 use crate::public::{PROVISIONAL_KEY, mismatch};
@@ -54,6 +55,11 @@ pub(crate) const IN_PLACE: &str = "the project tracks it, but what the tool wrot
 pub(crate) const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's path or a copy \
                                        of its config.md, so take that out of it, or restore the \
                                        project's own, before you commit it";
+
+/// [`TRACKED_LEAD`] for the settings, which may hold the user's own entries.
+pub(crate) const TRACKED_SETTINGS: &str = "the project tracks it, and it holds the sidecar's path \
+                                           in the worktree, though not in Git; take that out of \
+                                           it, and leave your own entries there";
 
 /// What to add on something of the user's that leads to the sidecar.
 pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to Git";
@@ -329,13 +335,13 @@ pub(crate) fn unhidden(
                 (gemini::PATH, Standing::Shown) => {
                     let found = gemini::inspect(&tree.top, record.gemini.as_ref(), store);
                     matches!(found, Ok(gemini::State::Foreign))
-                        && !names_sidecar(&tree.top, gemini::PATH, &stores)
+                        && !names_sidecar(git, &tree.top, gemini::PATH, &stores)
                 }
                 (codex::PATH, Standing::Shown) => {
                     let found = codex::inspect(&tree.top, record.codex.as_ref(), store);
                     matches!(found, Ok(codex::State::Foreign))
                         && codex::has_config(&tree.top)
-                        && !names_sidecar(&tree.top, codex::PATH, &stores)
+                        && !names_sidecar(git, &tree.top, codex::PATH, &stores)
                 }
                 (codex::PATH, Standing::Tracked) => config_beside_theirs(git, &tree.top, &stores)?,
                 // The user's own settings, too, are for this machine alone.
@@ -366,7 +372,7 @@ fn config_beside_theirs(
     // Of what is in a submodule, the clone's patterns hide nothing, and Git
     // fails when asked from outside.
     let submodule = in_repository(&join(top, codex::NAME)).unwrap_or(false);
-    if submodule || !codex::has_config(top) || names_sidecar(top, codex::PATH, stores) {
+    if submodule || !codex::has_config(top) || names_sidecar(git, top, codex::PATH, stores) {
         return Ok(false);
     }
     Ok(standing(git, top, standing::CODEX_CONFIG)? == Standing::Shown)
@@ -383,8 +389,8 @@ pub(crate) fn stores<'a>(records: &'a Records, store: &'a str) -> Vec<&'a str> {
 }
 
 /// [`leads_to_sidecar`], but not where that is unknown.
-fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
-    leads_to_sidecar(top, path, stores).unwrap_or(false)
+fn names_sidecar(git: &Git, top: &str, path: &str, stores: &[&str]) -> bool {
+    leads_to_sidecar(git, top, path, stores).unwrap_or(false)
 }
 
 /// Whether what is at the item's `path` in the worktree at `top`, though not
@@ -392,7 +398,12 @@ fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
 /// does. So does a `GEMINI.md` with all that the sidecar's `config.md` holds:
 /// a copy of the checkout may have followed the symlink. An error is one that
 /// keeps the file from being read.
-pub(crate) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Result<bool> {
+pub(crate) fn leads_to_sidecar(
+    git: &Git,
+    top: &str,
+    path: &str,
+    stores: &[&str],
+) -> io::Result<bool> {
     let paths = match path {
         // The directory may be the symlink.
         codex::PATH => &[codex::NAME, codex::CONFIG_PATH][..],
@@ -415,13 +426,13 @@ pub(crate) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
         return Ok(false);
     }
     let mut unread = None;
-    for theirs in stores.iter().map(|store| gemini::target(store)) {
-        // Of a sidecar whose file is the project's own, it is no copy.
-        if Path::new(&theirs).is_symlink() && in_clone(top, &theirs) {
-            continue;
-        }
+    for store in stores {
+        let theirs = gemini::target(store);
         match holds_just(&theirs, &data) {
+            Ok(true) if is_theirs(git, store, &join(top, path)) => {}
             Ok(true) => return Ok(true),
+            // With other line ends, as the guard finds one.
+            Ok(false) if gemini::copies(store).contains(&data) => return Ok(true),
             Ok(false) => {}
             Err(e) => unread = Some(io::Error::new(e.kind(), format!("{theirs}: {e}"))),
         }
@@ -429,14 +440,21 @@ pub(crate) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
     unread.map_or(Ok(false), Err)
 }
 
-/// Whether `path` leads into the worktree at `top` or another of its clone.
-fn in_clone(top: &str, path: &str) -> bool {
-    let theirs = || {
-        let around = git::nearest_dot_git(&realpath(path).ok()?)?;
-        git::common_dir_from_marker(&around)
+/// Whether the `config.md` of the sidecar at `store` is a symlink to `file`
+/// itself, or to one that its public project tracks, in any clone of it, and so
+/// makes no copy of `file`. What the project does not track may be private.
+fn is_theirs(git: &Git, store: &str, file: &str) -> bool {
+    let config = gemini::target(store);
+    let tracked = || {
+        let real = realpath(&config).ok()?;
+        let top = git::nearest_dot_git(dirname(&real))?;
+        let public = manifest::load(store).ok()?.public;
+        let ours = mismatch(git, &public, &top).ok()?.is_none();
+        let name = Path::new(&real).strip_prefix(&top).ok()?.to_str()?;
+        Some(ours && !git.tracked_files(&top, &[name], &[name]).ok()?.is_empty())
     };
-    contains(top, path).unwrap_or(false)
-        || theirs().is_some_and(|dir| git::common_dir_from_marker(top) == Some(dir))
+    Path::new(&config).is_symlink()
+        && (same_path(&config, file).unwrap_or(false) || tracked().unwrap_or(false))
 }
 
 /// Whether the symlink `at` leads to one of the sidecars at `stores`, or says
@@ -464,6 +482,7 @@ fn symlink_leads(at: &str, stores: &[&str]) -> io::Result<bool> {
 /// to, `then` is what comes of it, and `block` the patterns of the tool's in the
 /// clone's exclude file.
 pub(crate) fn foreign(
+    git: &Git,
     tree: &Worktree,
     paths: Paths,
     standing: Standing,
@@ -472,7 +491,7 @@ pub(crate) fn foreign(
     then: &str,
 ) -> String {
     let path = join(&tree.top, paths.item);
-    let found = leads_to_sidecar(&tree.top, paths.item, stores);
+    let found = leads_to_sidecar(git, &tree.top, paths.item, stores);
     let mut more = match &found {
         Ok(true) => LEADS.to_owned(),
         Ok(false) => String::new(),
@@ -582,7 +601,7 @@ pub(crate) fn among_theirs<'f>(
         codex::State::Used => true,
         codex::State::Ours(ours) => ours.config()?.is_written(),
     };
-    let leads = names_sidecar(top, codex::PATH, stores);
+    let leads = names_sidecar(git, top, codex::PATH, stores);
     if !written && !leads {
         // Nor can Git be asked about it where `.codex` is a submodule.
         return Ok(AmongTheirs::Nothing);
@@ -809,7 +828,7 @@ impl Connection<'_> {
     fn foreign(&mut self, tree: &Worktree, paths: Paths, standing: Standing) -> Result<()> {
         self.let_go(tree, paths)?;
         let stores = stores(&self.records, self.store);
-        let why = foreign(tree, paths, standing, &stores, &self.block, "");
+        let why = foreign(self.git, tree, paths, standing, &stores, &self.block, "");
         self.report.problem("foreign", why);
         Ok(())
     }
