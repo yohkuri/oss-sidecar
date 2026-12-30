@@ -3,7 +3,8 @@
 use super::{Problem, Repo, Result, Stop, WayOut};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
-use crate::git::{Git, holds};
+use crate::connection::gemini;
+use crate::git::{Call, Git, holds};
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
 use crate::ownership::{self, Record};
@@ -22,21 +23,25 @@ enum Kind {
     EarlierPath,
     Name,
     Forbidden,
+    /// The object ID of a copy of a sidecar's `config.md`.
+    Config,
 }
 
 impl Word {
     /// The problem of finding it at `place`.
     pub fn found(&self, place: &str) -> Problem {
-        let label = match self.kind {
-            Kind::Path => "the sidecar's path",
-            Kind::EarlierPath => "the sidecar's earlier path",
-            Kind::Name => "the sidecar's directory name",
-            Kind::Forbidden => "the forbidden word",
+        let holds = |label| format!("holds {label} '{}'", self.text);
+        let what = match self.kind {
+            Kind::Path => holds("the sidecar's path"),
+            Kind::EarlierPath => holds("the sidecar's earlier path"),
+            Kind::Name => holds("the sidecar's directory name"),
+            Kind::Forbidden => holds("the forbidden word"),
+            Kind::Config => format!("is a copy of the sidecar's {}", gemini::CONFIG_MD),
         };
         Problem {
-            text: format!("{place}: holds {label} '{}'", self.text),
+            text: format!("{place}: {what}"),
             way_out: match self.kind {
-                Kind::Path | Kind::EarlierPath => None,
+                Kind::Path | Kind::EarlierPath | Kind::Config => None,
                 Kind::Name => Some(WayOut::AllowName),
                 Kind::Forbidden => Some(WayOut::NotForbidden),
             },
@@ -45,6 +50,11 @@ impl Word {
 
     fn is_in(&self, data: &[u8]) -> bool {
         holds(data, &self.text)
+    }
+
+    /// Whether this is the object ID `id`, for one of [`Policy::copies`].
+    pub fn is_object(&self, id: &[u8]) -> bool {
+        self.text.as_bytes() == id
     }
 }
 
@@ -56,6 +66,8 @@ pub fn first_in<'w>(words: &'w [Word], data: &[u8]) -> Option<&'w Word> {
 pub struct Policy {
     /// The most specific first.
     pub words: Vec<Word>,
+    /// The object IDs of the copies of a `config.md`.
+    pub copies: Vec<Word>,
     /// The public repository, when the manifest could be read.
     pub public: Option<RepoId>,
 }
@@ -65,8 +77,8 @@ impl Policy {
     ///
     /// The record names the sidecar that the last explicit `link` verified.
     /// After an unfinished `unlink`, with no link left, no manifest is read:
-    /// only the path and the name are checked, and no remote counts as
-    /// public. So it is too when the manifest cannot be read.
+    /// no word is forbidden, and no remote counts as public. So it is too when
+    /// the manifest cannot be read.
     pub fn read(git: &Git, home: &str, repo: &Repo) -> Result<Option<Policy>> {
         let name = crate::NAME;
         let [linked, allowed] = git.config_values(&repo.top, [STORE_KEY, ALLOW_KEY])?;
@@ -126,8 +138,20 @@ impl Policy {
                 add(Kind::Name, directory.to_owned());
             }
         }
+        let mut copies = Vec::new();
+        for copy in record.stores().flat_map(gemini::copies) {
+            let call = Call {
+                input: Some(&copy),
+                ..Call::CHECKED
+            };
+            copies.push(Word {
+                kind: Kind::Config,
+                text: git.out(&["hash-object", "--stdin"], &repo.top, call)?,
+            });
+        }
         Ok(Some(Policy {
             words,
+            copies,
             public: manifest.map(|m| m.public),
         }))
     }

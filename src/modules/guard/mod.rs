@@ -1,7 +1,8 @@
 //! The guard that Git's hooks start: Python's `modules.guard`. It stops a
-//! commit or a push that would carry the sidecar's path, its directory name
-//! or a forbidden word into the public repository. What the hooks of a commit
-//! missed or never saw, the one of a push finds in the saved commits.
+//! commit or a push that would carry the sidecar's path, its directory name,
+//! a forbidden word or a copy of its `config.md` into the public repository.
+//! What the hooks of a commit missed or never saw, the one of a push finds in
+//! the saved commits.
 //!
 //! It reads Git's environment as the hook got it: `GIT_INDEX_FILE` names the
 //! index being committed, a temporary one under `git commit -a`. Every match
@@ -155,7 +156,7 @@ pub fn run(
 fn check_index(git: &Git, repo: &Repo, policy: &Policy, hook: &str) -> Result<Vec<Problem>> {
     let top = &repo.top;
     let added = diff::of_index(git, top, None)?;
-    let mut matches = diff::Matches::find(&added, &policy.words)?;
+    let mut matches = diff::Matches::find(&added, policy)?;
     let heads = merge_heads(repo, hook);
     if !matches.is_empty() && !heads.is_empty() {
         let published = Published::new(git, top, policy.public.as_ref())?;

@@ -18,7 +18,7 @@ use crate::connection::gemini;
 use crate::connection::settings::{self, CODEX_DENY, Settings};
 use crate::connection::standing::{Standing, Standings, in_repository, standings};
 use crate::git::{self, Git};
-use crate::link::connect::{AmongTheirs, among_theirs};
+use crate::link::connect::{AmongTheirs, GIVES_AWAY, among_theirs, given_away};
 use crate::link::{self, Linked};
 use crate::manifest;
 use crate::ownership::{self, Record, Records};
@@ -378,15 +378,12 @@ impl<'r> Repair<'r> {
         let left = !matches!(
             among_theirs(self.git, self.top, &found, &stores)?,
             AmongTheirs::Nothing
-        ) || !self
-            .git
-            .committed_with(self.top, codex::PATH, &stores)?
-            .is_empty();
+        ) || !given_away(self.git, self.top, codex::PATH, &stores)?.is_empty();
         if left {
             let path = join(self.top, codex::PATH);
             let problem = format!(
-                "{path} is the project's by now, but the sidecar's path or a file of the tool's \
-                 is left there; run `{NAME} link`, which says what to do."
+                "{path} is the project's by now, but {GIVES_AWAY}, or a file of the tool's, is \
+                 left there; run `{NAME} link`, which says what to do."
             );
             self.found.problems.push(problem);
             return Ok(());

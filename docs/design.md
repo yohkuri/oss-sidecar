@@ -469,13 +469,13 @@ These are the user's own instructions for this project, from <config.md path> in
   worktree is out of reach. Until one of them runs, `doctor` reports the record
   where the project tracks what is there; anything else it only reports as
   foreign. While a tracked path in the index or at HEAD holds the path of the
-  sidecar or of an earlier one, as after a `git add -f`, the item stays in the
-  record, whatever is in the worktree, and both report it, `unlink` without a
-  change to anything: the guard goes on checking the clone, and stops a push of
-  that commit. So does an item that the tool wrote and that is in the worktree
-  in place of the project's own. A later commit that takes the path out leaves
-  it in the history, which `unlink` does not look into, so the commit that holds
-  it has to be amended or rebased first.
+  sidecar or of an earlier one, or a copy of its `config.md`, as after a
+  `git add -f`, the item stays in the record, whatever is in the worktree, and
+  both report it, `unlink` without a change to anything: the guard goes on
+  checking the clone, and stops a push of that commit. So does an item that the
+  tool wrote and that is in the worktree in place of the project's own. A later
+  commit that takes the path out leaves it in the history, which `unlink` does
+  not look into, so the commit that holds it has to be amended or rebased first.
 - **Foreign items.** A connection path holding something the tool does not own
   is left alone, and `link` and `doctor` report it. Antigravity then gets the
   paths of `config.md` and the current branch's handoff by injection at its
@@ -574,18 +574,18 @@ Git 2.54).
   1. `unlink` first reads every ownership record and looks for every worktree,
      so that an unreadable record, or running in a worktree that Git has
      elsewhere (see [CLI](#cli)), stops it before it changes anything. So does
-     the sidecar's path in the index or at HEAD of a worktree, in its
-     `GEMINI.md`, `.codex/` or `.claude/settings.local.json`, since the guard
-     has to go on until it is out of there. No record needs to list the item: it
-     may have let go of it on another branch than the one that holds the path.
-     Of what `unlink` takes away, the link and the clone's other `oss-sidecar.*`
-     keys go first, so hooks stop injecting and repairing, and then the scripts
-     approved for the clone and the records of their checks. If the link cannot
-     be taken away, everything else stays; only the common record may list the
-     sidecar by then (see [Ownership](#ownership)). The sidecar's path stays in
-     the common record until nothing of the tool's is left, so the guard keeps
-     its names. `git config --unset` leaves no empty section (measured:
-     `git-worktree`).
+     the sidecar's path or a copy of `config.md`, as the guard finds one, in the
+     index or at HEAD of a worktree, in its `GEMINI.md`, `.codex/` or
+     `.claude/settings.local.json`, since the guard has to go on until it is out
+     of there. No record needs to list the item: it may have let go of it on
+     another branch than the one that holds the path. Of what `unlink` takes
+     away, the link and the clone's other `oss-sidecar.*` keys go first, so
+     hooks stop injecting and repairing, and then the scripts approved for the
+     clone and the records of their checks. If the link cannot be taken away,
+     everything else stays; only the common record may list the sidecar by then
+     (see [Ownership](#ownership)). The sidecar's path stays in the common
+     record until nothing of the tool's is left, so the guard keeps its names.
+     `git config --unset` leaves no empty section (measured: `git-worktree`).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project
@@ -603,22 +603,23 @@ Git 2.54).
      last, except those that still hide an item of the tool's that stays,
      something that leads to the sidecar, by a symlink or by holding its path,
      also once the sidecar is gone, what cannot be read and so may do that, a
-     `GEMINI.md` with all that `config.md` holds, or may hold when that cannot
-     be read, as in a copy of the checkout that followed the symlink, or a
-     `settings.local.json`. That of any other `GEMINI.md` or `config.toml` goes,
-     so that Git shows the file: it overwrites one that it ignores without
-     asking, as on a pull. A tracked file counts as nothing left behind, since
-     no pattern hides it, but one that leads to the sidecar in the worktree is
-     reported. So is a symlink in place of `.codex/`, which the pattern does not
-     hide. Lines someone else added inside the block stay, but for one that is a
-     pattern the record lists. When nothing of the tool's is left open, `unlink`
-     removes the block's markers and keeps the remaining lines, which from then
-     on are yours and still hide those files; it names those that are patterns
-     of the tool's. Until then the markers stay while there is a line between
-     them, also when the list in the record is empty by now. Where the record
-     has no list at all, as after it was lost, `unlink` writes nothing there: it
-     only names a block that has lines, which stays, markers and all, for you to
-     remove (see [Ownership](#ownership)).
+     `GEMINI.md` that is a copy of `config.md`, as `doctor` finds one (see
+     [CLI](#cli)), or may be one when that cannot be read, as in a copy of the
+     checkout that followed the symlink, or a `settings.local.json`. That of any
+     other `GEMINI.md` or `config.toml` goes, so that Git shows the file: it
+     overwrites one that it ignores without asking, as on a pull. A tracked file
+     counts as nothing left behind, since no pattern hides it, but one that
+     leads to the sidecar in the worktree is reported. So is a symlink in place
+     of `.codex/`, which the pattern does not hide. Lines someone else added
+     inside the block stay, but for one that is a pattern the record lists. When
+     nothing of the tool's is left open, `unlink` removes the block's markers
+     and keeps the remaining lines, which from then on are yours and still hide
+     those files; it names those that are patterns of the tool's. Until then the
+     markers stay while there is a line between them, also when the list in the
+     record is empty by now. Where the record has no list at all, as after it
+     was lost, `unlink` writes nothing there: it only names a block that has
+     lines, which stays, markers and all, for you to remove (see
+     [Ownership](#ownership)).
   5. A record entry is closed only when its item is gone, was confirmed absent,
      or gave way to something that is not the tool's. A worktree whose directory
      is missing, which Git lists as `prunable`, or as `locked` if someone locked
@@ -2116,13 +2117,13 @@ recorded.
   manifest the guard cannot open, as when it is missing, does not stop it, but
   then it looks for no forbidden word and takes no remote as public. One that it
   can open, but that is not TOML or has an invalid `version`, `public` or
-  `[guard]`, stops the Git command. With no link left, it reads no manifest and
-  checks paths and names only. Where Git finds no working tree, as after
-  `core.bare` was set in a linked clone, it stops the command, since Git can
-  push from there too. It reads objects with replace refs and grafts off, and
-  lets a partial clone fetch missing objects, since refusing would stop every
-  commit that touches one. It catches accidents. Anyone, human or agent, can
-  skip it with `--no-verify`.
+  `[guard]`, stops the Git command. With no link left, it reads no manifest, and
+  looks only for paths, names and copies of `config.md`. Where Git finds no
+  working tree, as after `core.bare` was set in a linked clone, it stops the
+  command, since Git can push from there too. It reads objects with replace refs
+  and grafts off, and lets a partial clone fetch missing objects, since refusing
+  would stop every commit that touches one. It catches accidents. Anyone, human
+  or agent, can skip it with `--no-verify`.
 - **Why three stages.** `git cherry-pick` and a non-interactive `git rebase` ran
   neither `pre-commit` nor `commit-msg`, and `git commit --no-verify` skips both
   (measured: `git-hooks`). A check at commit time catches a mistake while it is
@@ -2151,7 +2152,14 @@ recorded.
   `${HOME}`, from the home directory as given and as its real path, each also as
   escaped in a JSON or TOML string; the same of the sidecars that the clone was
   linked to before (see [Ownership](#ownership)); its directory name; and each
-  word in the manifest's `guard.forbid` (for example `handoff/`). The directory
+  word in the manifest's `guard.forbid` (for example `handoff/`). Also a file
+  that is a copy of the `config.md` of one of these sidecars, under any name,
+  since your instructions need not hold any of these words. The guard compares
+  object IDs, so it finds only all of the file as it is now, or, where its lines
+  end in CRLF, that with LF, as Git stores it where an attribute says so. It
+  finds nothing when `config.md` is blank, cannot be read, or is a symlink,
+  which may lead to the project's own file. Of such a copy it tells no words
+  that its lines hold, since to allow them would not let it pass. The directory
   name comes from the verified link, not from the manifest, so each machine
   checks its own. For a name that the project holds on purpose,
   `link --allow-name` records in the clone's `.git/config` that this clone skips
@@ -2167,36 +2175,40 @@ recorded.
   a file moved as it is adds no line; a copy's lines count as added. Every file
   is read as text, binary ones included, whatever attributes or
   `core.bigFileThreshold` say, so a short word can match a binary file by
-  chance. While merging commits
-  that a remote-tracking ref of a remote matching `public` already holds, a path
-  or a line counts only if it is new against them as well: what they added is
-  out already. A remote's remote-tracking refs are the refs under
-  `refs/remotes/<remote>/`, except those of another remote whose name starts
-  with `<remote>/`. What a fetch refspec stores elsewhere, as
-  `+refs/tags/*:refs/tags/*` or a mirror does, does not count: people and their
-  commands make refs there themselves, and counting less only checks more. A
-  remote matches `public` here when its fetch URL does. A push through a remote
-  also updates its remote-tracking refs wherever its push URL points, as when
-  `origin` fetches from the project and pushes to a fork. The guard checked that
-  push, so what it moved there counts as published too; so does what was pushed
-  that way before the guard was set up, or with `--no-verify`, even to a private
-  push URL. Another remote, such as a private one, does not count, for the same
-  reason `pre-push` does not use `--not --remotes`, and neither does any remote
-  when the manifest cannot be opened or no link is left; a ref fetched before
-  `git remote set-url` pointed its remote at the public repository counts until
-  a fetch replaces or prunes it, as under `pre-push`. The merged commits come
-  from `MERGE_HEAD`, which Git writes before `commit-msg`, and at
-  `pre-merge-commit`, which comes before that, from the `GITHEAD_<object id>`
-  variables Git sets for each commit it merges (seen with Git 2.54). Nothing
-  else counts, so a merge named in an inherited environment exempts no commit. A
-  branch that is only local counts in full. A submodule's path is checked, not
-  its history. `git commit --amend` compares the index with the commit being
-  amended, not with its parent, so what that commit added is left to `pre-push`.
-  A copy of a connection item is found by the sidecar path it holds; a project's
-  own tracked `GEMINI.md` is not blocked by its name. It reads the index Git
-  passes in `GIT_INDEX_FILE`: in `git commit -a` that is a temporary index, and
-  without it the staged change was invisible (measured: `git-guard-edges`).
-  Hooks never clear Git's environment.
+  chance. Nor does `diff.algorithm` count, which would have a commit pass what
+  its push stops. A copy of a connection item is found by the sidecar path it
+  holds, or as one of `config.md`; a project's own tracked `GEMINI.md` is not
+  blocked by its name.
+  - While merging commits that a remote-tracking ref of a remote matching
+    `public` already holds, a path or a line counts only if it is new against
+    them as well: what they added is out already.
+  - A remote's remote-tracking refs are the refs under `refs/remotes/<remote>/`,
+    except those of another remote whose name starts with `<remote>/`. What a
+    fetch refspec stores elsewhere, as `+refs/tags/*:refs/tags/*` or a mirror
+    does, does not count: people and their commands make refs there themselves,
+    and counting less only checks more. A remote matches `public` here when its
+    fetch URL does.
+  - A push through a remote also updates its remote-tracking refs wherever its
+    push URL points, as when `origin` fetches from the project and pushes to a
+    fork. The guard checked that push, so what it moved there counts as
+    published too; so does what was pushed that way before the guard was set up,
+    or with `--no-verify`, even to a private push URL. Another remote, such as a
+    private one, does not count, for the same reason `pre-push` does not use
+    `--not --remotes`, and neither does any remote when the manifest cannot be
+    opened or no link is left; a ref fetched before `git remote set-url` pointed
+    its remote at the public repository counts until a fetch replaces or prunes
+    it, as under `pre-push`.
+  - The merged commits come from `MERGE_HEAD`, which Git writes before
+    `commit-msg`, and at `pre-merge-commit`, which comes before that, from the
+    `GITHEAD_<object id>` variables Git sets for each commit it merges (seen
+    with Git 2.54). Nothing else counts, so a merge named in an inherited
+    environment exempts no commit. A branch that is only local counts in full.
+  - A submodule's path is checked, not its history. `git commit --amend`
+    compares the index with the commit being amended, not with its parent, so
+    what that commit added is left to `pre-push`.
+  - The guard reads the index Git passes in `GIT_INDEX_FILE`: in `git commit -a`
+    that is a temporary index, and without it the staged change was invisible
+    (measured: `git-guard-edges`). Hooks never clear Git's environment.
 - **`commit-msg`.** The message without its comment lines. Git passes the
   file before removing them, and they name the branch and the staged files
   (measured: `git-hooks`), which may hold the name or a forbidden word. With
@@ -2566,39 +2578,45 @@ oss-sidecar --version                                      print the version
   its record; what the records of worktrees out of reach keep, `unlink` tells. A
   tracked connection path is reported as a leak, in every reachable worktree,
   when a file there or below it, in the index or at HEAD, holds the sidecar's
-  path, whatever is in the worktree and in the record: a branch can track a file
-  of its own there. As for the guard, a longer path that starts with it counts
-  too. Where Git cannot read what a tracked path holds, as in a partial clone,
-  only that item is left unchecked. It does not look at earlier commits, which
-  the guard checks before a push. Otherwise a tracked path is noted, but tracked
-  settings need attention, since nothing else gives Claude Code the sidecar.
-  What `link` or a hook moved out of a `.codex/` is noted until you delete it,
-  as the sidecar's `.state/moved/` holds it, whichever clone it is from. From a
-  linked worktree of a clone with a separate Git directory, the main checkout's
-  settings cannot be checked, which counts as not checked. Run in the sidecar,
-  it checks the sidecar alone: the manifest, `config.md`, that `.state/`, and
-  `translations/` where the manifest turns that module on, is an ignored and
-  untracked directory, uncommitted changes to `config.md` or the manifest,
-  failures in `.state/hook-errors.log`, one per line, which you delete once read
-  and which it reads only while `.state/` is such a directory, and whether what
-  it pushes to is private, as below. In a clone with no link but ownership
-  records, it reports the unfinished `unlink` and checks the guard's hooks.
-  Elsewhere it fails, unless `--global` asks only for the hook registration: for
-  each agent whose configuration directory exists, every event the snippet
-  registers, its executable, and whether the handler and its matcher still equal
-  what `setup` prints. A hook changed by hand counts as one that differs, as
-  long as its command still runs the tool for that event. A registered
-  executable that is not the one that runs `doctor` is noted, for the guard's
-  hooks too, since an older one left in another directory passes otherwise. It
-  also looks at Claude Code's `disableAllHooks` and Project instructions; a
-  disabled Antigravity entry; for Codex the hooks in `hooks.json` and in
-  `config.toml`, what is under [Weak points](#weak-points) and, where one is
-  registered, that `$SHELL -c true` exits 0 and prints nothing; and, outside a
-  clone the guard checks, the guard's hooks in the global and system Git config.
-  A hook that `hook.<name>.enabled` turns off is told apart from one that is not
-  registered, and so is an event that `hook.<event>.enabled` turns off as a
-  whole, which `git hook list` marks since Git 2.55 (source). Each module adds
-  its own checks.
+  path or is a copy of `config.md`, as the guard finds one, whatever is in the
+  worktree and in the record: a branch can track a file of its own there. A
+  tracked `GEMINI.md` of which only the version in the worktree does either is
+  told of too, and so are tracked settings that hold the path there. Such a
+  `GEMINI.md` is no copy where `config.md` is a symlink to it, or to a file of
+  the project's: one in a worktree of the same clone, which Git holds there as
+  it is. So one with changes that are not staged counts as private, and so does
+  one in another clone. As for the guard, a longer path that starts with it
+  counts too. Where Git cannot read what a tracked path holds, as in a partial
+  clone, only that item is left unchecked. It does not look at earlier commits,
+  which the guard checks before a push. Otherwise a tracked path is noted, but
+  tracked settings need attention, since nothing else gives Claude Code the
+  sidecar. What `link` or a hook moved out of a `.codex/` is noted until you
+  delete it, as the sidecar's `.state/moved/` holds it, whichever clone it is
+  from. From a linked worktree of a clone with a separate Git directory, the
+  main checkout's settings cannot be checked, which counts as not checked. Run
+  in the sidecar, it checks the sidecar alone: the manifest, `config.md`, that
+  `.state/`, and `translations/` where the manifest turns that module on, is an
+  ignored and untracked directory, uncommitted changes to `config.md` or the
+  manifest, failures in `.state/hook-errors.log`, one per line, which you delete
+  once read and which it reads only while `.state/` is such a directory, and
+  whether what it pushes to is private, as below. In a clone with no link but
+  ownership records, it reports the unfinished `unlink` and checks the guard's
+  hooks. Elsewhere it fails, unless `--global` asks only for the hook
+  registration: for each agent whose configuration directory exists, every event
+  the snippet registers, its executable, and whether the handler and its matcher
+  still equal what `setup` prints. A hook changed by hand counts as one that
+  differs, as long as its command still runs the tool for that event. A
+  registered executable that is not the one that runs `doctor` is noted, for the
+  guard's hooks too, since an older one left in another directory passes
+  otherwise. It also looks at Claude Code's `disableAllHooks` and Project
+  instructions; a disabled Antigravity entry; for Codex the hooks in
+  `hooks.json` and in `config.toml`, what is under [Weak points](#weak-points)
+  and, where one is registered, that `$SHELL -c true` exits 0 and prints
+  nothing; and, outside a clone the guard checks, the guard's hooks in the
+  global and system Git config. A hook that `hook.<name>.enabled` turns off is
+  told apart from one that is not registered, and so is an event that
+  `hook.<event>.enabled` turns off as a whole, which `git hook list` marks since
+  Git 2.55 (source). Each module adds its own checks.
 
 - **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
   push URLs name are private. The push URLs are what
@@ -2856,11 +2874,13 @@ python3 probes/compare.py check --baseline <file> <dir>...
   `codex-resume-grant-removed`, `codex-trusted-layer-reach` and
   `codex-branch-replaces-config` need a checkout Codex already trusts, passed in
   `OSS_SIDECAR_TRUSTED_CHECKOUT`, and leave linked worktrees and branches in
-  that checkout. `agy-write-untrusted` and `agy-write-untrusted-add-dir` make a
-  directory in the system temp directory, copy it into the run as
-  `untrusted-store/` and remove it; `run.py` warns if either step fails. Codex
-  scenarios also run the hooks in your `~/.codex/hooks.json`. The sessions the
-  probes start also stay in each agent's session history.
+  that checkout. The branch of `codex-branch-replaces-config` holds a commit
+  with absolute paths of your machine, so do not name a clone that you push
+  from. `agy-write-untrusted` and `agy-write-untrusted-add-dir` make a directory
+  in the system temp directory, copy it into the run as `untrusted-store/` and
+  remove it; `run.py` warns if either step fails. Codex scenarios also run the
+  hooks in your `~/.codex/hooks.json`. The sessions the probes start also stay
+  in each agent's session history.
 - `run.py` exits 0 when the scenarios ran and it wrote `conditions.json` for
   each scenario of an agent, not when they matched the expected result. Read
   each scenario's `summary.json` or `steps.json` to judge it. `conditions.json`

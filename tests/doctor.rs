@@ -1160,7 +1160,10 @@ fn a_sidecars_path_that_git_holds_is_told() {
 /// What is told of the file at `path`, which gives the sidecar away.
 fn held(fx: &Linked, path: &str) -> String {
     let path = fx.at(path);
-    format!("tracked: {path}: the index or HEAD holds the sidecar's path; take the file out")
+    format!(
+        "tracked: {path}: the index or HEAD holds the sidecar's path or a copy of its config.md; \
+         if only the index does"
+    )
 }
 
 #[test]
@@ -1187,7 +1190,7 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
     fs::remove_file(fx.at(&format!("foo/.git/objects/{dir}/{rest}"))).unwrap();
     let foo = fx.at("foo");
     let unread = format!(
-        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; Git cannot read"
+        "unchecked: {foo}/GEMINI.md: whether it gives the sidecar away is unknown; Git cannot read"
     );
     finds(&fx, 2, &[&unread]);
     let (_, found) = findings(&mut fx.command("foo", &["doctor"]));
@@ -1197,6 +1200,152 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
     ] {
         assert!(found.contains(&ok), "{found:?}");
     }
+}
+
+#[test]
+fn a_copy_of_the_config_in_the_projects_file_is_told() {
+    let fx = unlinked();
+    let gemini = fx.at("foo/GEMINI.md");
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.commit("a");
+    link(&fx, "foo-local");
+    let theirs = format!("note: {gemini}: the project tracks it, so link writes nothing");
+    finds(&fx, 0, &[&theirs]);
+
+    // In the worktree alone, and then in Git, too.
+    put(&gemini, "rules\n");
+    let leads = format!(
+        "tracked: {gemini}: Git tracks it, and it holds the sidecar's path or a copy of its \
+         config.md, so take that out"
+    );
+    finds(&fx, 1, &[&leads]);
+    fx.stage("GEMINI.md", "rules\n");
+    finds(&fx, 1, &[&held(&fx, "foo/GEMINI.md")]);
+    put(&gemini, "theirs\n");
+    finds(&fx, 1, &[&held(&fx, "foo/GEMINI.md")]);
+
+    // All of it, not a part.
+    fx.stage("GEMINI.md", "rules\nof theirs\n");
+    finds(&fx, 0, &[&theirs]);
+}
+
+#[test]
+fn a_copy_of_what_the_project_says_itself_is_none_of_the_sidecars() {
+    let fx = unlinked();
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.stage("AGENTS.md", "theirs\n");
+    let config = fx.at("foo-local/config.md");
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/AGENTS.md", &config).unwrap();
+    fx.commit_sidecar("theirs");
+    link(&fx, "foo-local");
+    let gemini = fx.at("foo/GEMINI.md");
+    let theirs = format!("note: {gemini}: the project tracks it, so link writes nothing");
+    let path_only = format!("path-only: {config}: it is a symlink");
+    finds(&fx, 1, &[&theirs, &path_only]);
+
+    // From another worktree, too.
+    fx.commit("a");
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "../wt"]);
+    link(&fx, "foo-local");
+    let wt = fx.at("wt/GEMINI.md");
+    let theirs_in_wt = format!("note: {wt}: the project tracks it, so link writes nothing");
+    finds(&fx, 1, &[&theirs, &theirs_in_wt, &path_only]);
+
+    // Whatever line ends the worktree has.
+    fx.stage(".gitattributes", "*.md text eol=crlf\n");
+    fx.commit("b");
+    for name in ["foo/AGENTS.md", "foo/GEMINI.md"] {
+        put(&fx.at(name), "theirs\r\n");
+    }
+    finds(&fx, 1, &[&theirs, &theirs_in_wt, &path_only]);
+}
+
+#[test]
+fn a_copy_of_a_private_file_that_config_md_leads_to_is_told() {
+    let fx = unlinked();
+    fx.stage("AGENTS.md", "theirs\n");
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.commit("a");
+    link(&fx, "foo-local");
+    let config = fx.at("foo-local/config.md");
+    let gemini = fx.at("foo/GEMINI.md");
+    let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
+    fx.clone("dotfiles", None);
+    // Even once Git holds the copy, at the same path or not.
+    for name in ["AGENTS.md", "GEMINI.md"] {
+        let private = fx.at(&format!("dotfiles/{name}"));
+        put(&private, "private\n");
+        fx.git(&["-C", "dotfiles", "add", name]);
+        fs::remove_file(&config).unwrap();
+        symlink(&private, &config).unwrap();
+        fx.stage("GEMINI.md", "private\n");
+        for ours in ["theirs\n", "private\n"] {
+            fx.stage("AGENTS.md", ours);
+            let (_, found) = wrong(&fx, "foo");
+            let told = found.iter().any(|line| line.starts_with(&leads));
+            assert!(told, "{name} {ours}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_of_an_untracked_file_in_another_worktree_is_told() {
+    let fx = unlinked();
+    fx.commit("a");
+    let config = fx.at("foo-local/config.md");
+    put(&fx.at("foo/GEMINI.md"), "private\n");
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/GEMINI.md", &config).unwrap();
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "../wt"]);
+    fx.run("foo-local", &["link", "../foo"]);
+    let gemini = fx.at("wt/GEMINI.md");
+    fs::remove_file(&gemini).ok();
+    put(&gemini, "private\n");
+    fx.git(&["-C", "wt", "add", "-f", "GEMINI.md"]);
+    let (_, found) = wrong(&fx, "wt");
+    let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
+    let told = found.iter().any(|line| line.starts_with(&leads));
+    assert!(told, "{found:?}");
+}
+
+#[test]
+fn a_copy_with_other_line_ends_is_told() {
+    let fx = unlinked();
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.commit("a");
+    put(&fx.at("foo-local/config.md"), "one\r\ntwo\r\n");
+    fx.commit_sidecar("b");
+    link(&fx, "foo-local");
+    let gemini = fx.at("foo/GEMINI.md");
+    put(&gemini, "one\ntwo\n");
+    let leads = format!("tracked: {gemini}: Git tracks it, and it holds");
+    finds(&fx, 1, &[&leads]);
+}
+
+#[test]
+fn what_leads_to_the_sidecar_in_the_projects_settings_is_told() {
+    let fx = unlinked();
+    fx.stage(".claude/settings.local.json", "{}\n");
+    fx.commit("a");
+    let (code, out, err) = fx.run("foo-local", &["link", "../foo"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let settings = fx.at(SETTINGS);
+    let theirs = format!("tracked: {settings}: the project tracks it, so link does not add");
+    finds(&fx, 1, &[&theirs]);
+    let store = fx.at("foo-local");
+    let leak = format!("{{\"additionalDirectories\": [\"{store}\"]}}\n");
+    put(&settings, &leak);
+    let holds = "the project tracks it, and it holds the sidecar's path in the worktree";
+    finds(&fx, 1, &[&format!("tracked: {settings}: {holds}")]);
+    put(&settings, "{}\n");
+
+    // Also where Claude Code does not read them.
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "../wt"]);
+    fx.run("foo-local", &["link", "../foo"]);
+    let other = fx.at("wt/.claude/settings.local.json");
+    put(&other, &leak);
+    finds(&fx, 1, &[&format!("tracked: {other}: {holds}"), &theirs]);
 }
 
 #[test]

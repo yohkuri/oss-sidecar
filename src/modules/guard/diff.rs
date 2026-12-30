@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::str;
 
-use super::policy::{Word, first_in};
+use super::policy::{Policy, Word, first_in};
 use super::{Problem, Result, Stop};
 use crate::git::{Call, Git};
 
@@ -13,15 +13,19 @@ use crate::git::{Call, Git};
 /// `--text` reads every file as text, so no attribute and no size passes
 /// one off as binary. A renamed file counts as a new path but adds no line;
 /// a copy's lines count as added.
-const OPTIONS: [&str; 14] = [
+const OPTIONS: [&str; 16] = [
     "--raw",
     "--patch",
     "-z",
+    "--no-abbrev",
     "--text",
     "--find-renames",
     "--unified=0",
     "--no-color",
     "--no-ext-diff",
+    // Else diff.algorithm decides which lines count as added, and a commit
+    // could pass what the push of it stops.
+    "--diff-algorithm=myers",
     "--no-textconv",
     "--ignore-submodules=none",
     "--submodule=short",
@@ -78,6 +82,8 @@ pub fn of_commit(git: &Git, top: &str, base: Option<&str>, id: &str) -> Result<V
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Place<'d> {
     Path(&'d [u8]),
+    /// A file's whole content, by its object ID.
+    Content(&'d [u8]),
     /// A file, as the patch writes its name, and a line of the new version.
     Line(&'d [u8], usize),
 }
@@ -90,13 +96,22 @@ fn read(output: &[u8]) -> Option<Vec<(Place<'_>, &[u8])>> {
     // `:<mode> <mode> <id> <id> <status>`, then a path or, for a rename, two
     while let Some(entry) = rest.strip_prefix(b":") {
         let (about, after) = cut(entry, 0)?;
-        let status = about.rsplit(|&b| b == b' ').next()?.first()?;
+        let about: Vec<&[u8]> = about.split(|&b| b == b' ').collect();
+        let [_, _, old, new, status] = about[..] else {
+            return None;
+        };
+        let status = status.first()?;
         let (mut path, mut after) = cut(after, 0)?;
         if matches!(status, b'R' | b'C') {
             (path, after) = cut(after, 0)?;
         }
-        if matches!(status, b'A' | b'R' | b'C') {
+        let new_path = matches!(status, b'A' | b'R' | b'C');
+        if new_path {
             added.push((Place::Path(path), path));
+        }
+        // Not where only the mode is new.
+        if new_path || old != new {
+            added.push((Place::Content(path), new));
         }
         rest = after;
     }
@@ -165,10 +180,25 @@ fn unreadable() -> Stop {
 pub struct Matches<'d, 'w>(Vec<(Place<'d>, &'w Word)>);
 
 impl<'d, 'w> Matches<'d, 'w> {
-    pub fn find(output: &'d [u8], words: &'w [Word]) -> Result<Matches<'d, 'w>> {
-        let added = read(output).ok_or_else(unreadable)?.into_iter();
-        let found = added.filter_map(|(place, text)| Some((place, first_in(words, text)?)));
-        Ok(Matches(found.collect()))
+    /// Of a file that is a copy, what its lines hold is left out: to allow a
+    /// word would not let it pass.
+    pub fn find(output: &'d [u8], policy: &'w Policy) -> Result<Matches<'d, 'w>> {
+        let mut copies = HashSet::new();
+        let mut found = Vec::new();
+        // The contents come before the lines.
+        for (place, text) in read(output).ok_or_else(unreadable)? {
+            let word = match place {
+                Place::Path(_) => first_in(&policy.words, text),
+                Place::Content(file) => {
+                    let copy = policy.copies.iter().find(|copy| copy.is_object(text));
+                    copy.inspect(|_| _ = copies.insert(file))
+                }
+                Place::Line(file, _) if copies.contains(file) => None,
+                Place::Line(..) => first_in(&policy.words, text),
+            };
+            found.extend(word.map(|word| (place, word)));
+        }
+        Ok(Matches(found))
     }
 
     /// Leaves only what another comparison, to the same new version, adds as
@@ -189,6 +219,7 @@ impl<'d, 'w> Matches<'d, 'w> {
         let problem = |(place, word): &(Place, &Word)| {
             word.found(&match place {
                 Place::Path(path) => format!("{of}{} (path)", String::from_utf8_lossy(path)),
+                Place::Content(path) => format!("{of}{}", String::from_utf8_lossy(path)),
                 Place::Line(file, at) => format!("{of}{}:{at}", String::from_utf8_lossy(file)),
             })
         };
@@ -205,6 +236,7 @@ mod tests {
             let text = String::from_utf8_lossy(text);
             match place {
                 Place::Path(_) => format!("path {text}"),
+                Place::Content(path) => format!("{} is {text}", String::from_utf8_lossy(path)),
                 Place::Line(file, at) => format!("{}:{at} {text}", String::from_utf8_lossy(file)),
             }
         };
@@ -213,15 +245,19 @@ mod tests {
 
     #[test]
     fn hunks_are_read_by_their_counts() {
-        let output = ":100644 100644 a b M\0a b.txt\0:100644 100644 a b R090\0old\0new\0\
+        let output = ":100644 100644 a b M\0a b.txt\0:100644 100755 a a M\0run\0\
+            :100644 100644 a b R090\0old\0new\0\
             :000000 100644 0 b A\0c\0\0diff --git a/a b.txt b/a b.txt\n\
             --- a/a b.txt\t\n+++ b/a b.txt\t\n\
             @@ -1,2 +1 @@ x\n--- one\n-two\n+++ b/fake\n\
             @@ -9 +8,3 @@\n-y\n+@@ -1 +1 @@\n+\0z\n+w\n\\ No newline at end of file\n\
             diff --git a/c b/c\n--- /dev/null\n+++ b/c\n@@ -0,0 +1 @@\n+c\n";
         let want = [
+            "a b.txt is b",
             "path new",
+            "new is b",
             "path c",
+            "c is b",
             "a b.txt:1 ++ b/fake",
             "a b.txt:8 @@ -1 +1 @@",
             "a b.txt:9 \0z",
@@ -242,7 +278,7 @@ mod tests {
     #[test]
     fn context_is_passed_over() {
         let output = ":1 1 a b M\0f\0\0+++ b/f\n@@ -4,3 +4,4 @@\n one\n+two\n\n four\n";
-        assert_eq!(added(output).unwrap(), ["f:5 two"]);
+        assert_eq!(added(output).unwrap(), ["f is b", "f:5 two"]);
     }
 
     #[test]

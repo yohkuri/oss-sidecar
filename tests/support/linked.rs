@@ -134,6 +134,12 @@ impl Linked {
         self.git(&[&IDENTITY[..], &commit].concat());
     }
 
+    /// Writes the file `path` of the checkout and stages it, ignored or not.
+    pub fn stage(&self, path: &str, text: impl AsRef<[u8]>) {
+        put(&self.at(&format!("foo/{path}")), text);
+        self.git(&["-C", "foo", "add", "-f", "--", path]);
+    }
+
     /// Commits what is staged in the checkout, whatever the guard says.
     pub fn commit(&self, message: &str) {
         let args = ["-C", "foo", "commit", "-q", "--no-verify", "--allow-empty"];

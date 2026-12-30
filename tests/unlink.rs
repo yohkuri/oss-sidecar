@@ -355,6 +355,82 @@ fn a_copy_in_place_of_the_projects_file_is_told_as_one() {
 }
 
 #[test]
+fn a_copy_of_a_private_file_in_the_checkout_stays_hidden() {
+    let fx = Fresh::new();
+    let (config, gemini) = (fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md"));
+    fx.stage(".gitignore", "/CLAUDE.local.md\n");
+    fx.commit("a");
+    fs::rename(&config, fx.at("foo/CLAUDE.local.md")).unwrap();
+    symlink("../foo/CLAUDE.local.md", &config).unwrap();
+    assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+    fs::remove_file(&gemini).unwrap();
+    // As a hard link, too, it is not the file that config.md leads to.
+    fs::hard_link(fx.at("foo/CLAUDE.local.md"), &gemini).unwrap();
+    let ran = fx.unlink("foo", &["--dry-run"]);
+    ran.says("left", &["GEMINI.md", "do not add it to Git"]);
+    fs::remove_file(&gemini).unwrap();
+    fs::copy(&config, &gemini).unwrap();
+    let ran = fx.unlink("foo", &[]);
+    ran.says("left", &["GEMINI.md", "do not add it to Git"]);
+    assert_eq!(fx.untracked("foo"), "");
+}
+
+#[test]
+fn the_projects_file_is_no_copy_in_a_checkout_without_a_remote() {
+    let fx = Fresh::new();
+    fx.git(&["-C", "foo", "remote", "remove", "origin"]);
+    let config = fx.at("foo-local/config.md");
+    fx.stage("AGENTS.md", "theirs\n");
+    fx.stage("GEMINI.md", "theirs\n");
+    fx.commit("a");
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/AGENTS.md", &config).unwrap();
+    assert_eq!(fx.link("foo-local", &["../foo"]).code, Some(0));
+    let ran = fx.unlink("foo", &[]);
+    assert!(
+        !ran.lines.iter().any(|(state, _)| state == "left"),
+        "{ran:?}"
+    );
+}
+
+#[test]
+fn a_copy_that_git_holds_in_the_projects_file_stops_it() {
+    let fx = tracked_gemini();
+    let gemini = fx.at("foo/GEMINI.md");
+    fx.stage("GEMINI.md", fx.read("foo-local/config.md"));
+    put(&gemini, "theirs\n");
+    let (config, record) = (fx.config(), fx.record());
+    let stops = || {
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("tracked", &[&gemini, "a copy of its config.md"]);
+        ran.says("kept", &["nothing was changed"]);
+        assert_eq!((fx.config(), fx.record()), (config.clone(), record.clone()));
+    };
+    stops();
+    assert_eq!(fx.guard(), Some(1));
+    // At HEAD alone.
+    fx.commit("copy");
+    fx.stage("GEMINI.md", "theirs\n");
+    stops();
+    fx.commit("theirs");
+    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+    assert!(!fx.has_record());
+}
+
+#[test]
+fn a_copy_that_git_holds_in_another_items_place_stops_it() {
+    for item in [".codex/config.toml", SETTINGS] {
+        let fx = Fresh::linked();
+        fx.stage(item, fx.read("foo-local/config.md"));
+        let ran = fx.unlink("foo", &[]);
+        assert_eq!(ran.code, Some(1), "{ran:?}");
+        ran.says("tracked", &[item, "a copy of its config.md"]);
+        ran.says("kept", &["nothing was changed"]);
+    }
+}
+
+#[test]
 fn a_config_that_is_a_fifo_is_not_waited_for() {
     let fx = Fresh::linked();
     let (config, gemini) = (fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md"));
@@ -1248,6 +1324,18 @@ fn stash_entries_that_would_bring_a_connection_file_back_are_told() {
         &["stash@{1} holds GEMINI.md", "popping it brings them back"],
     );
     ran.says("stash", &["stash@{0}", ".codex/config.toml", SETTINGS]);
+}
+
+#[test]
+fn a_stash_of_a_symlink_in_place_of_codex_is_told() {
+    let fx = Fresh::linked();
+    fx.commit("a");
+    fs::remove_dir_all(fx.at("foo/.codex")).unwrap();
+    symlink(fx.at("foo-local"), fx.at("foo/.codex")).unwrap();
+    fx.git(&["-C", "foo", "stash", "push", "--all", "-q"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("stash", &["stash@{0} holds", ".codex"]);
 }
 
 #[test]

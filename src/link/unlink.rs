@@ -8,8 +8,9 @@ use std::fmt;
 use std::io::{self, ErrorKind};
 
 use super::connect::{
-    AmongTheirs, IN_PLACE, LEADS, UNKNOWN, among_theirs, gives_away, hidden, leads_to_sidecar,
-    remove_codex, remove_config, report_settings, settings_failed,
+    AmongTheirs, IN_PLACE, LEADS, TRACKED_LEAD, TRACKED_SETTINGS, UNKNOWN, among_theirs,
+    gives_away, hidden, leads_to_sidecar, remove_codex, remove_config, report_settings,
+    settings_failed,
 };
 use super::{Checkout, Reach, astray, away};
 use crate::approval::{self, OWN, SCRIPTS};
@@ -18,7 +19,7 @@ use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::fsx::{Component, Dir, path_kind, same_path};
-use crate::git::{self, Git, NoWorktree};
+use crate::git::{self, Git, NoWorktree, at_or_below};
 use crate::ownership::{self, CHECK_PATH, Codex, Gemini, Record, Records};
 use crate::prelude::STORE_KEY;
 use crate::report::{Action, Report};
@@ -28,12 +29,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// The tool's keys in the clone's Git config: the link, and what goes with
 /// it.
 const KEYS: &str = r"^oss-sidecar\.";
-
-/// What to do about a file that the project tracks, once it leads to the
-/// sidecar in the worktree.
-const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's path or a copy of its \
-                            config.md, so take that out of it, or restore the project's own, \
-                            before you commit it";
 
 /// A worktree whose directory is there and is that worktree.
 struct Tree {
@@ -215,9 +210,9 @@ fn reachable(
     Ok(found)
 }
 
-/// Whether Git holds the sidecar's path where the tool writes in one of
-/// `trees`, as [`gives_away`] has it: also where no record lists the item,
-/// which let go of it on another branch, or for a file of the project's.
+/// Whether Git gives a sidecar away where the tool writes in one of `trees`,
+/// as [`gives_away`] has it: also where no record lists the item, which let go
+/// of it on another branch, or for a file of the project's.
 fn leaked(git: &Git, trees: &[Tree], stores: &[&str], report: &mut Report) -> bool {
     let mut leaked = false;
     for tree in trees {
@@ -475,14 +470,12 @@ impl Unlinking<'_> {
         if matches!(found, Ok(Standing::Tracked)) {
             // The project's own, a rule against editing `.codex/` included,
             // but for the sidecar's path. The user's entries may be in it too.
-            match leads_to_sidecar(top, settings::PATH, self.stores) {
+            match leads_to_sidecar(self.git, top, settings::PATH, self.stores) {
                 // Nothing of the tool's is in it, so the record lets go of it.
                 Ok(false) => return Ok(None),
                 Ok(true) => {
-                    let why = "the project tracks it, and it holds the sidecar's path in the \
-                               worktree, though not in Git; take that out of it, and leave your \
-                               own entries there, then unlink again";
-                    self.report.problem("kept", format!("{path}: {why}"));
+                    let why = format!("{path}: {TRACKED_SETTINGS}, then unlink again");
+                    self.report.problem("kept", why);
                 }
                 Err(e) => _ = self.failed(&path, e),
             }
@@ -641,7 +634,7 @@ impl Unlinking<'_> {
         }
         let mut leading = BTreeSet::new();
         for path in present.iter().copied() {
-            match leads_to_sidecar(&top, path, self.stores) {
+            match leads_to_sidecar(self.git, &top, path, self.stores) {
                 Ok(true) => _ = leading.insert(path),
                 Ok(false) => {}
                 Err(e) => {
@@ -651,10 +644,14 @@ impl Unlinking<'_> {
             }
         }
         // Put there in place of the project's own, and no record's to tell of.
-        for path in [gemini::PATH, settings::PATH] {
+        let items = [
+            (gemini::PATH, TRACKED_LEAD),
+            (settings::PATH, TRACKED_SETTINGS),
+        ];
+        for (path, why) in items {
             if tracked.contains(&path) && leading.contains(path) {
                 let at = join(&top, path);
-                self.report.add("left", format!("{at}: {TRACKED_LEAD}"));
+                self.report.add("left", format!("{at}: {why}"));
             }
         }
         // Beside files of the project's, where only the file may be the user's,
@@ -723,8 +720,9 @@ impl Unlinking<'_> {
 /// Reports the stash entries that would bring a connection file back, but
 /// not those that change one of the project's own.
 fn stashed(git: &Git, top: &str, report: &mut Report) {
-    let connection = |path: &String| {
-        path == gemini::PATH || path == settings::PATH || path.starts_with(codex::PATH)
+    let connection = |name: &String| {
+        let mut items = standing::ITEMS.iter();
+        items.any(|paths| at_or_below(name, paths.item, false))
     };
     let found = git.stash_refs(top).and_then(|refs| {
         let mut found = Vec::new();

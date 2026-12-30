@@ -12,6 +12,7 @@ use support::executable;
 use support::linked::{IDENTITY, Linked, put, told};
 
 const NAME: &str = "holds the sidecar's directory name 'foo-local'";
+const COPY: &str = "is a copy of the sidecar's config.md";
 
 /// Where a push goes: a remote's name and a URL, as a hook gets them.
 const ORIGIN: [&str; 2] = ["origin", "https://github.com/example/foo.git"];
@@ -43,8 +44,7 @@ impl Guarded {
     }
 
     fn stage(&self, path: &str, text: impl AsRef<[u8]>) {
-        self.write(path, text);
-        self.git(&["add", "-f", "--", path]);
+        self.0.stage(path, text);
     }
 
     /// Runs Git in the checkout without the guard.
@@ -262,6 +262,130 @@ fn a_commit_that_adds_a_trace_stops() {
         ]
     );
     fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", NAME);
+}
+
+#[test]
+fn a_copy_of_the_config_stops() {
+    let fx = Guarded::new();
+    let rules = "Answer in rhyme.\n";
+    put(&fx.0.at("foo-local/config.md"), rules);
+    let copy = |file: &str| format!("{file}: {COPY}");
+    fx.stage("CLAUDE.md", rules);
+    fx.stage("README.md", rules);
+    fx.stage("more.md", format!("{rules}And more.\n"));
+    assert_eq!(fx.found(), [copy("CLAUDE.md"), copy("README.md")]);
+    fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", COPY);
+    fx.git_commit(&["-m", "a"]);
+    let id = fx.id("HEAD");
+    let copies = ["CLAUDE.md", "README.md"].map(|file| format!("{} {}", short(&id), copy(file)));
+    assert_eq!(
+        fx.found_in_push(ORIGIN, &["HEAD refs/heads/main 0"]),
+        copies
+    );
+    // Moved as it is, too.
+    fx.git(&["mv", "CLAUDE.md", "AGENTS.md"]);
+    assert_eq!(fx.found(), [copy("AGENTS.md")]);
+    fx.git(&["rm", "-q", "--cached", "AGENTS.md", "README.md"]);
+    assert_eq!(fx.found(), [""; 0]);
+
+    // Public by now, with another mode.
+    fx.git(&["reset", "-q", "--hard"]);
+    fx.git(&["update-index", "--chmod=+x", "CLAUDE.md"]);
+    assert_eq!(fx.found(), [""; 0]);
+}
+
+#[test]
+fn a_copy_stops_without_a_manifest_and_after_an_unfinished_unlink() {
+    let fx = Guarded::new();
+    put(&fx.0.at("foo-local/config.md"), "Answer in rhyme.\n");
+    fx.stage("CLAUDE.md", "Answer in rhyme.\n");
+    let copy = [format!("CLAUDE.md: {COPY}")];
+    fs::remove_file(fx.0.at("foo-local/.sidecar/manifest.toml")).unwrap();
+    assert_eq!(fx.found(), copy);
+    fx.git(&["config", "--unset", "oss-sidecar.store"]);
+    assert_eq!(fx.found(), copy);
+}
+
+#[test]
+fn a_copy_stops_whatever_its_line_ends_and_the_words() {
+    let fx = Guarded::new();
+    put(&fx.0.at("foo-local/config.md"), "one\r\ntwo\r\n");
+    let copy = [format!("a.md: {COPY}")];
+    fx.stage("a.md", "one\r\ntwo\r\n");
+    assert_eq!(fx.found(), copy);
+    // Its object ID as a word takes nothing away, nor is a word in it told of,
+    // which would not let it pass.
+    let id = fx.id(":a.md");
+    fx.0.manifest(1, &format!("[guard]\nforbid = [\"{id}\", \"two\"]\n"));
+    let said = fx.said(&mut fx.guard(&["pre-commit"]));
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[1].ends_with("Remove them"), "{said:?}");
+    // As Git stores it.
+    fx.write(".gitattributes", "*.md text eol=lf\n");
+    fx.git(&["add", "--renormalize", "a.md"]);
+    assert_ne!(fx.id(":a.md"), id);
+    assert_eq!(fx.found(), copy);
+}
+
+#[test]
+fn a_copy_of_an_earlier_sidecars_config_stops() {
+    let fx = Guarded::new();
+    let earlier = fx.0.at("earlier");
+    let record = format!(
+        r#"{{"version": 2, "store": "{}", "earlier": ["{earlier}"]}}"#,
+        fx.store()
+    );
+    fx.record(&record);
+    put(&format!("{earlier}/config.md"), "Answer in rhyme.\n");
+    fx.stage("CLAUDE.md", "Answer in rhyme.\n");
+    assert_eq!(fx.found(), [format!("CLAUDE.md: {COPY}")]);
+}
+
+#[test]
+fn a_config_that_says_nothing_or_is_the_projects_own_is_not_looked_for() {
+    let fx = Guarded::new();
+    let config = fx.0.at("foo-local/config.md");
+    for nothing in ["", "\n"] {
+        fs::write(&config, nothing).unwrap();
+        fx.stage("empty.txt", nothing);
+        assert_eq!(fx.found(), [""; 0]);
+    }
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/AGENTS.md", &config).unwrap();
+    fx.stage("AGENTS.md", "theirs\n");
+    assert_eq!(fx.found(), [""; 0]);
+}
+
+#[test]
+fn a_word_is_not_looked_for_in_an_object_id() {
+    let fx = Guarded::new();
+    fx.stage("a.txt", "text\n");
+    let id = fx.id(":a.txt");
+    fx.0.manifest(1, &format!("[guard]\nforbid = [\"{}\"]\n", &id[..4]));
+    assert_eq!(fx.found(), [""; 0]);
+}
+
+/// Another algorithm takes other lines of the same change for the added ones.
+#[test]
+fn the_users_diff_algorithm_changes_nothing() {
+    let fx = Guarded::new();
+    fx.0.manifest(1, "[guard]\nforbid = [\"plans/\"]\n");
+    fx.stage("a.txt", "a\na\nplans/page\nb\nb\n");
+    fx.git_commit(&["-m", "before"]);
+    fx.stage("a.txt", "b\nb\nplans/page\na\na\n");
+    let want = ["a.txt:3: holds the forbidden word 'plans/'"];
+    assert_eq!(fx.found(), want);
+    for algorithm in ["patience", "histogram", "minimal"] {
+        fx.git(&["config", "diff.algorithm", algorithm]);
+        assert_eq!(fx.found(), want, "{algorithm}");
+    }
+    // One for some files only, and the push, which compares by another command.
+    fx.git(&["config", "diff.words.algorithm", "patience"]);
+    fx.stage(".gitattributes", "*.txt diff=words\n");
+    assert_eq!(fx.found(), want);
+    fx.git_commit(&["-m", "after"]);
+    let pushed = fx.found_in_push(ORIGIN, &["HEAD refs/heads/main HEAD~1"]);
+    assert_eq!(pushed, [format!("{} {}", short(&fx.id("HEAD")), want[0])]);
 }
 
 #[test]
@@ -758,9 +882,11 @@ fn every_commit_to_be_pushed_is_checked() {
         &format!("{} docs/foo-local.md (path): {NAME}", short(&b)),
         &format!("{} a.txt:1: {NAME}", short(&a)),
         "pre-push stopped: the push would carry the sidecar's traces into the public \
-         repository. For a ref, push to another name; for a commit or a tag, rewrite it and each \
-         tag that names it, since a later commit that removes them leaves them in the history, \
-         or, if the directory name is meant to be public, run oss-sidecar link --allow-name",
+         repository. For a ref, push to another name; for a commit that is public already, fetch \
+         from the public repository's remote, which counts only while oss-sidecar doctor finds the \
+         link in order; for another commit or a tag, rewrite it and each tag that names it, since \
+         a later commit that removes them leaves them in the history, or, if the directory name \
+         is meant to be public, run oss-sidecar link --allow-name",
     ];
     assert_eq!(said, want);
     // A root commit is checked whole.

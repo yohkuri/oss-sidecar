@@ -119,13 +119,13 @@ impl Git<'_> {
     }
 
     /// The files at `path` or below it, in any case, whose content in the
-    /// index or at HEAD of the worktree at `top` holds one of `texts`, and the
-    /// symlinks there that lead to it. One that Git cannot read is an error.
+    /// index or at HEAD of the worktree at `top` is as `wanted` says, which for
+    /// a symlink gets where it leads. One that Git cannot read is an error.
     pub fn committed_with(
         &self,
         top: &str,
         path: &str,
-        texts: &[&str],
+        wanted: impl Fn(&[u8]) -> bool,
     ) -> Result<Vec<String>, Error> {
         let spec = in_any_case(path);
         let listed = |args: &[&str]| -> Result<String, Error> {
@@ -164,9 +164,7 @@ impl Git<'_> {
             }
         }
         let ids = blobs.iter().map(|(_, id)| id.clone());
-        let held = self.blobs(top, ids, None, |blob| {
-            blob.map(|data| texts.iter().any(|text| holds(data, text)))
-        })?;
+        let held = self.blobs(top, ids, None, |blob| blob.map(&wanted))?;
         let mut found = Vec::new();
         for ((name, id), held) in blobs.into_iter().zip(held) {
             match held {
@@ -281,7 +279,8 @@ fn in_any_case(path: &str) -> String {
     format!(":(icase){}", path.trim_end_matches('/'))
 }
 
-fn at_or_below(name: &str, path: &str, ignore_case: bool) -> bool {
+/// Whether `name` is `path`, which may end in a slash, or below it.
+pub fn at_or_below(name: &str, path: &str, ignore_case: bool) -> bool {
     if ignore_case {
         let [name, path] = [name, path].map(str::to_ascii_lowercase);
         return at_or_below(&name, &path, false);
@@ -342,7 +341,8 @@ mod tests {
     #[test]
     fn what_the_index_and_head_hold_is_read() {
         let fx = Fixture::repo();
-        let with = |path| fx.git().committed_with(fx.path(), path, &["/p/foo-local"]);
+        let wanted = |data: &[u8]| holds(data, "/p/foo-local");
+        let with = |path| fx.git().committed_with(fx.path(), path, wanted);
         assert_eq!(with("GEMINI.md").unwrap(), [""; 0]);
         fs::create_dir(fx.dir.at(".codex")).unwrap();
         symlink("/p/foo-local/config.md", fx.dir.at("Gemini.md")).unwrap();

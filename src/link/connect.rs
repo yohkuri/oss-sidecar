@@ -3,6 +3,7 @@
 //! "Linking" in docs/design.md. `doctor` finds the worktrees, and tells of
 //! some things, as this does.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -47,6 +48,18 @@ const TRACKED: &str = "the project tracks it, so nothing is written there";
 /// file of its own at.
 pub(crate) const IN_PLACE: &str = "the project tracks it, but what the tool wrote is in the \
                                    worktree in its place; git restore puts the project's back";
+
+/// What to do about a file that the project tracks, once it leads to the
+/// sidecar in the worktree.
+pub(crate) const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's path or a copy \
+                                       of its config.md, so take that out of it, or restore the \
+                                       project's own, before you commit it";
+
+/// [`TRACKED_LEAD`] for the settings, which may hold the user's own entries.
+pub(crate) const TRACKED_SETTINGS: &str = "the project tracks it, and it holds the sidecar's path \
+                                           in the worktree, though not in Git; take that out of \
+                                           it, and leave your own entries there, or, if it is \
+                                           a symlink, restore the project's own";
 
 /// What to add on something of the user's that leads to the sidecar.
 pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to Git";
@@ -322,13 +335,13 @@ pub(crate) fn unhidden(
                 (gemini::PATH, Standing::Shown) => {
                     let found = gemini::inspect(&tree.top, record.gemini.as_ref(), store);
                     matches!(found, Ok(gemini::State::Foreign))
-                        && !names_sidecar(&tree.top, gemini::PATH, &stores)
+                        && !names_sidecar(git, &tree.top, gemini::PATH, &stores)
                 }
                 (codex::PATH, Standing::Shown) => {
                     let found = codex::inspect(&tree.top, record.codex.as_ref(), store);
                     matches!(found, Ok(codex::State::Foreign))
                         && codex::has_config(&tree.top)
-                        && !names_sidecar(&tree.top, codex::PATH, &stores)
+                        && !names_sidecar(git, &tree.top, codex::PATH, &stores)
                 }
                 (codex::PATH, Standing::Tracked) => config_beside_theirs(git, &tree.top, &stores)?,
                 // The user's own settings, too, are for this machine alone.
@@ -359,7 +372,7 @@ fn config_beside_theirs(
     // Of what is in a submodule, the clone's patterns hide nothing, and Git
     // fails when asked from outside.
     let submodule = in_repository(&join(top, codex::NAME)).unwrap_or(false);
-    if submodule || !codex::has_config(top) || names_sidecar(top, codex::PATH, stores) {
+    if submodule || !codex::has_config(top) || names_sidecar(git, top, codex::PATH, stores) {
         return Ok(false);
     }
     Ok(standing(git, top, standing::CODEX_CONFIG)? == Standing::Shown)
@@ -368,12 +381,16 @@ fn config_beside_theirs(
 /// The sidecars that what is in the clone may lead to: that at `store`, and
 /// those that the clone's record names.
 pub(crate) fn stores<'a>(records: &'a Records, store: &'a str) -> Vec<&'a str> {
-    records.common().stores().chain([store]).collect()
+    let mut stores: Vec<&str> = records.common().stores().collect();
+    if !stores.contains(&store) {
+        stores.push(store);
+    }
+    stores
 }
 
 /// [`leads_to_sidecar`], but not where that is unknown.
-fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
-    leads_to_sidecar(top, path, stores).unwrap_or(false)
+fn names_sidecar(git: &Git, top: &str, path: &str, stores: &[&str]) -> bool {
+    leads_to_sidecar(git, top, path, stores).unwrap_or(false)
 }
 
 /// Whether what is at the item's `path` in the worktree at `top`, though not
@@ -381,7 +398,12 @@ fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
 /// does. So does a `GEMINI.md` with all that the sidecar's `config.md` holds:
 /// a copy of the checkout may have followed the symlink. An error is one that
 /// keeps the file from being read.
-pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Result<bool> {
+pub(crate) fn leads_to_sidecar(
+    git: &Git,
+    top: &str,
+    path: &str,
+    stores: &[&str],
+) -> io::Result<bool> {
     let paths = match path {
         // The directory may be the symlink.
         codex::PATH => &[codex::NAME, codex::CONFIG_PATH][..],
@@ -400,23 +422,44 @@ pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
     if stores.iter().any(|store| holds(&data, store)) {
         return Ok(true);
     }
-    if path != gemini::PATH || data.is_empty() {
+    if path != gemini::PATH || data.trim_ascii().is_empty() {
         return Ok(false);
     }
     let mut unread = None;
-    for theirs in stores.iter().map(|store| gemini::target(store)) {
-        // Of a sidecar whose file is the checkout's own, it is no copy.
-        if Path::new(&theirs).is_symlink() && same_path(&theirs, &join(top, path)).unwrap_or(false)
-        {
-            continue;
-        }
+    for store in stores {
+        let theirs = gemini::target(store);
         match holds_just(&theirs, &data) {
+            Ok(true) if is_theirs(git, top, &theirs, &data) => {}
             Ok(true) => return Ok(true),
+            // With other line ends, as the guard finds one.
+            Ok(false) if gemini::copies(store).contains(&data) => return Ok(true),
             Ok(false) => {}
             Err(e) => unread = Some(io::Error::new(e.kind(), format!("{theirs}: {e}"))),
         }
     }
     unread.map_or(Ok(false), Err)
+}
+
+/// Whether a `GEMINI.md` with `data`, all that `config` holds too, is no copy,
+/// since `config` is a symlink to it, or to a file of the project's: one in a
+/// worktree of this clone, which Git holds there as it is.
+fn is_theirs(git: &Git, top: &str, config: &str, data: &[u8]) -> bool {
+    let theirs = || {
+        let real = realpath(config).ok()?;
+        if realpath(&join(top, gemini::PATH)).ok()? == real {
+            return Some(true);
+        }
+        let around = git::nearest_dot_git(dirname(&real))?;
+        let [ours, its] = [top, &around].map(|top| git.common_dir(top).ok());
+        if !same_path(&ours?, &its?).ok()? {
+            return Some(false);
+        }
+        let path = Path::new(&real).strip_prefix(&around).ok()?.to_str()?;
+        let forms = gemini::forms(data.to_owned());
+        let held = |held: &[u8]| forms.iter().any(|form| form == held);
+        Some(!git.committed_with(&around, path, held).ok()?.is_empty())
+    };
+    Path::new(config).is_symlink() && theirs().unwrap_or(false)
 }
 
 /// Whether the symlink `at` leads to one of the sidecars at `stores`, or says
@@ -444,6 +487,7 @@ fn symlink_leads(at: &str, stores: &[&str]) -> io::Result<bool> {
 /// to, `then` is what comes of it, and `block` the patterns of the tool's in the
 /// clone's exclude file.
 pub(crate) fn foreign(
+    git: &Git,
     tree: &Worktree,
     paths: Paths,
     standing: Standing,
@@ -452,7 +496,7 @@ pub(crate) fn foreign(
     then: &str,
 ) -> String {
     let path = join(&tree.top, paths.item);
-    let found = leads_to_sidecar(&tree.top, paths.item, stores);
+    let found = leads_to_sidecar(git, &tree.top, paths.item, stores);
     let mut more = match &found {
         Ok(true) => LEADS.to_owned(),
         Ok(false) => String::new(),
@@ -480,10 +524,32 @@ pub(crate) fn foreign(
     format!("{path}: not the tool's; left alone{then}{more}. Once it is gone, link makes its own")
 }
 
+/// What a file that gives a sidecar away holds, as [`given_away`] finds it.
+pub(crate) const GIVES_AWAY: &str = "the sidecar's path or a copy of its config.md";
+
+/// The files at `path` or below it that give one of the sidecars at `stores`
+/// away in the index or at HEAD of the worktree at `top`: those that hold its
+/// path, or are a copy of its `config.md`.
+pub(crate) fn given_away(
+    git: &Git,
+    top: &str,
+    path: &str,
+    stores: &[&str],
+) -> std::result::Result<Vec<String>, git::Error> {
+    // Read only once Git holds something there.
+    let copies = LazyCell::new(|| {
+        let copies = stores.iter().flat_map(|store| gemini::copies(store));
+        copies.collect::<Vec<_>>()
+    });
+    git.committed_with(top, path, |data| {
+        stores.iter().any(|store| holds(data, store)) || copies.iter().any(|copy| copy == data)
+    })
+}
+
 /// Whether the index or HEAD of the worktree at `top` gives one of the
 /// sidecars at `stores` away at `path`, or may, and tells of each file that
-/// does. What is in the worktree does not say: a branch may track a file of
-/// its own there, and a leak may be gone from it.
+/// does, as [`given_away`] has it. What is in the worktree does not say: a branch
+/// may track a file of its own there, and a leak may be gone from it.
 pub(crate) fn gives_away(
     git: &Git,
     top: &str,
@@ -491,21 +557,23 @@ pub(crate) fn gives_away(
     stores: &[&str],
     report: &mut Report,
 ) -> bool {
-    let files = match git.committed_with(top, path, stores) {
+    let files = match given_away(git, top, path, stores) {
         Ok(files) => files,
         // As where a partial clone lacks a blob.
         Err(e) => {
             let path = join(top, path);
-            let why = format!("{path}: whether it holds the sidecar's path is unknown; {e}");
+            let why = format!("{path}: whether it gives the sidecar away is unknown; {e}");
             report.unchecked("unchecked", why);
             return true;
         }
     };
     for file in &files {
-        let why = "the index or HEAD holds the sidecar's path; take the file out of the index \
-                   with git rm --cached if it is still there, or only the path out of a file \
-                   of the project's own, and amend or rebase the commits that hold it. Push none \
-                   of them, and unlink only after that: the guard then stops checking the clone";
+        let why = format!(
+            "the index or HEAD holds {GIVES_AWAY}; if only the index does, git restore --staged \
+             takes it out. Else take the file out with git rm --cached, or only that out of a file \
+             of the project's own, and amend or rebase the commits that hold it. Push none of \
+             them, and unlink only after that: the guard then stops checking the clone"
+        );
         report.problem("tracked", format!("{}: {why}", join(top, file)));
     }
     !files.is_empty()
@@ -538,7 +606,7 @@ pub(crate) fn among_theirs<'f>(
         codex::State::Used => true,
         codex::State::Ours(ours) => ours.config()?.is_written(),
     };
-    let leads = names_sidecar(top, codex::PATH, stores);
+    let leads = names_sidecar(git, top, codex::PATH, stores);
     if !written && !leads {
         // Nor can Git be asked about it where `.codex` is a submodule.
         return Ok(AmongTheirs::Nothing);
@@ -765,7 +833,7 @@ impl Connection<'_> {
     fn foreign(&mut self, tree: &Worktree, paths: Paths, standing: Standing) -> Result<()> {
         self.let_go(tree, paths)?;
         let stores = stores(&self.records, self.store);
-        let why = foreign(tree, paths, standing, &stores, &self.block, "");
+        let why = foreign(self.git, tree, paths, standing, &stores, &self.block, "");
         self.report.problem("foreign", why);
         Ok(())
     }
