@@ -1,7 +1,8 @@
 //! The guard that Git's hooks start: Python's `modules.guard`. It stops a
-//! commit or a push that would carry the sidecar's path, its directory name
-//! or a forbidden word into the public repository. What the hooks of a commit
-//! missed or never saw, the one of a push finds in the saved commits.
+//! commit or a push that would carry the sidecar's path, its directory name,
+//! a forbidden word or a copy of its `config.md` into the public repository.
+//! What the hooks of a commit missed or never saw, the one of a push finds in
+//! the saved commits.
 //!
 //! It reads Git's environment as the hook got it: `GIT_INDEX_FILE` names the
 //! index being committed, a temporary one under `git commit -a`. Every match

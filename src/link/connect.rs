@@ -48,6 +48,12 @@ const TRACKED: &str = "the project tracks it, so nothing is written there";
 pub(crate) const IN_PLACE: &str = "the project tracks it, but what the tool wrote is in the \
                                    worktree in its place; git restore puts the project's back";
 
+/// What to do about a file that the project tracks, once it leads to the
+/// sidecar in the worktree.
+pub(crate) const TRACKED_LEAD: &str = "Git tracks it, and it holds the sidecar's path or a copy \
+                                       of its config.md, so take that out of it, or restore the \
+                                       project's own, before you commit it";
+
 /// What to add on something of the user's that leads to the sidecar.
 pub(super) const LEADS: &str = "; it leads to the sidecar, so do not add it to Git";
 
@@ -381,7 +387,7 @@ fn names_sidecar(top: &str, path: &str, stores: &[&str]) -> bool {
 /// does. So does a `GEMINI.md` with all that the sidecar's `config.md` holds:
 /// a copy of the checkout may have followed the symlink. An error is one that
 /// keeps the file from being read.
-pub(super) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Result<bool> {
+pub(crate) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Result<bool> {
     let paths = match path {
         // The directory may be the symlink.
         codex::PATH => &[codex::NAME, codex::CONFIG_PATH][..],
@@ -482,8 +488,9 @@ pub(crate) fn foreign(
 
 /// Whether the index or HEAD of the worktree at `top` gives one of the
 /// sidecars at `stores` away at `path`, or may, and tells of each file that
-/// does. What is in the worktree does not say: a branch may track a file of
-/// its own there, and a leak may be gone from it.
+/// does: one that holds its path, or a `GEMINI.md` that is a copy of its
+/// `config.md`. What is in the worktree does not say: a branch may track a file
+/// of its own there, and a leak may be gone from it.
 pub(crate) fn gives_away(
     git: &Git,
     top: &str,
@@ -491,21 +498,33 @@ pub(crate) fn gives_away(
     stores: &[&str],
     report: &mut Report,
 ) -> bool {
-    let files = match git.committed_with(top, path, stores) {
+    let mut copies = Vec::new();
+    if path == gemini::PATH {
+        for store in stores {
+            // One that is a symlink may be the project's own file.
+            if let Ok(Found::File(data)) = read_regular(store, gemini::CONFIG_MD)
+                && !data.is_empty()
+            {
+                copies.push(data);
+            }
+        }
+    }
+    let files = match git.committed_with(top, path, stores, &copies) {
         Ok(files) => files,
         // As where a partial clone lacks a blob.
         Err(e) => {
             let path = join(top, path);
-            let why = format!("{path}: whether it holds the sidecar's path is unknown; {e}");
+            let why = format!("{path}: whether it gives the sidecar away is unknown; {e}");
             report.unchecked("unchecked", why);
             return true;
         }
     };
     for file in &files {
-        let why = "the index or HEAD holds the sidecar's path; take the file out of the index \
-                   with git rm --cached if it is still there, or only the path out of a file \
-                   of the project's own, and amend or rebase the commits that hold it. Push none \
-                   of them, and unlink only after that: the guard then stops checking the clone";
+        let why = "the index or HEAD holds the sidecar's path or a copy of its config.md; take \
+                   the file out of the index with git rm --cached if it is still there, or only \
+                   that out of a file of the project's own, and amend or rebase the commits that \
+                   hold it. Push none of them, and unlink only after that: the guard then stops \
+                   checking the clone";
         report.problem("tracked", format!("{}: {why}", join(top, file)));
     }
     !files.is_empty()

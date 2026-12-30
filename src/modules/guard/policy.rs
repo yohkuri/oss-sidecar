@@ -3,7 +3,9 @@
 use super::{Problem, Repo, Result, Stop, WayOut};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
-use crate::git::{Git, holds};
+use crate::connection::gemini::CONFIG_MD;
+use crate::fsx::{Found, read_regular};
+use crate::git::{Call, Git, holds};
 use crate::link::{self, connect::ALLOW_KEY};
 use crate::manifest::{self, Manifest};
 use crate::ownership::{self, Record};
@@ -22,21 +24,25 @@ enum Kind {
     EarlierPath,
     Name,
     Forbidden,
+    /// The object ID of the sidecar's `config.md`, which a copy of it has too.
+    Config,
 }
 
 impl Word {
     /// The problem of finding it at `place`.
     pub fn found(&self, place: &str) -> Problem {
-        let label = match self.kind {
-            Kind::Path => "the sidecar's path",
-            Kind::EarlierPath => "the sidecar's earlier path",
-            Kind::Name => "the sidecar's directory name",
-            Kind::Forbidden => "the forbidden word",
+        let holds = |label| format!("holds {label} '{}'", self.text);
+        let what = match self.kind {
+            Kind::Path => holds("the sidecar's path"),
+            Kind::EarlierPath => holds("the sidecar's earlier path"),
+            Kind::Name => holds("the sidecar's directory name"),
+            Kind::Forbidden => holds("the forbidden word"),
+            Kind::Config => format!("is a copy of the sidecar's {CONFIG_MD}"),
         };
         Problem {
-            text: format!("{place}: holds {label} '{}'", self.text),
+            text: format!("{place}: {what}"),
             way_out: match self.kind {
-                Kind::Path | Kind::EarlierPath => None,
+                Kind::Path | Kind::EarlierPath | Kind::Config => None,
                 Kind::Name => Some(WayOut::AllowName),
                 Kind::Forbidden => Some(WayOut::NotForbidden),
             },
@@ -44,7 +50,12 @@ impl Word {
     }
 
     fn is_in(&self, data: &[u8]) -> bool {
-        holds(data, &self.text)
+        self.kind != Kind::Config && holds(data, &self.text)
+    }
+
+    /// Whether a file whose object is `id` is what this looks for.
+    pub fn is_object(&self, id: &[u8]) -> bool {
+        self.kind == Kind::Config && self.text.as_bytes() == id
     }
 }
 
@@ -65,8 +76,8 @@ impl Policy {
     ///
     /// The record names the sidecar that the last explicit `link` verified.
     /// After an unfinished `unlink`, with no link left, no manifest is read:
-    /// only the path and the name are checked, and no remote counts as
-    /// public. So it is too when the manifest cannot be read.
+    /// no word is forbidden, and no remote counts as public. So it is too when
+    /// the manifest cannot be read.
     pub fn read(git: &Git, home: &str, repo: &Repo) -> Result<Option<Policy>> {
         let name = crate::NAME;
         let [linked, allowed] = git.config_values(&repo.top, [STORE_KEY, ALLOW_KEY])?;
@@ -125,6 +136,17 @@ impl Policy {
             if allowed.as_deref() != Some(directory) {
                 add(Kind::Name, directory.to_owned());
             }
+        }
+        // One that is a symlink may be the project's own file.
+        if let Ok(Found::File(data)) = read_regular(current, CONFIG_MD)
+            && !data.is_empty()
+        {
+            let call = Call {
+                input: Some(&data),
+                ..Call::CHECKED
+            };
+            let id = git.out(&["hash-object", "--stdin"], &repo.top, call)?;
+            add(Kind::Config, id);
         }
         Ok(Some(Policy {
             words,

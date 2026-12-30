@@ -355,6 +355,23 @@ fn a_copy_in_place_of_the_projects_file_is_told_as_one() {
 }
 
 #[test]
+fn a_copy_that_git_holds_in_the_projects_file_stops_it() {
+    let fx = tracked_gemini();
+    let gemini = fx.at("foo/GEMINI.md");
+    fs::copy(fx.at("foo-local/config.md"), &gemini).unwrap();
+    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    put(&gemini, "theirs\n");
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("tracked", &[&gemini, "a copy of its config.md"]);
+    ran.says("kept", &["nothing was changed"]);
+    assert_eq!(fx.guard(), Some(1));
+    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    assert_eq!(fx.unlink("foo", &[]).code, Some(0));
+    assert!(!fx.has_record());
+}
+
+#[test]
 fn a_config_that_is_a_fifo_is_not_waited_for() {
     let fx = Fresh::linked();
     let (config, gemini) = (fx.at("foo-local/config.md"), fx.at("foo/GEMINI.md"));
@@ -1248,6 +1265,18 @@ fn stash_entries_that_would_bring_a_connection_file_back_are_told() {
         &["stash@{1} holds GEMINI.md", "popping it brings them back"],
     );
     ran.says("stash", &["stash@{0}", ".codex/config.toml", SETTINGS]);
+}
+
+#[test]
+fn a_stash_of_a_symlink_in_place_of_codex_is_told() {
+    let fx = Fresh::linked();
+    fx.commit("a");
+    fs::remove_dir_all(fx.at("foo/.codex")).unwrap();
+    symlink(fx.at("foo-local"), fx.at("foo/.codex")).unwrap();
+    fx.git(&["-C", "foo", "stash", "push", "--all", "-q"]);
+    let ran = fx.unlink("foo", &[]);
+    assert_eq!(ran.code, Some(1), "{ran:?}");
+    ran.says("stash", &["stash@{0} holds", ".codex"]);
 }
 
 #[test]

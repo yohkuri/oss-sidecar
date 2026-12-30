@@ -12,8 +12,9 @@ use crate::connection::standing::{self, Paths, Standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::git::{Git, IgnoreRule};
 use crate::link::connect::{
-    APART, AmongTheirs, IN_PLACE, Worktree, among_theirs, foreign, gives_away, hidden, legacy,
-    reachable, report_used, settings_failed, shown_for, stores, unhidden,
+    APART, AmongTheirs, IN_PLACE, TRACKED_LEAD, Worktree, among_theirs, foreign, gives_away,
+    hidden, leads_to_sidecar, legacy, reachable, report_used, settings_failed, shown_for, stores,
+    unhidden,
 };
 use crate::link::{Checkout, astray};
 use crate::ownership::Records;
@@ -234,8 +235,19 @@ impl Items<'_> {
             match found {
                 Err(e) => self.unread(&path, e),
                 Ok(found) => {
-                    let left = found.leads_to_sidecar();
-                    let left = left.then(|| format!("{path}: {IN_PLACE}"));
+                    let stores = stores(self.records, self.store);
+                    let left = if found.leads_to_sidecar() {
+                        Some(IN_PLACE)
+                    } else {
+                        // One that says or copies what the sidecar holds.
+                        let leads = leads_to_sidecar(&tree.top, gemini::PATH, &stores);
+                        let leads = leads.unwrap_or_else(|e| {
+                            self.unread(&path, e);
+                            false
+                        });
+                        leads.then_some(TRACKED_LEAD)
+                    };
+                    let left = left.map(|why| format!("{path}: {why}"));
                     self.tracked(tree, gemini::PATH, item.is_some(), left);
                 }
             }

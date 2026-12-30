@@ -265,6 +265,76 @@ fn a_commit_that_adds_a_trace_stops() {
 }
 
 #[test]
+fn a_copy_of_the_config_stops() {
+    let fx = Guarded::new();
+    let rules = "Answer in rhyme.\n";
+    put(&fx.0.at("foo-local/config.md"), rules);
+    let copy = |file: &str| format!("{file}: is a copy of the sidecar's config.md");
+    fx.stage("CLAUDE.md", rules);
+    fx.stage("README.md", rules);
+    fx.stage("more.md", format!("{rules}And more.\n"));
+    assert_eq!(fx.found(), [copy("CLAUDE.md"), copy("README.md")]);
+    fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", "is a copy of");
+    fx.git_commit(&["-m", "a"]);
+    let id = fx.id("HEAD");
+    let copies = ["CLAUDE.md", "README.md"].map(|file| format!("{} {}", short(&id), copy(file)));
+    assert_eq!(
+        fx.found_in_push(ORIGIN, &["HEAD refs/heads/main 0"]),
+        copies
+    );
+    // Moved as it is, too.
+    fx.git(&["mv", "CLAUDE.md", "AGENTS.md"]);
+    assert_eq!(fx.found(), [copy("AGENTS.md")]);
+    fx.git(&["rm", "-q", "--cached", "AGENTS.md", "README.md"]);
+    assert_eq!(fx.found(), [""; 0]);
+
+    // Without a manifest, or after an unfinished unlink.
+    fx.stage("new.md", rules);
+    fs::remove_file(fx.0.at("foo-local/.sidecar/manifest.toml")).unwrap();
+    assert_eq!(fx.found(), [copy("new.md")]);
+    fx.git(&["config", "--unset", "oss-sidecar.store"]);
+    assert_eq!(fx.found(), [copy("new.md")]);
+}
+
+#[test]
+fn a_config_that_says_nothing_or_is_the_projects_own_is_not_looked_for() {
+    let fx = Guarded::new();
+    let config = fx.0.at("foo-local/config.md");
+    fs::write(&config, "").unwrap();
+    fx.stage("empty.txt", "");
+    assert_eq!(fx.found(), [""; 0]);
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/AGENTS.md", &config).unwrap();
+    fx.stage("AGENTS.md", "theirs\n");
+    assert_eq!(fx.found(), [""; 0]);
+}
+
+#[test]
+fn a_word_is_not_looked_for_in_an_object_id() {
+    let fx = Guarded::new();
+    fx.stage("a.txt", "text\n");
+    let id = fx.id(":a.txt");
+    fx.0.manifest(1, &format!("[guard]\nforbid = [\"{}\"]\n", &id[..4]));
+    assert_eq!(fx.found(), [""; 0]);
+}
+
+/// Another algorithm takes other lines of the same change for the added ones.
+#[test]
+fn the_users_diff_algorithm_changes_nothing() {
+    let fx = Guarded::new();
+    fx.0.manifest(1, "[guard]\nforbid = [\"plans/\"]\n");
+    fx.stage("a.txt", "a\na\nplans/page\nb\nb\n");
+    fx.git_commit(&["-m", "before"]);
+    fx.stage("a.txt", "b\nb\nplans/page\na\na\n");
+    let want = ["a.txt:3: holds the forbidden word 'plans/'"];
+    assert_eq!(fx.found(), want);
+    for algorithm in ["patience", "histogram", "minimal"] {
+        fx.git(&["config", "diff.algorithm", algorithm]);
+        assert_eq!(fx.found(), want, "{algorithm}");
+    }
+}
+
+#[test]
 fn the_path_is_found_from_the_home_directory() {
     let fx = Guarded::new();
     fs::rename(fx.store(), fx.0.at("home/notes")).unwrap();
@@ -758,9 +828,9 @@ fn every_commit_to_be_pushed_is_checked() {
         &format!("{} docs/foo-local.md (path): {NAME}", short(&b)),
         &format!("{} a.txt:1: {NAME}", short(&a)),
         "pre-push stopped: the push would carry the sidecar's traces into the public \
-         repository. For a ref, push to another name; for a commit or a tag, rewrite it and each \
-         tag that names it, since a later commit that removes them leaves them in the history, \
-         or, if the directory name is meant to be public, run oss-sidecar link --allow-name",
+         repository. For a ref, push to another name; for a commit that is public already, fetch \
+         from the public repository's remote; for another commit or a tag, rewrite it and each tag \
+         that names it, since a later commit that removes them leaves them in the history, or, if the directory name is meant to be public, run oss-sidecar link --allow-name",
     ];
     assert_eq!(said, want);
     // A root commit is checked whole.

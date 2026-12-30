@@ -380,7 +380,7 @@ impl<'r> Repair<'r> {
             AmongTheirs::Nothing
         ) || !self
             .git
-            .committed_with(self.top, codex::PATH, &stores)?
+            .committed_with(self.top, codex::PATH, &stores, &[])?
             .is_empty();
         if left {
             let path = join(self.top, codex::PATH);

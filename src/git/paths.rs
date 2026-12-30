@@ -119,13 +119,15 @@ impl Git<'_> {
     }
 
     /// The files at `path` or below it, in any case, whose content in the
-    /// index or at HEAD of the worktree at `top` holds one of `texts`, and the
-    /// symlinks there that lead to it. One that Git cannot read is an error.
+    /// index or at HEAD of the worktree at `top` holds one of `texts` or is one
+    /// of `copies`, and the symlinks there that lead to one of `texts`. One
+    /// that Git cannot read is an error.
     pub fn committed_with(
         &self,
         top: &str,
         path: &str,
         texts: &[&str],
+        copies: &[Vec<u8>],
     ) -> Result<Vec<String>, Error> {
         let spec = in_any_case(path);
         let listed = |args: &[&str]| -> Result<String, Error> {
@@ -165,7 +167,9 @@ impl Git<'_> {
         }
         let ids = blobs.iter().map(|(_, id)| id.clone());
         let held = self.blobs(top, ids, None, |blob| {
-            blob.map(|data| texts.iter().any(|text| holds(data, text)))
+            blob.map(|data| {
+                texts.iter().any(|text| holds(data, text)) || copies.iter().any(|copy| copy == data)
+            })
         })?;
         let mut found = Vec::new();
         for ((name, id), held) in blobs.into_iter().zip(held) {
@@ -342,7 +346,11 @@ mod tests {
     #[test]
     fn what_the_index_and_head_hold_is_read() {
         let fx = Fixture::repo();
-        let with = |path| fx.git().committed_with(fx.path(), path, &["/p/foo-local"]);
+        let copies = [b"rules\n".to_vec()];
+        let with = |path| {
+            let texts = &["/p/foo-local"];
+            fx.git().committed_with(fx.path(), path, texts, &copies)
+        };
         assert_eq!(with("GEMINI.md").unwrap(), [""; 0]);
         fs::create_dir(fx.dir.at(".codex")).unwrap();
         symlink("/p/foo-local/config.md", fx.dir.at("Gemini.md")).unwrap();
@@ -355,10 +363,15 @@ mod tests {
         fx.commit();
         fx.setup(&["rm", "-q", "--cached", "Gemini.md"]);
         assert_eq!(with("GEMINI.md").unwrap(), ["Gemini.md"]);
+        // A copy is all of it.
+        fs::write(fx.dir.at(".codex/c.md"), "rules\n").unwrap();
+        fs::write(fx.dir.at(".codex/d.md"), "rules\nmore\n").unwrap();
+        fx.setup(&["add", "-f", ".codex"]);
+        assert_eq!(with(".codex/").unwrap(), [".codex/a.toml", ".codex/c.md"]);
         // A commit of another repository, which is not here.
         let module = format!("160000,{},.codex/sub", "1".repeat(40));
         fx.setup(&["update-index", "--add", "--cacheinfo", &module]);
-        assert_eq!(with(".codex/").unwrap(), [".codex/a.toml"]);
+        assert_eq!(with(".codex/").unwrap(), [".codex/a.toml", ".codex/c.md"]);
 
         // Not known is not taken for none.
         remove_object(&fx, ":.codex/b.toml");

@@ -1160,7 +1160,10 @@ fn a_sidecars_path_that_git_holds_is_told() {
 /// What is told of the file at `path`, which gives the sidecar away.
 fn held(fx: &Linked, path: &str) -> String {
     let path = fx.at(path);
-    format!("tracked: {path}: the index or HEAD holds the sidecar's path; take the file out")
+    format!(
+        "tracked: {path}: the index or HEAD holds the sidecar's path or a copy of its config.md; \
+         take the file out"
+    )
 }
 
 #[test]
@@ -1187,7 +1190,7 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
     fs::remove_file(fx.at(&format!("foo/.git/objects/{dir}/{rest}"))).unwrap();
     let foo = fx.at("foo");
     let unread = format!(
-        "unchecked: {foo}/GEMINI.md: whether it holds the sidecar's path is unknown; Git cannot read"
+        "unchecked: {foo}/GEMINI.md: whether it gives the sidecar away is unknown; Git cannot read"
     );
     finds(&fx, 2, &[&unread]);
     let (_, found) = findings(&mut fx.command("foo", &["doctor"]));
@@ -1197,6 +1200,35 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
     ] {
         assert!(found.contains(&ok), "{found:?}");
     }
+}
+
+#[test]
+fn a_copy_of_the_config_in_the_projects_file_is_told() {
+    let fx = unlinked();
+    let gemini = fx.at("foo/GEMINI.md");
+    put(&gemini, "theirs\n");
+    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    fx.commit("a");
+    link(&fx, "foo-local");
+    let theirs = format!("note: {gemini}: the project tracks it, so link writes nothing");
+    finds(&fx, 0, &[&theirs]);
+
+    // In the worktree alone, and then in Git, too.
+    put(&gemini, "rules\n");
+    let leads = format!(
+        "tracked: {gemini}: Git tracks it, and it holds the sidecar's path or a copy of its \
+         config.md, so take that out"
+    );
+    finds(&fx, 1, &[&leads]);
+    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    finds(&fx, 1, &[&held(&fx, "foo/GEMINI.md")]);
+    put(&gemini, "theirs\n");
+    finds(&fx, 1, &[&held(&fx, "foo/GEMINI.md")]);
+
+    // All of it, not a part.
+    put(&gemini, "rules\nof theirs\n");
+    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    finds(&fx, 0, &[&theirs]);
 }
 
 #[test]

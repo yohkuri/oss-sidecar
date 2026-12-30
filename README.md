@@ -178,9 +178,10 @@ with no remote, or with remotes that name several repositories, as a fork's
 
 Then edit `config.md` in the sidecar and commit it. The built-in one already
 tells agents to keep the sidecar private and how to write the handoff note;
-add your own instructions to it. Without `--remote`, add a private remote and
-push the sidecar yourself. Run `oss-sidecar doctor` in the checkout to check the
-result, then start your agents there as usual. Start Codex through
+add your own instructions to it. Without `--remote`, add a private remote to the
+sidecar yourself. Run `oss-sidecar doctor` in the checkout to check the result,
+and push the sidecar only once it says that the repository it pushes to is
+private. Then start your agents in the checkout as usual, Codex through
 `oss-sidecar codex` (see [Codex](#codex)).
 
 ## What the sidecar holds
@@ -265,15 +266,16 @@ tracked:
   sidecar: `oss-sidecar codex` refuses to start beside it, and in any worktree
   if it is in the main checkout. It starts once yours is committed or moved out.
   Of one of yours that the tool's pattern already hides, `link` and `doctor` say
-  so; `git add -f` takes it in. In a `.codex/` that the tool made, `link` moves
-  untracked files of yours to the sidecar's `.state/moved/`, so move them out
-  first.
+  so; if nothing in it is private, `git add -f` takes it in. In a `.codex/` that
+  the tool made, `link` moves untracked files of yours to the sidecar's
+  `.state/moved/`, so move them out first.
 - **New worktrees fix themselves.** When a session starts in a worktree that
   lacks `GEMINI.md` or `.codex/`, the hook creates them. Run `oss-sidecar link`
   for what a hook does not repair, such as the entries in `settings.local.json`.
 - **`git clean -fdX` and `git stash --all` remove these items** with the other
   ignored files. The next session start reports it, and `oss-sidecar link` makes
-  them again.
+  them again, but of `settings.local.json` only the tool's entries: `git clean`
+  deletes your own permissions there for good.
 - **Tools that read only `.gitignore`**, such as some linters, still see the
   files hidden by `.git/info/exclude`. For a new project, put
   `.claude/settings.local.json` in the public `.gitignore`. **`npm pack` and
@@ -501,6 +503,7 @@ you commit or push contains:
   also where your home directory is a symlink
 - the sidecar's directory name
 - a word in the manifest's `[guard] forbid`
+- the sidecar's `config.md`, under any name, but only all of it as it is now
 
 It does not know the name of the sidecar's own repository. Where that differs
 from the directory name, add it to `forbid`.
@@ -593,6 +596,9 @@ tool's. Changing a template does not change sidecars made from it.
   the first to the second with `git remote set-url`, run
   `git fetch --prune <remote>`, naming that remote, before you push. Until then
   the guard takes what the private one held as published, and does not check it.
+  So it does with what you pushed, before the guard was set up, through a remote
+  that fetches from the public repository and pushes to a private one: give the
+  private one a remote of its own.
 - **A sidecar built by hand.** `oss-sidecar adopt <sidecar> <checkout>` adds a
   manifest and links it. It needs a `config.md` at the sidecar's root, and
   refuses a sidecar whose remote is not private. With `--template <name>` it
@@ -608,9 +614,13 @@ tool's. Changing a template does not change sidecars made from it.
   would delete its index.
 - **Unlinking.** `oss-sidecar unlink` works from any worktree and acts on the
   whole clone. It removes only items that still match what the tool made, and
-  lists the rest. While one of them holds the sidecar's path in the index or at
-  HEAD, it changes nothing and says so; it does not look into earlier commits,
-  which the guard no longer checks afterwards. A `GEMINI.md` or
+  lists the rest. While one of them holds the sidecar's path or a copy of
+  `config.md` in the index or at HEAD, it changes nothing and says so; it does
+  not look into earlier commits, which the guard no longer checks afterwards.
+  Commit and push nothing until it exits 0: once the link is gone, the guard no
+  longer looks for the words in `[guard] forbid`. A stash that it names brings
+  the connection back when you pop it, also after a later `unlink` exits 0 and
+  with no guard left, so take only your own files out of it. A `GEMINI.md` or
   `.codex/config.toml` of yours that the tool's pattern hid is in sight of Git
   afterwards, as an untracked file, unless it leads to the sidecar. Run it in
   the checkout, not in the sidecar. It keeps the sidecar, the project's
