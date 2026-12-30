@@ -416,8 +416,8 @@ pub(crate) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
     }
     let mut unread = None;
     for theirs in stores.iter().map(|store| gemini::target(store)) {
-        // Of a sidecar whose file is the checkout's own, it is no copy.
-        if Path::new(&theirs).is_symlink() && contains(top, &theirs).unwrap_or(false) {
+        // Of a sidecar whose file is the project's own, it is no copy.
+        if Path::new(&theirs).is_symlink() && in_clone(top, &theirs) {
             continue;
         }
         match holds_just(&theirs, &data) {
@@ -427,6 +427,16 @@ pub(crate) fn leads_to_sidecar(top: &str, path: &str, stores: &[&str]) -> io::Re
         }
     }
     unread.map_or(Ok(false), Err)
+}
+
+/// Whether `path` leads into the worktree at `top` or another of its clone.
+fn in_clone(top: &str, path: &str) -> bool {
+    let theirs = || {
+        let around = git::nearest_dot_git(&realpath(path).ok()?)?;
+        git::common_dir_from_marker(&around)
+    };
+    contains(top, path).unwrap_or(false)
+        || theirs().is_some_and(|dir| git::common_dir_from_marker(top) == Some(dir))
 }
 
 /// Whether the symlink `at` leads to one of the sidecars at `stores`, or says

@@ -1243,6 +1243,14 @@ fn a_copy_of_what_the_project_says_itself_is_none_of_the_sidecars() {
     let theirs = format!("note: {gemini}: the project tracks it, so link writes nothing");
     let path_only = format!("path-only: {config}: it is a symlink");
     finds(&fx, 1, &[&theirs, &path_only]);
+
+    // From another worktree, too.
+    fx.commit("a");
+    fx.git(&["-C", "foo", "worktree", "add", "-q", "../wt"]);
+    link(&fx, "foo-local");
+    let (_, found) = wrong(&fx, "wt");
+    let leaks = found.iter().filter(|line| line.starts_with("tracked: "));
+    assert_eq!(leaks.count(), 0, "{found:?}");
 }
 
 #[test]
