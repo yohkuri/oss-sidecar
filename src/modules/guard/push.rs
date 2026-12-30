@@ -205,7 +205,7 @@ impl Push<'_> {
         }
 
         let added = diff::of_commit(git, top, None, id)?;
-        let mut matches = Matches::find(&added, &policy.words)?;
+        let mut matches = Matches::find(&added, policy)?;
         let others = parents.get(1..).unwrap_or_default();
         published.keep_new(&mut matches, others, |parent| {
             diff::of_commit(git, top, Some(parent), id)

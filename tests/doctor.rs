@@ -1206,8 +1206,7 @@ fn a_tracked_item_that_git_cannot_read_leaves_the_rest_checked() {
 fn a_copy_of_the_config_in_the_projects_file_is_told() {
     let fx = unlinked();
     let gemini = fx.at("foo/GEMINI.md");
-    put(&gemini, "theirs\n");
-    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    fx.stage("GEMINI.md", "theirs\n");
     fx.commit("a");
     link(&fx, "foo-local");
     let theirs = format!("note: {gemini}: the project tracks it, so link writes nothing");
@@ -1220,26 +1219,49 @@ fn a_copy_of_the_config_in_the_projects_file_is_told() {
          config.md, so take that out"
     );
     finds(&fx, 1, &[&leads]);
-    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    fx.stage("GEMINI.md", "rules\n");
     finds(&fx, 1, &[&held(&fx, "foo/GEMINI.md")]);
     put(&gemini, "theirs\n");
     finds(&fx, 1, &[&held(&fx, "foo/GEMINI.md")]);
 
     // All of it, not a part.
-    put(&gemini, "rules\nof theirs\n");
-    fx.git(&["-C", "foo", "add", "GEMINI.md"]);
+    fx.stage("GEMINI.md", "rules\nof theirs\n");
     finds(&fx, 0, &[&theirs]);
+}
 
-    // Of what the project says itself, it is none of the sidecar's.
-    put(&fx.at("foo/AGENTS.md"), "rules\nof theirs\n");
-    fs::remove_file(fx.at("foo-local/config.md")).unwrap();
-    symlink("../foo/AGENTS.md", fx.at("foo-local/config.md")).unwrap();
+#[test]
+fn a_copy_of_what_the_project_says_itself_is_none_of_the_sidecars() {
+    let fx = unlinked();
+    fx.stage("GEMINI.md", "theirs\n");
+    put(&fx.at("foo/AGENTS.md"), "theirs\n");
+    let config = fx.at("foo-local/config.md");
+    fs::remove_file(&config).unwrap();
+    symlink("../foo/AGENTS.md", &config).unwrap();
     fx.commit_sidecar("theirs");
-    let path_only = format!(
-        "path-only: {}: it is a symlink",
-        fx.at("foo-local/config.md")
-    );
+    link(&fx, "foo-local");
+    let gemini = fx.at("foo/GEMINI.md");
+    let theirs = format!("note: {gemini}: the project tracks it, so link writes nothing");
+    let path_only = format!("path-only: {config}: it is a symlink");
     finds(&fx, 1, &[&theirs, &path_only]);
+}
+
+#[test]
+fn what_leads_to_the_sidecar_in_the_projects_settings_is_told() {
+    let fx = unlinked();
+    fx.stage(".claude/settings.local.json", "{}\n");
+    fx.commit("a");
+    let (code, out, err) = fx.run("foo-local", &["link", "../foo"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let settings = fx.at(SETTINGS);
+    let theirs = format!("tracked: {settings}: the project tracks it, so link does not add");
+    finds(&fx, 1, &[&theirs]);
+    let leads = format!("tracked: {settings}: Git tracks it, and it holds the sidecar's path or a");
+    let store = fx.at("foo-local");
+    put(
+        &settings,
+        format!("{{\"additionalDirectories\": [\"{store}\"]}}\n"),
+    );
+    finds(&fx, 1, &[&theirs, &leads]);
 }
 
 #[test]

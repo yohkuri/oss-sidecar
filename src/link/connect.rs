@@ -3,6 +3,7 @@
 //! "Linking" in docs/design.md. `doctor` finds the worktrees, and tells of
 //! some things, as this does.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -374,7 +375,11 @@ fn config_beside_theirs(
 /// The sidecars that what is in the clone may lead to: that at `store`, and
 /// those that the clone's record names.
 pub(crate) fn stores<'a>(records: &'a Records, store: &'a str) -> Vec<&'a str> {
-    records.common().stores().chain([store]).collect()
+    let mut stores: Vec<&str> = records.common().stores().collect();
+    if !stores.contains(&store) {
+        stores.push(store);
+    }
+    stores
 }
 
 /// [`leads_to_sidecar`], but not where that is unknown.
@@ -485,11 +490,32 @@ pub(crate) fn foreign(
     format!("{path}: not the tool's; left alone{then}{more}. Once it is gone, link makes its own")
 }
 
+/// What a file that gives a sidecar away holds, as [`given_away`] finds it.
+pub(crate) const GIVES_AWAY: &str = "the sidecar's path or a copy of its config.md";
+
+/// The files at `path` or below it that give one of the sidecars at `stores`
+/// away in the index or at HEAD of the worktree at `top`: those that hold its
+/// path, or are a copy of its `config.md`.
+pub(crate) fn given_away(
+    git: &Git,
+    top: &str,
+    path: &str,
+    stores: &[&str],
+) -> std::result::Result<Vec<String>, git::Error> {
+    // Read only once Git holds something there.
+    let copies = LazyCell::new(|| {
+        let copies = stores.iter().flat_map(|store| gemini::copies(store));
+        copies.collect::<Vec<_>>()
+    });
+    git.committed_with(top, path, |data| {
+        stores.iter().any(|store| holds(data, store)) || copies.iter().any(|copy| copy == data)
+    })
+}
+
 /// Whether the index or HEAD of the worktree at `top` gives one of the
 /// sidecars at `stores` away at `path`, or may, and tells of each file that
-/// does: one that holds its path, or is a copy of its `config.md`. What is in
-/// the worktree does not say: a branch may track a file of its own there, and a
-/// leak may be gone from it.
+/// does, as [`given_away`] has it. What is in the worktree does not say: a branch
+/// may track a file of its own there, and a leak may be gone from it.
 pub(crate) fn gives_away(
     git: &Git,
     top: &str,
@@ -497,8 +523,7 @@ pub(crate) fn gives_away(
     stores: &[&str],
     report: &mut Report,
 ) -> bool {
-    let copies: Vec<_> = stores.iter().flat_map(|s| gemini::copies(s)).collect();
-    let files = match git.committed_with(top, path, stores, &copies) {
+    let files = match given_away(git, top, path, stores) {
         Ok(files) => files,
         // As where a partial clone lacks a blob.
         Err(e) => {
@@ -509,11 +534,12 @@ pub(crate) fn gives_away(
         }
     };
     for file in &files {
-        let why = "the index or HEAD holds the sidecar's path or a copy of its config.md; if only \
-                   the index does, git restore --staged takes it out. Else take the file out with \
-                   git rm --cached, or only that out of a file of the project's own, and amend or \
-                   rebase the commits that hold it. Push none of them, and unlink only after \
-                   that: the guard then stops checking the clone";
+        let why = format!(
+            "the index or HEAD holds {GIVES_AWAY}; if only the index does, git restore --staged \
+             takes it out. Else take the file out with git rm --cached, or only that out of a file \
+             of the project's own, and amend or rebase the commits that hold it. Push none of \
+             them, and unlink only after that: the guard then stops checking the clone"
+        );
         report.problem("tracked", format!("{}: {why}", join(top, file)));
     }
     !files.is_empty()

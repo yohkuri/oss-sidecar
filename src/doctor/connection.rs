@@ -236,16 +236,14 @@ impl Items<'_> {
                 Err(e) => self.unread(&path, e),
                 Ok(found) => {
                     let stores = stores(self.records, self.store);
-                    let left = if found.leads_to_sidecar() {
-                        Some(IN_PLACE)
-                    } else {
+                    let left = match leads_to_sidecar(&tree.top, gemini::PATH, &stores) {
+                        _ if found.leads_to_sidecar() => Some(IN_PLACE),
                         // One that says or copies what the sidecar holds.
-                        let leads = leads_to_sidecar(&tree.top, gemini::PATH, &stores);
-                        let leads = leads.unwrap_or_else(|e| {
+                        Ok(leads) => leads.then_some(TRACKED_LEAD),
+                        Err(e) => {
                             self.unread(&path, e);
-                            false
-                        });
-                        leads.then_some(TRACKED_LEAD)
+                            None
+                        }
                     };
                     let left = left.map(|why| format!("{path}: {why}"));
                     self.tracked(tree, gemini::PATH, item.is_some(), left);
@@ -359,6 +357,15 @@ impl Items<'_> {
             let why = "the project tracks it, so link does not add the sidecar for Claude Code";
             self.report
                 .problem("tracked", format!("{}: {why}", settings.path()));
+            let stores = stores(self.records, self.store);
+            match leads_to_sidecar(&tree.top, settings::PATH, &stores) {
+                Err(e) => self.unread(settings.path(), e),
+                Ok(false) => {}
+                Ok(true) => {
+                    let why = format!("{}: {TRACKED_LEAD}", settings.path());
+                    self.report.problem("tracked", why);
+                }
+            }
             return Ok(());
         }
         if standing == Standing::Apart {

@@ -8,6 +8,7 @@ use std::os::unix::fs::symlink;
 use super::{Error, changed_just_now, not_made};
 use crate::base::posix_path::join;
 use crate::fsx::{FileType, Found, path_kind, read_regular};
+use crate::git::holds;
 use crate::ownership::{Gemini, Records};
 
 /// Where the symlink is, in the worktree.
@@ -69,14 +70,17 @@ pub fn copies(store: &str) -> Vec<Vec<u8>> {
     if data.trim_ascii().is_empty() {
         return Vec::new();
     }
-    let mut stored = data.clone();
-    let mut next = data.iter().skip(1);
-    stored.retain(|&byte| next.next() != Some(&b'\n') || byte != b'\r');
-    if stored == data {
-        vec![data]
-    } else {
-        vec![data, stored]
+    if !holds(&data, "\r\n") {
+        return vec![data];
     }
+    let mut stored = Vec::with_capacity(data.len());
+    for line in data.split_inclusive(|&byte| byte == b'\n') {
+        match line.strip_suffix(b"\r\n") {
+            Some(line) => stored.extend([line, b"\n"].concat()),
+            None => stored.extend(line),
+        }
+    }
+    vec![data, stored]
 }
 
 /// What is wrong with a `config.md` of `size` bytes, which messages call

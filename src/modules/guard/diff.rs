@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::str;
 
-use super::policy::{Word, first_in};
+use super::policy::{Policy, Word, first_in};
 use super::{Problem, Result, Stop};
 use crate::git::{Call, Git};
 
@@ -180,16 +180,25 @@ fn unreadable() -> Stop {
 pub struct Matches<'d, 'w>(Vec<(Place<'d>, &'w Word)>);
 
 impl<'d, 'w> Matches<'d, 'w> {
-    pub fn find(output: &'d [u8], words: &'w [Word]) -> Result<Matches<'d, 'w>> {
-        let added = read(output).ok_or_else(unreadable)?.into_iter();
-        let found = added.filter_map(|(place, text)| {
+    /// Of a file that is a copy, what its lines hold is left out: to allow a
+    /// word would not let it pass.
+    pub fn find(output: &'d [u8], policy: &'w Policy) -> Result<Matches<'d, 'w>> {
+        let mut copies = HashSet::new();
+        let mut found = Vec::new();
+        // The contents come before the lines.
+        for (place, text) in read(output).ok_or_else(unreadable)? {
             let word = match place {
-                Place::Content(_) => words.iter().find(|word| word.is_object(text)),
-                Place::Path(_) | Place::Line(..) => first_in(words, text),
+                Place::Path(_) => first_in(&policy.words, text),
+                Place::Content(file) => {
+                    let copy = policy.copies.iter().find(|copy| copy.is_object(text));
+                    copy.inspect(|_| _ = copies.insert(file))
+                }
+                Place::Line(file, _) if copies.contains(file) => None,
+                Place::Line(..) => first_in(&policy.words, text),
             };
-            Some((place, word?))
-        });
-        Ok(Matches(found.collect()))
+            found.extend(word.map(|word| (place, word)));
+        }
+        Ok(Matches(found))
     }
 
     /// Leaves only what another comparison, to the same new version, adds as
@@ -205,13 +214,8 @@ impl<'d, 'w> Matches<'d, 'w> {
         self.0.is_empty()
     }
 
-    /// The problems, with `of` before each place. Of a file that is a copy,
-    /// what its lines hold is none: to allow a word would not let it pass.
+    /// The problems, with `of` before each place.
     pub fn problems(&self, of: &str) -> Vec<Problem> {
-        let in_copy = |(place, _): &&(Place, &Word)| match place {
-            Place::Line(file, _) => self.0.iter().any(|(at, _)| *at == Place::Content(file)),
-            Place::Path(_) | Place::Content(_) => false,
-        };
         let problem = |(place, word): &(Place, &Word)| {
             word.found(&match place {
                 Place::Path(path) => format!("{of}{} (path)", String::from_utf8_lossy(path)),
@@ -219,8 +223,7 @@ impl<'d, 'w> Matches<'d, 'w> {
                 Place::Line(file, at) => format!("{of}{}:{at}", String::from_utf8_lossy(file)),
             })
         };
-        let told = self.0.iter().filter(|found| !in_copy(found));
-        told.map(problem).collect()
+        self.0.iter().map(problem).collect()
     }
 }
 

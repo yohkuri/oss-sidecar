@@ -49,12 +49,12 @@ impl Word {
     }
 
     fn is_in(&self, data: &[u8]) -> bool {
-        self.kind != Kind::Config && holds(data, &self.text)
+        holds(data, &self.text)
     }
 
-    /// Whether a file whose object is `id` is what this looks for.
+    /// Whether this is the object ID `id`, for one of [`Policy::copies`].
     pub fn is_object(&self, id: &[u8]) -> bool {
-        self.kind == Kind::Config && self.text.as_bytes() == id
+        self.text.as_bytes() == id
     }
 }
 
@@ -66,6 +66,8 @@ pub fn first_in<'w>(words: &'w [Word], data: &[u8]) -> Option<&'w Word> {
 pub struct Policy {
     /// The most specific first.
     pub words: Vec<Word>,
+    /// The object IDs of the copies of a `config.md`.
+    pub copies: Vec<Word>,
     /// The public repository, when the manifest could be read.
     pub public: Option<RepoId>,
 }
@@ -136,18 +138,20 @@ impl Policy {
                 add(Kind::Name, directory.to_owned());
             }
         }
+        let mut copies = Vec::new();
         for copy in record.stores().flat_map(gemini::copies) {
             let call = Call {
                 input: Some(&copy),
                 ..Call::CHECKED
             };
-            words.push(Word {
+            copies.push(Word {
                 kind: Kind::Config,
                 text: git.out(&["hash-object", "--stdin"], &repo.top, call)?,
             });
         }
         Ok(Some(Policy {
             words,
+            copies,
             public: manifest.map(|m| m.public),
         }))
     }

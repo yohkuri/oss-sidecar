@@ -18,7 +18,7 @@ use crate::connection::settings::{self, Owned, Settings};
 use crate::connection::standing::{self, Paths, Standing, standing};
 use crate::connection::{aside, codex, exclude, gemini};
 use crate::fsx::{Component, Dir, path_kind, same_path};
-use crate::git::{self, Git, NoWorktree};
+use crate::git::{self, Git, NoWorktree, at_or_below};
 use crate::ownership::{self, CHECK_PATH, Codex, Gemini, Record, Records};
 use crate::prelude::STORE_KEY;
 use crate::report::{Action, Report};
@@ -717,12 +717,9 @@ impl Unlinking<'_> {
 /// Reports the stash entries that would bring a connection file back, but
 /// not those that change one of the project's own.
 fn stashed(git: &Git, top: &str, report: &mut Report) {
-    let connection = |path: &String| {
-        path == gemini::PATH
-            || path == settings::PATH
-            // A symlink in its place.
-            || path == codex::NAME
-            || path.starts_with(codex::PATH)
+    let connection = |name: &String| {
+        let mut items = standing::ITEMS.iter();
+        items.any(|paths| at_or_below(name, paths.item, false))
     };
     let found = git.stash_refs(top).and_then(|refs| {
         let mut found = Vec::new();

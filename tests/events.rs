@@ -952,6 +952,19 @@ fn what_is_left_in_a_codex_of_the_projects_is_told_and_stays_recorded() {
 }
 
 #[test]
+fn a_copy_of_the_config_in_a_codex_of_the_projects_stays_recorded() {
+    let fx = Fx::new();
+    put(&fx.at("foo-local/config.md"), "Answer in rhyme.\n");
+    fx.stage(".codex/config.toml", "Answer in rhyme.\n");
+    // Whatever is in the worktree by then.
+    put(&config(&fx), "theirs = 1\n");
+    let told = notices(&call(&fx, "claude", "PostToolUse", bash()));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("a copy of its config.md"), "{told:?}");
+    assert!(fx.recorded().contains(&".codex".to_owned()));
+}
+
+#[test]
 fn drift_is_looked_for_along_the_physical_path() {
     let fx = Fx::new();
     fs::create_dir(fx.at("foo/sub")).unwrap();

@@ -12,6 +12,7 @@ use support::executable;
 use support::linked::{IDENTITY, Linked, put, told};
 
 const NAME: &str = "holds the sidecar's directory name 'foo-local'";
+const COPY: &str = "is a copy of the sidecar's config.md";
 
 /// Where a push goes: a remote's name and a URL, as a hook gets them.
 const ORIGIN: [&str; 2] = ["origin", "https://github.com/example/foo.git"];
@@ -43,8 +44,7 @@ impl Guarded {
     }
 
     fn stage(&self, path: &str, text: impl AsRef<[u8]>) {
-        self.write(path, text);
-        self.git(&["add", "-f", "--", path]);
+        self.0.stage(path, text);
     }
 
     /// Runs Git in the checkout without the guard.
@@ -269,12 +269,12 @@ fn a_copy_of_the_config_stops() {
     let fx = Guarded::new();
     let rules = "Answer in rhyme.\n";
     put(&fx.0.at("foo-local/config.md"), rules);
-    let copy = |file: &str| format!("{file}: is a copy of the sidecar's config.md");
+    let copy = |file: &str| format!("{file}: {COPY}");
     fx.stage("CLAUDE.md", rules);
     fx.stage("README.md", rules);
     fx.stage("more.md", format!("{rules}And more.\n"));
     assert_eq!(fx.found(), [copy("CLAUDE.md"), copy("README.md")]);
-    fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", "is a copy of");
+    fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", COPY);
     fx.git_commit(&["-m", "a"]);
     let id = fx.id("HEAD");
     let copies = ["CLAUDE.md", "README.md"].map(|file| format!("{} {}", short(&id), copy(file)));
@@ -292,20 +292,25 @@ fn a_copy_of_the_config_stops() {
     fx.git(&["reset", "-q", "--hard"]);
     fx.git(&["update-index", "--chmod=+x", "CLAUDE.md"]);
     assert_eq!(fx.found(), [""; 0]);
+}
 
-    // Without a manifest, or after an unfinished unlink.
-    fx.stage("new.md", rules);
+#[test]
+fn a_copy_stops_without_a_manifest_and_after_an_unfinished_unlink() {
+    let fx = Guarded::new();
+    put(&fx.0.at("foo-local/config.md"), "Answer in rhyme.\n");
+    fx.stage("CLAUDE.md", "Answer in rhyme.\n");
+    let copy = [format!("CLAUDE.md: {COPY}")];
     fs::remove_file(fx.0.at("foo-local/.sidecar/manifest.toml")).unwrap();
-    assert_eq!(fx.found(), [copy("new.md")]);
+    assert_eq!(fx.found(), copy);
     fx.git(&["config", "--unset", "oss-sidecar.store"]);
-    assert_eq!(fx.found(), [copy("new.md")]);
+    assert_eq!(fx.found(), copy);
 }
 
 #[test]
 fn a_copy_stops_whatever_its_line_ends_and_the_words() {
     let fx = Guarded::new();
     put(&fx.0.at("foo-local/config.md"), "one\r\ntwo\r\n");
-    let copy = ["a.md: is a copy of the sidecar's config.md"];
+    let copy = [format!("a.md: {COPY}")];
     fx.stage("a.md", "one\r\ntwo\r\n");
     assert_eq!(fx.found(), copy);
     // Its object ID as a word takes nothing away, nor is a word in it told of,
@@ -333,8 +338,7 @@ fn a_copy_of_an_earlier_sidecars_config_stops() {
     fx.record(&record);
     put(&format!("{earlier}/config.md"), "Answer in rhyme.\n");
     fx.stage("CLAUDE.md", "Answer in rhyme.\n");
-    let copy = "CLAUDE.md: is a copy of the sidecar's config.md";
-    assert_eq!(fx.found(), [copy]);
+    assert_eq!(fx.found(), [format!("CLAUDE.md: {COPY}")]);
 }
 
 #[test]
@@ -881,7 +885,8 @@ fn every_commit_to_be_pushed_is_checked() {
          repository. For a ref, push to another name; for a commit that is public already, fetch \
          from the public repository's remote, which counts only while oss-sidecar doctor finds the \
          link in order; for another commit or a tag, rewrite it and each tag that names it, since \
-         a later commit that removes them leaves them in the history, or, if the directory name is meant to be public, run oss-sidecar link --allow-name",
+         a later commit that removes them leaves them in the history, or, if the directory name \
+         is meant to be public, run oss-sidecar link --allow-name",
     ];
     assert_eq!(said, want);
     // A root commit is checked whole.

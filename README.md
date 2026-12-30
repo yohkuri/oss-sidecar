@@ -616,21 +616,25 @@ tool's. Changing a template does not change sidecars made from it.
   `git worktree repair` in it before `oss-sidecar link`; `git worktree prune`
   would delete its index.
 - **Unlinking.** `oss-sidecar unlink` works from any worktree and acts on the
-  whole clone. It removes only items that still match what the tool made, and
-  lists the rest. While one of them holds the sidecar's path or a copy of
-  `config.md` in the index or at HEAD, it changes nothing and says so; it looks
-  into no other file and no earlier commit, which the guard no longer checks
-  afterwards. Nor does it find a copy when `config.md` cannot be read, as when
-  the sidecar is gone: look into the index and HEAD yourself first. Until it
-  exits 0, push nothing, and commit only what takes such a thing out: once the
-  link is gone, the guard no longer looks for the words in `[guard] forbid`. A
-  stash that it names brings the connection back when you pop it, also after a
-  later `unlink` exits 0 and with no guard left, so take only your own files out
-  of it. A `GEMINI.md` or `.codex/config.toml` of yours that the tool's pattern
-  hid is in sight of Git afterwards, as an untracked file, unless it leads to
-  the sidecar. Run it in the checkout, not in the sidecar. It keeps the sidecar,
-  the project's `.gitignore`, the global hooks and Codex's trust in the
-  checkout. Open sessions keep the instructions already in their context.
+  whole clone; run it in the checkout, not in the sidecar. It removes only items
+  that still match what the tool made, and lists the rest.
+  - While one of these items holds the sidecar's path or a copy of `config.md`
+    in the index or at HEAD, it changes nothing and says so; it looks into no
+    other file and no earlier commit, which the guard no longer checks
+    afterwards. Nor does it find a copy when `config.md` cannot be read, as when
+    the sidecar is gone: look into the index and HEAD yourself first.
+  - **Until it exits 0, push nothing**, and commit only what takes such a path
+    or copy out: once the link is gone, the guard no longer looks for the words
+    in `[guard] forbid`.
+  - A stash that it names brings the connection back when you pop it, also after
+    a later `unlink` exits 0 and with no guard left, so take only your own files
+    out of it.
+  - A `GEMINI.md` or `.codex/config.toml` of yours that the tool's pattern hid
+    is in sight of Git afterwards, as an untracked file, unless it leads to the
+    sidecar.
+  - It keeps the sidecar, the project's `.gitignore`, the global hooks and
+    Codex's trust in the checkout. Open sessions keep the instructions already
+    in their context.
 
 ## Things to know
 

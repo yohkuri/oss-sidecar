@@ -156,7 +156,7 @@ pub fn run(
 fn check_index(git: &Git, repo: &Repo, policy: &Policy, hook: &str) -> Result<Vec<Problem>> {
     let top = &repo.top;
     let added = diff::of_index(git, top, None)?;
-    let mut matches = diff::Matches::find(&added, &policy.words)?;
+    let mut matches = diff::Matches::find(&added, policy)?;
     let heads = merge_heads(repo, hook);
     if !matches.is_empty() && !heads.is_empty() {
         let published = Published::new(git, top, policy.public.as_ref())?;
