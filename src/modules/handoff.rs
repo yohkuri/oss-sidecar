@@ -235,8 +235,10 @@ pub fn verdict(
 // --- What sessions record --------------------------------------------------
 
 /// The session state's key for the note, and its version, that the start of the
-/// turn told of.
+/// turn told the model of.
 const TURN_TOLD: &str = "note-told";
+/// The one that Stop told the user of.
+const STOP_TOLD: &str = "note-told-user";
 
 /// Those of the real paths `paths`, each given once, that are Markdown
 /// notes directly in the handoff directory of the sidecar `store`.
@@ -262,11 +264,13 @@ pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
 /// Records in a session's state the version of the note at `path` that it
 /// saw.
 pub fn remember_version(state: &mut Map<String, Value>, path: &str) {
+    state.remove(TURN_TOLD);
     see_version(state, path, digest(path).into());
 }
 
 /// Records in a session's state that it saw `version` of the note at `path`.
 fn see_version(state: &mut Map<String, Value>, path: &str, version: Value) {
+    state.remove(STOP_TOLD);
     let mut seen = match state.remove("seen") {
         Some(Value::Object(seen)) => seen,
         _ => Map::new(),
@@ -306,8 +310,8 @@ fn unseen_version(state: &Map<String, Value>, path: &str) -> Option<Value> {
 }
 
 /// Whether the note at `path` changed since the session last saw it, for the
-/// start of a turn to tell. That version counts as seen only at Stop, since the
-/// user can take the prompt back before the model gets it.
+/// start of a turn to tell the model. That version counts as seen only once the
+/// turn ends, since the user can take the prompt back before the model gets it.
 pub fn changed_at_turn_start(state: &mut Map<String, Value>, path: &str) -> bool {
     let Some(version) = unseen_version(state, path) else {
         return false;
@@ -316,16 +320,25 @@ pub fn changed_at_turn_start(state: &mut Map<String, Value>, path: &str) -> bool
     true
 }
 
-/// Whether the note at `path` changed since the session last saw it, unless the
-/// start of the turn told of that version. It counts as seen from now on.
+/// Whether the note at `path` changed since the session last saw it, for Stop to
+/// tell the user, once for each version. The next turn's start tells the model.
 pub fn changed_at_stop(state: &mut Map<String, Value>, path: &str) -> bool {
-    let told = state.remove(TURN_TOLD);
     let Some(version) = unseen_version(state, path) else {
         return false;
     };
-    let known = told == Some(json!([path, version]));
-    see_version(state, path, version);
-    !known
+    let told = json!([path, version]);
+    state.insert(STOP_TOLD.into(), told.clone()) != Some(told)
+}
+
+/// Forgets which version the start of a turn told of. When the turn `ended`, it
+/// counts as seen, whatever the branch is by now.
+pub fn settle_told(state: &mut Map<String, Value>, ended: bool) {
+    if let Some(Value::Array(told)) = state.remove(TURN_TOLD)
+        && ended
+        && let [Value::String(path), version] = told.as_slice()
+    {
+        see_version(state, path, version.clone());
+    }
 }
 
 /// What a session's state keeps of the branch `full_ref` and the note

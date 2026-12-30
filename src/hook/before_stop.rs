@@ -386,7 +386,7 @@ fn file(git: &Git, top: &str, path: &str, until: Instant) -> Option<String> {
                 // With a slash, it is a repository that is not tracked.
                 Ok(Some(FileType::Directory)) if !path.ends_with('/') => {
                     let left = until.saturating_duration_since(Instant::now());
-                    let call = git::Call::UNCHECKED.within(left);
+                    let call = git::Call::CHECKED.within(left);
                     git.out(&["rev-parse", "HEAD"], &path, call).ok()?
                 }
                 kind => format!("{kind:?}"),

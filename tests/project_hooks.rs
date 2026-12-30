@@ -1536,3 +1536,27 @@ fn a_submodule_counts_by_its_commit() {
         }
     }
 }
+
+#[test]
+fn a_submodule_that_git_does_not_read_is_checked_each_time() {
+    let fx = approved_as("before-stop", CHECK);
+    fx.git(&["init", "-q", "foo/sub"]);
+    let commit = ["-C", "foo/sub", "commit", "-q", "--allow-empty", "-m", "x"];
+    let commit = [&IDENTITY[..], &commit].concat();
+    fx.git(&commit);
+    let quiet = "advice.addEmbeddedRepo=false";
+    fx.git(&["-C", "foo", "-c", quiet, "add", "sub"]);
+    fx.commit("sub");
+    fx.git(&commit);
+    fx.git(&[
+        "-C",
+        "foo/sub",
+        "config",
+        "core.worktree",
+        "/nonexistent/sub",
+    ]);
+    for n in 1..=2 {
+        says_nothing(&stop(&fx, "claude", false));
+        assert_eq!(runs(&fx), n);
+    }
+}

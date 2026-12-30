@@ -325,11 +325,11 @@ impl Event<'_> {
         Ok(messages)
     }
 
-    /// At Stop: the tracked `.codex/` when its warning is new, the note's
-    /// freshness, the sidecar's uncommitted changes and the translations of
-    /// the documents the session wrote, held for the next turn too, but for
-    /// the freshness and what the turn went on for; and why the turn goes
-    /// on, if it does.
+    /// At Stop: the tracked `.codex/` when its warning is new, how the note
+    /// is, the sidecar's uncommitted changes and the translations of the
+    /// documents the session wrote, held for the next turn too, but for the
+    /// note and what the turn went on for; and why the turn goes on, if it
+    /// does.
     fn stop(
         &self,
         state: &mut State,
@@ -339,11 +339,10 @@ impl Event<'_> {
             Some(tracked) => session::fresh_notices(state, TRACKED_TOLD, self.top, tracked),
             None => Vec::new(),
         };
-        let (note, changed) = match self.handoff {
+        let note = match self.handoff {
             Handoff::On(_) => self.handoff_at_stop(state)?,
-            _ => (None, None),
+            _ => Vec::new(),
         };
-        notices.extend(changed);
         notices.extend(self.uncommitted(state)?);
         // Last, so that the documents are read as close to the decision as
         // can be.
@@ -371,18 +370,19 @@ impl Event<'_> {
     /// found the note fresh elsewhere, a note that is missing or stale, once
     /// for each branch, HEAD and verdict, for the user alone: the next turn's
     /// context tells the model how the note is by then. And a note that
-    /// changed since the session last read or wrote it, for both, unless the
-    /// start of the turn told the model.
-    fn handoff_at_stop(&self, state: &mut State) -> Result<(Option<String>, Option<String>)> {
+    /// changed since the session last read or wrote it, unless the start of the
+    /// turn told of it, for the user alone too.
+    fn handoff_at_stop(&self, state: &mut State) -> Result<Vec<String>> {
+        handoff::settle_told(state, true);
         let Told::Branch {
             full_ref,
             note: path,
         } = Told::current(self.git, self.store, self.top)?
         else {
             // The next turn's context says HEAD is detached.
-            return Ok((None, None));
+            return Ok(Vec::new());
         };
-        let mut note = None;
+        let mut notices = Vec::new();
         let head = handoff::head_snapshot(self.git, self.top)?;
         let moved = handoff::start_point(state).map(|start| {
             start[0] != full_ref.as_str()
@@ -397,12 +397,14 @@ impl Event<'_> {
                         // From now on, a stale note counts wherever HEAD is,
                         // also where the session started.
                         handoff::leave_start(state);
-                        state.remove("noticed");
+                        if state.get("noticed").is_some_and(|key| key[0] == full_ref) {
+                            state.remove("noticed");
+                        }
                     }
                     found @ (Verdict::Missing | Verdict::Stale) => {
                         let key = json!([full_ref, head, found.as_str()]);
                         if state.get("noticed") != Some(&key) {
-                            note = Some(format!(
+                            notices.push(format!(
                                 "{PREFIX}the branch or HEAD changed in this session, and the \
                                  handoff note for {} is {}: {path}.",
                                 handoff::branch_name(&full_ref),
@@ -416,8 +418,10 @@ impl Event<'_> {
                 }
             }
         }
-        let changed = handoff::changed_at_stop(state, &path).then(|| changed_note(&path));
-        Ok((note, changed))
+        if handoff::changed_at_stop(state, &path) {
+            notices.push(changed_note(&path));
+        }
+        Ok(notices)
     }
 
     /// A notice when the sidecar's uncommitted changes, by path and state,
@@ -487,6 +491,8 @@ impl Event<'_> {
         if matches!(self.handoff, Handoff::Off) {
             return Ok(context);
         }
+        // Without a Stop since, the model may not have got what it was told.
+        handoff::settle_told(state, false);
         let told = Told::current(self.git, self.store, self.top)?;
         let (full_ref, note) = told.parts();
         let checked = matches!(self.handoff, Handoff::On(_));
@@ -495,10 +501,7 @@ impl Event<'_> {
             && let Some(note) = note
             && handoff::changed_at_turn_start(state, note)
         {
-            let changed = changed_note(note);
-            if !context.contains(&changed) {
-                context.push(changed);
-            }
+            context.push(changed_note(note));
         }
         if handoff::was_told(state, full_ref, note) {
             return Ok(context);

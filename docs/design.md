@@ -845,9 +845,10 @@ where the two are the same.
   `.state/sessions/<agent>-<session id>.json`: the documents the session wrote
   with their digests, the notices given per turn, the changed Markdown files as
   the turn began, the branch and HEAD at its first SessionStart, which resume
-  and compaction run again, the version of each note it last saw, the one that
-  the start of the turn told of, the branch and note it was last told, and what
-  it holds for the next turn. Each write takes an `flock` on that file and
+  and compaction run again, or neither once Stop found the note fresh elsewhere,
+  the version of each note it last saw, those that Stop told you of and that the
+  start of the turn told the model of, the branch and note it was last told, and
+  what it holds for the next turn. Each write takes an `flock` on that file and
   replaces it by one rename. A context that carries held notices is ready before
   the state that drops them is saved, so a deadline during the save gives them
   twice rather than never. A hook writes into `.state/` only when it is ignored
@@ -904,7 +905,9 @@ from the turn's first PreInvocation in Antigravity, carries what the session
 holds for the model: notices from the previous turn's Stop; that the current
 note changed since the session last read or wrote it; and, when the worktree's
 branch or note differs from what the session was last told, the current note's
-path and verdict. Otherwise it carries nothing. Where `[translations]` is set,
+path and verdict. Otherwise it carries nothing. Stop's notices and the note's
+path are given once, so a prompt taken back with Esc while the hooks run loses
+them for the model; Stop told you of its notices. Where `[translations]` is set,
 the turn's start also keeps the base Stop compares with (see Blocking scope in
 [translations](#translations)); its `git status` and the digests run before the
 state's lock, only when the state can be used, and within a second and the
@@ -1855,19 +1858,20 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
     it meanwhile
   - the note differs from the version this session last saw, at its first
     SessionStart, at the start of a turn that first named the note, as after a
-    change of branch, after one of its own writes or when it was last told of a
-    change: re-read it before rewriting. A SessionStart after compaction or on
-    resume does not count as seeing it, since the model may go on from what it
-    knew before. The start of a turn looks as well, since a write in the turn
-    makes the note's version this session's own. It tells the model alone, at
-    each turn's start until a Stop or a write, since a prompt taken back with
-    Esc while the hooks run never reaches the model (Claude Code's docs); Stop
-    does not tell of that version again. A change between the turn's start and
-    that write is not told. Of two sessions writing one note, the later write
-    wins; Claude Code's Edit and Write tools do not refuse to overwrite a file
-    changed since it was read (docs). The hook does not see a write through a
-    shell command, or one that spells the note's directory in another case, so
-    such a write counts as another's
+    change of branch, after one of its own writes or when a turn ended that
+    started with being told of a change: re-read it before rewriting. This is
+    for you alone too, once for each version. A SessionStart after compaction or
+    on resume does not count as seeing it, since the model may go on from what
+    it knew before. The model hears of it at the start of a turn, before a write
+    in the turn makes the note's version this session's own, and at each turn's
+    start until a Stop or a write, since a prompt taken back with Esc while the
+    hooks run never reaches the model (Claude Code's docs); Stop does not tell
+    of that version again. A change between the turn's start and that write is
+    not told. Of two sessions writing one note, the later write wins; Claude
+    Code's Edit and Write tools do not refuse to overwrite a file changed since
+    it was read (docs). The hook does not see a write through a shell command,
+    or one that spells the note's directory in another case, so such a write
+    counts as another's
 
 - **Writes to another branch's note.** After a file-tool write to a note other
   than the current branch's, the hook gives a notice right away, as for a write

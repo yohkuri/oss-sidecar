@@ -511,8 +511,14 @@ fn a_note_changed_by_another_session_is_told_once() {
     let want = changed_note(&fx);
     assert_eq!(out.notices(), want);
     assert_eq!(claude(&fx, "Stop").json, json!({}));
-    // The model hears it with the next prompt, once.
-    assert_eq!(claude(&fx, "UserPromptSubmit").context(), [want]);
+    // The model hears it with the next prompt that a turn ends for, once.
+    for _ in 0..2 {
+        assert_eq!(
+            claude(&fx, "UserPromptSubmit").context(),
+            [changed_note(&fx)]
+        );
+    }
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
     assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
 }
 
@@ -605,6 +611,25 @@ fn each_return_to_the_start_is_told() {
         fx.git(&["-C", "foo", "reset", "-q", "--soft", &a]);
         assert_told_stale(&fx);
     }
+}
+
+#[test]
+fn a_missing_note_is_told_once_though_another_is_fresh() {
+    let fx = Fx::new();
+    fx.git(&["-C", "foo", "branch", "topic"]);
+    start_with_note(&fx);
+    commit_checkout(&fx, "a.txt");
+    rewrite_note(&fx, &fx.head());
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        switch(&fx, &["topic"]);
+        told.push(claude(&fx, "Stop").notices());
+        switch(&fx, &["main"]);
+        assert_eq!(claude(&fx, "Stop").json, json!({}));
+    }
+    assert!(told[0].contains("note for topic is missing"), "{told:?}");
+    assert_eq!(told[1], "");
 }
 
 #[test]
@@ -818,6 +843,72 @@ fn a_changed_note_is_told_until_a_turn_ends() {
     assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
     // Once, though Stop told of an earlier change.
     theirs(&fx, "four");
+    assert_eq!(
+        claude(&fx, "UserPromptSubmit").context(),
+        [changed_note(&fx)]
+    );
+}
+
+/// This branch's note and that of `topic`, a branch at HEAD, and a session that
+/// saw both.
+fn two_branches() -> Fx {
+    let fx = Fx::new();
+    fx.git(&["-C", "foo", "branch", "topic"]);
+    topic_note(&fx);
+    start_with_note(&fx);
+    switch(&fx, &["topic"]);
+    claude(&fx, "UserPromptSubmit");
+    switch(&fx, &["main"]);
+    claude(&fx, "UserPromptSubmit");
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    fx
+}
+
+#[test]
+fn a_changed_note_told_at_a_prompt_taken_back_is_told_after_a_switch() {
+    let fx = two_branches();
+    theirs(&fx, "one");
+    assert_eq!(
+        claude(&fx, "UserPromptSubmit").context(),
+        [changed_note(&fx)]
+    );
+    // Taken back, and sent again on the other branch.
+    switch(&fx, &["topic"]);
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context, [line_for(&fx.note_at("topic.md"), "fresh")]);
+    switch(&fx, &["main"]);
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+}
+
+#[test]
+fn a_changed_note_is_told_once_though_the_turn_ends_elsewhere() {
+    for args in [&["topic"][..], &["--detach"]] {
+        let fx = two_branches();
+        theirs(&fx, "one");
+        assert_eq!(
+            claude(&fx, "UserPromptSubmit").context(),
+            [changed_note(&fx)]
+        );
+        switch(&fx, args);
+        assert_eq!(claude(&fx, "Stop").json, json!({}));
+        claude(&fx, "UserPromptSubmit");
+        switch(&fx, &["main"]);
+        let context = claude(&fx, "UserPromptSubmit").context();
+        assert_eq!(context, [line_for(&fx.note(), "fresh")], "{args:?}");
+    }
+}
+
+#[test]
+fn a_note_put_back_over_the_sessions_own_is_told() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    theirs(&fx, "one");
+    // By Stop, and by the start of the turn.
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    claude(&fx, "UserPromptSubmit");
+    rewrite_note(&fx, &fx.head());
+    theirs(&fx, "one");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
     assert_eq!(
         claude(&fx, "UserPromptSubmit").context(),
         [changed_note(&fx)]
@@ -1219,6 +1310,8 @@ fn a_tracked_codex_is_warned_of_when_the_save_fails() {
     trust(&fx, &foo, "");
     claude(&fx, "SessionStart");
     track(&fx, &foo);
+    // Of which a repair tells too.
+    put(&fx.at("foo/.codex/a.toml"), "");
     let sessions = "foo-local/.state/sessions";
     fx.chmod(sessions, 0o500);
     let out = claude(&fx, "Stop");
@@ -1229,6 +1322,11 @@ fn a_tracked_codex_is_warned_of_when_the_save_fails() {
         out.json
     );
     assert_eq!(out.tracked_warnings().len(), 1, "{:?}", out.json);
+    assert!(
+        out.notices().contains("is the project's by now"),
+        "{:?}",
+        out.json
+    );
     // Nothing was kept, so it is told again.
     assert_eq!(tracked(&fx, &foo, "Stop").len(), 1);
 }
