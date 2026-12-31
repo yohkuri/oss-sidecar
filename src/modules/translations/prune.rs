@@ -117,17 +117,17 @@ impl Pruning<'_> {
                 continue;
             }
             let Some(why) = self.redundant(source, entry) else {
+                // What `tr promote` does not copy, a later prune may delete.
+                let out = format!("copy it out of {DIR}/");
                 let then = match entry.is_current(self.settings) {
                     true => format!(
                         "try {} tr promote with its document named, on a branch whose source it \
-                         matches",
+                         matches, or {out} if there is none",
                         crate::NAME
                     ),
-                    // Which `tr promote` does not copy, and a later prune may delete.
-                    false => format!(
-                        "copy it out of {DIR}/, since it has another language or suffix than the \
-                         manifest"
-                    ),
+                    false => {
+                        format!("{out}, since it has another language or suffix than the manifest")
+                    }
                 };
                 let why = format!("no other set keeps this translation; to keep it, {then}");
                 keep(&target, &why, report);

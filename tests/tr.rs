@@ -480,7 +480,8 @@ fn tr_promote_copies_nothing_while_a_record_cannot_be_used() {
 /// How `tr prune` says what to do with what it keeps.
 const BY_HAND: &str = "remove it by hand if you do not need it";
 const UNSHARED: &str = "no other set keeps this translation; to keep it, try oss-sidecar tr promote \
-                        with its document named, on a branch whose source it matches";
+                        with its document named, on a branch whose source it matches, or copy it \
+                        out of translations/ if there is none";
 const ONLY: &str = "# only\n";
 const ONLY_JA: &str = "# 唯一\n";
 

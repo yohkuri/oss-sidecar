@@ -104,9 +104,12 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         features.any(|feature| feature["name"] == "hooks" && feature["enabled"] == false)
     });
     let Some(listed) = result(&output.stdout, HOOKS, "hooks/list") else {
-        off?;
+        let refused = off.map_or_else(|why| why + "; ", |_| String::new());
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let why = format!("it exited {} without an answer: {stderr}", output.code);
+        let why = format!(
+            "{refused}it exited {} without an answer: {stderr}",
+            output.code
+        );
         return Err(why.trim_end_matches([':', ' ', '\n']).to_owned());
     };
     let entry = &listed?["data"][0];
@@ -270,8 +273,8 @@ done"#
                 "hooks/list: no such method",
             ),
             (
-                r#"echo '{"id":2,"error":{"code":-1,"message":"no such method"}}'"#,
-                "experimentalFeature/list: no such method",
+                r#"echo '{"id":2,"error":{"code":-1,"message":"no such method"}}'; echo tip >&2"#,
+                "experimentalFeature/list: no such method; it exited 0 without an answer: tip",
             ),
             (
                 r#"echo '{"id":3,"result":{"data":[{"hooks":[],"errors":[{"path":"p","message":"bad"}]}]}}'"#,
