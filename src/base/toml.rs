@@ -1,6 +1,14 @@
-//! TOML that a person wrote, read for the tool.
+//! TOML that a person wrote, read for the tool, and strings that it writes.
 
 use toml::Table;
+
+use super::json::Value;
+
+/// `text` as a TOML string.
+pub fn quoted(text: &str) -> String {
+    // A JSON string is a valid TOML basic string.
+    Value::from(text).to_string()
+}
 
 /// Reads `text`, or says on one line why it is no TOML.
 pub fn parse(text: &str) -> Result<Table, String> {

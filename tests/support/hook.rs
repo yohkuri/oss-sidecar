@@ -93,7 +93,7 @@ impl Fx {
         fx.git(&[&IDENTITY[..], &["-C", "foo", "commit", "-q", "-m", "init"]].concat());
         let fx = Fx(fx);
         fx.commit_sidecar("init");
-        let ran = fx.link("foo-local", &["../foo"]);
+        let ran = fx.link_foo();
         assert_eq!(ran.code, Some(0), "{ran:?}");
         fx
     }

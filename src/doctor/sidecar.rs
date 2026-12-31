@@ -1,5 +1,6 @@
 //! Whether the sidecar itself is in order, and stays private.
 
+use super::visibility::{self, State};
 use crate::NAME;
 use crate::base::posix_path::join;
 use crate::connection::gemini;
@@ -9,7 +10,6 @@ use crate::git::Git;
 use crate::hook::{LOG_NAME, session, session_start};
 use crate::manifest::{self, Manifest};
 use crate::report::Report;
-use crate::visibility::{self, State};
 
 /// Checks the sidecar at `store`. Where a check gets no answer, the others
 /// go on.

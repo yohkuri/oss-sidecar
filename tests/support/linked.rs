@@ -126,6 +126,18 @@ impl Linked {
         std::fs::write(self.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
     }
 
+    /// Makes the sidecar `<name>-local` of `github.com/example/<name>`.
+    pub fn sidecar_of(&self, name: &str) {
+        let store = format!("{name}-local");
+        self.git(&["init", "-q", &store]);
+        let manifest = format!("version = 1\npublic = \"github.com/example/{name}\"\n");
+        put(
+            &self.at(&format!("{store}/.sidecar/manifest.toml")),
+            manifest,
+        );
+        put(&self.at(&format!("{store}/.gitignore")), "/.state/\n");
+    }
+
     /// Commits all that is in the sidecar.
     pub fn commit_sidecar(&self, message: &str) {
         self.git(&["-C", "foo-local", "add", "-A"]);

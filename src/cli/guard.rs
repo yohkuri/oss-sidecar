@@ -4,7 +4,7 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Read};
 
-use super::{Printed, Result};
+use super::{Printed, Result, home};
 use crate::base::{posix_path, text};
 use crate::git::Git;
 use crate::manifest::MANIFEST_PATH;
@@ -64,7 +64,7 @@ fn check(hook: &str, args: &[OsString]) -> Result<Vec<Problem>> {
     env.push(("GIT_GRAFT_FILE".into(), "/dev/null/grafts".into()));
     let deadline = Deadline::unarmed();
     let git = Git::new(&deadline, &env);
-    let home = posix_path::home(env::var_os("HOME").as_deref())?;
+    let home = home()?;
     let cwd = posix_path::abspath(".")?;
     let mut input = Vec::new();
     if hook == "pre-push" {

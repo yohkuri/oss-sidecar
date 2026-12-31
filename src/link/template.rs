@@ -9,7 +9,6 @@ use std::io;
 
 use rustix::fs::FileType;
 
-use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::base::shlex::quote;
 use crate::base::toml;
@@ -142,8 +141,7 @@ impl Template {
         {
             return Err(format!("{at}: sets {key}, which the tool writes").into());
         }
-        // A JSON string is a valid TOML basic string.
-        let public = Value::from(public.to_string());
+        let public = toml::quoted(&public.to_string());
         let mut text = format!("version = {SUPPORTED_VERSION}\npublic = {public}\n");
         if !fragment.trim().is_empty() {
             text.push('\n');

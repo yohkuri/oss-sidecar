@@ -54,13 +54,14 @@ impl Word {
     }
 }
 
-/// The first of `words`, the most specific first, that `data` holds.
+/// The first of `words`, in the order of [`Policy::words`], that `data` holds.
 pub fn first_in<'w>(words: &'w [Word], data: &[u8]) -> Option<&'w Word> {
     words.iter().find(|word| word.is_in(data))
 }
 
 pub struct Policy {
-    /// The most specific first.
+    /// Those of `[guard] forbid` last: only they can be let pass, which is no
+    /// way out where another word stops the command too.
     pub words: Vec<Word>,
     /// The object IDs of the copies of a `config.md`.
     pub copies: Vec<Word>,
@@ -100,7 +101,7 @@ impl Policy {
 
         let mut words: Vec<Word> = Vec::new();
         let mut add = |kind, text: String| {
-            // The first, most specific kind wins.
+            // The first kind wins.
             if !text.is_empty() && words.iter().all(|word| word.text != text) {
                 words.push(Word { kind, text });
             }
@@ -127,7 +128,6 @@ impl Policy {
         for path in &paths {
             add(Kind::Name, basename(path).to_owned());
         }
-        // Last, since only these can be let pass.
         for word in manifest.iter().flat_map(|m| &m.guard_forbid) {
             add(Kind::Forbidden, word.clone());
         }

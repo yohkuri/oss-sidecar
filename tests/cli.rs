@@ -355,13 +355,18 @@ fn where_error(why: &str) -> (Option<i32>, String, String) {
     )
 }
 
+/// What `where` leaves when it prints `root`.
+fn where_prints(root: &str) -> (Option<i32>, String, String) {
+    (Some(0), format!("{root}\n"), String::new())
+}
+
 #[test]
 fn where_store_prints_the_sidecars_root() {
     let fx = Linked::new();
     std::fs::create_dir(fx.at("foo/sub")).unwrap();
     std::fs::create_dir(fx.at("foo-local/sub")).unwrap();
     fx.git(&["-C", "foo", "worktree", "add", "-q", "--orphan", "../topic"]);
-    let want = (Some(0), fx.at("foo-local\n"), String::new());
+    let want = where_prints(&fx.at("foo-local"));
     for cwd in ["foo", "foo/sub", "topic", "foo-local", "foo-local/sub"] {
         assert_eq!(fx.where_store(cwd), want, "{cwd}");
     }
@@ -408,7 +413,7 @@ fn where_store_checks_the_link() {
     assert!(err.contains("version 2 is newer"), "{err}");
     // An invalid table of a module is not in the way.
     fx.manifest(1, "[handoff]\n");
-    let want = (Some(0), fx.at("foo-local\n"), String::new());
+    let want = where_prints(&fx.at("foo-local"));
     assert_eq!(fx.where_store("foo"), want);
     // Git's failure says nothing about the link.
     fx.manifest(1, "");
@@ -487,13 +492,13 @@ fn where_public_prints_the_root_of_the_checkout() {
     fx.clone("other", None);
     // Any worktree's own root, linked or not.
     for (cwd, top) in [("foo/sub", "foo"), ("topic", "topic"), ("other", "other")] {
-        let want = (Some(0), fx.at(top) + "\n", String::new());
+        let want = where_prints(&fx.at(top));
         assert_eq!(fx.run(cwd, &["where", "public"]), want, "{cwd}");
     }
     // The sidecar's checkout has to be given.
     let store = fx.at("foo-local");
     let sidecar = format!("{store} is a sidecar, not a checkout; pass the checkout's path");
-    let outside = format!("{} is not inside a checkout", fx.at("home"));
+    let outside = format!("{} is not inside a Git working tree", fx.at("home"));
     for (cwd, why) in [("foo-local", sidecar), ("home", outside)] {
         assert_eq!(fx.run(cwd, &["where", "public"]), where_error(&why));
     }
@@ -505,7 +510,7 @@ fn where_public_checks_the_checkout_given() {
     std::fs::create_dir(fx.at("foo/sub")).unwrap();
     fx.clone("other", Some("https://github.com/example/other.git"));
     let public = |cwd: &str, checkout: &str| fx.run(cwd, &["where", "public", checkout]);
-    let want = (Some(0), fx.at("foo\n"), String::new());
+    let want = where_prints(&fx.at("foo"));
     // Against the sidecar the command runs in, or else the checkout's own.
     for cwd in ["foo-local", "home", "other"] {
         assert_eq!(public(cwd, "../foo/sub"), want, "{cwd}");
@@ -523,22 +528,20 @@ fn where_public_checks_the_checkout_given() {
     refused("foo", "../other", unlinked);
     let sidecar = format!("{} is a sidecar, not a checkout", fx.at("foo-local"));
     refused("foo", "../foo-local", &sidecar);
+    refused("foo-local", ".", &sidecar);
     // Without a remote, by the public ID that its link recorded.
     let bare = fx.clone("bare", None);
-    let no_remote = fx.run("foo-local", &["where", "public", "../bare"]);
+    let no_remote = public("foo-local", "../bare");
     assert_eq!(no_remote.0, Some(2), "{no_remote:?}");
     let id = "github.com/example/foo";
     fx.git(&["-C", "bare", "config", "oss-sidecar.public", id]);
-    assert_eq!(
-        public("foo-local", "../bare"),
-        (Some(0), bare + "\n", String::new())
-    );
+    assert_eq!(public("foo-local", "../bare"), where_prints(&bare));
     // `..` after a symlink is where it leads, not where it is.
     let origin = "https://github.com/example/foo.git";
     let far = fx.clone("far/foo", Some(origin));
     std::fs::create_dir(fx.at("far/sub")).unwrap();
     std::os::unix::fs::symlink(fx.at("far/sub"), fx.at("jump")).unwrap();
-    let want_far = (Some(0), far + "\n", String::new());
+    let want_far = where_prints(&far);
     assert_eq!(public("foo-local", "../jump/../foo"), want_far);
     // The remotes are listed once, through the link too.
     for cwd in ["foo-local", "home"] {

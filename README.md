@@ -585,9 +585,7 @@ tool's. Changing a template does not change sidecars made from it.
   - Inside another repository's working tree, have that one ignore the new path
     before you move it; a `git add` there would take the sidecar, its name
     included.
-  - After moving one that is a linked worktree without `git worktree move`, run
-    `git worktree repair` in it before `oss-sidecar link`; `git worktree prune`
-    would delete its index.
+  - Where it is itself a linked worktree, see "Moving a worktree" below first.
 - **The public repository got another name.** Change the remote's URL and
   `public` in the manifest together, and commit `public`. While no remote
   matches `public`, the guard stops every commit. In a checkout that has no
@@ -601,9 +599,10 @@ tool's. Changing a template does not change sidecars made from it.
   private one a remote of its own, and then run that command for the public one
   too.
 - **Removing a worktree** needs no `unlink`: `git worktree remove` deletes the
-  connection with it. After moving one without `git worktree move`, run
-  `git worktree repair` in it before `oss-sidecar link`; `git worktree prune`
-  would delete its index.
+  connection with it.
+- **Moving a worktree**, of the checkout or of the sidecar, without
+  `git worktree move`: run `git worktree repair` in it before
+  `oss-sidecar link`; `git worktree prune` would delete its index.
 - **Unlinking.** `oss-sidecar unlink` works from any worktree and acts on the
   whole clone; run it in the checkout, not in the sidecar. It removes only items
   that still match what the tool made, and lists the rest.

@@ -87,10 +87,7 @@ fn a_sidecar_being_made_stays_and_is_told_of() {
     let fx = Linked::checkout();
     let pid = fx.at("pid");
     fx.identify();
-    fx.hook(
-        "pre-commit",
-        &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"),
-    );
+    fx.hook("pre-commit", &staying(&pid));
     let child = start_job(&mut fx.command(".", &["new", "foo"]));
     let hook = written(&pid);
     assert!(fs::exists(fx.at("foo-local/config.md")).unwrap());
@@ -169,7 +166,7 @@ fn a_visibility_check_ends_with_its_gh() {
     let fx = Linked::unlinked();
     fx.publish();
     let pid = fx.at("pid");
-    let gh = format!("#!/bin/sh\necho $$ > '{pid}'\nexec /bin/sleep 30\n");
+    let gh = format!("#!/bin/sh\n{}\n", staying(&pid));
     executable(&fx.at("bin/gh"), &gh, 0o755);
     let child = start_job(&mut fx.command("foo-local", &["doctor"]));
     let gh = written(&pid);
@@ -185,7 +182,7 @@ fn a_signal_to_end_stops_the_child_too() {
         let fx = Linked::checkout();
         let pid = fx.at("pid");
         // In a session of its own, before the sidecar is made.
-        ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
+        ssh(&fx, &staying(&pid));
         let child = start_job(&mut fx.command(".", &["new", "foo"]));
         let held = written(&pid);
         kill(&child, signal);
@@ -195,15 +192,17 @@ fn a_signal_to_end_stops_the_child_too() {
         let fx = Linked::checkout();
         let pid = fx.at("pid");
         fx.identify();
-        fx.hook(
-            "pre-commit",
-            &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"),
-        );
+        fx.hook("pre-commit", &staying(&pid));
         let child = start_job(&mut fx.command(".", &["new", "foo"]));
         written(&pid);
         kill(&child, signal);
         unfinished(&fx, status, child);
     }
+}
+
+/// A shell script that writes its pid to the file `pid`, and stays.
+fn staying(pid: &str) -> String {
+    format!("echo $$ > '{pid}'\nexec /bin/sleep 30")
 }
 
 fn kill(child: &Child, signal: i32) {
@@ -251,7 +250,7 @@ fn codex_is_not_started_after_an_interrupted_check() {
     assert!(status.success());
     fs::remove_file(&started).unwrap();
 
-    ssh(&fx, &format!("echo $$ > '{pid}'\nexec /bin/sleep 30"));
+    ssh(&fx, &staying(&pid));
     let child = start_job(&mut fx.command("foo", &["codex"]));
     let ssh = written(&pid);
     ctrl_c(&child);

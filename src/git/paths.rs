@@ -279,6 +279,19 @@ fn in_any_case(path: &str) -> String {
     format!(":(icase){}", path.trim_end_matches('/'))
 }
 
+/// The ignore rule for the directory at `path` below that of the rules, which
+/// matches nothing else.
+pub fn directory_pattern(path: &str) -> String {
+    let mut pattern = String::from("/");
+    for c in path.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern + "/"
+}
+
 /// Whether `name` is `path`, which may end in a slash, or below it.
 pub fn at_or_below(name: &str, path: &str, ignore_case: bool) -> bool {
     if ignore_case {
@@ -300,6 +313,12 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    #[test]
+    fn a_directory_pattern_escapes_what_is_special() {
+        assert_eq!(directory_pattern("a/foo-local"), "/a/foo-local/");
+        assert_eq!(directory_pattern(r"a[1]*?\"), r"/a\[1]\*\?\\/");
+    }
 
     #[test]
     fn rename_sources_are_left_out() {

@@ -2,37 +2,25 @@
 //! repairs it.
 
 use std::env;
-use std::path::Path;
 
-use super::{Printed, Result, with_git_writing, worktree_root};
-use crate::base::posix_path;
+use super::{Printed, Result, checkout_root, directory, home, sidecar_root, with_git_writing};
 use crate::codex::trust;
-use crate::git::Git;
-use crate::link::connect;
-use crate::manifest;
+use crate::link::connect::{self, To};
 use crate::report::Report;
 
 /// Links `checkout`, or without one, the checkout it runs in.
 pub(super) fn run(checkout: Option<&str>) -> Result<Printed> {
     with_git_writing(|git, cwd| {
-        let here = git.toplevel(cwd)?;
-        let top = match (checkout, &here) {
-            (Some(path), _) => toplevel(git, path)?,
-            (None, Some(top)) => top.clone(),
-            (None, None) => return Err(format!("{cwd} is not inside a Git working tree").into()),
+        let (store, start) = match checkout {
+            Some(path) => (sidecar_root(git, cwd)?, directory(path)?),
+            None => (None, cwd),
         };
-        if manifest::present(&top) {
-            let name = crate::NAME;
-            let why = format!(
-                "{top} is a sidecar, not a checkout; to link one to it, run {name} link \
-                 <checkout> there"
-            );
-            return Err(why.into());
-        }
-        let store = here.filter(|top| manifest::present(top));
-        let home = posix_path::home(env::var_os("HOME").as_deref())?;
+        let name = crate::NAME;
+        let instead = format!("; to link one to it, run {name} link <checkout> there");
+        let top = checkout_root(git, start, &instead)?;
+        let to = store.as_deref().map_or(To::Linked, To::Sidecar);
         let mut report = Report::new();
-        let done = connect::link(git, &home, store.as_deref(), &top, false, &mut report);
+        let done = connect::link(git, &home()?, to, &top, &mut report);
         Ok(linked("link", done, report))
     })
 }
@@ -47,15 +35,6 @@ pub(super) fn linked(command: &str, worktrees: Result<Vec<String>>, mut report: 
         }
         Err(why) => Printed::failed(command, report, &*why),
     }
-}
-
-/// The root of the working tree at `start`. The system follows a `..` after
-/// a symlink, so the path stays as it was given.
-pub(super) fn toplevel(git: &Git, start: &str) -> Result<String> {
-    if !Path::new(start).is_dir() {
-        return Err(format!("{start} is not a directory").into());
-    }
-    worktree_root(git, start)
 }
 
 /// Whether Codex trusts each worktree, and what that enables. The tool never

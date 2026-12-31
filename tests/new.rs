@@ -141,26 +141,23 @@ fn a_place_in_another_working_tree_is_refused() {
     let fx = checkout();
     // As the parent of a submodule has it.
     fx.around();
-    let ran = new(&fx, &["foo"]);
+    // A name that is a pattern, which the rule matches as it is.
+    let args = ["foo", "--name", "a[1]"];
+    let ran = new(&fx, &args);
     let why = format!(
-        "foo-local would be in the working tree of {}, whose git add",
+        "a[1] would be in the working tree of {}, whose git add",
         fx.at("").trim_end_matches('/')
     );
-    failed_without_sidecar(&fx, &ran, &why);
+    failed(&ran, &why);
+    assert!(!fs::exists(fx.at("a[1]")).unwrap());
     let exclude = fx.at(".git/info/exclude");
     let rule = format!(
-        "add /foo-local/ to {exclude}, which a .gitignore there can override, and run this again"
+        r"add /a\[1]/ to {exclude}, which a .gitignore there can override, and run this again"
     );
     assert!(ran.err.contains(&rule), "{ran:?}");
-    put(&exclude, "/foo-local/\n");
-    let ran = new(&fx, &["foo"]);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    // One whose name is a pattern matches itself alone.
-    let ran = new(&fx, &["foo", "--name", "a[1]"]);
-    assert!(ran.err.contains(r"add /a\[1]/ to "), "{ran:?}");
     put(&exclude, "/a\\[1]/\n");
-    let ran = new(&fx, &["foo", "--name", "a[1]"]);
-    assert!(!ran.err.contains("working tree of"), "{ran:?}");
+    let ran = new(&fx, &args);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
 }
 
 #[test]

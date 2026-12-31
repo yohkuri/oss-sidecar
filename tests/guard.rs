@@ -118,6 +118,10 @@ impl Guarded {
         self.git(&["rev-parse", rev])
     }
 
+    fn short_id(&self, rev: &str) -> String {
+        short(&self.id(rev)).to_owned()
+    }
+
     /// A new bare repository to push to.
     fn dest(&self) -> String {
         self.0.git(&["init", "-q", "--bare", "dest.git"]);
@@ -385,7 +389,7 @@ fn the_users_diff_algorithm_changes_nothing() {
     assert_eq!(fx.found(), want);
     fx.git_commit(&["-m", "after"]);
     let pushed = fx.found_in_push(ORIGIN, &["HEAD refs/heads/main HEAD~1"]);
-    assert_eq!(pushed, [format!("{} {}", short(&fx.id("HEAD")), want[0])]);
+    assert_eq!(pushed, [format!("{} {}", fx.short_id("HEAD"), want[0])]);
 }
 
 #[test]
@@ -433,15 +437,14 @@ fn only_a_word_that_is_forbidden_alone_has_a_way_out() {
     let fx = Guarded::new();
     fx.stage("a.txt", "foo-local/plans\n");
     let last = |forbid: &str| {
-        fx.0.manifest(1, &format!("[guard]\nforbid = [\"{forbid}\"]\n"));
+        fx.0.manifest(1, &format!("[guard]\nforbid = [{forbid}]\n"));
         fx.said(&mut fx.guard(&["pre-commit"])).pop().unwrap()
     };
     // Taken out of forbid, they would still stop for the directory's name.
-    for forbid in ["foo-local", "foo-local/plans", "plans"] {
-        assert!(last(forbid).ends_with("Remove them"), "{forbid}");
-    }
+    let said = last(r#""foo-local", "foo-local/plans", "plans""#);
+    assert!(said.ends_with("Remove them"), "{said}");
     fx.stage("a.txt", "plans\n");
-    assert!(last("plans").contains("take it out of [guard] forbid"));
+    assert!(last(r#""plans""#).contains("take it out of [guard] forbid"));
 }
 
 #[test]
@@ -904,8 +907,7 @@ fn a_saved_message_is_checked_whole() {
     let message = format!("subject\n\n# foo-local\n# {cut}\nplans/");
     let verbatim = ["--allow-empty", "--cleanup=verbatim", "-m", &message];
     fx.git_commit(&verbatim);
-    let id = fx.id("HEAD");
-    let id = short(&id);
+    let id = fx.short_id("HEAD");
     let want = [
         format!("{id} commit message line 3: {NAME}"),
         format!("{id} commit message line 5: holds the forbidden word 'plans/'"),
@@ -1037,16 +1039,15 @@ fn ref_names_and_tags_are_checked_also_for_what_is_published() {
     );
     fx.git(&["tag", "-a", "-m", "release\n\nfrom foo-local", "v1"]);
     fx.git(&["tag", "-a", "-m", "points at v1", "v2", "v1"]);
-    let tag = |name| short(&fx.id(name)).to_owned();
     // Of a tag that names a tag, the one to make again.
-    let message = format!("tag {} message line 3: {NAME}", tag("v1"));
+    let message = format!("tag {} message line 3: {NAME}", fx.short_id("v1"));
     for name in ["v1", "v2"] {
         let found = found(&format!("{name} refs/tags/{name} 0"));
         assert_eq!(found, [format!("refs/tags/{name} {message}")]);
     }
     // A tag keeps its own name under any ref.
     fx.git(&["tag", "-a", "-m", "release", "foo-local-1"]);
-    let id = tag("foo-local-1");
+    let id = fx.short_id("foo-local-1");
     assert_eq!(
         found("foo-local-1 refs/tags/v3 0"),
         [format!("refs/tags/v3 tag {id} name: {NAME}")]
@@ -1083,8 +1084,7 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
     let head = fx.id("HEAD");
     let latin = ["-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q"];
     fx.git(&[&latin[..], &["--allow-empty", "-m", "about foo-local"]].concat());
-    let id = fx.id("HEAD");
-    let id = short(&id);
+    let id = fx.short_id("HEAD");
     let tag = format!("object {head}\ntype commit\ntag v1\ntagger T <t@x> 0 +0000\n\n");
     let name = tag.replace("tag v1", "tag X");
     let (start, end) = name.split_once('X').unwrap();
@@ -1108,8 +1108,7 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
     }
 
     fx.git(&[&latin[..], &["--amend", "--allow-empty", "-m", "about it"]].concat());
-    let id = fx.id("HEAD");
-    let id = short(&id);
+    let id = fx.short_id("HEAD");
     fx.0.manifest(1, "[guard]\nforbid = [\"privé\"]\n");
     let cannot = "so 'privé' cannot be looked for in it;";
     let why = format!(

@@ -181,7 +181,7 @@ forbid = ["handoff/"]
   `ssh.github.com` on port 443, GitHub's SSH route over the HTTPS port, which
   counts as `github.com`.
 - **Any remote may match**, so in a fork `public` can name the fork or the
-  upstream. When remotes name different repositories, `new` lists them and needs
+  upstream. When remotes name different repositories, `new` needs
   `--public <id>`.
 - **No remote yet.** With remotes but no match, the link fails its check. With
   no remote at all, as in a new project, an explicit `link` records the planned
@@ -2190,12 +2190,11 @@ recorded.
   that its lines hold, since to allow them would not let it pass. The directory
   name comes from the verified link, not from the manifest, so each machine
   checks its own. There is no exception for a name that the project holds on
-  purpose: give the sidecar's directory another one, and link it again before
-  the next commit or push, since until then the guard looks for neither the
-  forbidden words nor a copy of `config.md`. A stop for a forbidden word names
-  the manifest that lists it, since a template may have put it there. Every
-  match stops the command. There are no warnings: hook output is easy to miss,
-  and agents rarely read it.
+  purpose: give the sidecar's directory another one, as "The sidecar moved" in
+  the [README](../README.md#more-situations) says. A stop for a forbidden word
+  names the manifest that lists it, since a template may have put it there.
+  Every match stops the command. There are no warnings: hook output is easy to
+  miss, and agents rarely read it.
 - **`pre-commit` and `pre-merge-commit`.** Staged added lines, the paths of
   added, copied and renamed files, and symlink targets. Renames are detected, so
   a file moved as it is adds no line; a copy's lines count as added. Every file
@@ -2418,15 +2417,15 @@ oss-sidecar --version                                      print the version
   is the wrapper's own, which it answers with 0.
 
 - **Which checkout `link` takes.** Run in the sidecar, `link` needs the
-  checkout's path: it looks for none, since the sidecar keeps no list of its
-  clones, and one that it found need not be the one you mean. Run from a linked
-  checkout, `link` repairs every worktree of the clone it can reach. A worktree
-  that was moved without `git worktree move` is not one of them, since Git still
-  has it at its old path, and `git worktree prune` would delete its Git
-  directory, index and all. Run there, or given its path, `link`, `unlink` and
-  `new` change nothing, name `git worktree repair` and exit 2, and `doctor`
-  reports it. Run from a checkout that is not linked yet, or whose sidecar is
-  gone from where the link says, it prints the command to run in the sidecar.
+  checkout's path: the sidecar keeps no list of its clones, and one that lies
+  beside it need not be the one you mean. Run from a linked checkout, `link`
+  repairs every worktree of the clone it can reach. A worktree that was moved
+  without `git worktree move` is not one of them, since Git still has it at its
+  old path, and `git worktree prune` would delete its Git directory, index and
+  all. Run there, or given its path, `link`, `unlink` and `new` change nothing,
+  name `git worktree repair` and exit 2, and `doctor` reports it. Run from a
+  checkout that is not linked yet, or whose sidecar is gone from where the link
+  says, it prints the command to run in the sidecar.
 
 - **`setup`** prints JSON to merge into the agent's user configuration: the
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry

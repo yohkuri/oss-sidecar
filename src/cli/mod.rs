@@ -19,10 +19,12 @@ pub mod setup;
 mod tr;
 mod unlink;
 
+use std::env;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, Write};
 use std::panic;
+use std::path::Path;
 
 use clap::builder::PossibleValuesParser;
 use clap::error::ContextKind;
@@ -32,7 +34,7 @@ use crate::agents::Agent;
 use crate::base::{posix_path, text};
 use crate::git::{Git, environment, environment_fetching};
 use crate::link::new::Wanted;
-use crate::manifest::Manifest;
+use crate::manifest::{self, Manifest};
 use crate::prelude::GUARD_EVENTS;
 use crate::report::Report;
 use crate::rt::{Deadline, interrupt};
@@ -84,18 +86,19 @@ fn command() -> Command {
                 .value_parser(value_parser!(OsString))
                 .help("What Git passes the hook"),
         );
-    let checkout = Arg::new("checkout")
-        .required(true)
-        .help("The public checkout");
-    let public = Arg::new("public")
-        .long("public")
-        .value_name("id")
-        .help("The public repository as host/owner/name");
-    let template = Arg::new("template").long("template").value_name("name");
     let new = Command::new("new")
         .about("Create a sidecar from a template beside the checkout, and link it")
-        .arg(checkout)
-        .arg(public)
+        .arg(
+            Arg::new("checkout")
+                .required(true)
+                .help("The public checkout"),
+        )
+        .arg(
+            Arg::new("public")
+                .long("public")
+                .value_name("id")
+                .help("The public repository as host/owner/name"),
+        )
         .arg(
             Arg::new("name")
                 .long("name")
@@ -103,7 +106,9 @@ fn command() -> Command {
                 .help("The sidecar's directory name (default: the checkout's, with -local)"),
         )
         .arg(
-            template
+            Arg::new("template")
+                .long("template")
+                .value_name("name")
                 .help("A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)"),
         )
         .arg(
@@ -367,6 +372,35 @@ fn run_with_git<T>(
 fn worktree_root(git: &Git, cwd: &str) -> Result<String> {
     let top = git.toplevel(cwd)?;
     top.ok_or_else(|| format!("{cwd} is not inside a Git working tree").into())
+}
+
+/// The root of the checkout that holds `start`, which must not be a sidecar;
+/// `instead`, after the message, is what to do where it is one.
+fn checkout_root(git: &Git, start: &str, instead: &str) -> Result<String> {
+    let top = worktree_root(git, start)?;
+    if manifest::present(&top) {
+        return Err(format!("{top} is a sidecar, not a checkout{instead}").into());
+    }
+    Ok(top)
+}
+
+/// The root of the sidecar that holds `cwd`, or None.
+fn sidecar_root(git: &Git, cwd: &str) -> Result<Option<String>> {
+    Ok(git.toplevel(cwd)?.filter(|top| manifest::present(top)))
+}
+
+/// The path that the user gave, which must be a directory. The system follows
+/// a `..` after a symlink, so the path stays as it was given.
+fn directory(path: &str) -> Result<&str> {
+    match Path::new(path).is_dir() {
+        true => Ok(path),
+        false => Err(format!("{path} is not a directory").into()),
+    }
+}
+
+/// The user's home directory.
+fn home() -> Result<String> {
+    Ok(posix_path::home(env::var_os("HOME").as_deref())?)
 }
 
 /// The table `[name]` of a manifest, `table`, which must be there and valid

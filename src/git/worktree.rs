@@ -74,12 +74,14 @@ impl Git<'_> {
     /// The root of the worktree that holds `cwd`, or None when it is in none,
     /// as in a Git directory. A config that Git cannot read is an error.
     pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
-        let top = self.find_text(&["rev-parse", "--show-toplevel"], cwd)?;
-        let top = top.filter(|top| !top.is_empty());
+        let top = self
+            .find_text(&["rev-parse", "--show-toplevel"], cwd)?
+            .filter(|top| !top.is_empty());
         if top.is_none() {
-            // Git exits alike for all of these. Unlike `git config --list`, it
-            // also fails for a value that Git does not take. Its answer needs
-            // no repository.
+            // The command before exits alike in no worktree and for a config
+            // that it cannot read. Unlike `git config --list`, this one also
+            // fails for a value that Git does not take. Its answer needs no
+            // repository.
             self.run(&["var", "GIT_DEFAULT_BRANCH"], cwd, Call::CHECKED)?;
         }
         Ok(top)

@@ -98,31 +98,34 @@ pub(crate) struct Worktree {
     pub(crate) standings: Standings,
 }
 
-/// Links the clone of the worktree at `top` to the sidecar at `store`, or
-/// without one, to that which it is linked to, and returns the roots of the
-/// worktrees that it reached. `home` is the user's home directory.
+/// The sidecar that [`link`] links a clone to.
+#[derive(Clone, Copy)]
+pub enum To<'a> {
+    /// The one that it is linked to.
+    Linked,
+    /// The one at this path, also in the place of another.
+    Sidecar(&'a str),
+    /// The new one at this path, but not in the place of another, also one
+    /// that turned up since `new` checked.
+    New(&'a str),
+}
+
+/// Links the clone of the worktree at `top` to a sidecar, and returns the
+/// roots of the worktrees that it reached. `home` is the user's home
+/// directory.
 ///
 /// What was done goes to `report`, also before an error stops it. Running
 /// it again goes on from there.
-///
-/// A `first` link, by `new`, refuses to take the place of another link
-/// instead, also one that turned up since it checked.
-pub fn link(
-    git: &Git,
-    home: &str,
-    store: Option<&str>,
-    top: &str,
-    first: bool,
-    report: &mut Report,
-) -> Result<Vec<String>> {
+pub fn link(git: &Git, home: &str, to: To, top: &str, report: &mut Report) -> Result<Vec<String>> {
     let common_dir = git.common_dir(top)?;
     let _lock = ownership::lock(&common_dir)?;
     // Read under the lock: an unlink may have just finished.
     let linked = git.config_get(top, STORE_KEY)?;
-    let store = match (store, &linked) {
-        (Some(store), _) => store,
-        (None, Some(linked)) => existing(linked, top)?,
-        (None, None) => {
+    let first = matches!(to, To::New(_));
+    let store = match (to, &linked) {
+        (To::Sidecar(store) | To::New(store), _) => store,
+        (To::Linked, Some(linked)) => existing(linked, top)?,
+        (To::Linked, None) => {
             let (name, top) = (crate::NAME, quote(top));
             let why = format!("not linked yet; in its sidecar, run {name} link {top}");
             return Err(why.into());

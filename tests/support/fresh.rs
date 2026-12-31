@@ -74,7 +74,7 @@ impl Fresh {
 
     pub fn linked() -> Fresh {
         let fx = Fresh::new();
-        assert_eq!(fx.link("foo-local", &["../foo"]).code, Some(0));
+        assert_eq!(fx.link_foo().code, Some(0));
         fx
     }
 
@@ -93,6 +93,25 @@ impl Fresh {
     /// Runs `link` with `args` in `cwd`.
     pub fn link(&self, cwd: &str, args: &[&str]) -> Ran {
         Ran::of(&mut self.link_command(cwd, args))
+    }
+
+    /// Links the checkout from its sidecar.
+    pub fn link_foo(&self) -> Ran {
+        self.link("foo-local", &["../foo"])
+    }
+
+    /// The exit status of the guard on what is staged.
+    pub fn guard(&self) -> Option<i32> {
+        self.run("foo", &["guard", "pre-commit"]).0
+    }
+
+    /// Asserts that the guard stops what is staged for `path`, where a sidecar
+    /// was before.
+    pub fn stops_for_earlier(&self, path: &str) {
+        let (code, _, err) = self.run("foo", &["guard", "pre-commit"]);
+        assert_eq!(code, Some(1), "{err}");
+        let why = format!("the sidecar's earlier path '{path}'");
+        assert!(err.contains(&why), "{err}");
     }
 
     /// Asserts that nothing the tool makes is in `worktree`.
@@ -234,11 +253,11 @@ impl Fresh {
         Ran::of(self.command(cwd, args).env("HOME", self.at("foo")))
     }
 
-    /// Runs `link` with `args` in `cwd`, cut off right before it writes the
-    /// settings.
-    pub fn link_cut_before_settings(&self, cwd: &str, args: &[&str]) {
+    /// Links the checkout from the sidecar `store`, cut off right before it
+    /// writes the settings.
+    pub fn link_cut_before_settings(&self, store: &str) {
         let cut = before_writing(SETTINGS, "kill -9 $PPID; exit");
-        assert_eq!(self.link_with(cwd, args, &cut).code, None);
+        assert_eq!(self.link_with(store, &["../foo"], &cut).code, None);
     }
 }
 

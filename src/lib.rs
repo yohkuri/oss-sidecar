@@ -28,7 +28,6 @@ pub mod prelude;
 pub mod public;
 pub mod report;
 pub mod rt;
-pub mod visibility;
 
 /// The program name, the first word of `--version`.
 pub const NAME: &str = "oss-sidecar";
