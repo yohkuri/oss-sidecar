@@ -76,6 +76,16 @@ impl Translated {
         );
     }
 
+    /// Asserts the exit status of `tr status` of `paths`, and how each of its
+    /// lines starts.
+    pub fn starts(&self, paths: &[&str], code: i32, want: &[&str]) {
+        let (got, lines) = self.status(paths);
+        assert_eq!((got, lines.len()), (Some(code), want.len()), "{lines:?}");
+        for (line, want) in lines.iter().zip(want) {
+            assert!(line.starts_with(want), "{line}");
+        }
+    }
+
     /// Asserts that the one line of `tr status` is of this state.
     pub fn guide_is(&self, state: &str) {
         let (_, lines) = self.status(&[]);

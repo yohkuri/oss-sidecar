@@ -80,6 +80,12 @@ fn check_place(
     }
     let common_dir = git.common_dir(&top)?;
     if !ownership::any(&common_dir).map_err(|e| format!("{common_dir}: {e}"))? {
+        // Without `--global`, `run` refuses here and prints no report.
+        let note = format!(
+            "{top}: not linked, so there is no link to check; to link it, run {NAME} link with \
+             its path in its sidecar"
+        );
+        report.add("note", note);
         return Ok(Place::Elsewhere);
     }
     let why = format!(

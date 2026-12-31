@@ -42,7 +42,13 @@ impl Entry {
     /// Whether it records a translation for the version of the source with
     /// the SHA-256 `digest`, in the manifest's current language and suffix.
     pub fn is_for(&self, digest: &str, settings: &Translations) -> bool {
-        self.source_sha256 == digest && self.lang == settings.lang && self.suffix == settings.suffix
+        self.source_sha256 == digest && self.is_current(settings)
+    }
+
+    /// Whether it records a translation in the manifest's current language and
+    /// suffix.
+    pub(super) fn is_current(&self, settings: &Translations) -> bool {
+        self.lang == settings.lang && self.suffix == settings.suffix
     }
 
     /// Whether the set `set` still has the translation of `source` as it was

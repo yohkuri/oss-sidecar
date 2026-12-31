@@ -1771,9 +1771,12 @@ same path (see [Connection per agent](#connection-per-agent)).
   them elsewhere (source). It changes neither `config.toml` nor the trust
   records, and `--disable plugins` keeps it from syncing plugins over the
   network (measured). The hooks are unchecked, and `doctor --global` exits 2,
-  when `codex` is not on `PATH`, cannot write its home, gives a config error, or
-  does not answer within 10 seconds. `app-server` is experimental, and the reply
-  reflects a session started without a profile.
+  when `codex` is not on `PATH`, cannot write its home, gives a config error,
+  answers `hooks/list` with an error, or does not answer within 10 seconds. When
+  only `experimentalFeature/list` gets an error, doctor reports each hook all
+  the same, and exits 2, since Codex runs none while the feature is off.
+  `app-server` is experimental, and the reply reflects a session started without
+  a profile.
 
 ## Modules
 
@@ -2011,15 +2014,16 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   uncommitted sources, and finds the worktree from the document's directory, so
   the command Stop gives, with the document's full path, works wherever the
   agent's shell is. It refuses when the source has changed since, and rejects
-  heading and fenced-block mismatches it can identify. It records a translation
-  left as it was recorded for another version, since a change of the source may
-  need none, and says so. A source or translation that changes while it runs
+  heading and fenced-block mismatches it can identify, and a blank translation
+  of a document that is not blank. It records a translation left as it was
+  recorded for another version, language or suffix, since a change of the source
+  may need none, and says so. A source or translation that changes while it runs
   differs from the digests it records, which `tr status` then tells.
   `tr record`, `promote` and `prune` take an `flock` in the sidecar's `.state/`
   and replace a set's record by one rename, so two sessions or clones recording
   at once lose no entry. They write only while `translations/` and `.state/` are
-  ignored, untracked directories in the sidecar, and `doctor` reports a
-  `translations/` that is not.
+  ignored, untracked directories in the sidecar, and `tr status` and `doctor`
+  report one that is not.
 - **Blocking scope**: Stop blocks only on public documents this session wrote,
   whose content is still what the session's last write left, which the hook
   knows from the digest it keeps for each write, and that have no matching
@@ -2079,16 +2083,19 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   translation comes from; missing; stale, when translations exist only for
   another version of the source, or in another language or with another suffix;
   modified, when a translation changed after its record; or excluded by
-  `.untranslated`. Where the current branch's set has a file that no record
-  holds as it is, it says to record it once it is right rather than to write it.
-  Where one in another set changed so, it says to write one in the branch's own.
-  What it cannot read it reports as unreadable; a document whose name is not
-  UTF-8 leaves all the others unlisted. It lists the candidates for `tr promote`
-  only when it read every record and translation it looked at. The `tr` commands
-  run in a linked checkout, since the worktree's branch picks the set and its
-  files are the sources; `tr record` takes the worktree that holds the document
-  it names (see Recording). `doctor` reports how many documents of the worktree
-  it runs in are missing, stale or modified.
+  `.untranslated`. Where one in another set changed after its record, it says to
+  write one in the current branch's. Where the current branch's set has a file
+  that no record holds as it is, it says to record it once it is right rather
+  than to write it. It lists such a file as unrecorded when it was never
+  recorded and another set has a match with other content. What it cannot read
+  it reports as unreadable; a document whose name is not UTF-8 leaves all the
+  others unlisted. It lists the candidates for `tr promote` only when it read
+  every record, and every translation that a record names for the documents it
+  lists, and only when it knows that the sidecar takes translations (see
+  Recording). The `tr` commands run in a linked checkout, since the worktree's
+  branch picks the set and its files are the sources; `tr record` takes the
+  worktree that holds the document it names (see Recording). `doctor` reports
+  how many documents of the worktree it runs in are missing, stale or modified.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 
@@ -2621,7 +2628,8 @@ oss-sidecar --version                                      print the version
   global and system Git config. A hook that `hook.<name>.enabled` turns off is
   told apart from one that is not registered, and so is an event that
   `hook.<event>.enabled` turns off as a whole, which `git hook list` marks since
-  Git 2.55 (source). Each module adds its own checks.
+  Git 2.55 (source). Run with `--global` in a checkout that is not linked, it
+  notes that there was no link to check. Each module adds its own checks.
 
 - **Visibility.** `doctor` checks that the repositories the sidecar's push URLs
   name are private. The push URLs are what `git remote get-url --push --all`

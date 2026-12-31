@@ -90,9 +90,10 @@ pub(super) fn refuse_unusable(git: &Git, store: &str) -> Result<(), Error> {
 /// version of it with the SHA-256 `source_sha`. Returns the line that says
 /// so.
 ///
-/// It refuses when the source is no longer that version, or when the
-/// translation's headings and fenced blocks differ from the source's. What
-/// changes meanwhile differs from the digests in the record.
+/// It refuses when the source is no longer that version, when the translation
+/// is blank and the source is not, or when its headings and fenced blocks
+/// differ from the source's. What changes meanwhile differs from the digests in
+/// the record.
 pub fn record(
     git: &Git,
     top: &str,
@@ -131,6 +132,12 @@ pub fn record(
     let Some(translated) = record::read(store, &own, &target)? else {
         return Err(Error::Refused(format!("{shown}: no translation there")));
     };
+    // As a write that failed leaves it. Without headings and fenced blocks in
+    // the source, the check below would take it.
+    let blank = |text: &[u8]| str::from_utf8(text).is_ok_and(|text| text.trim().is_empty());
+    if blank(&translated) && !blank(&original) {
+        return Err(Error::Refused(format!("{shown}: the translation is empty")));
+    }
     if let Some(mismatch) = structure_mismatch(&original, &translated) {
         let why = format!("the headings and fenced blocks differ from {source}: {mismatch}");
         return Err(Error::Refused(format!("{shown}: {why}")));
@@ -146,9 +153,11 @@ pub fn record(
     let mut line = format!("{shown} for {source} at {source_sha}");
     // Which a change of the source may leave right, so it is only told.
     if saved.entries.get(source).is_some_and(|former| {
-        former.source_sha256 != source_sha && former.translation_sha256 == entry.translation_sha256
+        !former.is_for(source_sha, settings)
+            && former.translation_sha256 == entry.translation_sha256
     }) {
-        line += "; the translation is unchanged since it was recorded for another version";
+        line += "; the translation is unchanged since it was recorded for another version, \
+                 language or suffix";
     }
     saved.entries.insert(source.to_owned(), entry);
     record::save(store, &own, &saved)?;
