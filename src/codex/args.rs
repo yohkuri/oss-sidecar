@@ -8,6 +8,10 @@
 use crate::NAME;
 use crate::codex::trust::MARKERS;
 
+/// How to start Codex itself with what `codex` refuses: with `command`, past
+/// the shell function that the README has call this command.
+pub const DIRECTLY: &str = "run with the same arguments: command codex";
+
 /// The one-letter options whose value may follow in the same word, whose
 /// letters are then no options.
 const WITH_VALUE: &str = "acimops";
@@ -95,8 +99,7 @@ pub fn parse(args: &[impl AsRef<str>]) -> Result<Launch, String> {
             inner |= matches!(*word, "exec" | "e" | "resume" | "fork");
             if !inner && !value && SUBCOMMANDS.contains(word) {
                 return Err(format!(
-                    "{NAME} codex starts sessions; for codex {word}, run with the same arguments: \
-                     command codex"
+                    "{NAME} codex starts sessions; for codex {word}, {DIRECTLY}"
                 ));
             }
             value = false;
@@ -153,8 +156,7 @@ impl Launch {
             "cloud" | "remote" => {
                 return Err(format!(
                     "--{name} runs the session outside this machine or on another server, \
-                     where {NAME} codex can check nothing; run with the \
-                     same arguments: command codex"
+                     where {NAME} codex can check nothing; {DIRECTLY}"
                 ));
             }
             _ => {}

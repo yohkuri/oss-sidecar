@@ -51,9 +51,10 @@ enum Target {
 
 // The doc comments of the command line, below, are its help.
 //
-// clap makes a group of a command's arguments, and names it in the usage line
-// of an error in place of those given, an optional one as if it were required:
-// `group(skip)` leaves it out where that shows.
+// Two attributes keep the usage line of an error right. Without `group(skip)`,
+// clap makes a group of a command's arguments, and may name it there in place
+// of them. Without `num_args = 0..`, documents that may be left out show there
+// as required.
 
 /// Link a public checkout to a private sidecar repository
 #[derive(Parser)]
@@ -63,16 +64,30 @@ enum Target {
     disable_help_subcommand = true,
     args_override_self = true
 )]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
 enum Command {
     /// Create a sidecar from a template beside the main checkout, and link it
-    New(New),
+    #[group(skip)]
+    New {
+        /// The public checkout
+        #[arg(value_name = "checkout")]
+        checkout: String,
+        /// The public repository as host/owner/name
+        #[arg(long, value_name = "id")]
+        public: Option<String>,
+        /// The sidecar's directory name (default: the main checkout's, with
+        /// -local)
+        #[arg(long, value_name = "dir")]
+        name: Option<String>,
+        /// A template in ~/.config/oss-sidecar/templates/ (default: the
+        /// built-in one)
+        #[arg(long, value_name = "name")]
+        template: Option<String>,
+        /// Also create its private repository on GitHub with gh, and push to it
+        #[arg(long)]
+        remote: bool,
+    },
     /// Create or repair the connection between a checkout and its sidecar
+    #[group(skip)]
     Link {
         /// The checkout, needed in the sidecar (default: the one it runs in,
         /// whose clone is repaired)
@@ -99,6 +114,7 @@ enum Command {
     // Git passes a remote's name on, and one such as -h must not print the
     // help and let the push go on.
     #[command(disable_help_flag = true)]
+    #[group(skip)]
     Guard {
         /// The Git hook that runs it
         #[arg(value_name = "hook", value_parser = PossibleValuesParser::new(GUARD_EVENTS))]
@@ -127,6 +143,7 @@ A new session gets --add-dir with the sidecar; one that is resumed or forked kee
 its own permissions. Refused are -C, --cd, --worktree, --remote and --cloud, and
 subcommands that start no session.
 For Codex's own options, run: command codex --help")]
+    #[group(skip)]
     Codex {
         /// Codex's arguments, but none that start a session elsewhere
         #[arg(value_name = "args")]
@@ -144,33 +161,12 @@ For Codex's own options, run: command codex --help")]
     },
 }
 
-#[derive(Args)]
-#[group(skip)]
-struct New {
-    /// The public checkout
-    #[arg(value_name = "checkout")]
-    checkout: String,
-    /// The public repository as host/owner/name
-    #[arg(long, value_name = "id")]
-    public: Option<String>,
-    /// The sidecar's directory name (default: the main checkout's, with
-    /// -local)
-    #[arg(long, value_name = "dir")]
-    name: Option<String>,
-    /// A template in ~/.config/oss-sidecar/templates/ (default: the built-in
-    /// one)
-    #[arg(long, value_name = "name")]
-    template: Option<String>,
-    /// Also create its private repository on GitHub with gh, and push to it
-    #[arg(long)]
-    remote: bool,
-}
-
 #[derive(Subcommand)]
 enum Where {
     /// Print the root of the linked sidecar
     Store,
     /// Print the root of the checkout
+    #[group(skip)]
     Public {
         /// Check this checkout and print its root (needed in the sidecar;
         /// default: the one it runs in)
@@ -203,6 +199,7 @@ enum Tr {
         source_sha: String,
     },
     /// Copy the translations that match in other sets into the branch's set
+    #[group(skip)]
     Promote {
         #[command(flatten)]
         documents: Documents,
@@ -257,8 +254,8 @@ fn run(args: Vec<OsString>) -> u8 {
         return finish("codex", codex::run(&args[1..]));
     }
     let args = std::iter::once(OsString::from(crate::NAME)).chain(args);
-    let command = match Cli::try_parse_from(args) {
-        Ok(cli) => cli.command,
+    let command = match Command::try_parse_from(args) {
+        Ok(command) => command,
         // Help and the version go to stdout and exit 0, a usage error to
         // stderr with 2; what cannot be written exits 2. clap's tips go:
         // some name a way that does not work, such as `-- -x` for a value
@@ -271,36 +268,43 @@ fn run(args: Vec<OsString>) -> u8 {
             };
         }
     };
-    match command {
-        Command::New(new) => {
+    let (name, result) = match command {
+        Command::New {
+            checkout,
+            public,
+            name,
+            template,
+            remote,
+        } => {
             let wanted = Wanted {
-                name: new.name.as_deref(),
-                public: new.public.as_deref(),
-                template: new.template.as_deref(),
-                remote: new.remote,
+                name: name.as_deref(),
+                public: public.as_deref(),
+                template: template.as_deref(),
+                remote,
             };
-            finish("new", new::run(&new.checkout, wanted))
+            ("new", new::run(&checkout, wanted))
         }
-        Command::Link { checkout } => finish("link", link::run(checkout.as_deref())),
-        Command::Unlink(dry) => finish("unlink", unlink::run(dry.dry_run)),
-        Command::Approve => finish("approve", approve::run()),
-        Command::Setup { target, exe } => finish("setup", setup::run(target, exe.as_deref())),
-        Command::Guard { hook, args } => finish("guard", guard::run(&hook, &args)),
-        Command::Where(root) => finish(
+        Command::Link { checkout } => ("link", link::run(checkout.as_deref())),
+        Command::Unlink(dry) => ("unlink", unlink::run(dry.dry_run)),
+        Command::Approve => ("approve", approve::run()),
+        Command::Setup { target, exe } => ("setup", setup::run(target, exe.as_deref())),
+        Command::Guard { hook, args } => ("guard", guard::run(&hook, &args)),
+        Command::Where(root) => (
             "where",
             match root {
                 Where::Store => roots::store(),
                 Where::Public { checkout } => roots::public(checkout.as_deref()),
             },
         ),
-        Command::Handoff(action) => {
-            let report = match action {
+        Command::Handoff(action) => (
+            "handoff",
+            match action {
                 Handoff::Check => handoff::check(),
                 Handoff::Lint => handoff::lint(),
-            };
-            finish("handoff", report.map(Printed::from))
-        }
-        Command::Tr(action) => finish(
+            }
+            .map(Printed::from),
+        ),
+        Command::Tr(action) => (
             "tr",
             match action {
                 Tr::Status(documents) => tr::status(&documents.src).map(Printed::from),
@@ -310,8 +314,9 @@ fn run(args: Vec<OsString>) -> u8 {
             },
         ),
         Command::Codex { .. } => unreachable!("only its help gets to the parser"),
-        Command::Doctor { global } => finish("doctor", doctor::run(global)),
-    }
+        Command::Doctor { global } => ("doctor", doctor::run(global)),
+    };
+    finish(name, result)
 }
 
 /// Runs a command that only reads and asks Git, which must be new enough,
@@ -471,23 +476,22 @@ mod tests {
 
     #[test]
     fn the_parser_is_consistent() {
-        Cli::command().debug_assert();
+        Command::command().help_expected(true).debug_assert();
     }
 
     /// A second paragraph of a doc comment would show in --help alone, and not
-    /// in -h.
+    /// in -h; a group would show in the usage line of an error.
     #[test]
-    fn all_help_is_one_paragraph() {
+    fn each_command_has_one_paragraph_of_help_and_no_group() {
         fn check(command: &clap::Command) {
-            let name = command.get_name();
-            assert!(command.get_about().is_some(), "{name}");
-            assert!(command.get_long_about().is_none(), "{name}");
+            assert!(command.get_about().is_some(), "{command}");
+            assert!(command.get_long_about().is_none(), "{command}");
             for arg in command.get_arguments() {
-                assert!(arg.get_help().is_some(), "{name}: {arg}");
-                assert!(arg.get_long_help().is_none(), "{name}: {arg}");
+                assert!(arg.get_long_help().is_none(), "{command}: {arg}");
             }
+            assert!(command.get_groups().next().is_none(), "{command}");
             command.get_subcommands().for_each(check);
         }
-        check(&Cli::command());
+        check(&Command::command());
     }
 }
