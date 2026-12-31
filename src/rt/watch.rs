@@ -19,15 +19,13 @@
 //! thing after it leads a session of its own. Those of [`super::script`] are
 //! not registered.
 //!
-//! The last step of a save, the rename and what it makes ready, is a commit
-//! that the deadline does not cut: once begun, the watchdog waits up to
-//! [`HELD_WAIT`] for it to end, and gives the output prepared for a commit
-//! that ended. The deadline wins over a commit that has not begun.
+//! A save checks the deadline just before its rename. One that ends as the
+//! deadline comes stands, while the output is the one last published.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8};
+use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -38,16 +36,8 @@ use super::proc::{GRACE, exited, pollfd, signal};
 /// How long the watchdog waits for a child being started to be registered,
 /// before it reads the child's id from the pipe.
 const SPAWN_WAIT: Duration = Duration::from_millis(50);
-/// How long the watchdog waits for a commit that has begun.
-pub const HELD_WAIT: Duration = Duration::from_secs(1);
 /// How long after the deadline the process exits, whatever it is doing.
 pub const HARD_AFTER: Duration = Duration::from_millis(1500);
-
-// What the work is doing about its save.
-const WORKING: u8 = 0;
-const COMMITTING: u8 = 1;
-const COMMITTED: u8 = 2;
-const EXPIRED: u8 = 3;
 
 /// What the work and its watchdog share.
 #[derive(Debug)]
@@ -56,13 +46,10 @@ pub struct Watch {
     /// The deadline came: the work starts no child and reaps none from then
     /// on.
     expired: AtomicBool,
-    phase: AtomicU8,
     /// Whether the work or the watchdog has claimed stdout.
     output: AtomicBool,
-    /// The output for the deadline before a commit.
-    fallback: Mutex<Arc<Vec<u8>>>,
-    /// The output for the deadline after a commit, if it differs.
-    saved: Mutex<Option<Arc<Vec<u8>>>>,
+    /// The output for the deadline.
+    fallback: Mutex<Vec<u8>>,
     /// Held while a child starts and is registered.
     spawn: Mutex<()>,
     /// The registered child, 0 for none.
@@ -78,10 +65,8 @@ impl Watch {
         Watch {
             until,
             expired: AtomicBool::new(false),
-            phase: AtomicU8::new(WORKING),
             output: AtomicBool::new(false),
-            fallback: Mutex::new(Arc::new(b"{}\n".to_vec())),
-            saved: Mutex::new(None),
+            fallback: Mutex::new(b"{}\n".to_vec()),
             spawn: Mutex::new(()),
             child: AtomicI32::new(0),
             pending: AtomicI32::new(-1),
@@ -122,52 +107,15 @@ impl Watch {
         self.until + HARD_AFTER
     }
 
-    /// Makes `output` what the watchdog writes at the deadline, unless a
-    /// commit ended.
+    /// Makes `output` what the watchdog writes at the deadline.
     pub fn publish(&self, output: Vec<u8>) {
-        let output = Arc::new(output);
-        let old = std::mem::replace(&mut *lock(&self.fallback), output);
-        drop(old);
+        *lock(&self.fallback) = output;
     }
 
-    /// Makes `output` what the watchdog writes at the deadline once a
-    /// commit has ended.
-    pub fn publish_saved(&self, output: Vec<u8>) {
-        let output = Arc::new(output);
-        let old = lock(&self.saved).replace(output);
-        drop(old);
-    }
-
-    /// What the watchdog would write at the deadline before a commit ends,
-    /// and after.
+    /// What the watchdog would write at the deadline.
     #[cfg(test)]
-    pub(crate) fn published(&self) -> (Vec<u8>, Option<Vec<u8>>) {
-        let fallback = lock(&self.fallback).as_ref().clone();
-        let saved = lock(&self.saved)
-            .as_ref()
-            .map(|saved| saved.as_ref().clone());
-        (fallback, saved)
-    }
-
-    /// Runs `commit`, the last step of a save, unless the deadline came
-    /// first; once begun, it runs to its end. A failed commit leaves the
-    /// work as it was before. One commit per call.
-    pub fn commit<T>(
-        &self,
-        commit: impl FnOnce() -> io::Result<T>,
-    ) -> Result<io::Result<T>, Expired> {
-        if self.expired()
-            || self
-                .phase
-                .compare_exchange(WORKING, COMMITTING, SeqCst, SeqCst)
-                .is_err()
-        {
-            return Err(Expired);
-        }
-        let result = commit();
-        let phase = if result.is_ok() { COMMITTED } else { WORKING };
-        self.phase.store(phase, SeqCst);
-        Ok(result)
+    pub(crate) fn published(&self) -> Vec<u8> {
+        lock(&self.fallback).clone()
     }
 
     /// Writes `output` to stdout and exits 0, unless the watchdog has
@@ -228,27 +176,11 @@ impl Watch {
 
     fn expire(&self) -> ! {
         self.expired.store(true, SeqCst);
-        if self
-            .phase
-            .compare_exchange(WORKING, EXPIRED, SeqCst, SeqCst)
-            .is_err()
-        {
-            let end = (Instant::now() + HELD_WAIT).min(self.hard());
-            while self.phase.load(SeqCst) == COMMITTING && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let _ = self
-                .phase
-                .compare_exchange(WORKING, EXPIRED, SeqCst, SeqCst);
-        }
         // Once the work is writing, it finishes before the hard limit or
         // is cut off there.
         self.claim_output_or_park();
         self.stop_child();
-        let saved = (self.phase.load(SeqCst) == COMMITTED)
-            .then(|| lock(&self.saved).clone())
-            .flatten();
-        let output = saved.unwrap_or_else(|| lock(&self.fallback).clone());
+        let output = lock(&self.fallback).clone();
         // A reader that does not read holds the write until the hard limit.
         write_all(libc::STDOUT_FILENO, &output);
         exit_now(0)
@@ -357,30 +289,6 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(60);
-
-    #[test]
-    fn a_commit_runs_until_the_deadline() {
-        let watch = Watch::new(Instant::now() + LONG);
-        assert_eq!(watch.commit(|| Ok(7)).unwrap().unwrap(), 7);
-        assert_eq!(watch.phase.load(SeqCst), COMMITTED);
-        let passed = Watch::new(Instant::now());
-        assert_eq!(passed.commit(|| Ok(())).unwrap_err(), Expired);
-    }
-
-    #[test]
-    fn a_failed_commit_leaves_the_work_as_it_was() {
-        let watch = Watch::new(Instant::now() + LONG);
-        let failed = watch.commit(|| Err::<(), _>(io::Error::other("rename")));
-        assert!(failed.unwrap().is_err());
-        assert_eq!(watch.phase.load(SeqCst), WORKING);
-    }
-
-    #[test]
-    fn no_commit_begins_once_the_watchdog_has_expired_the_work() {
-        let watch = Watch::new(Instant::now() + LONG);
-        watch.phase.store(EXPIRED, SeqCst);
-        assert_eq!(watch.commit(|| Ok(())).unwrap_err(), Expired);
-    }
 
     #[test]
     fn a_child_is_registered_until_released() {

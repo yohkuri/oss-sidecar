@@ -1,17 +1,16 @@
 //! The translations module in hooks, Python's `translation_hooks`: the
-//! record kept after a write to a public document, and Stop's one
-//! continuation for a translation the session left out. Nothing is asked
-//! of the model right after the write, since a request then outweighed a
-//! user's request to change no other file; only what Stop cannot ask for is
-//! told then.
+//! record kept after a write to a document, and Stop's one continuation for
+//! a translation the session left out. Nothing is asked of the model right
+//! after the write, since a request then outweighed a user's request to
+//! change no other file, and no translation is looked at; only a write into
+//! another branch's set is told then.
 //!
 //! Only the documents the session wrote are checked: those file tools
 //! wrote, and those Stop finds changed since the turn began, as a shell
 //! command leaves them; a full scan belongs to `tr status` and `doctor`.
 //! The session's state keeps the documents it wrote, with the digest each
-//! write left, the documents told of in the current turn, and the changed
-//! Markdown files as the turn began. See "translations" under Modules, and
-//! "Event mapping", in docs/design.md.
+//! write left, and the changed Markdown files as the turn began. See
+//! "translations" under Modules, and "Event mapping", in docs/design.md.
 
 use std::time::{Duration, Instant};
 
@@ -28,15 +27,13 @@ use crate::git::Git;
 use crate::manifest::Translations;
 use crate::modules::handoff;
 use crate::modules::translations::{
-    self as tr, Catalog, Error, State as Read, Status, is_source, translation_name,
+    self as tr, Error, State as Read, Status, is_source, translation_name,
 };
 
 /// Real path -> {"sha": the SHA-256 the session's last write left,
 /// "worktree": the real root it was written in, "stop": [`BLOCKED`] or
 /// [`TOLD`] once Stop has}.
 const WRITTEN: &str = "written";
-/// {"turn": the turn last seen, "docs": the real paths reminded of in it}.
-const REMINDED: &str = "reminded";
 /// The turns counted, for an agent that gives no turn id.
 const TURN: &str = "turn";
 /// Worktree root -> why Stop could not check its translations, as
@@ -97,7 +94,7 @@ pub fn written_paths(
 
 /// What tells this turn from others, as the state keeps it: the agent's
 /// id for it, or the turns counted so far; null when neither is known.
-pub fn turn(state: &State, agent: Agent, payload: &Map<String, Value>) -> Value {
+fn turn(state: &State, agent: Agent, payload: &Map<String, Value>) -> Value {
     match agent.turn_id(payload) {
         None => turn_count(state).into(),
         Some(id) => id.map_or(Value::Null, Value::from),
@@ -131,17 +128,6 @@ fn keep(state: &mut State, written: Map<String, Value>) {
 fn note_write(written: &mut Map<String, Value>, real: &str, digest: &str, root: &str) {
     let entry = json!({"sha": digest, "worktree": root});
     written.insert(real.to_owned(), entry);
-}
-
-/// The real paths of the documents reminded of in the turn `now`, as
-/// [`REMINDED`] holds them; none yet in another turn. A session without turn
-/// ids has one turn.
-fn reminded<'s>(state: &'s mut State, now: &Value) -> &'s mut Vec<Value> {
-    let held = state.entry(REMINDED).or_insert(Value::Null);
-    if held["turn"] != *now || !held["docs"].is_array() {
-        *held = json!({"turn": now, "docs": []});
-    }
-    held["docs"].as_array_mut().expect("just checked")
 }
 
 /// What a notice says when the translations of the documents the session
@@ -352,145 +338,46 @@ fn shell_writes(
     set_base(state, now, root, true, found);
 }
 
-/// What a look at the translations found, or why it could not be had.
-type Looked<T> = std::result::Result<T, String>;
-
-/// `found`, with what Git failed at as the call's failure.
-fn looked<T>(found: std::result::Result<T, Error>) -> Result<Looked<T>> {
-    match found {
-        Ok(found) => Ok(Ok(found)),
-        Err(Error::Git(e)) => Err(e.into()),
-        Err(Error::Unreadable(why)) => Ok(Err(why)),
-    }
-}
-
-/// The catalog of the documents `docs` of the worktree at `top`.
-fn catalog_of(
-    git: &Git,
-    top: &str,
-    store: &str,
-    settings: &Translations,
-    docs: &[Doc],
-) -> Result<Looked<Catalog>> {
-    let wanted: Vec<String> = docs.iter().map(|(rel, _)| rel.clone()).collect();
-    let listed = tr::listed(git, top);
-    looked(listed.and_then(|names| tr::catalog(git, top, store, settings, &names, Some(&wanted))))
-}
-
-/// How the catalog found the document `source`.
-fn state_of<'c>(catalog: &'c Catalog, source: &str) -> Option<&'c Read> {
-    let doc = catalog.docs.iter().find(|doc| doc.source == source);
-    doc.map(|doc| &doc.state)
-}
-
-/// What a write tells: the context for the model and the notices for the
-/// user.
-pub type Told = (Vec<String>, Vec<String>);
-
-/// After a write of the Markdown files `docs` of the worktree at `top`,
-/// whose real root is `root`, and of the files `set_files` in translation
-/// sets, in the turn `now`: what to tell, keeping the digest each write to
-/// a public document left.
-#[allow(clippy::too_many_arguments)]
-pub fn after_write(
-    git: &Git,
-    state: &mut State,
-    top: &str,
-    store: &str,
-    settings: &Translations,
-    root: &str,
-    docs: &[Doc],
-    set_files: &[SetFile],
-    now: &Value,
-) -> Result<Told> {
-    let mut notices = Vec::new();
+/// Keeps for Stop the digest that a write of each of the Markdown files
+/// `docs` left in the worktree at `top`, whose real root is `root`. Whether
+/// one is a public document is for Stop to find.
+pub fn note_writes(state: &mut State, top: &str, root: &str, docs: &[Doc]) {
     let mut written = written(state);
-    let mut found = None;
-    if !docs.is_empty() {
-        match catalog_of(git, top, store, settings, docs)? {
-            Ok(catalog) => found = Some(catalog),
-            Err(why) => notices.push(unchecked(&why)),
-        }
-    }
-    if !set_files.is_empty() {
-        let (full_ref, own) = match &found {
-            Some(catalog) => (catalog.full_ref.clone(), catalog.own.clone()),
-            None => {
-                let full_ref = handoff::current_branch(git, top)?;
-                let own = full_ref.as_deref().map(handoff::note_name);
-                (full_ref, own)
-            }
-        };
-        let destination = full_ref
-            .as_deref()
-            .zip(own.as_deref())
-            .map(|(full_ref, own)| {
-                let branch = handoff::branch_name(full_ref);
-                format!(
-                    "translations for {branch} go into {}.",
-                    tr::set_dir(store, own)
-                )
-            });
-        for (path, name) in set_files {
-            if own.as_ref() == Some(name) {
-                continue;
-            }
-            let message = match &destination {
-                None => format!(
-                    "{PREFIX}{path} is in the translation set {name}, but HEAD is detached here, \
-                     so no branch's set takes translations."
-                ),
-                Some(destination) => format!(
-                    "{PREFIX}{path} is in the translation set of another branch, {name}; \
-                     {destination}"
-                ),
-            };
-            notices.push(message);
-        }
-    }
-    // What the user hears, the model hears too.
-    let mut context = notices.clone();
-    let Some(catalog) = &found else {
-        keep(state, written);
-        return Ok((context, notices));
-    };
-    // Asked of Git once, when needed.
-    let mut problem = None;
-    let held = reminded(state, now);
     for (rel, real) in docs {
-        let Some(Read::Read { digest, status, .. }) = state_of(catalog, rel) else {
-            // Deleted, no public document, or unread.
-            written.shift_remove(real);
-            continue;
-        };
-        // Kept also when a translation matches now: Stop checks again.
-        note_write(&mut written, real, digest, root);
-        if status.is_settled() || held.iter().any(|doc| doc == real) {
-            continue;
-        }
-        let why = if catalog.own.is_none() {
-            let why = "HEAD is detached here: translations are recorded per branch, so none is \
-                       written for it here";
-            Some(why.to_owned())
-        } else {
-            match &problem {
-                Some(why) => why,
-                None => problem.insert(tr::record_problem(git, store, catalog)?),
+        match digest_of(top, rel) {
+            Some(digest) => note_write(&mut written, real, &digest, root),
+            // Deleted or unread.
+            None => {
+                written.shift_remove(real);
             }
-            .clone()
-        };
-        let Some(why) = why else {
-            // Stop asks for the translation once the turn is done.
-            continue;
-        };
-        held.push(real.as_str().into());
-        let shown = join(top, rel);
-        context.push(format!(
-            "{PREFIX}you changed the public document {shown}, but {why}."
-        ));
+        }
     }
     keep(state, written);
-    Ok((context, notices))
+}
+
+/// What to tell of a write of the files `set_files` in translation sets of
+/// the sidecar `store`: those that are not in the set of the branch of the
+/// worktree at `top`.
+pub fn other_sets(git: &Git, top: &str, store: &str, set_files: &[SetFile]) -> Result<Vec<String>> {
+    let own = handoff::current_branch(git, top)?
+        .map(|full_ref| (handoff::note_name(&full_ref), full_ref));
+    let mut notices = Vec::new();
+    for (path, name) in set_files {
+        notices.push(match &own {
+            Some((own, _)) if own == name => continue,
+            Some((own, full_ref)) => format!(
+                "{PREFIX}{path} is in the translation set of another branch, {name}; translations \
+                 for {} go into {}.",
+                handoff::branch_name(full_ref),
+                tr::set_dir(store, own)
+            ),
+            None => format!(
+                "{PREFIX}{path} is in the translation set {name}, but HEAD is detached here, so \
+                 no branch's set takes translations."
+            ),
+        });
+    }
+    Ok(notices)
 }
 
 /// What Stop tells of translations.
@@ -547,9 +434,13 @@ pub fn at_stop(
         session::fresh_notices(state, UNCHECKED, root, &[]);
         return Ok(stopped);
     }
-    let catalog = match catalog_of(git, top, store, settings, &here)? {
+    let wanted: Vec<String> = here.iter().map(|(rel, _)| rel.clone()).collect();
+    let catalog = tr::listed(git, top)
+        .and_then(|names| tr::catalog(git, top, store, settings, &names, Some(&wanted)));
+    let catalog = match catalog {
         Ok(catalog) => catalog,
-        Err(why) => {
+        Err(Error::Git(e)) => return Err(e.into()),
+        Err(Error::Unreadable(why)) => {
             stopped.held = session::fresh_notices(state, UNCHECKED, root, &[unchecked(&why)]);
             return Ok(stopped);
         }
@@ -568,15 +459,16 @@ pub fn at_stop(
     };
     for (rel, real) in &here {
         let shown = join(top, rel);
-        let found = state_of(&catalog, rel);
+        let found = catalog.docs.iter().find(|doc| doc.source == *rel);
         let (Some(own), Some(found)) = (catalog.own.as_deref(), found) else {
+            // On a detached HEAD, or gone or no public document.
             written.shift_remove(real);
             continue;
         };
         let entry = &written[real.as_str()];
         let sha = entry["sha"].clone();
         let stop = entry.get("stop").and_then(Value::as_str).map(str::to_owned);
-        let (digest, status) = match found {
+        let (digest, status) = match &found.state {
             Read::Read {
                 status: Status::Matching { .. } | Status::Excluded,
                 ..
@@ -748,18 +640,6 @@ mod tests {
         assert_eq!(stop(Some(ms(2500))), Some(ms(500)));
         let head = share(Some(ms(2500)), HEAD_LIMIT, STOP_RESERVE);
         assert_eq!(head, Some(ms(500)));
-    }
-
-    #[test]
-    fn reminders_count_for_their_turn() {
-        let mut state = State::new();
-        reminded(&mut state, &json!("p1")).push("/w/a.md".into());
-        assert_eq!(*reminded(&mut state, &json!("p1")), ["/w/a.md"]);
-        assert!(reminded(&mut state, &json!("p2")).is_empty());
-        // Without turn ids, once per session.
-        let mut state = State::new();
-        reminded(&mut state, &Value::Null).push("/w/a.md".into());
-        assert_eq!(*reminded(&mut state, &Value::Null), ["/w/a.md"]);
     }
 
     #[test]

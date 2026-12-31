@@ -366,13 +366,6 @@ fn a_session_can_be_started_without_the_projects_hooks() {
 }
 
 #[test]
-fn a_manifest_that_needs_a_newer_tool_runs_no_script() {
-    let fx = approved(CAPITALS);
-    fx.manifest(2, "");
-    assert_eq!(formatted(&fx, "a.txt", "text\n"), "text\n");
-}
-
-#[test]
 fn a_file_goes_by_the_worktree_that_it_is_in() {
     let fx = approved(CAPITALS);
     fx.worktree("wt");

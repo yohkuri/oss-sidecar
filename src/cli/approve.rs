@@ -21,7 +21,6 @@ pub(super) fn run() -> Result<Printed> {
             return Err(why.into());
         };
         let link = checked_link(git, &linked, &top)?;
-        link.target.manifest.require_supported()?;
         let (store, common_dir) = (&link.target.store, &link.common_dir);
         let mut scripts = Vec::new();
         let mut gone = Vec::new();

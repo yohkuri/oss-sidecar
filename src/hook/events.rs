@@ -30,7 +30,7 @@ use crate::agents::Agent;
 use crate::base::digest::sha256;
 use crate::base::posix_path::{basename, isabs, realpath};
 use crate::git::{self, Call as GitCall, Git, status_paths};
-use crate::manifest::{self, Handoff, Translations};
+use crate::manifest::{self, HandoffSettings, Translations};
 use crate::modules::handoff::{self, Verdict};
 use crate::report::Report;
 
@@ -127,7 +127,8 @@ pub(super) fn run(
         watch.then(Vec::new)
     };
     let store = linked.target.store.as_str();
-    if !matches!(linked.target.manifest.handoff, Handoff::On(_)) {
+    let handoff = linked.target.manifest.handoff.as_ref();
+    if handoff.is_none() {
         notes.clear();
     }
     let settings = linked.target.manifest.translations.as_ref();
@@ -168,7 +169,7 @@ pub(super) fn run(
         store,
         top,
         root: &root,
-        handoff: &linked.target.manifest.handoff,
+        handoff,
         settings,
         agent,
         payload,
@@ -176,8 +177,8 @@ pub(super) fn run(
     let mut given = None;
     let saved = session::update(git.deadline(), store, &name, |state| {
         let (context, mut notices, block) = if post_tool {
-            let (context, notices) = at.after_write(state, &notes, &docs, &set_files)?;
-            (context, notices, None)
+            let told = at.after_write(state, &notes, &docs, &set_files)?;
+            (told.clone(), told, None)
         } else if stop {
             let (notices, block) = at.stop(state, tracked.as_deref())?;
             (Vec::new(), notices, block)
@@ -231,7 +232,8 @@ struct Event<'e> {
     store: &'e str,
     top: &'e str,
     root: &'e str,
-    handoff: &'e Handoff,
+    /// The handoff module's settings, when it is on.
+    handoff: Option<&'e HandoffSettings>,
     /// The translations module's settings, when it is on.
     settings: Option<&'e Translations>,
     agent: Agent,
@@ -241,43 +243,33 @@ struct Event<'e> {
 impl Event<'_> {
     /// After a tool call that wrote the notes `notes`, the Markdown files
     /// `docs` and the files `set_files` in translation sets: remembers the
-    /// version of this branch's note and the digest each write to a public
-    /// document left, and tells of what the lint finds in this branch's note,
-    /// of a change that the write to it may have undone, of the notes of other
-    /// branches and of what keeps a translation from being recorded, now or,
-    /// where the model hears nothing now, at the next call.
+    /// version of this branch's note and the digest each write to a document
+    /// left, and tells of what the lint finds in this branch's note, of a
+    /// change that the write to it may have undone, and of the notes and sets
+    /// of other branches, now or, where the model hears nothing now, at the
+    /// next call.
     fn after_write(
         &self,
         state: &mut State,
         notes: &[String],
         docs: &[Doc],
         set_files: &[SetFile],
-    ) -> Result<(Vec<String>, Vec<String>)> {
-        let mut notices = if notes.is_empty() {
-            Vec::new()
-        } else {
-            self.wrote_notes(state, notes)?
-        };
-        let mut context = notices.clone();
-        if let Some(settings) = self.settings
-            && (!docs.is_empty() || !set_files.is_empty())
-        {
-            let now = if docs.is_empty() {
-                Value::Null
-            } else {
-                translations::turn(state, self.agent, self.payload)
-            };
-            let (more_context, more_notices) = translations::after_write(
-                self.git, state, self.top, self.store, settings, self.root, docs, set_files, &now,
-            )?;
-            context.extend(more_context);
-            notices.extend(more_notices);
+    ) -> Result<Vec<String>> {
+        let mut told = Vec::new();
+        if !notes.is_empty() {
+            told.extend(self.wrote_notes(state, notes)?);
+        }
+        translations::note_writes(state, self.top, self.root, docs);
+        if !set_files.is_empty() {
+            told.extend(translations::other_sets(
+                self.git, self.top, self.store, set_files,
+            )?);
         }
         if !self.agent.write_notice_now() {
-            hold(state, NEXT_CALL, &context);
-            return Ok((Vec::new(), Vec::new()));
+            hold(state, NEXT_CALL, &told);
+            return Ok(Vec::new());
         }
-        Ok((context, notices))
+        Ok(told)
     }
 
     fn wrote_notes(&self, state: &mut State, notes: &[String]) -> Result<Vec<String>> {
@@ -314,7 +306,7 @@ impl Event<'_> {
                 ));
             }
             handoff::remember_version(state, note);
-            if let Handoff::On(settings) = self.handoff {
+            if let Some(settings) = self.handoff {
                 let mut report = Report::new();
                 handoff::lint(note, settings, &mut report);
                 // An unread note may have been deleted.
@@ -346,8 +338,8 @@ impl Event<'_> {
             None => Vec::new(),
         };
         let note = match self.handoff {
-            Handoff::On(_) => self.handoff_at_stop(state)?,
-            _ => Vec::new(),
+            Some(_) => self.handoff_at_stop(state)?,
+            None => Vec::new(),
         };
         notices.extend(self.uncommitted(state)?);
         // Last, so that the documents are read as close to the decision as
@@ -494,17 +486,15 @@ impl Event<'_> {
             return Ok(context);
         }
         context.extend(take(state, NEXT_TURN));
-        if matches!(self.handoff, Handoff::Off) {
+        if self.handoff.is_none() {
             return Ok(context);
         }
         // Without a Stop since, the model may not have got what it was told.
         handoff::settle_told(state, false);
         let told = Told::current(self.git, self.store, self.top)?;
         let (full_ref, note) = told.parts();
-        let checked = matches!(self.handoff, Handoff::On(_));
         // Before a write of the turn makes that version the session's own.
-        if checked
-            && let Some(note) = note
+        if let Some(note) = note
             && handoff::changed_at_turn_start(state, note)
         {
             context.push(changed_note(note));
@@ -513,13 +503,13 @@ impl Event<'_> {
             return Ok(context);
         }
         let verdict = match &told {
-            Told::Branch { full_ref, note } if checked => handoff::verdict(note, full_ref, || {
+            Told::Branch { full_ref, note } => handoff::verdict(note, full_ref, || {
                 handoff::head_snapshot(self.git, self.top)
             })?,
-            _ => Verdict::Unknown,
+            Told::Detached => Verdict::Unknown,
         };
         context.push(told.line(verdict));
-        handoff::remember_note(state, full_ref, note, checked);
+        handoff::remember_note(state, full_ref, note);
         Ok(context)
     }
 }

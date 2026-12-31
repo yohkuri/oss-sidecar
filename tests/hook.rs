@@ -97,12 +97,14 @@ fn an_invalid_module_is_off_not_a_failure() {
 }
 
 #[test]
-fn a_newer_manifest_keeps_the_note_with_unknown_freshness() {
+fn a_newer_manifest_breaks_the_link() {
     let fx = Fx::new();
-    fx.write_note(&fx.head());
     fx.manifest(2, HANDOFF);
     fx.commit_sidecar("newer");
-    assert_eq!(fx.start("claude").context()[1], fx.note_line("unknown"));
+    let out = fx.start("claude");
+    let told =
+        "oss-sidecar: the link of this checkout does not check out; run `oss-sidecar doctor`.";
+    assert_eq!(out.json, serde_json::json!({"systemMessage": told}));
 }
 
 #[test]

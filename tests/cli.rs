@@ -408,9 +408,11 @@ fn where_store_checks_the_link() {
     ));
     fx.link(&fx.at("foo-local"));
     fx.manifest(2, "");
-    let (code, out, err) = fx.where_store("foo");
-    assert_eq!((code, out), (Some(2), String::new()));
-    assert!(err.contains("version 2 is newer"), "{err}");
+    let public = fx.run("foo-local", &["where", "public", "../foo"]);
+    for (code, out, err) in [fx.where_store("foo"), public] {
+        assert_eq!((code, out), (Some(2), String::new()));
+        assert!(err.contains("version 2 is newer"), "{err}");
+    }
     // An invalid table of a module is not in the way.
     fx.manifest(1, "[handoff]\n");
     let want = where_prints(&fx.at("foo-local"));

@@ -44,19 +44,11 @@ pub fn check(git: &Git, store: &str, report: &mut Report) {
 
 fn check_manifest(manifest: &Manifest, report: &mut Report) {
     let path = &manifest.path;
-    if let Err(why) = manifest.require_supported() {
-        let why = format!(
-            "{why}. Until then hooks run no module but the guard and repair nothing, and link \
-             refuses"
+    for key in &manifest.unknown_keys {
+        report.problem(
+            "unknown",
+            format!("{path}: unknown key {key}; hooks ignore it"),
         );
-        report.problem("upgrade", why);
-    } else {
-        for key in &manifest.unknown_keys {
-            report.problem(
-                "unknown",
-                format!("{path}: unknown key {key}; hooks ignore it"),
-            );
-        }
     }
     for (module, reason) in &manifest.invalid {
         let then = match *module {

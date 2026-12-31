@@ -813,19 +813,18 @@ fn what_the_manifest_holds_is_told() {
             &changed,
         ],
     );
-    fx.manifest(2, "new = 1\n");
-    let newer = format!("upgrade: {path}: version 2 is newer than this tool supports; upgrade");
-    finds(&fx, 1, &[&newer, &changed]);
 
     // One that does not read, of which the checkout tells as of the link.
-    fx.manifest(1, "[");
-    let (code, found) = wrong(&fx, "foo-local");
-    assert!(
-        found[0].starts_with(&format!("invalid: {path}: ")),
-        "{found:?}"
-    );
-    assert!(found[1].starts_with(&changed), "{found:?}");
-    assert_eq!((code, found.len()), (2, 3), "{found:?}");
+    for (version, rest, why) in [(1, "[", ""), (2, "", "version 2 is newer than this tool")] {
+        fx.manifest(version, rest);
+        let (code, found) = wrong(&fx, "foo-local");
+        assert!(
+            found[0].starts_with(&format!("invalid: {path}: {why}")),
+            "{found:?}"
+        );
+        assert!(found[1].starts_with(&changed), "{found:?}");
+        assert_eq!((code, found.len()), (2, 3), "{found:?}");
+    }
 }
 
 #[test]

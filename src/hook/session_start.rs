@@ -29,7 +29,7 @@ use crate::connection::standing::STATE;
 use crate::fsx::{self, FileType};
 use crate::git::{self, Git, status_paths};
 use crate::link::Linked;
-use crate::manifest::{Handoff, MANIFEST_PATH};
+use crate::manifest::MANIFEST_PATH;
 use crate::modules::handoff;
 use crate::ownership::Record;
 
@@ -149,8 +149,7 @@ impl Start<'_> {
         env: &[(OsString, OsString)],
         session_id: Option<&Value>,
     ) -> Result<()> {
-        let checked = matches!(self.linked.target.manifest.handoff, Handoff::On(_));
-        let (told, head) = self.prepare(call, checked)?;
+        let (told, head) = self.prepare(call)?;
         let problems = self.repair(call)?;
         call.publish();
         // Apart from the repair, which looks no further where the tool's
@@ -192,11 +191,9 @@ impl Start<'_> {
         if !self.keeps_state(call, worth)? {
             return Ok(());
         }
-        // Once saved, the call is done; a deadline then is no failure.
-        call.publish_saved();
         session::update(self.git.deadline(), self.store(), &name, |state| {
             if let Some(told) = &told {
-                self.remember(state, told, checked, head)?;
+                self.remember(state, told, head)?;
             }
             if let Some(problems) = &problems {
                 session::fresh_notices(state, repair::TOLD, self.top, problems);
@@ -234,11 +231,7 @@ impl Start<'_> {
     /// Prepares the pointer, or Codex's inlined config, the grant and the
     /// note's line, publishing each step: what the session is told of the
     /// note, and HEAD as far as it was read.
-    fn prepare(
-        &self,
-        call: &mut Call,
-        checked: bool,
-    ) -> Result<(Option<Told>, Option<Option<String>>)> {
+    fn prepare(&self, call: &mut Call) -> Result<(Option<Told>, Option<Option<String>>)> {
         let config = gemini::target(self.store());
         if wants_pointer(call.agent, self.top, &config) {
             call.context.push(pointer(&config));
@@ -249,7 +242,7 @@ impl Start<'_> {
         call.publish();
 
         let mut told = None;
-        if !matches!(self.linked.target.manifest.handoff, Handoff::Off) {
+        if self.linked.target.manifest.handoff.is_some() {
             told = Some(Told::current(self.git, self.store(), self.top)?);
         }
         if let Some(told) = &told {
@@ -263,7 +256,7 @@ impl Start<'_> {
             call.publish();
         }
         let mut head = None;
-        if let Some(Told::Branch { full_ref, note }) = told.as_ref().filter(|_| checked) {
+        if let Some(Told::Branch { full_ref, note }) = &told {
             let verdict = handoff::verdict(note, full_ref, || {
                 let snapshot = handoff::head_snapshot(self.git, self.top)?;
                 head = Some(snapshot.clone());
@@ -314,24 +307,15 @@ impl Start<'_> {
         Ok(Some(from..call.notices.len()))
     }
 
-    /// Records the note told, and, for a note whose freshness was
-    /// `checked`, the first start's branch and HEAD, reading HEAD unless
-    /// `head` holds it.
-    fn remember(
-        &self,
-        state: &mut State,
-        told: &Told,
-        checked: bool,
-        head: Option<Option<String>>,
-    ) -> Result<()> {
+    /// Records the note told, and the first start's branch and HEAD, reading
+    /// HEAD unless `head` holds it.
+    fn remember(&self, state: &mut State, told: &Told, head: Option<Option<String>>) -> Result<()> {
         let (full_ref, note) = told.parts();
-        if checked {
-            handoff::remember_start(state, full_ref, || match head {
-                Some(head) => Ok(head),
-                None => handoff::head_snapshot(self.git, self.top),
-            })?;
-        }
-        handoff::remember_note(state, full_ref, note, checked);
+        handoff::remember_start(state, full_ref, || match head {
+            Some(head) => Ok(head),
+            None => handoff::head_snapshot(self.git, self.top),
+        })?;
+        handoff::remember_note(state, full_ref, note);
         Ok(())
     }
 }

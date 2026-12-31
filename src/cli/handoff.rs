@@ -2,7 +2,7 @@
 
 use super::roots::{Place, checked_link, place};
 use super::{Result, module, with_git};
-use crate::manifest::{self, Handoff, HandoffSettings, Manifest};
+use crate::manifest::{self, HandoffSettings, Manifest};
 use crate::modules::handoff;
 use crate::report::Report;
 
@@ -44,9 +44,5 @@ pub(super) fn lint() -> Result<Report> {
 
 /// What `[handoff]` says, which must be there and valid.
 fn settings(manifest: &Manifest) -> Result<&HandoffSettings> {
-    let table = match &manifest.handoff {
-        Handoff::On(settings) => Some(settings),
-        Handoff::Off | Handoff::PathOnly => None,
-    };
-    module(manifest, "handoff", "notes", table)
+    module(manifest, "handoff", "notes", manifest.handoff.as_ref())
 }

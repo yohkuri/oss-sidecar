@@ -65,9 +65,7 @@ fn store_of(git: &Git, cwd: &str) -> Result<String> {
 /// The root of the sidecar that the link of the worktree at `top` leads to.
 /// What is wrong with a module's table in the manifest does not matter here.
 fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
-    let target = checked_link(git, linked, top)?.target;
-    target.manifest.require_supported()?;
-    Ok(target.store)
+    Ok(checked_link(git, linked, top)?.target.store)
 }
 
 /// Where `cwd` is, which must be a sidecar or a linked checkout.

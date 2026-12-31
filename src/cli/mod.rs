@@ -412,7 +412,6 @@ fn module<'m, T>(
     kept: &str,
     table: Option<&'m T>,
 ) -> Result<&'m T> {
-    manifest.require_supported()?;
     manifest.require_valid(name)?;
     let path = &manifest.path;
     table.ok_or_else(|| format!("{path}: no [{name}] table, so the sidecar keeps no {kept}").into())

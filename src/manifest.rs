@@ -17,7 +17,7 @@ use crate::public::{RepoId, parse_public};
 
 /// Where the manifest is, below the sidecar's root.
 pub const MANIFEST_PATH: &str = ".sidecar/manifest.toml";
-/// The newest manifest version this tool reads in full.
+/// The newest manifest version this tool reads.
 pub const SUPPORTED_VERSION: i64 = 1;
 /// The modules a manifest can configure, each in a table of its name.
 pub const MODULES: [&str; 3] = ["handoff", "translations", "guard"];
@@ -40,19 +40,6 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-/// What `[handoff]` says, and so how hooks show the branch's note.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Handoff {
-    /// No `[handoff]` this tool can use: none, or an invalid one.
-    Off,
-    /// A newer manifest's `[handoff]`: its settings are not read, but the
-    /// note it names keeps its place across versions, so hooks show the
-    /// note's path without its freshness.
-    PathOnly,
-    /// A valid `[handoff]`: hooks show the note with its freshness.
-    On(HandoffSettings),
-}
 
 /// A valid `[handoff]` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,42 +65,18 @@ pub struct Translations {
 pub struct Manifest {
     /// The file, as messages name it.
     pub path: String,
-    pub version: i64,
     pub public: RepoId,
-    pub handoff: Handoff,
+    pub handoff: Option<HandoffSettings>,
     pub translations: Option<Translations>,
     pub guard_forbid: Vec<String>,
     /// Each invalid module with the reason, in the order the modules are
     /// checked. An invalid module is off in hooks and makes `link` fail.
     pub invalid: Vec<(&'static str, &'static str)>,
-    /// The keys no version of this tool knows, as `table.key`.
+    /// The keys this tool does not know, as `table.key`.
     pub unknown_keys: Vec<String>,
 }
 
 impl Manifest {
-    /// Whether the manifest is newer than this tool, which then reads only
-    /// what stays fixed across versions.
-    pub fn newer(&self) -> bool {
-        self.version > SUPPORTED_VERSION
-    }
-
-    fn version_problem(&self) -> Option<String> {
-        self.newer().then(|| {
-            format!(
-                "version {} is newer than this tool supports; upgrade oss-sidecar",
-                self.version
-            )
-        })
-    }
-
-    /// Requires a manifest this command can act on.
-    pub fn require_supported(&self) -> Result<(), Error> {
-        match self.version_problem() {
-            Some(problem) => Err(Error::Invalid(format!("{}: {problem}", self.path))),
-            None => Ok(()),
-        }
-    }
-
     /// Requires the module's table to be valid, if there is one.
     pub fn require_valid(&self, module: &str) -> Result<(), Error> {
         match self.invalid_reason(module) {
@@ -135,14 +98,9 @@ impl Manifest {
 
     /// Everything that makes `link` refuse.
     pub fn problems(&self) -> Vec<String> {
-        let version = self.version_problem().map(|p| format!("manifest {p}"));
-        version
-            .into_iter()
-            .chain(
-                self.invalid
-                    .iter()
-                    .map(|(name, reason)| format!("[{name}] {reason}")),
-            )
+        self.invalid
+            .iter()
+            .map(|(name, reason)| format!("[{name}] {reason}"))
             .collect()
     }
 }
@@ -174,6 +132,13 @@ pub fn parse(text: &str, path: &str) -> Result<Manifest, Error> {
         .get("version")
         .and_then(positive_integer)
         .ok_or_else(|| invalid("version must be a positive integer"))?;
+    if version > SUPPORTED_VERSION {
+        // Nothing else is read: all of it may have changed.
+        return Err(invalid(&format!(
+            "version {version} is newer than this tool supports; upgrade {}",
+            crate::NAME
+        )));
+    }
     let public = data
         .get("public")
         .and_then(Value::as_str)
@@ -181,27 +146,11 @@ pub fn parse(text: &str, path: &str) -> Result<Manifest, Error> {
         .ok_or_else(|| invalid("public must look like host/owner/name"))?;
 
     let mut invalid = Vec::new();
-    // `[guard] forbid` stays fixed across versions, so it is read even from a
-    // newer manifest.
     let guard_forbid = module(data, "guard", check_guard, &mut invalid).unwrap_or_default();
-    let (handoff, translations) = if version > SUPPORTED_VERSION {
-        let shown = data.get("handoff").is_some_and(Value::is_table);
-        (
-            if shown {
-                Handoff::PathOnly
-            } else {
-                Handoff::Off
-            },
-            None,
-        )
-    } else {
-        let handoff = module(data, "handoff", check_handoff, &mut invalid);
-        let translations = module(data, "translations", check_translations, &mut invalid);
-        (handoff.map_or(Handoff::Off, Handoff::On), translations)
-    };
+    let handoff = module(data, "handoff", check_handoff, &mut invalid);
+    let translations = module(data, "translations", check_translations, &mut invalid);
     Ok(Manifest {
         path: path.to_owned(),
-        version,
         public,
         handoff,
         translations,
@@ -224,9 +173,9 @@ fn module<T>(
         .ok()
 }
 
-/// The keys that no version of this tool knows: those of the top level,
-/// then of `[handoff]`, `[translations]` and `[guard]`, each table's in the
-/// file's order.
+/// The keys that this tool does not know: those of the top level, then of
+/// `[handoff]`, `[translations]` and `[guard]`, each table's in the file's
+/// order.
 fn unknown_keys(data: &Table) -> Vec<String> {
     let top = data
         .keys()
@@ -368,7 +317,7 @@ forbid = ["notes/"]
         assert_eq!(m.public.to_string(), "github.com/example/foo");
         assert_eq!(
             m.handoff,
-            Handoff::On(HandoffSettings {
+            Some(HandoffSettings {
                 sections: ["Next", "Considered and dropped", "Done"].map(String::from),
                 max_section_lines: None,
             })
@@ -382,13 +331,12 @@ forbid = ["notes/"]
         );
         assert_eq!(m.guard_forbid, ["notes/"]);
         assert!(m.problems().is_empty());
-        assert!(m.require_supported().is_ok());
     }
 
     #[test]
     fn modules_are_optional() {
         let m = read(MANIFEST);
-        assert_eq!(m.handoff, Handoff::Off);
+        assert_eq!(m.handoff, None);
         assert_eq!(m.translations, None);
         assert!(m.guard_forbid.is_empty());
     }
@@ -444,14 +392,14 @@ forbid = ["notes/"]
     fn max_section_lines() {
         let base = format!("{MANIFEST}[handoff]\nsections = [\"a\", \"b\", \"c\"]\n");
         let m = read(&format!("{base}max_section_lines = 1\n"));
-        let Handoff::On(settings) = m.handoff else {
+        let Some(settings) = m.handoff else {
             panic!("no [handoff]: {:?}", m.invalid);
         };
         assert_eq!(settings.max_section_lines, Some(1));
         assert!(m.unknown_keys.is_empty());
         for bad in ["0", "-1", "true", "1.5", "\"40\"", "[40]"] {
             let m = read(&format!("{base}max_section_lines = {bad}\n"));
-            assert_eq!(m.handoff, Handoff::Off, "{bad}");
+            assert_eq!(m.handoff, None, "{bad}");
             assert_eq!(
                 m.invalid_reason("handoff"),
                 Some("max_section_lines must be a positive integer"),
@@ -546,48 +494,16 @@ forbid = ["notes/"]
     }
 
     #[test]
-    fn newer_version() {
-        let m = read(
-            r#"version = 2
-public = "github.com/example/foo"
-[handoff]
-sections = 3
-max_section_lines = 0
-[translations]
-lang = 1
-[guard]
-forbid = ["notes/"]
-"#,
-        );
-        assert!(m.newer());
-        // The other modules are not read.
-        assert_eq!(m.invalid, []);
-        assert_eq!(m.handoff, Handoff::PathOnly);
-        assert_eq!(m.translations, None);
-        // forbid stays fixed across versions.
-        assert_eq!(m.guard_forbid, ["notes/"]);
-        assert!(m.problems()[0].contains("upgrade"));
-        let Err(Error::Invalid(message)) = m.require_supported() else {
-            panic!("a newer manifest is supported");
-        };
-        assert_eq!(
-            message,
-            ".sidecar/manifest.toml: version 2 is newer than this tool supports; upgrade oss-sidecar"
-        );
-    }
-
-    #[test]
-    fn a_newer_manifest_still_checks_its_guard() {
-        let m =
-            read("version = 2\npublic = \"github.com/a/b\"\nhandoff = 1\n[guard]\nforbid = 1\n");
-        assert_eq!(m.handoff, Handoff::Off);
-        assert_eq!(
-            m.problems(),
-            [
-                "manifest version 2 is newer than this tool supports; upgrade oss-sidecar",
-                "[guard] forbid must be a list of non-empty, one-line strings",
-            ]
-        );
+    fn a_newer_version_is_told_whatever_else_it_holds() {
+        for rest in ["public = \"github.com/a/b\"\n", "public = 3\nhandoff = 1\n"] {
+            assert_eq!(
+                parse(&format!("version = 2\n{rest}"), "m.toml"),
+                Err(Error::Invalid(
+                    "m.toml: version 2 is newer than this tool supports; upgrade oss-sidecar"
+                        .into()
+                ))
+            );
+        }
     }
 
     #[test]

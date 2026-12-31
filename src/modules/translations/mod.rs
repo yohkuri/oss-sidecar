@@ -58,18 +58,6 @@ pub fn unusable(git: &Git, store: &str) -> Result<Option<String>, git::Error> {
     Ok(unusable.map(|(dir, _)| format!("{store}/{} {why}", dir.item)))
 }
 
-/// Why `tr record` would refuse any translation in the worktree's own set:
-/// the sidecar takes none, or the set's record cannot be used. That HEAD is
-/// on a branch is for the caller to check.
-pub fn record_problem(
-    git: &Git,
-    store: &str,
-    catalog: &Catalog,
-) -> Result<Option<String>, git::Error> {
-    let record = catalog.own_record().err().flatten().map(str::to_owned);
-    Ok(unusable(git, store)?.or(record))
-}
-
 /// The command that records a translation of `path` made for the version
 /// with the SHA-256 `digest`.
 pub fn record_command(digest: &str, path: &str) -> String {

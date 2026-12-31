@@ -42,8 +42,7 @@ pub(super) fn off(env: &[(OsString, OsString)]) -> bool {
 }
 
 /// The sidecar that the link of the worktree `found` leads to, for one of its
-/// scripts: None when it needs a newer tool, and when the link does not check
-/// out, which a notice then tells.
+/// scripts: None when the link does not check out, which a notice then tells.
 pub(super) fn sidecar(
     call: &mut Call,
     git: &Git,
@@ -53,9 +52,7 @@ pub(super) fn sidecar(
     call.linked = true;
     call.publish();
     let linked = verify(call, git, &home(env)?, found)?;
-    let target = linked.map(|linked| linked.target);
-    let known = target.filter(|target| !target.manifest.newer());
-    Ok(known.map(|target| target.store))
+    Ok(linked.map(|linked| linked.target.store))
 }
 
 /// An approved script, to run in a worktree.

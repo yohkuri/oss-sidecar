@@ -120,9 +120,9 @@ pub fn remembered(store: &str, name: &str, key: &str, worktree: &str) -> bool {
 }
 
 /// Changes the state file `name` in the sidecar `store` with `change`, and
-/// saves it as the last step of the call, which the deadline does not cut
-/// once begun ([`Deadline::commit`]). A file that is not a JSON object
-/// starts over. Nothing is saved when `change` fails.
+/// saves it as the last step of the call, unless the deadline passed. A file
+/// that is not a JSON object starts over. Nothing is saved when `change`
+/// fails.
 pub fn update<T>(
     deadline: &Deadline,
     store: &str,
@@ -141,12 +141,13 @@ pub fn update<T>(
     let mut state = before.clone();
     let result = change(&mut state)?;
     if state == before {
-        deadline.commit(|| Ok(()))??;
+        deadline.check()?;
         return Ok(result);
     }
     let data = serde_json::to_vec(&Value::Object(state))?;
     let prepared = dir.prepare(&data, Some(Mode::from_raw_mode(0o600)))?;
-    deadline.commit(|| prepared.rename_to(name))??;
+    deadline.check()?;
+    prepared.rename_to(name)?;
     drop(file);
     Ok(result)
 }
