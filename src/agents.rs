@@ -210,16 +210,16 @@ impl Agent {
 
     /// The id that tells this turn from others in `payload`: Claude Code's
     /// `prompt_id` and Codex's `turn_id`, the same through a Stop
-    /// continuation. Outer None for Antigravity, which gives none, so that
-    /// its turns are counted; inner None when the payload lacks it.
-    pub fn turn_id(self, payload: &Map<String, Value>) -> Option<Option<&str>> {
+    /// continuation. None for Antigravity, which gives none, and when the
+    /// payload lacks it.
+    pub fn turn_id(self, payload: &Map<String, Value>) -> Option<&str> {
         let key = match self {
             Agent::Claude => "prompt_id",
             Agent::Codex => "turn_id",
             Agent::Antigravity => return None,
         };
         let id = payload.get(key).and_then(Value::as_str);
-        Some(id.filter(|id| !id.is_empty()))
+        id.filter(|id| !id.is_empty())
     }
 
     /// Whether a Stop hook already continued this turn, from the Stop's
@@ -527,22 +527,22 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_is_named_by_its_id_or_counted() {
+    fn a_turn_is_named_by_its_id() {
         let id = |agent: Agent, payload: Value| {
             agent
                 .turn_id(payload.as_object().unwrap())
-                .map(|id| id.map(str::to_owned))
+                .map(str::to_owned)
         };
         assert_eq!(
             id(Agent::Claude, json!({"prompt_id": "p1"})),
-            Some(Some("p1".into()))
+            Some("p1".into())
         );
         assert_eq!(
             id(Agent::Codex, json!({"turn_id": "t1"})),
-            Some(Some("t1".into()))
+            Some("t1".into())
         );
-        assert_eq!(id(Agent::Claude, json!({"prompt_id": ""})), Some(None));
-        assert_eq!(id(Agent::Codex, json!({"prompt_id": "p1"})), Some(None));
+        assert_eq!(id(Agent::Claude, json!({"prompt_id": ""})), None);
+        assert_eq!(id(Agent::Codex, json!({"prompt_id": "p1"})), None);
         assert_eq!(id(Agent::Antigravity, json!({"turn_id": "t1"})), None);
     }
 

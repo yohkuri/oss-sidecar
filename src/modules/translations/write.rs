@@ -4,7 +4,7 @@
 use std::fmt;
 use std::fs::File;
 
-use super::record::{self, Entry, set_path};
+use super::record::{self, Entry, set_name, set_path};
 use super::{translation_name, unusable};
 use crate::base::digest::{is_sha256, sha256};
 use crate::fsx::{self, Component, Dir, Found, Mode, lock_exclusive};
@@ -111,7 +111,7 @@ pub fn record(
             "HEAD is detached; translations are recorded per branch, so none is recorded here";
         return Err(Error::Refused(why.to_owned()));
     };
-    let own = handoff::note_name(&full_ref);
+    let own = set_name(&full_ref);
     let suffix = &settings.suffix;
     let listed = super::listed(git, top)?;
     let read = fsx::read_regular(top, source).map_err(|e| format!("{top}/{source}: {e}"))?;

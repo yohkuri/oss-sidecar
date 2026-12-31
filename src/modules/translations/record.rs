@@ -10,6 +10,7 @@ use crate::base::json::{self, Value};
 use crate::base::posix_path::join;
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
 use crate::manifest::Translations;
+use crate::modules::handoff;
 
 /// The sidecar's directory of sets.
 pub(super) const DIR: &str = "translations";
@@ -89,6 +90,11 @@ impl Record {
 /// between slashes, from the worktree's root.
 pub fn is_source(path: &str) -> bool {
     path.ends_with(".md") && path.split('/').all(|name| Component::new(name).is_some())
+}
+
+/// The name of the set of the branch `full_ref`: that of its handoff note.
+pub fn set_name(full_ref: &str) -> String {
+    handoff::note_name(full_ref)
 }
 
 /// Where the set `set` is.

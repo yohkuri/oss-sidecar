@@ -41,7 +41,7 @@ impl Translated {
 
     /// Where the file at `path` in the set is.
     pub fn set(&self, set: &str, path: &str) -> String {
-        self.0.at(&format!("foo-local/translations/{set}/{path}"))
+        self.0.in_set(set, path)
     }
 
     /// Writes a translation of the guide, `text` for `source`, into the set

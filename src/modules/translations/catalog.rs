@@ -105,7 +105,7 @@ pub struct Catalog {
 impl Catalog {
     /// The own set's name and record, or why there is none to write to: the
     /// reason the record cannot be used, or None when HEAD is detached.
-    pub fn own_record(&self) -> Result<(&str, &Record), Option<&str>> {
+    pub(super) fn own_record(&self) -> Result<(&str, &Record), Option<&str>> {
         match (self.own.as_deref(), self.sets.first()) {
             (Some(own), Some((_, Ok(record)))) => Ok((own, record)),
             (Some(_), Some((_, Err(why)))) => Err(Some(why)),
@@ -153,7 +153,7 @@ pub fn catalog(
     wanted: Option<&[String]>,
 ) -> Result<Catalog, Error> {
     let full_ref = handoff::current_branch(git, top)?;
-    let own = full_ref.as_deref().map(handoff::note_name);
+    let own = full_ref.as_deref().map(record::set_name);
     let excluded = untranslated(store)?;
     let wanted: Option<HashSet<&str>> = wanted.map(|w| w.iter().map(String::as_str).collect());
     let mut documents = Vec::new();

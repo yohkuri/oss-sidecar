@@ -110,17 +110,12 @@ impl Call<'_> {
         self.watch.publish(self.output(Some(OUT_OF_TIME)));
     }
 
-    /// Makes what the call has found the output at the deadline once its
-    /// state is saved, which alone gives the block.
-    pub fn publish_saved(&self) {
-        self.watch.publish_saved(self.output(None));
-    }
-
     /// Adds `context` and `notices`, which rest on the session's state being
-    /// saved, and publishes them both before and after the save: a deadline
-    /// before it gives them now and may give them again, but never loses
-    /// them. `block`, the reason for the turn to go on, is given only after
-    /// the save. What the call had is returned for [`Call::take_back`].
+    /// saved, and publishes them before the save: a deadline before it gives
+    /// them now and may give them again, but never loses them. `block`, the
+    /// reason for the turn to go on, is given only once the save is done; a
+    /// deadline that comes as it ends may lose it, though the state holds that
+    /// it was given. What the call had is returned for [`Call::take_back`].
     pub fn give_saved(
         &mut self,
         context: Vec<String>,
@@ -138,7 +133,6 @@ impl Call<'_> {
             instead: None,
         });
         self.publish();
-        self.publish_saved();
         given
     }
 
@@ -322,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn a_block_is_given_only_after_the_save() {
+    fn a_block_is_given_only_by_a_call_that_does_not_fail() {
         let watch = Watch::new(Instant::now());
         let mut call = Call::new(Agent::Claude, "Stop", &watch);
         call.linked = true;
@@ -331,16 +325,14 @@ mod tests {
             out.get("decision").cloned()
         };
         let given = call.give_saved(Vec::new(), vec!["n".into()], Some("go on".into()));
-        // What the watchdog gives at a deadline before the save, and after.
-        let (before, after) = watch.published();
-        assert_eq!(decision(&before), None);
-        assert_eq!(decision(&after.unwrap()), Some("block".into()));
+        // What the watchdog gives at a deadline, whatever is saved by then.
+        assert_eq!(decision(&watch.published()), None);
         // What the call gives once saved, and after any failure.
         assert_eq!(decision(&call.output(None)), Some("block".into()));
         assert_eq!(decision(&call.output(Some("boom"))), None);
         // A failed save takes it back.
         call.take_back(given);
-        assert_eq!(decision(&watch.published().0), None);
+        assert_eq!(decision(&watch.published()), None);
         assert_eq!(decision(&call.output(None)), None);
     }
 
@@ -355,7 +347,7 @@ mod tests {
         });
         call.publish();
         let read = |out: &[u8]| -> Value { serde_json::from_slice(out).unwrap() };
-        for out in [watch.published().0, call.output(Some("boom"))] {
+        for out in [watch.published(), call.output(Some("boom"))] {
             let out = read(&out);
             let notices = out["systemMessage"].as_str().unwrap();
             assert!(notices.starts_with("the check failed\n"), "{notices}");

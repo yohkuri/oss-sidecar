@@ -47,27 +47,20 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
         Place::Sidecar(top) => Err(format!("{top} is a sidecar, not a checkout").into()),
         Place::Checkout { top, linked } => {
             // A link that holds is one whose `public` is this checkout.
-            linked_store(git, &linked, &top)?;
+            checked_link(git, &linked, &top)?;
             Ok(top)
         }
     }
 }
 
 /// The root of the sidecar that `cwd` is in, or that its checkout's link
-/// leads to.
+/// leads to. What is wrong with a module's table in the manifest does not
+/// matter here.
 fn store_of(git: &Git, cwd: &str) -> Result<String> {
     match place(git, cwd)? {
         Place::Sidecar(top) => Ok(top),
-        Place::Checkout { top, linked } => linked_store(git, &linked, &top),
+        Place::Checkout { top, linked } => Ok(checked_link(git, &linked, &top)?.target.store),
     }
-}
-
-/// The root of the sidecar that the link of the worktree at `top` leads to.
-/// What is wrong with a module's table in the manifest does not matter here.
-fn linked_store(git: &Git, linked: &str, top: &str) -> Result<String> {
-    let target = checked_link(git, linked, top)?.target;
-    target.manifest.require_supported()?;
-    Ok(target.store)
 }
 
 /// Where `cwd` is, which must be a sidecar or a linked checkout.

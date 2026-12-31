@@ -9,6 +9,7 @@ use crate::fsx::{Found, read_regular, same_path};
 use crate::git::Git;
 use crate::hook::{LOG_NAME, session, session_start};
 use crate::manifest::{self, Manifest};
+use crate::modules::guard;
 use crate::report::Report;
 
 /// Checks the sidecar at `store`. Where a check gets no answer, the others
@@ -44,23 +45,15 @@ pub fn check(git: &Git, store: &str, report: &mut Report) {
 
 fn check_manifest(manifest: &Manifest, report: &mut Report) {
     let path = &manifest.path;
-    if let Err(why) = manifest.require_supported() {
-        let why = format!(
-            "{why}. Until then hooks run no module but the guard and repair nothing, and link \
-             refuses"
+    for key in &manifest.unknown_keys {
+        report.problem(
+            "unknown",
+            format!("{path}: unknown key {key}; hooks ignore it"),
         );
-        report.problem("upgrade", why);
-    } else {
-        for key in &manifest.unknown_keys {
-            report.problem(
-                "unknown",
-                format!("{path}: unknown key {key}; hooks ignore it"),
-            );
-        }
     }
     for (module, reason) in &manifest.invalid {
         let then = match *module {
-            "guard" => "the guard stops every commit, and every push that does more than delete",
+            "guard" => guard::STOPS,
             _ => "hooks turn the module off",
         };
         let why = format!("{path}: [{module}] {reason}; {then}, and link refuses");

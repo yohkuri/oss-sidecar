@@ -4,11 +4,9 @@
 //! while it waits for a child, which [`super::proc::run`] bounds by the time
 //! left. A hook call's deadline also has a [`Watch`], whose watchdog ends
 //! the call at the deadline wherever the work is, and stops the child it
-//! waits for. Only the last step of a save is not cut:
-//! [`Deadline::commit`].
+//! waits for.
 
 use std::fmt;
-use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -83,21 +81,6 @@ impl Deadline {
         if expired { Err(Expired) } else { Ok(()) }
     }
 
-    /// Runs `commit`, the last step of a save, which must finish once
-    /// begun, unless the deadline has passed. What it gives, an error
-    /// included, stands even if the deadline passes meanwhile: the save was
-    /// made or it was not. One commit per call.
-    pub fn commit<T>(
-        &self,
-        commit: impl FnOnce() -> io::Result<T>,
-    ) -> Result<io::Result<T>, Expired> {
-        if let State::Watched(watch) = &self.0 {
-            return watch.commit(commit);
-        }
-        self.check()?;
-        Ok(commit())
-    }
-
     /// The watch of a hook call.
     pub(crate) fn watch(&self) -> Option<&Watch> {
         match &self.0 {
@@ -154,16 +137,6 @@ mod tests {
     fn check_expires_once_the_deadline_passes() {
         assert_eq!(Deadline::after(LONG).check(), Ok(()));
         assert_eq!(Deadline::passed().check(), Err(Expired));
-    }
-
-    #[test]
-    fn a_commit_begins_only_before_the_deadline_and_its_result_stands() {
-        let deadline = Deadline::after(LONG);
-        assert_eq!(deadline.commit(|| Ok(7)).unwrap().unwrap(), 7);
-        let failed = deadline.commit(|| Err::<(), _>(io::Error::other("rename")));
-        assert!(failed.unwrap().is_err());
-        assert_eq!(Deadline::passed().commit(|| Ok(())).unwrap_err(), Expired);
-        assert_eq!(Deadline::unarmed().commit(|| Ok(1)).unwrap().unwrap(), 1);
     }
 
     #[test]

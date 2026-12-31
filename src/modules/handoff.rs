@@ -370,17 +370,12 @@ pub fn was_told(state: &Map<String, Value>, full_ref: Option<&str>, path: Option
 }
 
 /// Records the branch `full_ref` and the note `path` a session was told of,
-/// and, when its freshness was `checked`, the note's version, unless it holds
-/// an earlier one: a session that was compacted or resumed knows that one, and
-/// Stop tells of a change by another since.
-pub fn remember_note(
-    state: &mut Map<String, Value>,
-    full_ref: Option<&str>,
-    path: Option<&str>,
-    checked: bool,
-) {
+/// and the note's version, unless it holds an earlier one: a session that was
+/// compacted or resumed knows that one, and Stop tells of a change by another
+/// since.
+pub fn remember_note(state: &mut Map<String, Value>, full_ref: Option<&str>, path: Option<&str>) {
     state.insert("told".into(), told(full_ref, path));
-    if let Some(path) = path.filter(|_| checked)
+    if let Some(path) = path
         && state.get("seen").and_then(|seen| seen.get(path)).is_none()
     {
         remember_version(state, path);

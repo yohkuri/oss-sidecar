@@ -8,8 +8,8 @@ use std::os::unix::fs::symlink;
 
 use serde_json::{Value, json};
 use support::hook::{
-    FAIL_SYMBOLIC_REF, Fx, HANDOFF, Out, ROOMY, TRANSLATIONS, antigravity_context, line_for,
-    payload, put_note, run, trust,
+    FAIL_SYMBOLIC_REF, Fx, Out, ROOMY, TRANSLATIONS, antigravity_context, line_for, payload,
+    put_note, run, trust,
 };
 use support::linked::{IDENTITY, put};
 
@@ -1018,34 +1018,6 @@ fn sessions_keep_their_own_state() {
         call(&fx, "claude", "UserPromptSubmit", session("b")).json,
         json!({})
     );
-}
-
-#[test]
-fn a_newer_manifest_has_the_note_told_but_not_checked() {
-    let fx = Fx::new();
-    fx.manifest(2, HANDOFF);
-    fx.commit_sidecar("newer");
-    claude(&fx, "SessionStart");
-    let saved = state(&fx, "claude").unwrap();
-    assert!(
-        saved.get("start").is_none() && saved.get("seen").is_none(),
-        "{saved}"
-    );
-    switch(&fx, &["-b", "topic"]);
-    assert_eq!(claude(&fx, "Stop").json, json!({}));
-    let topic = fx.note_at("topic.md");
-    let context = claude(&fx, "UserPromptSubmit").context();
-    assert_eq!(
-        context,
-        [format!(
-            "The handoff note for this branch is {topic} (unknown)."
-        )]
-    );
-    assert!(state(&fx, "claude").unwrap().get("seen").is_none());
-    let other = fx.note_at("other.md");
-    put_note(&other, "refs/heads/other", &fx.head());
-    let out = call(&fx, "claude", "PostToolUse", write_payload(&other));
-    assert_eq!(out.json, json!({}));
 }
 
 #[test]

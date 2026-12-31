@@ -61,13 +61,10 @@ pub struct Found {
 /// and says what was done and what is left. `home` is the user's home
 /// directory.
 ///
-/// None when it did not look: for a newer manifest, a link or record that
-/// does not hold under the lock, or a lock that stays taken. A later call
-/// tries again then, so what was told before still holds.
+/// None when it did not look: for a link, record or manifest that does not
+/// hold under the lock, or a lock that stays taken. A later call tries again
+/// then, so what was told before still holds.
 pub fn run(git: &Git, home: &str, linked: &Linked, top: &str, when: When) -> Option<Found> {
-    if linked.target.manifest.newer() {
-        return None;
-    }
     let mut repair = Repair {
         git,
         home,
@@ -233,7 +230,7 @@ impl<'r> Repair<'r> {
         if records.common().store() != Some(self.store()) {
             return Ok(false);
         }
-        if !manifest::load(self.store()).is_ok_and(|manifest| !manifest.newer()) {
+        if manifest::load(self.store()).is_err() {
             return Ok(false);
         }
         let standings = standings(self.git, self.top)?;

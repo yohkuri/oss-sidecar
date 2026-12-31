@@ -32,7 +32,7 @@ impl Tx {
 
     /// Where the own set takes the translation of `README.md`.
     fn target(&self) -> String {
-        self.at("foo-local/translations/main/README-ja.md")
+        self.in_set("main", "README-ja.md")
     }
 
     fn guide(&self) -> String {
@@ -59,10 +59,9 @@ impl Tx {
 
     /// Claude Code's write of `path` in the turn `turn`.
     fn write(&self, path: &str, turn: &str) -> Out {
-        let mut fields = json!({"tool_name": "Write", "tool_input": {"file_path": path}});
-        if !turn.is_empty() {
-            fields["prompt_id"] = json!(turn);
-        }
+        let fields = json!({
+            "tool_name": "Write", "tool_input": {"file_path": path}, "prompt_id": turn,
+        });
         self.claude("PostToolUse", fields)
     }
 
@@ -162,7 +161,7 @@ impl Tx {
 
     /// The same in the set of the branch `set`. Returns where it is.
     fn translate_in(&self, set: &str) -> String {
-        let target = self.at(&format!("foo-local/translations/{set}/README-ja.md"));
+        let target = self.in_set(set, "README-ja.md");
         let text = "# foo（日本語訳）\n";
         put(&target, text);
         let entry = json!({
@@ -175,10 +174,7 @@ impl Tx {
         let record = json!({
             "version": 1, "ref": full_ref, "translations": {"README.md": entry},
         });
-        put(
-            &self.at(&format!("foo-local/translations/{set}/.record.json")),
-            record.to_string(),
-        );
+        put(&self.in_set(set, ".record.json"), record.to_string());
         target
     }
 
@@ -205,6 +201,13 @@ impl Tx {
             self.readme()
         );
         assert!(line.contains(&want), "{line}");
+    }
+
+    /// Asserts that `context` holds the one notice kept for a later turn.
+    fn assert_held(&self, context: &str) {
+        let held = lines_with(context, "no matching translation");
+        assert_eq!(held.len(), 1, "{context}");
+        self.assert_leaves_the_branch_open(&held[0]);
     }
 
     /// Asserts that `line` tells where the translation goes and how to
@@ -267,55 +270,31 @@ fn lines_with(text: &str, part: &str) -> Vec<String> {
 // --- After a write -----------------------------------------------------------
 
 #[test]
-fn a_write_on_a_detached_head_is_told_once_per_turn() {
-    for agent in ["claude", "codex"] {
-        let tx = Tx::new();
-        tx.detach();
-        let readme = tx.readme();
-        let out = tx.edit_as(agent, &readme, "# foo\n\nMore.\n", "t1");
-        let context = out.context();
-        assert_eq!(context.len(), 1, "{agent}: {context:?}");
-        let told = format!("you changed the public document {readme}");
-        assert!(context[0].contains(&told), "{context:?}");
-        assert!(context[0].contains("HEAD is detached here: translations are recorded per branch"));
-        assert!(out.json.get("systemMessage").is_none(), "{:?}", out.json);
-        assert_eq!(
-            tx.edit_as(agent, &readme, "# foo\n\nOther.\n", "t1").json,
-            json!({})
-        );
-        let next = tx.edit_as(agent, &readme, "# foo\n\nThird.\n", "t2");
-        assert_eq!(next.context().len(), 1, "{agent}");
-        assert_eq!(decision(&tx.stop_as(agent, false, json!({}))), None);
-    }
-    // Without a turn id, once per session.
+fn a_write_looks_at_no_translation_and_says_nothing_of_it() {
     let tx = Tx::new();
+    let new = tx.at("foo/docs/new.md");
+    let record = tx.in_set("main", ".record.json");
+    put(&record, "not json\n");
+    tx.unreadable();
     tx.detach();
-    assert_eq!(
-        tx.edit_as("claude", &tx.readme(), "# foo\n\nMore.\n", "")
-            .context()
-            .len(),
-        1
-    );
-    assert_eq!(tx.write(&tx.readme(), "").json, json!({}));
+    for agent in ["claude", "codex", "antigravity"] {
+        let out = tx.edit_as(agent, &new, "# New\n", "p1");
+        assert_eq!(out.json, json!({}), "{agent}");
+    }
+    assert_eq!(tx.invocation(1).json, json!({}));
+    // Stop looks, by the digest that the write left.
+    fs::remove_file(&record).unwrap();
+    tx.readable();
+    tx.git(&["-C", "foo", "checkout", "-q", "main"]);
+    assert!(reason(&tx.stop(false)).contains(&new));
 }
 
 #[test]
-fn antigravity_hears_of_a_write_at_the_next_invocation_once_per_turn() {
+fn a_document_written_on_a_detached_head_gets_no_notice() {
     let tx = Tx::new();
     tx.detach();
-    let readme = tx.readme();
-    tx.invocation(0);
-    assert_eq!(
-        tx.edit_as("antigravity", &readme, "# foo\n\nMore.\n", "")
-            .json,
-        json!({})
-    );
-    assert!(antigravity_context(&tx.invocation(1)).contains(&readme));
-    tx.edit_as("antigravity", &readme, "# foo\n\nOther.\n", "");
-    assert_eq!(tx.invocation(2).json, json!({}));
-    tx.invocation(0);
-    tx.edit_as("antigravity", &readme, "# foo\n\nThird.\n", "");
-    assert!(antigravity_context(&tx.invocation(1)).contains("HEAD is detached here"));
+    assert_eq!(tx.edit("# foo\n\nMore.\n").json, json!({}));
+    assert_eq!(tx.stop(false).json, json!({}));
 }
 
 #[test]
@@ -348,7 +327,7 @@ fn a_translation_lost_after_a_matching_write_blocks() {
 #[test]
 fn a_write_to_another_branchs_set_is_told() {
     let tx = Tx::new();
-    let other = tx.at("foo-local/translations/topic/README-ja.md");
+    let other = tx.in_set("topic", "README-ja.md");
     put(&other, "x\n");
     let out = tx.write(&other, "p1");
     let context = out.context();
@@ -394,99 +373,16 @@ fn a_write_under_another_spelling_is_found_at_stop() {
     assert_eq!(reason.matches(&format!("- {}:", tx.readme())).count(), 1);
 }
 
-// --- What keeps a translation from being recorded ----------------------------
-
 #[test]
-fn an_unreadable_record_never_blocks() {
+fn a_write_of_several_files_keeps_and_tells_of_each() {
     let tx = Tx::new();
-    tx.edit("# foo\n\nMore.\n");
-    let record = tx.at("foo-local/translations/topic/.record.json");
-    put(&record, "not json\n");
-    let out = tx.stop(false);
-    assert_eq!(decision(&out), None);
-    assert!(
-        out.notices().contains("could not be checked"),
-        "{:?}",
-        out.json
-    );
-    let out = tx.stop(false);
-    assert_eq!(decision(&out), None);
-    assert!(
-        !out.notices().contains("could not be checked"),
-        "{:?}",
-        out.json
-    );
-    fs::remove_file(record).unwrap();
-    assert_eq!(decision(&tx.stop(false)), Some("block"));
-}
-
-#[test]
-fn a_write_tells_why_the_own_sets_record_cannot_be_used() {
-    let tx = Tx::new();
-    let record = tx.at("foo-local/translations/main/.record.json");
-    put(&record, "not json\n");
-    let context = tx.edit("# foo\n\nMore.\n").context();
-    let told = format!(
-        "you changed the public document {}, but {record}",
-        tx.readme()
-    );
-    assert!(context[0].contains(&told), "{context:?}");
-}
-
-#[test]
-fn what_keeps_a_translation_from_being_recorded_is_told_to_the_user_too() {
-    let tx = Tx::new();
-    put(&tx.at("foo-local/.gitignore"), ".state/\n");
-    tx.commit_sidecar("translations/ is not ignored");
-    let why = "translations/ is not an ignored, untracked directory in the sidecar";
-    // The model hears it at once, and the user at Stop, which does not block.
-    let out = tx.edit("# foo\n\nMore.\n");
-    assert!(out.context()[0].contains(why), "{:?}", out.json);
-    assert!(out.json.get("systemMessage").is_none(), "{:?}", out.json);
-    let out = tx.stop(false);
-    assert_eq!(decision(&out), None);
-    assert!(out.notices().contains(why), "{:?}", out.json);
-    assert_eq!(tx.stop(false).json, json!({}));
-}
-
-// --- What cannot be checked --------------------------------------------------
-
-#[test]
-fn a_check_that_fails_at_a_write_leaves_it_for_stop() {
-    let tx = Tx::new();
-    let new = tx.at("foo/docs/new.md");
-    tx.begin("claude", "p1");
-    put(&new, "# New\n");
-    tx.unreadable();
-    let context = tx.write(&new, "p1").context();
-    tx.readable();
-    assert!(context[0].contains("could not be checked ("), "{context:?}");
-    assert!(reason(&tx.stop(false)).contains(&new));
-    // Antigravity hears of it at the next call.
-    let tx = Tx::new();
-    tx.unreadable();
-    assert_eq!(
-        tx.edit_as("antigravity", &tx.readme(), "# foo\n\nMore.\n", "")
-            .json,
-        json!({})
-    );
-    assert!(antigravity_context(&tx.invocation(1)).contains("could not be checked ("));
-}
-
-#[test]
-fn a_check_that_fails_keeps_the_rest_of_the_write() {
-    let tx = Tx::new();
-    tx.write_note(&tx.head());
-    tx.commit_sidecar("note");
-    tx.call("codex", "SessionStart", json!({}));
     put(
         &tx.note(),
         "branch: refs/heads/main\nhead: x\n\n## Next\n\n- more\n",
     );
     tx.change("# foo\n\nMore.\n");
-    let other = tx.at("foo-local/translations/topic/README-ja.md");
+    let other = tx.in_set("topic", "README-ja.md");
     put(&other, "# foo\n");
-    tx.unreadable();
     let note = tx.note().replace(&tx.at(""), "../");
     let lines = format!(
         "*** Update File: {note}\n\
@@ -494,19 +390,58 @@ fn a_check_that_fails_keeps_the_rest_of_the_write() {
          *** Update File: ../foo-local/translations/topic/README-ja.md"
     );
     let out = tx.patch(&lines, "t1");
-    assert!(
-        out.notices().contains("could not be checked ("),
-        "{:?}",
-        out.json
-    );
     let context = out.context().join("\n");
+    assert_eq!(out.notices(), context);
     assert!(
         context.contains("translation set of another branch"),
         "{context}"
     );
     assert!(context.contains("line 2: 'x' is neither"), "{context}");
-    assert!(tx.state("codex")["seen"].get(tx.note()).is_some());
+    let state = tx.state("codex");
+    assert!(state["seen"].get(tx.note()).is_some());
+    assert_eq!(state["written"][tx.real(&tx.readme())]["sha"], tx.digest());
 }
+
+// --- What keeps a translation from being recorded ----------------------------
+
+#[test]
+fn an_unreadable_record_never_blocks() {
+    let tx = Tx::new();
+    for set in ["topic", "main"] {
+        tx.edit("# foo\n\nMore.\n");
+        let record = tx.in_set(set, ".record.json");
+        put(&record, "not json\n");
+        let out = tx.stop(false);
+        assert_eq!(decision(&out), None, "{set}");
+        let notices = out.notices();
+        assert!(notices.contains("could not be checked"), "{:?}", out.json);
+        assert!(notices.contains(&record), "{:?}", out.json);
+        let out = tx.stop(false);
+        assert_eq!(decision(&out), None, "{set}");
+        assert!(
+            !out.notices().contains("could not be checked"),
+            "{:?}",
+            out.json
+        );
+        fs::remove_file(record).unwrap();
+        assert_eq!(decision(&tx.stop(false)), Some("block"), "{set}");
+    }
+}
+
+#[test]
+fn what_keeps_a_translation_from_being_recorded_is_told_at_stop() {
+    let tx = Tx::new();
+    put(&tx.at("foo-local/.gitignore"), ".state/\n");
+    tx.commit_sidecar("translations/ is not ignored");
+    assert_eq!(tx.edit("# foo\n\nMore.\n").json, json!({}));
+    let out = tx.stop(false);
+    assert_eq!(decision(&out), None);
+    let why = "translations/ is not an ignored, untracked directory in the sidecar";
+    assert!(out.notices().contains(why), "{:?}", out.json);
+    assert_eq!(tx.stop(false).json, json!({}));
+}
+
+// --- What cannot be checked --------------------------------------------------
 
 #[test]
 fn unreadable_translations_at_stop_keep_what_it_found() {
@@ -535,6 +470,18 @@ fn unreadable_translations_at_stop_keep_what_it_found() {
             .is_some()
     );
     assert_eq!(decision(&tx.stop(false)), Some("block"));
+}
+
+#[test]
+fn an_ignored_file_is_dropped_while_nothing_can_be_checked() {
+    let tx = Tx::new();
+    put(&tx.at("foo/.git/info/exclude"), "/notes.md\n");
+    let notes = tx.at("foo/notes.md");
+    tx.edit_as("claude", &notes, "# n\n", "p1");
+    assert!(tx.state("claude")["written"].get(tx.real(&notes)).is_some());
+    tx.unreadable();
+    assert_eq!(tx.stop(false).json, json!({}));
+    assert!(tx.state("claude").get("written").is_none());
 }
 
 // --- Stop --------------------------------------------------------------------
@@ -634,7 +581,7 @@ fn stop_says_where_an_earlier_translation_is() {
     tx.translate();
     tx.git(&["-C", "foo", "switch", "-q", "-c", "topic"]);
     tx.edit("# foo\n\nMore.\n");
-    let own = tx.at("foo-local/translations/topic/README-ja.md");
+    let own = tx.in_set("topic", "README-ja.md");
     let asks = format!(
         "- {}: one of another version, language or suffix is at {}; write {own}, then run {}",
         tx.readme(),
@@ -660,9 +607,7 @@ fn after_another_hook_continued_only_a_notice() {
     assert_eq!(tx.stop(true).json, json!({}));
     // Held for the next turn, since the model has not heard of it.
     let context = tx.begin("claude", "p2").context().join("\n");
-    let held = lines_with(&context, "no matching translation");
-    assert_eq!(held.len(), 1, "{context}");
-    tx.assert_leaves_the_branch_open(&held[0]);
+    tx.assert_held(&context);
     assert_eq!(decision(&tx.stop(false)), Some("block"));
     // And after a block, for a write since.
     tx.edit("# foo\n\nOther.\n");
@@ -809,6 +754,22 @@ fn antigravity_continues() {
 }
 
 #[test]
+fn a_request_that_antigravity_may_not_have_got_is_told_in_the_next_turn() {
+    let tx = Tx::new();
+    tx.invocation(0);
+    tx.edit_as("antigravity", &tx.readme(), "# foo\n\nMore.\n", "");
+    let out = tx.stop_as("antigravity", false, json!({}));
+    assert_eq!(decision(&out), Some("continue"));
+    // No later Stop in that turn, as when the request was lost.
+    tx.invocation(0);
+    assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));
+    let context = antigravity_context(&tx.invocation(0));
+    tx.assert_held(&context);
+    // Once, and never asked for again.
+    assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));
+}
+
+#[test]
 fn antigravity_continues_only_a_turn_that_stopped_normally() {
     let tx = Tx::new();
     tx.invocation(0);
@@ -816,9 +777,7 @@ fn antigravity_continues_only_a_turn_that_stopped_normally() {
     let out = tx.stop_as("antigravity", false, json!({"terminationReason": "ERROR"}));
     assert_eq!(decision(&out), None);
     let context = antigravity_context(&tx.invocation(0));
-    let held = lines_with(&context, "no matching translation");
-    assert_eq!(held.len(), 1, "{context}");
-    tx.assert_leaves_the_branch_open(&held[0]);
+    tx.assert_held(&context);
     let tx = Tx::new();
     tx.edit_as("antigravity", &tx.readme(), "# foo\n\nMore.\n", "");
     let out = tx.call("antigravity", "Stop", json!({"executionNum": 0}));
@@ -898,8 +857,8 @@ fn only_the_base_of_this_turn_counts() {
     tx.change("# foo\n\nMore.\n");
     tx.begin("claude", "p1");
     assert_eq!(decision(&tx.stop(false)), Some("block"));
-    // Antigravity's next turn whose start was not seen does not move the
-    // count, and so does not use the earlier turn's base.
+    // Antigravity's next turn whose start was not seen does not use the
+    // earlier turn's base, which a Stop has used.
     let tx = Tx::new();
     tx.begin("antigravity", "");
     assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));

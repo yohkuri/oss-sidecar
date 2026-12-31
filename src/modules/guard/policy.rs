@@ -6,7 +6,7 @@ use crate::base::posix_path::{basename, below, realpath};
 use crate::connection::gemini;
 use crate::git::{Call, Git, holds};
 use crate::link;
-use crate::manifest::{self, Manifest};
+use crate::manifest::Manifest;
 use crate::ownership::{self, Record};
 use crate::prelude::STORE_KEY;
 use crate::public::RepoId;
@@ -170,7 +170,7 @@ fn verified(
     }
     let manifest = match link::resolve(git, home, linked, &repo.top, Some(&repo.common_dir)) {
         Ok(target) => target.manifest,
-        Err(link::Error::Manifest(manifest::Error::Unreadable(_))) => return Ok(None),
+        Err(e) if !super::stops_for(&e) => return Ok(None),
         Err(link::Error::Git(e)) => return Err(e.into()),
         Err(e) => return Err(broken(&e.to_string())),
     };

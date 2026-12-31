@@ -238,10 +238,16 @@ fn nothing_is_repaired_once_the_link_changed() {
 }
 
 #[test]
-fn nothing_is_repaired_once_the_manifest_is_newer() {
+fn nothing_is_repaired_once_the_manifest_is_invalid() {
     let fx = new_worktree();
-    assert_eq!(repair_after(&fx, || fx.manifest(2, "")), None);
-    assert_eq!(names(&fx.at("wt")), [".git"]);
+    let linked = linked(&fx, "wt");
+    let (home, bin) = (fx.at("home"), fx.at("bin"));
+    for (version, rest) in [(1, "["), (2, "")] {
+        fx.manifest(version, rest);
+        let found = run_repair(&fx, &linked, "wt", When::SessionStart, &home, &bin);
+        assert_eq!(found, None);
+        assert_eq!(names(&fx.at("wt")), [".git"]);
+    }
 }
 
 #[test]
@@ -284,17 +290,6 @@ fn settings_that_do_not_read_are_told_with_where_to_look() {
         ),
         "{told:?}"
     );
-}
-
-#[test]
-fn nothing_is_repaired_for_a_newer_manifest() {
-    let fx = new_worktree();
-    fx.manifest(2, "");
-    assert_eq!(
-        repair_with(&fx, "wt", When::SessionStart, &fx.at("home"), &fx.at("bin")),
-        None
-    );
-    assert_eq!(names(&fx.at("wt")), [".git"]);
 }
 
 #[test]

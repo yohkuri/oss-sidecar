@@ -755,6 +755,8 @@ fn a_link_that_cannot_be_verified_stops() {
     let store = fx.store();
     fx.0.manifest(1, "[");
     fx.stops("the link does not check out: ");
+    fx.0.manifest(2, "");
+    fx.stops("version 2 is newer than this tool supports; upgrade oss-sidecar");
     fx.0.manifest(1, "[guard]\nforbid = \"x\"\n");
     fx.stops("[guard] forbid must be a list");
     fx.0.manifest(1, "");

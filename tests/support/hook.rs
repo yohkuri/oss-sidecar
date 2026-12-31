@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::fresh::Fresh;
 use super::linked::{IDENTITY, Linked, oss_sidecar, project, put};
 
-pub const HANDOFF: &str = "\n[handoff]\nsections = [\"Next\", \"Rejected\", \"Done\"]\n";
+const HANDOFF: &str = "\n[handoff]\nsections = [\"Next\", \"Rejected\", \"Done\"]\n";
 /// What the calls of most tests may take: a loaded machine running tests
 /// in parallel can take more than the real budget.
 pub const ROOMY: &str = "60000";

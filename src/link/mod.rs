@@ -112,8 +112,8 @@ pub fn broken(why: &str) -> String {
 /// owner that keep it private. `home` is the user's home directory, and
 /// `common_dir` the clone's common Git directory, if it is known already.
 ///
-/// The manifest may be newer than this tool or hold an invalid module's
-/// table ([`Manifest::problems`]), which each caller weighs for itself.
+/// The manifest may hold an invalid module's table ([`Manifest::problems`]),
+/// which each caller weighs for itself.
 ///
 /// From a linked worktree of a clone with a separate Git directory, Git
 /// does not say where the main worktree is ([`Git::main_root`]), so a
@@ -494,10 +494,8 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_manifest_or_an_invalid_module_is_left_to_the_caller() {
+    fn an_invalid_module_is_left_to_the_caller() {
         let l = Linked::new();
-        l.sidecar("newer", &MANIFEST.replace('1', "2"));
-        assert!(l.resolve("newer").unwrap().manifest.newer());
         l.sidecar("module", &format!("{MANIFEST}[handoff]\n"));
         assert_eq!(l.resolve("module").unwrap().manifest.problems().len(), 1);
     }

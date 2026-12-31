@@ -60,7 +60,6 @@ fn check(git: &Git, cwd: &str, launch: &Launch) -> Result<(String, Loaded)> {
         return Err(format!("this is the sidecar; run {NAME} codex in a linked checkout").into());
     };
     let linked = checked_link(git, &linked, &top)?;
-    linked.target.manifest.require_supported()?;
     let store = linked.target.store;
     if Record::load(&linked.common_dir)?.store() != Some(&store) {
         return Err(format!("{NAME} link has not verified {store}; run {NAME} link").into());

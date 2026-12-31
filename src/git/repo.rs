@@ -73,6 +73,20 @@ impl Git<'_> {
         Ok(self.run(&args, top, Call::CHECKED)?.stdout)
     }
 
+    /// Those of `paths`, relative to the worktree's root `top`, that are
+    /// among its [`Git::files`], in Git's order. Git is not given them: where
+    /// case is ignored, it answers a path whose directory is in another case as
+    /// if it listed that.
+    pub fn files_among(&self, top: &str, paths: &[&str]) -> Result<Vec<String>, Error> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let files = self.files(top)?;
+        let found = files.split(|&b| b == 0);
+        let named = found.filter_map(|name| paths.iter().find(|p| p.as_bytes() == name));
+        Ok(named.map(|&path| path.to_owned()).collect())
+    }
+
     /// Whether Git found the file system at `cwd` to ignore case.
     pub fn ignore_case(&self, cwd: &str) -> Result<bool, Error> {
         let args = ["config", "--type=bool", "--get", "core.ignorecase"];
@@ -150,6 +164,23 @@ mod tests {
             std::fs::canonicalize(format!("{}/.git", fx.path())).unwrap()
         );
         assert!(fx.git().git_dir(Fixture::new().path()).is_err());
+    }
+
+    #[test]
+    fn files_among_takes_a_path_only_as_git_lists_it() {
+        let fx = Fixture::repo();
+        for name in ["docs/a.md", "[b]/c*.md", "ignored.md"] {
+            let path = fx.dir.at(name);
+            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(path, "a\n").unwrap();
+        }
+        std::fs::write(fx.dir.at(".gitignore"), "/ignored.md\n").unwrap();
+        let among = |paths: &[&str]| fx.git().files_among(fx.path(), paths).unwrap();
+        // Alone: Git's own match would open the directory as it is spelled here.
+        assert!(among(&["Docs/a.md"]).is_empty());
+        let paths = ["docs/a.md", "ignored.md", "gone.md", "[b]/c*.md"];
+        assert_eq!(among(&paths), ["[b]/c*.md", "docs/a.md"]);
+        assert!(among(&[]).is_empty());
     }
 
     #[test]

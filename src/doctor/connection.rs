@@ -17,6 +17,7 @@ use crate::link::connect::{
     shown_for, stores, unhidden,
 };
 use crate::link::{Checkout, astray};
+use crate::modules::guard;
 use crate::ownership::Records;
 use crate::report::Report;
 
@@ -45,8 +46,9 @@ pub fn check(
     if verified != Some(store) {
         let other = verified.map_or_else(String::new, |other| format!(", but {other}"));
         let why = format!(
-            "{NAME} link has not verified {store}{other}; until it does, the guard stops every \
-             commit, and hooks repair nothing"
+            "{NAME} link has not verified {store}{other}; until it does, {}, and hooks \
+             repair nothing",
+            guard::STOPS
         );
         report.problem("unverified", why);
     }

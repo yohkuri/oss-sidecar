@@ -224,8 +224,8 @@ forbid = ["internal-notes"]
 
 When the public repository moves, change the remote's URL in each clone and
 `public` together, and commit `public`. While no remote matches `public`, the
-link fails its check, the hooks say so, and the guard stops every commit and
-push in that clone.
+link fails its check, the hooks say so, and in that clone the guard stops every
+commit, and every push that does more than delete.
 
 **Keep `config.md` under 9,000 bytes.** Past that, Codex gets only its path,
 and followed some rules less reliably that way. Antigravity reads at most
@@ -590,8 +590,9 @@ tool's. Changing a template does not change sidecars made from it.
   - Where it is itself a linked worktree, see "Moving a worktree" below first.
 - **The public repository got another name.** Change the remote's URL and
   `public` in the manifest together, and commit `public`. While no remote
-  matches `public`, the guard stops every commit. In a checkout that has no
-  remote yet, run `oss-sidecar link` there after changing `public`.
+  matches `public`, the guard stops every commit, and every push that does more
+  than delete. In a checkout that has no remote yet, run `oss-sidecar link`
+  there after changing `public`.
 - **From a private repository to the public one.** After you point a remote from
   the first to the second with `git remote set-url`, run
   `git fetch --prune <remote>`, naming that remote, before you push. Until then

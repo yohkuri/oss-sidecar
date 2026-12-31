@@ -369,7 +369,13 @@ fn a_session_can_be_started_without_the_projects_hooks() {
 fn a_manifest_that_needs_a_newer_tool_runs_no_script() {
     let fx = approved(CAPITALS);
     fx.manifest(2, "");
-    assert_eq!(formatted(&fx, "a.txt", "text\n"), "text\n");
+    put(&fx.at("foo/a.txt"), "text\n");
+    // From elsewhere, too, it says which checkout.
+    let payload = wrote("claude", &fx.at("home"), &[&fx.at("foo/a.txt")]);
+    let out = call(fx.command("claude", "AfterWrite", &fx.at("home")), &payload);
+    let told = format!("the link of the checkout {} does not", fx.at("foo"));
+    assert!(out.notices().contains(&told), "{out:?}");
+    assert_eq!(fx.read("foo/a.txt"), "text\n");
 }
 
 #[test]
