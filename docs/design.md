@@ -1295,10 +1295,10 @@ other keys, another root, `rules/`, a symlink, or any other file.
 - **`oss-sidecar codex`** checks `.codex/` before it starts Codex. It checks
   every `.codex/` from the checkout root down to the directory it starts in,
   refuses while one holds untracked foreign content, shows it with the reason,
-  and points to `oss-sidecar link`, or to `codex --add-dir <sidecar>` for what
-  the project needs there. It looks at what is on disk, without following
-  symlinks: anything untracked but the tool's own `config.toml` in the root's
-  `.codex/` is foreign, an empty directory included, and so is a symlink,
+  and points to `oss-sidecar link`, or to `command codex --add-dir <sidecar>`
+  for what the project needs there. It looks at what is on disk, without
+  following symlinks: anything untracked but the tool's own `config.toml` in the
+  root's `.codex/` is foreign, an empty directory included, and so is a symlink,
   tracked or not, since Codex loads what it leads to. In a linked worktree it
   also checks the main checkout's counterpart of each, since Codex takes the
   worktree's project hooks from there: Codex's `hooks/list` for a worktree

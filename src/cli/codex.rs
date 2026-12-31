@@ -99,7 +99,8 @@ fn check_markers(launch: &Launch) -> Result<()> {
 }
 
 /// Says what is `foreign` in `.codex/`, a line each, and how to start Codex
-/// with it and the sidecar at `store`.
+/// with it and the sidecar at `store`: with `command`, past the shell function
+/// that the README has call this command.
 fn refused(foreign: &[String], store: &str) -> Printed {
     let mut stderr = line(&format!(
         "{NAME} codex: the tool did not write all there is in .codex/, which Codex may load:"
@@ -109,7 +110,7 @@ fn refused(foreign: &[String], store: &str) -> Printed {
     }
     stderr += &line(&format!(
         "Move it out, which {NAME} link does in the tool's own .codex/, \
-         or run codex --add-dir {} directly if the project needs it there",
+         or, if the project needs it there, run: command codex --add-dir {}",
         quote(store)
     ));
     Printed {

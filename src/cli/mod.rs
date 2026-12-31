@@ -26,9 +26,9 @@ use std::io::{self, Write};
 use std::panic;
 use std::path::Path;
 
-use clap::builder::PossibleValuesParser;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::error::ContextKind;
-use clap::{Arg, ArgAction, Command, value_parser};
+use clap::{Args, Parser, Subcommand};
 
 use crate::agents::Agent;
 use crate::base::{posix_path, text};
@@ -49,189 +49,192 @@ enum Target {
     Git,
 }
 
-/// The parser. The builder rather than clap's derive, which would bring
-/// in proc-macro crates.
-fn command() -> Command {
-    let targets: Vec<&str> = Agent::ALL.iter().map(|agent| agent.name()).collect();
-    let setup = Command::new("setup")
-        .about("Print the global hook snippet for an agent, or the Git config for the guard")
-        .arg(
-            Arg::new("target")
-                .required(true)
-                .value_parser(PossibleValuesParser::new([targets, vec!["git"]].concat()))
-                .help("The agent, or git for the guard"),
-        )
-        .arg(
-            Arg::new("exe")
-                .long("exe")
-                .value_name("path")
-                .help("The oss-sidecar executable the hooks run (default: the one on PATH)"),
-        );
-    let guard = Command::new("guard")
-        .about("Check what Git is about to commit or push, run from Git's hooks")
-        // Git passes a remote's name on, and one such as -h must not print
-        // the help and let the push go on.
-        .disable_help_flag(true)
-        .arg(
-            Arg::new("hook")
-                .required(true)
-                .value_parser(PossibleValuesParser::new(GUARD_EVENTS))
-                .help("The Git hook that runs it"),
-        )
-        .arg(
-            Arg::new("args")
-                .num_args(0..)
-                .trailing_var_arg(true)
-                .allow_hyphen_values(true)
-                .value_parser(value_parser!(OsString))
-                .help("What Git passes the hook"),
-        );
-    let new = Command::new("new")
-        .about("Create a sidecar from a template beside the checkout, and link it")
-        .arg(
-            Arg::new("checkout")
-                .required(true)
-                .help("The public checkout"),
-        )
-        .arg(
-            Arg::new("public")
-                .long("public")
-                .value_name("id")
-                .help("The public repository as host/owner/name"),
-        )
-        .arg(
-            Arg::new("name")
-                .long("name")
-                .value_name("dir")
-                .help("The sidecar's directory name (default: the checkout's, with -local)"),
-        )
-        .arg(
-            Arg::new("template")
-                .long("template")
-                .value_name("name")
-                .help("A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)"),
-        )
-        .arg(
-            Arg::new("remote")
-                .long("remote")
-                .action(ArgAction::SetTrue)
-                .help("Also create its private repository on GitHub with gh, and push to it"),
-        );
-    let link = Command::new("link")
-        .about("Create or repair the connection between a checkout and its sidecar")
-        .arg(Arg::new("checkout").help(
-            "The checkout, needed in the sidecar (default: the one it runs in, \
-             whose clone is repaired)",
-        ));
-    let dry_run = Arg::new("dry-run")
-        .long("dry-run")
-        .action(ArgAction::SetTrue)
-        .help("Print what it would do, and change nothing");
-    let unlink = Command::new("unlink")
-        .about("Remove the clone's link and the items the tool owns; the sidecar stays")
-        .arg(dry_run.clone());
-    let approve = Command::new("approve").about(
-        "Show the sidecar's hook scripts and, once you agree, let hooks run them in this clone",
-    );
-    let roots = Command::new("where")
-        .about("Print the sidecar's or the checkout's root, for scripts in the sidecar")
-        .subcommand_required(true)
-        .subcommand(Command::new("store").about("Print the root of the linked sidecar"))
-        .subcommand(
-            Command::new("public")
-                .about("Print the root of the checkout")
-                .arg(Arg::new("checkout").help(
-                    "Check this checkout and print its root (needed in the sidecar; \
-                     default: the one it runs in)",
-                )),
-        );
-    let handoff = Command::new("handoff")
-        .about("Check the current branch's handoff note, or lint every note")
-        .subcommand_required(true)
-        .subcommand(Command::new("check").about("Check the current branch's note"))
-        .subcommand(Command::new("lint").about("Lint every note"));
-    let sources = Arg::new("src").num_args(0..).help("Only these documents");
-    let tr = Command::new("tr")
-        .about("List, record, promote or prune the translations of the public documents")
-        .subcommand_required(true)
-        .subcommand(
-            Command::new("status")
-                .about("List each public document with the state of its translation")
-                .arg(sources.clone()),
-        )
-        .subcommand(
-            Command::new("record")
-                .about(
-                    "Record the translation of a document, made for the source with this SHA-256",
-                )
-                .arg(
-                    Arg::new("src")
-                        .required(true)
-                        .help("The public document translated"),
-                )
-                .arg(
-                    Arg::new("source-sha")
-                        .long("source-sha")
-                        .required(true)
-                        .value_name("sha")
-                        .help("The SHA-256 of the source bytes translated"),
-                ),
-        )
-        .subcommand(
-            Command::new("promote")
-                .about("Copy the translations that match in other sets into the branch's set")
-                .arg(sources)
-                .arg(dry_run.clone()),
-        )
-        .subcommand(
-            Command::new("prune")
-                .about("Remove from the sets that no branch derives what other sets make redundant")
-                .arg(dry_run),
-        );
+// The doc comments of the command line, below, are its help.
+//
+// clap makes a group of a command's arguments, and names it in the usage line
+// of an error in place of those given, an optional one as if it were required:
+// `group(skip)` leaves it out where that shows.
+
+/// Link a public checkout to a private sidecar repository
+#[derive(Parser)]
+#[command(
+    name = crate::NAME,
+    version = crate::VERSION,
+    disable_help_subcommand = true,
+    args_override_self = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create a sidecar from a template beside the main checkout, and link it
+    New(New),
+    /// Create or repair the connection between a checkout and its sidecar
+    Link {
+        /// The checkout, needed in the sidecar (default: the one it runs in,
+        /// whose clone is repaired)
+        #[arg(value_name = "checkout")]
+        checkout: Option<String>,
+    },
+    /// Remove the clone's link and the items the tool owns; the sidecar stays
+    Unlink(DryRun),
+    /// Show the sidecar's hook scripts and, once you agree, let hooks run them
+    /// in this clone
+    Approve,
+    /// Print the global hook snippet for an agent, or the Git config for the
+    /// guard
+    #[group(skip)]
+    Setup {
+        /// The agent, or git for the guard
+        #[arg(value_name = "target", value_parser = target_parser())]
+        target: Target,
+        /// The oss-sidecar executable the hooks run (default: the one on PATH)
+        #[arg(long, value_name = "path")]
+        exe: Option<String>,
+    },
+    /// Check what Git is about to commit or push, run from Git's hooks
+    // Git passes a remote's name on, and one such as -h must not print the
+    // help and let the push go on.
+    #[command(disable_help_flag = true)]
+    Guard {
+        /// The Git hook that runs it
+        #[arg(value_name = "hook", value_parser = PossibleValuesParser::new(GUARD_EVENTS))]
+        hook: String,
+        /// What Git passes the hook
+        #[arg(
+            value_name = "args",
+            trailing_var_arg = true,
+            allow_hyphen_values = true
+        )]
+        args: Vec<OsString>,
+    },
+    /// Print the sidecar's or the checkout's root, for scripts in the sidecar
+    #[command(subcommand)]
+    Where(Where),
+    /// Check the current branch's handoff note, or lint every note
+    #[command(subcommand)]
+    Handoff(Handoff),
+    /// List, record, promote or prune the translations of the public documents
+    #[command(subcommand)]
+    Tr(Tr),
+    /// Check .codex/, then start Codex with the sidecar writable
     // For the help: `run` takes all else before the parser.
-    let codex = Command::new("codex")
-        .about("Check .codex/, then start Codex with the sidecar writable")
-        .arg(
-            Arg::new("args")
-                .num_args(0..)
-                .help("Codex's arguments, but none that start a session elsewhere"),
-        )
-        .after_help(
-            "A new session gets --add-dir with the sidecar; one that is resumed or forked keeps\n\
-             its own permissions. Refused are -C, --cd, --worktree, --remote and --cloud, and\n\
-             subcommands that start no session. For Codex's own options, run codex --help.",
-        );
-    let doctor = Command::new("doctor")
-        .about(
-            "Say what is wrong with the link, the sidecar and the guard's hooks, \
-             and change nothing",
-        )
-        .arg(
-            Arg::new("global")
-                .long("global")
-                .action(ArgAction::SetTrue)
-                .help(
-                    "Also check the hooks of each agent, and Git's outside a linked clone, \
-                     asking Codex which it runs",
-                ),
-        );
-    Command::new(crate::NAME)
-        .about("Link a public checkout to a private sidecar repository")
-        .version(crate::VERSION)
-        .disable_help_subcommand(true)
-        .args_override_self(true)
-        .subcommand_required(true)
-        .subcommand(new)
-        .subcommand(link)
-        .subcommand(unlink)
-        .subcommand(approve)
-        .subcommand(setup)
-        .subcommand(guard)
-        .subcommand(roots)
-        .subcommand(handoff)
-        .subcommand(tr)
-        .subcommand(codex)
-        .subcommand(doctor)
+    #[command(after_help = "\
+A new session gets --add-dir with the sidecar; one that is resumed or forked keeps
+its own permissions. Refused are -C, --cd, --worktree, --remote and --cloud, and
+subcommands that start no session.
+For Codex's own options, run: command codex --help")]
+    Codex {
+        /// Codex's arguments, but none that start a session elsewhere
+        #[arg(value_name = "args")]
+        args: Vec<OsString>,
+    },
+    /// Say what is wrong with the link, the sidecar and the guard's hooks, and
+    /// change nothing
+    #[group(skip)]
+    Doctor {
+        /// Also check the hooks of each agent, and Git's outside a linked
+        /// clone; Codex, asked which it runs, writes logs and databases of its
+        /// own
+        #[arg(long)]
+        global: bool,
+    },
+}
+
+#[derive(Args)]
+#[group(skip)]
+struct New {
+    /// The public checkout
+    #[arg(value_name = "checkout")]
+    checkout: String,
+    /// The public repository as host/owner/name
+    #[arg(long, value_name = "id")]
+    public: Option<String>,
+    /// The sidecar's directory name (default: the main checkout's, with
+    /// -local)
+    #[arg(long, value_name = "dir")]
+    name: Option<String>,
+    /// A template in ~/.config/oss-sidecar/templates/ (default: the built-in
+    /// one)
+    #[arg(long, value_name = "name")]
+    template: Option<String>,
+    /// Also create its private repository on GitHub with gh, and push to it
+    #[arg(long)]
+    remote: bool,
+}
+
+#[derive(Subcommand)]
+enum Where {
+    /// Print the root of the linked sidecar
+    Store,
+    /// Print the root of the checkout
+    Public {
+        /// Check this checkout and print its root (needed in the sidecar;
+        /// default: the one it runs in)
+        #[arg(value_name = "checkout")]
+        checkout: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Handoff {
+    /// Check the current branch's note
+    Check,
+    /// Lint every note
+    Lint,
+}
+
+#[derive(Subcommand)]
+enum Tr {
+    /// List each public document with the state of its translation
+    Status(Documents),
+    /// Record the translation of a document, made for the source with this
+    /// SHA-256
+    #[group(skip)]
+    Record {
+        /// The public document translated
+        #[arg(value_name = "src")]
+        src: String,
+        /// The SHA-256 of the source bytes translated
+        #[arg(long, value_name = "sha")]
+        source_sha: String,
+    },
+    /// Copy the translations that match in other sets into the branch's set
+    Promote {
+        #[command(flatten)]
+        documents: Documents,
+        #[command(flatten)]
+        dry: DryRun,
+    },
+    /// Remove from the sets that no branch derives what other sets make
+    /// redundant
+    Prune(DryRun),
+}
+
+#[derive(Args)]
+#[group(skip)]
+struct Documents {
+    /// Only these documents
+    #[arg(value_name = "src", num_args = 0..)]
+    src: Vec<String>,
+}
+
+#[derive(Args)]
+#[group(skip)]
+struct DryRun {
+    /// Print what it would do, and change nothing
+    #[arg(long)]
+    dry_run: bool,
+}
+
+/// Reads what `setup` takes: an agent's name, or `git`.
+fn target_parser() -> impl TypedValueParser<Value = Target> {
+    let agents = Agent::ALL.into_iter().map(Agent::name);
+    PossibleValuesParser::new(agents.chain(["git"]))
+        .map(|name| Agent::named(name.as_ref()).map_or(Target::Git, Target::Agent))
 }
 
 /// Runs the command line `args`, without the program's name, and returns
@@ -254,8 +257,8 @@ fn run(args: Vec<OsString>) -> u8 {
         return finish("codex", codex::run(&args[1..]));
     }
     let args = std::iter::once(OsString::from(crate::NAME)).chain(args);
-    let matches = match command().try_get_matches_from(args) {
-        Ok(matches) => matches,
+    let command = match Cli::try_parse_from(args) {
+        Ok(cli) => cli.command,
         // Help and the version go to stdout and exit 0, a usage error to
         // stderr with 2; what cannot be written exits 2. clap's tips go:
         // some name a way that does not work, such as `-- -x` for a value
@@ -268,79 +271,47 @@ fn run(args: Vec<OsString>) -> u8 {
             };
         }
     };
-    match matches.subcommand() {
-        Some(("new", new)) => {
-            let arg = |name: &str| new.get_one::<String>(name).map(String::as_str);
-            let checkout = arg("checkout").expect("required");
+    match command {
+        Command::New(new) => {
             let wanted = Wanted {
-                name: arg("name"),
-                public: arg("public"),
-                template: arg("template"),
-                remote: new.get_flag("remote"),
+                name: new.name.as_deref(),
+                public: new.public.as_deref(),
+                template: new.template.as_deref(),
+                remote: new.remote,
             };
-            finish("new", new::run(checkout, wanted))
+            finish("new", new::run(&new.checkout, wanted))
         }
-        Some(("link", link)) => {
-            let checkout = link.get_one::<String>("checkout").map(String::as_str);
-            finish("link", link::run(checkout))
-        }
-        Some(("unlink", unlink)) => finish("unlink", unlink::run(unlink.get_flag("dry-run"))),
-        Some(("approve", _)) => finish("approve", approve::run()),
-        Some(("setup", setup)) => {
-            let target = setup.get_one::<String>("target").expect("required");
-            let target = Agent::named(target.as_ref()).map_or(Target::Git, Target::Agent);
-            let exe = setup.get_one::<String>("exe").map(String::as_str);
-            finish("setup", setup::run(target, exe))
-        }
-        Some(("guard", hook)) => {
-            let args = hook.get_many::<OsString>("args").unwrap_or_default();
-            let args: Vec<OsString> = args.cloned().collect();
-            let hook = hook.get_one::<String>("hook").expect("required");
-            finish("guard", guard::run(hook, &args))
-        }
-        Some(("where", what)) => finish(
+        Command::Link { checkout } => finish("link", link::run(checkout.as_deref())),
+        Command::Unlink(dry) => finish("unlink", unlink::run(dry.dry_run)),
+        Command::Approve => finish("approve", approve::run()),
+        Command::Setup { target, exe } => finish("setup", setup::run(target, exe.as_deref())),
+        Command::Guard { hook, args } => finish("guard", guard::run(&hook, &args)),
+        Command::Where(root) => finish(
             "where",
-            match what.subcommand() {
-                Some(("public", public)) => {
-                    roots::public(public.get_one::<String>("checkout").map(String::as_str))
-                }
-                Some(("store", _)) => roots::store(),
-                _ => unreachable!("clap requires a known subcommand"),
+            match root {
+                Where::Store => roots::store(),
+                Where::Public { checkout } => roots::public(checkout.as_deref()),
             },
         ),
-        Some(("handoff", action)) => {
-            let report = match action.subcommand_name() {
-                Some("check") => handoff::check(),
-                Some("lint") => handoff::lint(),
-                _ => unreachable!("clap requires a known subcommand"),
+        Command::Handoff(action) => {
+            let report = match action {
+                Handoff::Check => handoff::check(),
+                Handoff::Lint => handoff::lint(),
             };
             finish("handoff", report.map(Printed::from))
         }
-        Some(("tr", action)) => {
-            let result = match action.subcommand() {
-                Some(("status", status)) => tr::status(&paths(status)).map(Printed::from),
-                Some(("record", record)) => {
-                    let arg =
-                        |name: &str| record.get_one::<String>(name).map_or("", String::as_str);
-                    tr::record(arg("src"), arg("source-sha")).map(Printed::from)
-                }
-                Some(("promote", promote)) => {
-                    tr::promote(&paths(promote), promote.get_flag("dry-run"))
-                }
-                Some(("prune", prune)) => tr::prune(prune.get_flag("dry-run")),
-                _ => unreachable!("clap requires a known subcommand"),
-            };
-            finish("tr", result)
-        }
-        Some(("doctor", doctor)) => finish("doctor", doctor::run(doctor.get_flag("global"))),
-        _ => unreachable!("clap requires a known subcommand"),
+        Command::Tr(action) => finish(
+            "tr",
+            match action {
+                Tr::Status(documents) => tr::status(&documents.src).map(Printed::from),
+                Tr::Record { src, source_sha } => tr::record(&src, &source_sha).map(Printed::from),
+                Tr::Promote { documents, dry } => tr::promote(&documents.src, dry.dry_run),
+                Tr::Prune(dry) => tr::prune(dry.dry_run),
+            },
+        ),
+        Command::Codex { .. } => unreachable!("only its help gets to the parser"),
+        Command::Doctor { global } => finish("doctor", doctor::run(global)),
     }
-}
-
-/// The documents a `tr` command names.
-fn paths(command: &clap::ArgMatches) -> Vec<&str> {
-    let paths = command.get_many::<String>("src").unwrap_or_default();
-    paths.map(String::as_str).collect()
 }
 
 /// Runs a command that only reads and asks Git, which must be new enough,
@@ -487,6 +458,8 @@ fn write_all(printed: &Printed) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
+
     use super::*;
 
     #[test]
@@ -498,6 +471,23 @@ mod tests {
 
     #[test]
     fn the_parser_is_consistent() {
-        command().debug_assert();
+        Cli::command().debug_assert();
+    }
+
+    /// Only --help shows a second paragraph of a doc comment, which is a note
+    /// for who reads the code.
+    #[test]
+    fn the_help_holds_no_note_on_the_code() {
+        fn check(command: &clap::Command) {
+            let name = command.get_name();
+            assert!(command.get_about().is_some(), "{name}");
+            assert!(command.get_long_about().is_none(), "{name}");
+            for arg in command.get_arguments() {
+                assert!(arg.get_help().is_some(), "{name}: {arg}");
+                assert!(arg.get_long_help().is_none(), "{name}: {arg}");
+            }
+            command.get_subcommands().for_each(check);
+        }
+        check(&Cli::command());
     }
 }

@@ -95,7 +95,7 @@ pub fn parse(args: &[impl AsRef<str>]) -> Result<Launch, String> {
             inner |= matches!(*word, "exec" | "e" | "resume" | "fork");
             if !inner && !value && SUBCOMMANDS.contains(word) {
                 return Err(format!(
-                    "{NAME} codex starts sessions; run codex {word} directly"
+                    "{NAME} codex starts sessions; run: command codex {word}"
                 ));
             }
             value = false;
@@ -152,7 +152,7 @@ impl Launch {
             "cloud" | "remote" => {
                 return Err(format!(
                     "--{name} runs the session outside this machine or on another server, \
-                     where {NAME} codex can check nothing; run codex directly"
+                     where {NAME} codex can check nothing; run: command codex"
                 ));
             }
             _ => {}
@@ -277,7 +277,7 @@ mod tests {
             "a",
             "cloud-tasks",
         ] {
-            refused(&[name], &format!("run codex {name} directly"));
+            refused(&[name], &format!("run: command codex {name}"));
         }
         refused(&["a prompt", "mcp"], "codex mcp");
         is_new(true, &["exec", "login"]);

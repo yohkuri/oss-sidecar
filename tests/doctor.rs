@@ -1648,9 +1648,14 @@ fn a_codex_directory_below_the_root_is_told() {
     // Codex has never run.
     finds(&fx, 0, &[]);
     let nested = |state: &str, dir: &str| {
+        let only = match state {
+            "note" => " if it trusts it there",
+            _ => "",
+        };
         format!(
             "{state}: {foo}/{dir}/.codex/config.toml: not tracked, so oss-sidecar codex refuses \
-             to start in {foo}/{dir} or below, and Codex without it loads what is there"
+             to start in {foo}/{dir} or below, and Codex without it loads what is there{only}; \
+             move it out, or, if the project needs it there, run: command codex"
         )
     };
     let [x, pkg] = ["node_modules/x", "pkg"].map(|dir| nested("note", dir));
