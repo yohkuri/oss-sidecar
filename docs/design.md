@@ -2083,11 +2083,11 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   translation comes from; missing; stale, when translations exist only for
   another version of the source, or in another language or with another suffix;
   modified, when a translation changed after its record; or excluded by
-  `.untranslated`. Where the current branch's set has a file that no record
-  holds as it is, it says to record it once it is right rather than to write it.
-  Where one in another set changed so, it says to write one in the branch's own.
-  Where another set has a match with other content, it lists as unrecorded a
-  file of the current branch's set that was never recorded. What it cannot read
+  `.untranslated`. Where one in another set changed after its record, it says to
+  write one in the current branch's. Where the current branch's set has a file
+  that no record holds as it is, it says to record it once it is right rather
+  than to write it. It lists such a file as unrecorded when it was never
+  recorded and another set has a match with other content. What it cannot read
   it reports as unreadable; a document whose name is not UTF-8 leaves all the
   others unlisted. It lists the candidates for `tr promote` only when it read
   every record, and every translation that a record names for the documents it

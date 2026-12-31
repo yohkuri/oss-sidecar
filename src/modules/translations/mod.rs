@@ -174,7 +174,7 @@ pub fn status(
                     format!("the translation in {from} matches; {command} copies it into {own}");
                 report.add("promotable", format!("{source}: {why}"));
             }
-            Ok(promote::Promotion::Kept(own)) => shown.add_unrecorded(doc, &own, report),
+            Ok(promote::Promotion::Kept(target)) => shown.add_unrecorded(doc, &target, report),
             Ok(_) => {}
             // Told above when a record names it.
             Err(why) if catalog.unreadable.contains(&why) => {}
@@ -348,20 +348,20 @@ impl Shown<'_> {
         }
     }
 
-    /// Reports the own set's translation of the document at `own`, which no
+    /// Reports the own set's translation of the document at `target`, which no
     /// record holds as it is, beside the one of another set that applies,
     /// unless the line of an edited one has told of it.
-    fn add_unrecorded(&self, doc: &Doc, own: &str, report: &mut Report) {
+    fn add_unrecorded(&self, doc: &Doc, target: &str, report: &mut Report) {
         let State::Read { digest, edited, .. } = &doc.state else {
             return;
         };
         // Another suffix may name the same file in another case.
-        let told = |edited: &String| same_path(edited, own).unwrap_or(false);
+        let told = |edited: &String| same_path(edited, target).unwrap_or(false);
         if edited.as_ref().is_some_and(told) {
             return;
         }
         let source = &doc.source;
-        let next = unrecorded(own, &record_command(digest, &self.argument(source)));
+        let next = unrecorded(target, &record_command(digest, &self.argument(source)));
         report.problem("unrecorded", format!("{source}: {next}"));
     }
 

@@ -543,22 +543,18 @@ fn with_the_feature_off_codex_runs_none() {
     let off = "disabled: codex: features.hooks is off, so no hook runs".to_owned();
     assert_eq!((code, asked(&findings)), (1, &[off][..]));
 
-    // Nor is it known to be on when Codex does not tell.
-    let list = json!({"hooks": running(&fx.at(CODEX)), "warnings": [], "errors": []});
+    // Nor is it known to be on when Codex does not tell. What it says of each
+    // hook is told all the same.
+    let mut hooks = running(&fx.at(CODEX));
+    hooks[0]["trustStatus"] = "untrusted".into();
     let error = json!({"id": 2, "error": {"code": -32601, "message": "unknown method"}});
-    codex_with(&fx, error.clone(), list);
+    codex_with(&fx, error, json!({"hooks": hooks}));
     let (code, findings) = doctor(&fx, &[]);
     let why = format!(
         "unchecked: codex: could not ask {} whether features.hooks is on: \
          experimentalFeature/list: unknown method",
         fx.at("bin/codex")
     );
-    assert_eq!((code, &asked(&findings)[0]), (2, &why));
-    // What it says of each hook is told all the same.
-    let mut hooks = running(&fx.at(CODEX));
-    hooks[0]["trustStatus"] = "untrusted".into();
-    codex_with(&fx, error, json!({"hooks": hooks}));
-    let (code, findings) = doctor(&fx, &[]);
     assert_eq!((code, &asked(&findings)[0]), (2, &why));
     let untrusted = "untrusted: codex SessionStart: not trusted";
     assert!(asked(&findings)[1].starts_with(untrusted), "{findings:?}");

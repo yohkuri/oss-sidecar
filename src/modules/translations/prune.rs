@@ -117,7 +117,7 @@ impl Pruning<'_> {
                 continue;
             }
             let Some(why) = self.redundant(source, entry) else {
-                let then = match entry.is_for(&entry.source_sha256, self.settings) {
+                let then = match entry.is_current(self.settings) {
                     true => format!(
                         "try {} tr promote with its document named, on a branch whose source it \
                          matches",

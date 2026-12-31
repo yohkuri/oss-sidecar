@@ -329,12 +329,12 @@ fn ask_codex(hits: &[Hit], env: Env, report: &mut Report) {
             return;
         }
     };
-    match answer.feature {
-        Ok(Some(false)) => {
+    match answer.off {
+        Ok(true) => {
             report.problem("disabled", "codex: features.hooks is off, so no hook runs");
             return;
         }
-        Ok(_) => {}
+        Ok(false) => {}
         // What it says of each hook holds only if that is on.
         Err(ref why) => {
             let why = format!("codex: could not ask {exe} whether features.hooks is on: {why}");

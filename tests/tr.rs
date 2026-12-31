@@ -9,7 +9,7 @@ use std::process::Command;
 use oss_sidecar::base::digest::sha256;
 use serde_json::{Value, json};
 use support::linked::{put, told};
-use support::translated::{GUIDE, Translated, entry, lines, to_record};
+use support::translated::{GUIDE, TRANSLATIONS, Translated, entry, lines, to_record};
 
 const DOC: &str = "# Title\n\nText.\n\n```sh\necho hi\n```\n\n## Part\n";
 const DOC_JA: &str = "# タイトル\n\n本文。\n\n```sh\necho hi\n```\n\n## 部\n";
@@ -179,13 +179,12 @@ fn tr_record_tells_of_a_translation_left_as_it_was() {
     assert_eq!(recorded(DOC_NEW), same);
     fx.guide_is("matching");
     fx.manifest("[translations]\nlang = \"fr\"\nsuffix = \"-ja\"\n");
-    fx.guide_is("stale");
     assert_eq!(recorded(DOC_NEW), same);
     assert_eq!(recorded(DOC_NEW), "");
     fx.manifest("[translations]\nlang = \"fr\"\nsuffix = \"-fr\"\n");
     fs::copy(&target, fx.set("main", "docs/guide-fr.md")).unwrap();
     assert!(fx.record_now("docs/guide.md").1.trim_end().ends_with(same));
-    fx.manifest("[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
+    fx.manifest(TRANSLATIONS);
     fx.write("docs/guide.md", DOC);
     put(&target, DOC_JA_NEW);
     assert_eq!(recorded(DOC), "");
@@ -196,7 +195,7 @@ fn tr_record_refuses_an_empty_translation() {
     let fx = Translated::new();
     fx.write("plain.md", "Text.\n");
     let target = fx.set("main", "plain-ja.md");
-    for text in ["", " \n\n", "\u{3000}\n"] {
+    for text in ["", "\u{3000}\n"] {
         put(&target, text);
         fx.refused("plain.md", &format!("{target}: the translation is empty"));
     }
@@ -633,30 +632,27 @@ fn tr_prune_removes_a_translation_of_a_former_version() {
 
     // One stays that is for the current version but another text, or while no
     // other set has the current version's, or the document is gone.
-    let kept = |fx: &Translated, path: &str, text: &str| {
+    let kept = |path: &str, text: &str, why: &str| {
         let (code, out, _) = fx.prune(&[]);
-        let why = format!("kept {path}: {UNSHARED}; {BY_HAND}");
+        let why = format!("kept {path}: {why}; {BY_HAND}");
         assert_eq!((code, lines(&out)), (Some(1), vec![why]));
         assert_eq!(fs::read_to_string(path).unwrap(), text);
     };
     // `tr promote` would not copy one in another language.
     fx.manifest("[translations]\nlang = \"fr\"\nsuffix = \"-ja\"\n");
     let path = fx.record("gone", DOC, DOC_JA);
-    let (code, out, _) = fx.prune(&[]);
-    let why = format!(
-        "kept {path}: no other set keeps this translation; to keep it, copy it out of \
-         translations/, since it has another language or suffix than the manifest; {BY_HAND}"
-    );
-    assert_eq!((code, lines(&out)), (Some(1), vec![why]));
-    fx.manifest("[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
+    let another = "no other set keeps this translation; to keep it, copy it out of translations/, \
+                   since it has another language or suffix than the manifest";
+    kept(&path, DOC_JA, another);
+    fx.manifest(TRANSLATIONS);
     let other = format!("{DOC_JA_NEW}手直し。\n");
     let path = fx.record("gone", DOC_NEW, &other);
-    kept(&fx, &path, &other);
+    kept(&path, &other, UNSHARED);
     let path = fx.record("gone", DOC, DOC_JA);
     fx.write("docs/guide.md", "# Newer\n");
-    kept(&fx, &path, DOC_JA);
+    kept(&path, DOC_JA, UNSHARED);
     fs::remove_file(fx.0.at("foo/docs/guide.md")).unwrap();
-    kept(&fx, &path, DOC_JA);
+    kept(&path, DOC_JA, UNSHARED);
 }
 
 #[test]

@@ -49,8 +49,9 @@ struct Hook {
 
 #[derive(Debug, PartialEq)]
 pub struct Answer {
-    /// `features.hooks`, when Codex tells, or the error it gave instead.
-    pub feature: Result<Option<bool>, String>,
+    /// Whether it says that `features.hooks` is off, or the error it gave
+    /// instead.
+    pub off: Result<bool, String>,
     /// The hooks it loaded, whether it runs them or not.
     hooks: Vec<Hook>,
     pub warnings: Vec<String>,
@@ -97,25 +98,18 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         proc::Error::Timeout => format!("no answer within {} seconds", TIMEOUT.as_secs()),
         e => e.to_string(),
     })?;
-    let features = reply(&output.stdout, FEATURES).unwrap_or_default();
-    let on = || {
-        let mut features = features["result"]["data"].as_array()?.iter();
-        features.find(|feature| feature["name"] == "hooks")?["enabled"].as_bool()
-    };
-    let feature = match features.get("error") {
-        Some(error) => Err(format!("experimentalFeature/list: {}", message(error))),
-        None => Ok(on()),
-    };
-    let Some(listed) = reply(&output.stdout, HOOKS) else {
-        feature?;
+    let features = result(&output.stdout, FEATURES, "experimentalFeature/list");
+    let off = features.unwrap_or(Ok(Value::Null)).map(|features| {
+        let mut features = features["data"].as_array().into_iter().flatten();
+        features.any(|feature| feature["name"] == "hooks" && feature["enabled"] == false)
+    });
+    let Some(listed) = result(&output.stdout, HOOKS, "hooks/list") else {
+        off?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         let why = format!("it exited {} without an answer: {stderr}", output.code);
         return Err(why.trim_end_matches([':', ' ', '\n']).to_owned());
     };
-    if let Some(error) = listed.get("error") {
-        return Err(format!("hooks/list: {}", message(error)));
-    }
-    let entry = &listed["result"]["data"][0];
+    let entry = &listed?["data"][0];
     let texts = |key: &str| entry[key].as_array().into_iter().flatten().map(message);
     let errors: Vec<String> = texts("errors").collect();
     if !errors.is_empty() {
@@ -131,7 +125,7 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         status: status(&hook["enabled"], &hook["trustStatus"]),
     });
     Ok(Answer {
-        feature,
+        off,
         hooks: hooks.collect(),
         warnings: texts("warnings").collect(),
     })
@@ -169,6 +163,16 @@ fn reply(stdout: &[u8], id: u8) -> Option<Value> {
     lines
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .find(|message| message["id"] == id && message.get("method").is_none())
+}
+
+/// The result of the request `id` for `method`, or the error that Codex gave
+/// instead; None without a response.
+fn result(stdout: &[u8], id: u8, method: &str) -> Option<Result<Value, String>> {
+    let mut reply = reply(stdout, id)?;
+    Some(match reply.get("error") {
+        Some(error) => Err(format!("{method}: {}", message(error))),
+        None => Ok(reply["result"].take()),
+    })
 }
 
 /// What an error or a warning says: its `message`, or the text it is.
@@ -216,7 +220,7 @@ done"#
             status: Status::Trusted,
         };
         let want = Answer {
-            feature: Ok(Some(true)),
+            off: Ok(false),
             hooks: vec![hook],
             warnings: vec!["w".into()],
         };
@@ -245,7 +249,7 @@ done"#
         let dir = TestDir::new();
         let bare = r#"echo '{"id":3,"result":{"data":[{"hooks":[]}]}}'"#;
         let want = Answer {
-            feature: Ok(None),
+            off: Ok(false),
             hooks: Vec::new(),
             warnings: Vec::new(),
         };
