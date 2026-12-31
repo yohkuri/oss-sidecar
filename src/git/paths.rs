@@ -229,47 +229,35 @@ impl IgnoreRule {
 }
 
 impl Git<'_> {
-    /// The rule that decides each of `paths`, relative to `top`, as
-    /// `git check-ignore -v` names it; None for a path that no rule
-    /// matches. A path ending in a slash is asked about as a directory, of
-    /// which Git names no rule that shows it; without the slash, it names none
-    /// while the directory is not there.
-    pub fn ignore_rules(
-        &self,
-        top: &str,
-        paths: &[&str],
-    ) -> Result<Vec<Option<IgnoreRule>>, Error> {
-        let mut input = Vec::new();
-        for path in paths {
-            input.extend_from_slice(path.as_bytes());
-            input.push(0);
-        }
+    /// The rule that decides `path`, relative to `top`, as
+    /// `git check-ignore -v` names it; None when no rule matches. A path
+    /// ending in a slash is asked about as a directory, of which Git names no
+    /// rule that shows it; without the slash, it names none while the
+    /// directory is not there.
+    pub fn ignore_rule(&self, top: &str, path: &str) -> Result<Option<IgnoreRule>, Error> {
+        // Only for paths on its standard input does it end each field with a
+        // NUL, and so not quote them.
         let args = ["check-ignore", "-v", "-n", "-z", "--stdin"];
         let call = Call {
-            input: Some(&input),
+            input: Some(path.as_bytes()),
             ..Call::UNCHECKED
         };
         let output = self.run(&args, top, call)?;
-        // 1 when no path is ignored.
+        // 1 when the path is not ignored.
         if !matches!(output.code, 0 | 1) {
             return Err(failed(&args, &output));
         }
-        // The source, the line number, the pattern and the path of each.
+        // The source, the line number, the pattern and the path.
         let fields: Vec<&str> = decode(&output.stdout)?.split('\0').collect();
-        if fields.len() != 4 * paths.len() + 1 {
+        let [source, _, pattern, _, ""] = fields[..] else {
             return Err(Error::Failed(
                 "git check-ignore: the answer does not match the paths".to_owned(),
             ));
-        }
-        Ok(fields
-            .chunks_exact(4)
-            .map(|rule| {
-                (!rule[0].is_empty()).then(|| IgnoreRule {
-                    source: rule[0].to_owned(),
-                    pattern: rule[2].to_owned(),
-                })
-            })
-            .collect())
+        };
+        Ok((!source.is_empty()).then(|| IgnoreRule {
+            source: source.to_owned(),
+            pattern: pattern.to_owned(),
+        }))
     }
 }
 
@@ -505,30 +493,23 @@ mod tests {
     }
 
     #[test]
-    fn ignore_rules_name_the_rule_that_decides() {
+    fn an_ignore_rule_is_the_one_that_decides() {
         let fx = Fixture::repo();
         fs::write(fx.dir.at(".gitignore"), "a/\nb.txt\n!b.txt\n").unwrap();
         // Git names a negation only for a path that is there.
         fs::write(fx.dir.at("b.txt"), "").unwrap();
-        let rules = fx
-            .git()
-            .ignore_rules(fx.path(), &["a/", "b.txt", "c/"])
-            .unwrap();
-        let rule = |pattern: &str| IgnoreRule {
+        let rule = |path: &str| fx.git().ignore_rule(fx.path(), path);
+        let expected = |pattern: &str| IgnoreRule {
             source: ".gitignore".to_owned(),
             pattern: pattern.to_owned(),
         };
-        assert_eq!(rules[0], Some(rule("a/")));
-        assert!(!rule("a/").is_negative());
-        assert_eq!(rules[1], Some(rule("!b.txt")));
-        assert!(rule("!b.txt").is_negative());
-        assert_eq!(rules[2], None);
+        assert_eq!(rule("a/").unwrap(), Some(expected("a/")));
+        assert!(!expected("a/").is_negative());
+        assert_eq!(rule("b.txt").unwrap(), Some(expected("!b.txt")));
+        assert!(expected("!b.txt").is_negative());
+        assert_eq!(rule("c/").unwrap(), None);
         // Git fails for a path beyond a symlink, and so does the answer.
         symlink(".", fx.dir.at("link")).unwrap();
-        assert!(
-            fx.git()
-                .ignore_rules(fx.path(), &["a/", "link/a/"])
-                .is_err()
-        );
+        assert!(rule("link/a/").is_err());
     }
 }

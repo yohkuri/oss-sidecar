@@ -41,34 +41,33 @@ impl fmt::Display for NoWorktree {
     }
 }
 
+/// The command that gives the paths [`worktree_paths`] reads.
+pub const WORKTREE_PATHS: [&str; 5] = [
+    "rev-parse",
+    "--path-format=absolute",
+    "--show-toplevel",
+    "--git-dir",
+    "--git-common-dir",
+];
+
+/// The root of a worktree, its own Git directory and [`Git::common_dir`], as
+/// [`WORKTREE_PATHS`] gives them, or None when one holds a line feed.
+pub fn worktree_paths(text: &str) -> Option<[String; 3]> {
+    let paths: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    paths.try_into().ok()
+}
+
 impl Git<'_> {
     /// The root of the worktree that holds `cwd`, its own Git directory and
     /// [`Git::common_dir`], in one call, or None when Git finds none there. So
     /// it is too where Git cannot read the config.
     pub fn find_worktree(&self, cwd: &str) -> Result<Option<[String; 3]>, Error> {
-        let options = ["--show-toplevel", "--git-dir", "--git-common-dir"];
-        let found = self.find_paths(options, cwd)?;
-        Ok(found.filter(|[top, ..]| !top.is_empty()))
-    }
-
-    /// What `git rev-parse` gives for `options`, each an absolute path, or
-    /// None when it finds no repository at `cwd` that has them all.
-    fn find_paths<const N: usize>(
-        &self,
-        options: [&str; N],
-        cwd: &str,
-    ) -> Result<Option<[String; N]>, Error> {
-        let args = [&["rev-parse", "--path-format=absolute"], &options[..]].concat();
-        let Some(text) = self.find_text(&args, cwd)? else {
+        let Some(text) = self.find_text(&WORKTREE_PATHS, cwd)? else {
             return Ok(None);
         };
-        let paths: Vec<String> = text.split('\n').map(str::to_owned).collect();
-        match paths.try_into() {
-            Ok(paths) => Ok(Some(paths)),
-            Err(_) => Err(Error::Failed(format!(
-                "{cwd}: a Git path holds a line feed"
-            ))),
-        }
+        let paths = worktree_paths(&text)
+            .ok_or_else(|| Error::Failed(format!("{cwd}: a Git path holds a line feed")))?;
+        Ok(Some(paths).filter(|[top, ..]| !top.is_empty()))
     }
 
     /// The root of the worktree that holds `cwd`, or None when it is in none,
@@ -134,8 +133,7 @@ impl Git<'_> {
         if !Path::new(path).is_dir() {
             return Ok(Err(NoWorktree::Missing));
         }
-        let options = ["--show-toplevel", "--git-common-dir", "--git-dir"];
-        let Some([top, common_dir, found]) = self.find_paths(options, path)? else {
+        let Some([top, found, common_dir]) = self.find_worktree(path)? else {
             return Ok(Err(NoWorktree::NotARoot));
         };
         if !same(&top, path)? {

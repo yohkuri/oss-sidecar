@@ -208,8 +208,8 @@ impl Items<'_> {
     /// Whether `link` can have Git ignore the item, and the rule that keeps
     /// Git from it, for which `link` does what `takes` says.
     fn why_shown(&self, tree: &Worktree, paths: Paths, takes: &str) -> Result<String> {
-        let rules = self.git.ignore_rules(&tree.top, &[paths.written])?;
-        let rule = rules.into_iter().flatten().find(IgnoreRule::is_negative);
+        let rule = self.git.ignore_rule(&tree.top, paths.written)?;
+        let rule = rule.filter(IgnoreRule::is_negative);
         // The clone's exclude file, where `link` adds a rule, comes after the
         // .gitignore files of the worktree, and before the user's own file.
         let own = rule

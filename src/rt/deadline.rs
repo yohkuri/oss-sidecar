@@ -71,6 +71,12 @@ impl Deadline {
             .map(|until| until.saturating_duration_since(Instant::now()))
     }
 
+    /// The time a step may take: `limit`, or less, so as to leave `reserve`
+    /// until the deadline; None when that leaves nothing.
+    pub fn time_for(&self, limit: Duration, reserve: Duration) -> Option<Duration> {
+        share(self.remaining(), limit, reserve)
+    }
+
     /// `Expired` once the deadline has passed.
     pub fn check(&self) -> Result<(), Expired> {
         let expired = match &self.0 {
@@ -97,6 +103,12 @@ impl Deadline {
             _ => None,
         }
     }
+}
+
+/// [`Deadline::time_for`], with `left` until the deadline, None without one.
+fn share(left: Option<Duration>, limit: Duration, reserve: Duration) -> Option<Duration> {
+    let time = left.map_or(limit, |left| left.saturating_sub(reserve).min(limit));
+    (!time.is_zero()).then_some(time)
 }
 
 #[cfg(test)]
@@ -131,6 +143,17 @@ mod tests {
             "{left:?}"
         );
         assert_eq!(Deadline::passed().remaining(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_step_takes_at_most_what_the_reserve_leaves() {
+        let ms = Duration::from_millis;
+        let step = |left| share(left, ms(1000), ms(500));
+        assert_eq!(step(None), Some(ms(1000)));
+        assert_eq!(step(Some(ms(5000))), Some(ms(1000)));
+        assert_eq!(step(Some(ms(1200))), Some(ms(700)));
+        assert_eq!(step(Some(ms(500))), None);
+        assert_eq!(step(Some(ms(400))), None);
     }
 
     #[test]

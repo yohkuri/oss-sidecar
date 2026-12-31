@@ -82,20 +82,16 @@ fn tr_record_records_the_translation_for_the_source_it_was_made_for() {
     let line = format!("recorded {target} for docs/guide.md at {digest}");
     assert_eq!((code, lines(&out), err.as_str()), (Some(0), vec![line], ""));
     let entry = json!({
-        "source_sha256": digest,
-        "translation_sha256": sha256(DOC_JA.as_bytes()),
         "lang": "ja",
+        "source_sha256": digest,
         "suffix": "-ja",
+        "translation_sha256": sha256(DOC_JA.as_bytes()),
     });
     let want = json!({
-        "version": 1, "ref": "refs/heads/main", "translations": {"docs/guide.md": entry},
+        "ref": "refs/heads/main", "translations": {"docs/guide.md": entry}, "version": 1,
     });
     let text = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), want);
-    assert!(
-        text.starts_with("{\n  \"") && text.ends_with("}\n"),
-        "{text}"
-    );
+    assert_eq!(text, format!("{want:#}\n"));
     fx.says(0, &[&format!("matching docs/guide.md: {target}")]);
 
     // Another one goes beside it, from a directory below, as not yet added.
