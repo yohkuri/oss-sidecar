@@ -14,8 +14,7 @@ use super::{TestDir, executable, kill_left};
 
 /// A checkout of github.com/example/foo in `foo`, linked to the sidecar
 /// `foo-local` beside it, for commands with the real Git. Only `bin` is on
-/// their PATH, which holds Git and what a test puts there, so no ghq of the
-/// machine's.
+/// their PATH, which holds Git and what a test puts there.
 pub struct Linked {
     _dir: TestDir,
     root: String,
@@ -125,6 +124,18 @@ impl Linked {
     pub fn manifest(&self, version: u32, rest: &str) {
         let text = format!("version = {version}\npublic = \"github.com/example/foo\"\n{rest}");
         std::fs::write(self.at("foo-local/.sidecar/manifest.toml"), text).unwrap();
+    }
+
+    /// Makes the sidecar `<name>-local` of `github.com/example/<name>`.
+    pub fn sidecar_of(&self, name: &str) {
+        let store = format!("{name}-local");
+        self.git(&["init", "-q", &store]);
+        let manifest = format!("version = 1\npublic = \"github.com/example/{name}\"\n");
+        put(
+            &self.at(&format!("{store}/.sidecar/manifest.toml")),
+            manifest,
+        );
+        put(&self.at(&format!("{store}/.gitignore")), "/.state/\n");
     }
 
     /// Commits all that is in the sidecar.
@@ -252,16 +263,6 @@ impl Linked {
             self.git(&["-C", path, "remote", "add", "origin", url]);
         }
         self.at(path)
-    }
-
-    /// A ghq that lists `paths` for github.com/example/foo.
-    pub fn ghq(&self, paths: &[&str]) {
-        let script = format!(
-            "#!/bin/sh\n[ \"$*\" = 'list -p -e github.com/example/foo' ] || exit 64\n\
-             printf '%s\\n' '{}'\n",
-            paths.join("' '")
-        );
-        executable(&self.at("bin/ghq"), &script, 0o755);
     }
 
     /// Puts a Git first on the PATH of `command` that fails with `no` when

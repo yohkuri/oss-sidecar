@@ -1,11 +1,11 @@
 //! What the guard looks for in a clone.
 
-use super::{Problem, Repo, Result, Stop, WayOut};
+use super::{Problem, Repo, Result, Stop};
 use crate::base::json::Value;
 use crate::base::posix_path::{basename, below, realpath};
 use crate::connection::gemini;
 use crate::git::{Call, Git, holds};
-use crate::link::{self, connect::ALLOW_KEY};
+use crate::link;
 use crate::manifest::{self, Manifest};
 use crate::ownership::{self, Record};
 use crate::prelude::STORE_KEY;
@@ -40,11 +40,7 @@ impl Word {
         };
         Problem {
             text: format!("{place}: {what}"),
-            way_out: match self.kind {
-                Kind::Path | Kind::EarlierPath | Kind::Config => None,
-                Kind::Name => Some(WayOut::AllowName),
-                Kind::Forbidden => Some(WayOut::NotForbidden),
-            },
+            forbidden: self.kind == Kind::Forbidden,
         }
     }
 
@@ -58,13 +54,14 @@ impl Word {
     }
 }
 
-/// The first of `words`, the most specific first, that `data` holds.
+/// The first of `words`, in the order of [`Policy::words`], that `data` holds.
 pub fn first_in<'w>(words: &'w [Word], data: &[u8]) -> Option<&'w Word> {
     words.iter().find(|word| word.is_in(data))
 }
 
 pub struct Policy {
-    /// The most specific first.
+    /// Those of `[guard] forbid` last: only they can be let pass, which is no
+    /// way out where another word stops the command too.
     pub words: Vec<Word>,
     /// The object IDs of the copies of a `config.md`.
     pub copies: Vec<Word>,
@@ -81,7 +78,7 @@ impl Policy {
     /// the manifest cannot be read.
     pub fn read(git: &Git, home: &str, repo: &Repo) -> Result<Option<Policy>> {
         let name = crate::NAME;
-        let [linked, allowed] = git.config_values(&repo.top, [STORE_KEY, ALLOW_KEY])?;
+        let linked = git.config_get(&repo.top, STORE_KEY)?;
         let common = &repo.common_dir;
         let record = Record::load(common).map_err(|e| Stop::new(e.to_string()))?;
         let Some(current) = record.store() else {
@@ -104,7 +101,7 @@ impl Policy {
 
         let mut words: Vec<Word> = Vec::new();
         let mut add = |kind, text: String| {
-            // The first, most specific kind wins.
+            // The first kind wins.
             if !text.is_empty() && words.iter().all(|word| word.text != text) {
                 words.push(Word { kind, text });
             }
@@ -128,15 +125,11 @@ impl Policy {
                 add(kind, form);
             }
         }
-        // Before the name, whose exception does not hold for them.
+        for path in &paths {
+            add(Kind::Name, basename(path).to_owned());
+        }
         for word in manifest.iter().flat_map(|m| &m.guard_forbid) {
             add(Kind::Forbidden, word.clone());
-        }
-        for path in &paths {
-            let directory = directory_name(path);
-            if allowed.as_deref() != Some(directory) {
-                add(Kind::Name, directory.to_owned());
-            }
         }
         let mut copies = Vec::new();
         for copy in record.stores().flat_map(gemini::copies) {
@@ -155,12 +148,6 @@ impl Policy {
             public: manifest.map(|m| m.public),
         }))
     }
-}
-
-/// The name of the sidecar's directory at `path`, as the guard looks for it
-/// unless [`ALLOW_KEY`] holds it.
-pub fn directory_name(path: &str) -> &str {
-    basename(path.trim_end_matches('/'))
 }
 
 /// The manifest of the sidecar the link names, which must be `store` and

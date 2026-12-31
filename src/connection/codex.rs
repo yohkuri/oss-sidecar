@@ -10,8 +10,8 @@ use std::path::Path;
 use super::aside::Aside;
 use super::{Error, changed_just_now, not_made};
 use crate::base::digest::sha256;
-use crate::base::json::Value;
 use crate::base::posix_path::join;
+use crate::base::toml;
 use crate::fsx::{Component, Dir, FileType, Found, path_kind, read_regular};
 use crate::git::Git;
 use crate::ownership::{Codex, Fingerprint, Records};
@@ -178,8 +178,7 @@ pub fn create(top: &str, git_dir: &str, store: &str, records: &mut Records) -> R
 /// The tool's `config.toml` for the sidecar at `store`. [`is_config`] compares
 /// a file with it byte for byte.
 pub fn config(store: &str) -> String {
-    // A JSON string is a valid TOML basic string.
-    let root = Value::from(store);
+    let root = toml::quoted(store);
     format!("[sandbox_workspace_write]\nwritable_roots = [{root}]\n")
 }
 

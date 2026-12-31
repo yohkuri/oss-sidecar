@@ -1,15 +1,10 @@
 //! `where`: the sidecar's or the checkout's root, for scripts in the sidecar.
 
-use std::env;
-use std::io::{self, Write};
-use std::path::Path;
-
-use super::{Printed, Result, told, with_git, worktree_root};
-use crate::base::posix_path;
+use super::{Printed, Result, checkout_root, directory, home, sidecar_root, with_git};
 use crate::git::Git;
 use crate::prelude::STORE_KEY;
 use crate::public::mismatch;
-use crate::{link, locate, manifest};
+use crate::{link, manifest};
 
 /// What a directory is in.
 pub(super) enum Place {
@@ -25,13 +20,13 @@ pub(super) fn store() -> Result<Printed> {
     with_git(|git, cwd| Ok(line(store_of(git, cwd)?)))
 }
 
-/// `where public`: the root of the worktree; from the sidecar, that of the
-/// one checkout a search finds, or that of `checkout` when it is `public`'s.
+/// `where public`: the root of the worktree it runs in, linked or not, or
+/// that of `checkout` when it is `public`'s.
 pub(super) fn public(checkout: Option<&str>) -> Result<Printed> {
     with_git(|git, cwd| {
         Ok(line(match checkout {
             Some(checkout) => checked(git, cwd, checkout)?,
-            None => current_or_found(git, cwd)?,
+            None => checkout_root(git, cwd, "; pass the checkout's path")?,
         }))
     })
 }
@@ -39,13 +34,9 @@ pub(super) fn public(checkout: Option<&str>) -> Result<Printed> {
 /// The root of `checkout`, checked against the `public` of the sidecar that
 /// `cwd` is in, or else of the one `checkout` is linked to.
 fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
-    if !Path::new(checkout).is_dir() {
-        return Err(format!("{checkout} is not a directory").into());
-    }
-    // Git gets the path as it was given: `..` after a symlink is for the
-    // system to follow.
-    if let Some(store) = git.toplevel(cwd)?.filter(|top| manifest::present(top)) {
-        let top = worktree_root(git, checkout)?;
+    let checkout = directory(checkout)?;
+    if let Some(store) = sidecar_root(git, cwd)? {
+        let top = checkout_root(git, checkout, "")?;
         let public = manifest::load(&store)?.public;
         return match mismatch(git, &public, &top)? {
             Some(why) => Err(format!("{top}: {why}").into()),
@@ -60,28 +51,6 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
             Ok(top)
         }
     }
-}
-
-/// The root of the worktree that holds `cwd`, linked or not; when that is
-/// the sidecar, of its one checkout a search finds.
-fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
-    let Some(top) = git.toplevel(cwd)? else {
-        return Err(format!("{cwd} is neither a sidecar nor inside a checkout").into());
-    };
-    if !manifest::present(&top) {
-        return Ok(top);
-    }
-    let public = manifest::load(&top)?.public;
-    let mut notes = Vec::new();
-    let found = locate::matching(git, &top, &public, &mut notes);
-    if let Ok([only]) = found.as_deref() {
-        return Ok(only.clone());
-    }
-    // What may have kept it from being found.
-    for note in notes {
-        io::stderr().write_all(told("where", &note).as_bytes())?;
-    }
-    Err(format!("found {} checkouts of {public}", found?.len()).into())
 }
 
 /// The root of the sidecar that `cwd` is in, or that its checkout's link
@@ -116,8 +85,7 @@ pub(super) fn place(git: &Git, cwd: &str) -> Result<Place> {
 
 /// The checked link of the worktree at `top`.
 pub(super) fn checked_link(git: &Git, linked: &str, top: &str) -> Result<link::Linked> {
-    let home = posix_path::home(env::var_os("HOME").as_deref())?;
-    link::resolve_linked(git, &home, linked, top, None).map_err(|e| match e {
+    link::resolve_linked(git, &home()?, linked, top, None).map_err(|e| match e {
         link::Error::Git(e) => e.into(),
         e => link::broken(&e.to_string()).into(),
     })

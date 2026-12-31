@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use super::run::{Call, Error, Git, decode, stdout_text};
+use super::run::{Call, Error, Git, decode};
 use crate::fsx::same_path;
 
 /// A worktree as `git worktree list` gives it.
@@ -42,23 +42,9 @@ impl fmt::Display for NoWorktree {
 }
 
 impl Git<'_> {
-    /// The root of the worktree that holds `cwd`, or None when Git finds
-    /// none there.
-    ///
-    /// Git exits alike outside a repository, in a Git directory and where it
-    /// cannot read the config, so all of these are None. That suits a
-    /// search; a command that runs in the worktree asks with
-    /// [`Git::toplevel`].
-    pub fn find_toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
-        let args = ["rev-parse", "--show-toplevel"];
-        let Some(output) = self.find(&args, cwd)? else {
-            return Ok(None);
-        };
-        Ok(Some(stdout_text(output.stdout)?).filter(|top| !top.is_empty()))
-    }
-
-    /// [`Git::find_toplevel`] with the worktree's own Git directory and
-    /// [`Git::common_dir`], in one call.
+    /// The root of the worktree that holds `cwd`, its own Git directory and
+    /// [`Git::common_dir`], in one call, or None when Git finds none there. So
+    /// it is too where Git cannot read the config.
     pub fn find_worktree(&self, cwd: &str) -> Result<Option<[String; 3]>, Error> {
         let options = ["--show-toplevel", "--git-dir", "--git-common-dir"];
         let found = self.find_paths(options, cwd)?;
@@ -85,13 +71,17 @@ impl Git<'_> {
         }
     }
 
-    /// [`Git::find_toplevel`], but a config that Git cannot read is an error, not
-    /// the lack of a worktree.
+    /// The root of the worktree that holds `cwd`, or None when it is in none,
+    /// as in a Git directory. A config that Git cannot read is an error.
     pub fn toplevel(&self, cwd: &str) -> Result<Option<String>, Error> {
-        let top = self.find_toplevel(cwd)?;
+        let top = self
+            .find_text(&["rev-parse", "--show-toplevel"], cwd)?
+            .filter(|top| !top.is_empty());
         if top.is_none() {
-            // Unlike `git config --list`, it also fails for a value that Git
-            // does not take. Its answer needs no repository.
+            // The command before exits alike in no worktree and for a config
+            // that it cannot read. Unlike `git config --list`, this one also
+            // fails for a value that Git does not take. Its answer needs no
+            // repository.
             self.run(&["var", "GIT_DEFAULT_BRANCH"], cwd, Call::CHECKED)?;
         }
         Ok(top)
@@ -212,21 +202,22 @@ mod tests {
         fs::create_dir(format!("{top}/sub")).unwrap();
         // Trailing line feeds are lost, as in Python.
         let git = fx.git();
-        let found = git.find_toplevel(&format!("{top}/sub")).unwrap();
+        let found = git.toplevel(&format!("{top}/sub")).unwrap();
         assert_eq!(found.as_deref(), Some(top.trim_end()));
-        assert_eq!(git.find_toplevel(fx.path()).unwrap(), None);
-        assert_eq!(git.find_toplevel(&format!("{top}/.git")).unwrap(), None);
+        assert_eq!(git.toplevel(fx.path()).unwrap(), None);
+        assert_eq!(git.toplevel(&format!("{top}/.git")).unwrap(), None);
         fs::write(format!("{top}/.git/config"), "[bad").unwrap();
-        assert_eq!(git.find_toplevel(&top).unwrap(), None);
+        let unread = git.toplevel(&top);
+        assert!(matches!(unread, Err(Error::Failed(_))), "{unread:?}");
     }
 
     #[test]
     fn a_git_that_gave_no_answer_is_an_error_not_no_worktree() {
         let fx = Fixture::with_program("git", None);
-        let missing = fx.git().find_toplevel(fx.path());
+        let missing = fx.git().toplevel(fx.path());
         assert!(matches!(missing, Err(Error::Failed(_))), "{missing:?}");
         let fx = Fixture::with_program("git", Some("#!/bin/sh\nkill -KILL $$\n"));
-        let killed = fx.git().find_toplevel(fx.path());
+        let killed = fx.git().toplevel(fx.path());
         assert!(matches!(killed, Err(Error::Failed(_))), "{killed:?}");
     }
 

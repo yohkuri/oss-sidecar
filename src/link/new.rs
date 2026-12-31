@@ -9,14 +9,16 @@ use std::io::{self, Write};
 
 use rustix::fs::Mode;
 
+use super::connect::{self, To};
 use super::publish::{self, Plan};
 use super::template::{File, Template};
-use super::{Checkout, Reach, astray, connect, replaces};
-use crate::base::posix_path::{basename, dirname, join, realpath};
+use super::{Checkout, Reach, astray, replaces};
+use crate::base::posix_path::{basename, below, dirname, join, realpath};
 use crate::base::shlex::quote;
+use crate::connection::standing::{Paths, STATE, TRANSLATIONS};
 use crate::connection::{aside, exclude};
 use crate::fsx::{Component, Dir, path_kind};
-use crate::git::{Call, Git};
+use crate::git::{Call, Git, directory_pattern};
 use crate::manifest::{self, MANIFEST_PATH};
 use crate::modules::translations;
 use crate::ownership::Records;
@@ -29,11 +31,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub const COMMIT_MESSAGE: &str = "chore: initialize sidecar";
 
-/// The rules that the sidecar's root `.gitignore` needs, for the
-/// directories that hold per-machine files.
-const RULES: [&str; 2] = ["/.state/", "/translations/"];
-
-pub(super) const GITIGNORE: &str = ".gitignore";
+const GITIGNORE: &str = ".gitignore";
 
 /// What the user asks of [`new`].
 #[derive(Debug, Clone, Copy)]
@@ -94,7 +92,7 @@ pub fn new(
                 quote(top)
             )
         } else {
-            format!("already exists; {name} adopt takes a sidecar built by hand")
+            "already exists; --name gives the sidecar another name".to_owned()
         };
         return Err(format!("{store} {why}").into());
     }
@@ -114,18 +112,17 @@ pub fn new(
     if let Some(outer) = Git::new(git.deadline(), &unbounded).toplevel(&parent)?
         && shows(git, &outer, &real)?
     {
-        let name = crate::NAME;
-        let ignore = match real.strip_prefix(&outer) {
-            Some(below) => {
+        let ignore = match below(&real, &outer) {
+            Some(path) => {
                 let file = exclude::path(&git.common_dir(&outer)?);
-                format!("add {below}/ to {file} and run this again, or ")
+                let rule = directory_pattern(path);
+                format!("add {rule} to {file}, which a .gitignore there can override,")
             }
-            None => String::new(),
+            None => "have Git ignore it there".to_owned(),
         };
         let why = format!(
-            "{real} would be in the working tree of {outer}, whose git add would take it; {ignore}\
-             make a Git repository with a config.md outside that, and run {name} adopt <sidecar> {}",
-            quote(top)
+            "{real} would be in the working tree of {outer}, whose git add would take it; {ignore} \
+             and run this again"
         );
         return Err(why.into());
     }
@@ -174,7 +171,10 @@ pub fn new(
     if let Some(plan) = plan {
         plan.publish(git, &real, report);
     }
-    link_first(git, home, &real, top, report)
+    connect::link(git, home, To::New(&real), top, report).map_err(|why| {
+        let (name, top) = (crate::NAME, quote(top));
+        format!("{why}; the sidecar {real} stays, and {name} link {top} run there resumes").into()
+    })
 }
 
 /// Whether Git would show the directory at the real path `directory`, once it
@@ -186,27 +186,11 @@ fn shows(git: &Git, outer: &str, directory: &str) -> Result<bool> {
     Ok(git.ask(&args, outer)?.is_none())
 }
 
-/// Links the clone of the worktree at `top` to the finished sidecar at
-/// `store`, and returns the roots of the worktrees that it reached. An error
-/// says how to resume.
-pub(super) fn link_first(
-    git: &Git,
-    home: &str,
-    store: &str,
-    top: &str,
-    report: &mut Report,
-) -> Result<Vec<String>> {
-    connect::link(git, home, Some(store), top, false, true, report).map_err(|why| {
-        let (name, top) = (crate::NAME, quote(top));
-        format!("{why}; the sidecar {store} stays, and {name} link {top} run there resumes").into()
-    })
-}
-
 /// The public ID of the checkout at `top`, and whether it has no remote,
 /// so that the link records the ID until it has one. A `given` ID must be
 /// named by a remote; without one, the remotes must name a single
 /// repository.
-pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, bool)> {
+fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(RepoId, bool)> {
     let public = given
         .map(|given| match parse_public(given) {
             // As at the end of a URL; no remote would match it.
@@ -266,7 +250,7 @@ pub(super) fn find_public(git: &Git, top: &str, given: Option<&str>) -> Result<(
 /// public ID (`provisional`, when the checkout has no remote), or records
 /// that cannot be read, and a worktree that Git has at another path. It takes
 /// no lock, which would write.
-pub(super) fn check_first(
+fn check_first(
     git: &Git,
     checkout: &Checkout,
     store: &str,
@@ -363,9 +347,9 @@ fn create(dir: &Dir, path: &str, executable: bool) -> io::Result<fs::File> {
         .create_excl(*name, Mode::from(if executable { 0o777 } else { 0o666 }))
 }
 
-/// Appends the rules that the `.gitignore` with `content` does not hold yet,
-/// and returns them.
-pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
+/// Appends the rules for the directories that hold per-machine files that the
+/// sidecar's root `.gitignore`, with `content`, does not hold yet.
+fn add_rules(content: &mut Vec<u8>) {
     let bare = |line: &[u8]| {
         String::from_utf8_lossy(line)
             // What Git passes over: a space before or a tab is part of a rule.
@@ -374,7 +358,7 @@ pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
             .to_owned()
     };
     let held: Vec<String> = content.split(|byte| *byte == b'\n').map(bare).collect();
-    let mut missing = RULES.to_vec();
+    let mut missing = [STATE, TRANSLATIONS].map(Paths::pattern).to_vec();
     missing.retain(|rule| !held.contains(&bare(rule.as_bytes())));
     if !missing.is_empty() && !content.is_empty() && !content.ends_with(b"\n") {
         content.push(b'\n');
@@ -382,7 +366,6 @@ pub(super) fn add_rules(content: &mut Vec<u8>) -> Vec<&'static str> {
     for rule in &missing {
         content.extend_from_slice(format!("{rule}\n").as_bytes());
     }
-    missing
 }
 
 #[cfg(test)]

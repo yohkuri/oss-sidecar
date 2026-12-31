@@ -118,6 +118,10 @@ impl Guarded {
         self.git(&["rev-parse", rev])
     }
 
+    fn short_id(&self, rev: &str) -> String {
+        short(&self.id(rev)).to_owned()
+    }
+
     /// A new bare repository to push to.
     fn dest(&self) -> String {
         self.0.git(&["init", "-q", "--bare", "dest.git"]);
@@ -256,9 +260,9 @@ fn a_commit_that_adds_a_trace_stops() {
             "c d.txt:1: holds the forbidden word 'plans/'",
             "c d.txt:2: holds the forbidden word '秘密'",
             "pre-commit stopped: the commit would carry the sidecar's traces into the public \
-             repository. Remove them, or, if the directory name is meant to be public, run \
-             oss-sidecar link --allow-name, or, if the forbidden word is meant to be public, take \
-             it out of [guard] forbid in the sidecar's .sidecar/manifest.toml",
+             repository. Remove them. If a forbidden word is meant to be public, take it out of \
+             [guard] forbid in the sidecar's .sidecar/manifest.toml instead, which lets nothing \
+             else pass",
         ]
     );
     fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", NAME);
@@ -385,7 +389,7 @@ fn the_users_diff_algorithm_changes_nothing() {
     assert_eq!(fx.found(), want);
     fx.git_commit(&["-m", "after"]);
     let pushed = fx.found_in_push(ORIGIN, &["HEAD refs/heads/main HEAD~1"]);
-    assert_eq!(pushed, [format!("{} {}", short(&fx.id("HEAD")), want[0])]);
+    assert_eq!(pushed, [format!("{} {}", fx.short_id("HEAD"), want[0])]);
 }
 
 #[test]
@@ -411,7 +415,6 @@ fn the_path_is_found_from_a_home_that_is_a_symlink() {
     fx.stage("a.txt", "~/notes/config.md\n");
     assert_eq!(fx.found(), ["a.txt:1: holds the sidecar's path '~/notes'"]);
     // By the name of the symlink, which nothing the tool keeps has.
-    fx.git(&["config", "oss-sidecar.allowName", "notes"]);
     let given = fx.0.at("home/notes");
     fx.stage("a.txt", format!("{given}/config.md\n"));
     let want = format!("a.txt:1: holds the sidecar's path '{given}'");
@@ -430,32 +433,18 @@ fn a_link_through_a_symlink_has_two_names() {
 }
 
 #[test]
-fn a_name_allowed_in_the_clone_passes() {
+fn only_a_word_that_is_forbidden_alone_has_a_way_out() {
     let fx = Guarded::new();
-    fx.git(&["config", "oss-sidecar.allowName", "foo-local"]);
-    fx.stage("foo-local.txt", "foo-local\n");
-    assert!(fx.found().is_empty());
-    let store = fx.store();
-    fx.stage("a.txt", &store);
-    let want = format!("a.txt:1: holds the sidecar's path '{store}'");
-    let said = fx.said(&mut fx.guard(&["pre-commit"]));
-    assert_eq!(said[..said.len() - 1], [want]);
-    // The path has no exception, so none is named.
-    assert!(said[1].ends_with("Remove them"), "{said:?}");
-    // Nor does it hold for a word that is forbidden too.
-    fx.0.manifest(1, "[guard]\nforbid = [\"foo-local\"]\n");
-    let said = fx.said(&mut fx.guard(&["pre-commit"]));
-    assert!(
-        said[0].contains("the forbidden word 'foo-local'"),
-        "{said:?}"
-    );
-    let last = said.last().unwrap();
-    assert!(!last.contains("--allow-name"), "{last}");
-    assert!(last.contains("take it out of [guard] forbid"), "{last}");
-    fx.0.manifest(1, "");
-    // The exception is for that name only.
-    fx.git(&["config", "oss-sidecar.allowName", "other"]);
-    assert_eq!(fx.found().len(), 3);
+    fx.stage("a.txt", "foo-local/plans\n");
+    let last = |forbid: &str| {
+        fx.0.manifest(1, &format!("[guard]\nforbid = [{forbid}]\n"));
+        fx.said(&mut fx.guard(&["pre-commit"])).pop().unwrap()
+    };
+    // Taken out of forbid, they would still stop for the directory's name.
+    let said = last(r#""foo-local", "foo-local/plans", "plans""#);
+    assert!(said.ends_with("Remove them"), "{said}");
+    fx.stage("a.txt", "plans\n");
+    assert!(last(r#""plans""#).contains("take it out of [guard] forbid"));
 }
 
 #[test]
@@ -885,8 +874,7 @@ fn every_commit_to_be_pushed_is_checked() {
          repository. For a ref, push to another name; for a commit that is public already, fetch \
          from the public repository's remote, which counts only while oss-sidecar doctor finds the \
          link in order; for another commit or a tag, rewrite it and each tag that names it, since \
-         a later commit that removes them leaves them in the history, or, if the directory name \
-         is meant to be public, run oss-sidecar link --allow-name",
+         a later commit that removes them leaves them in the history",
     ];
     assert_eq!(said, want);
     // A root commit is checked whole.
@@ -919,8 +907,7 @@ fn a_saved_message_is_checked_whole() {
     let message = format!("subject\n\n# foo-local\n# {cut}\nplans/");
     let verbatim = ["--allow-empty", "--cleanup=verbatim", "-m", &message];
     fx.git_commit(&verbatim);
-    let id = fx.id("HEAD");
-    let id = short(&id);
+    let id = fx.short_id("HEAD");
     let want = [
         format!("{id} commit message line 3: {NAME}"),
         format!("{id} commit message line 5: holds the forbidden word 'plans/'"),
@@ -1052,16 +1039,15 @@ fn ref_names_and_tags_are_checked_also_for_what_is_published() {
     );
     fx.git(&["tag", "-a", "-m", "release\n\nfrom foo-local", "v1"]);
     fx.git(&["tag", "-a", "-m", "points at v1", "v2", "v1"]);
-    let tag = |name| short(&fx.id(name)).to_owned();
     // Of a tag that names a tag, the one to make again.
-    let message = format!("tag {} message line 3: {NAME}", tag("v1"));
+    let message = format!("tag {} message line 3: {NAME}", fx.short_id("v1"));
     for name in ["v1", "v2"] {
         let found = found(&format!("{name} refs/tags/{name} 0"));
         assert_eq!(found, [format!("refs/tags/{name} {message}")]);
     }
     // A tag keeps its own name under any ref.
     fx.git(&["tag", "-a", "-m", "release", "foo-local-1"]);
-    let id = tag("foo-local-1");
+    let id = fx.short_id("foo-local-1");
     assert_eq!(
         found("foo-local-1 refs/tags/v3 0"),
         [format!("refs/tags/v3 tag {id} name: {NAME}")]
@@ -1098,8 +1084,7 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
     let head = fx.id("HEAD");
     let latin = ["-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q"];
     fx.git(&[&latin[..], &["--allow-empty", "-m", "about foo-local"]].concat());
-    let id = fx.id("HEAD");
-    let id = short(&id);
+    let id = fx.short_id("HEAD");
     let tag = format!("object {head}\ntype commit\ntag v1\ntagger T <t@x> 0 +0000\n\n");
     let name = tag.replace("tag v1", "tag X");
     let (start, end) = name.split_once('X').unwrap();
@@ -1122,8 +1107,9 @@ fn a_saved_text_in_another_encoding_stops_only_for_words_that_need_utf8() {
         assert!(fx.found_in_push(ORIGIN, &[update]).is_empty());
     }
 
+    fx.git(&[&latin[..], &["--amend", "--allow-empty", "-m", "about it"]].concat());
+    let id = fx.short_id("HEAD");
     fx.0.manifest(1, "[guard]\nforbid = [\"privé\"]\n");
-    fx.git(&["config", "oss-sidecar.allowName", "foo-local"]);
     let cannot = "so 'privé' cannot be looked for in it;";
     let why = format!(
         "the {id} commit message is not in UTF-8 but in ISO-8859-1, {cannot} write the commit \

@@ -272,12 +272,9 @@ fn claude_prefers_a_linked_cwd() {
         ]
         .concat(),
     );
-    fx.git(&["init", "-q", "bar-local"]);
-    let manifest = "version = 1\npublic = \"github.com/example/bar\"\n";
-    put(&fx.at("bar-local/.sidecar/manifest.toml"), manifest);
-    put(&fx.at("bar-local/.gitignore"), "/.state/\n");
+    fx.sidecar_of("bar");
     put(&fx.at("bar-local/config.md"), "rules\n");
-    let ran = fx.link("bar-local", &[]);
+    let ran = fx.link("bar-local", &["../bar"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
     let payload = json!({"cwd": fx.at("foo")}).to_string();
     let mut command = fx.command("claude", "SessionStart", &fx.at("foo"));

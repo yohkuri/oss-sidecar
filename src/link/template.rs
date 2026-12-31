@@ -1,4 +1,4 @@
-//! Templates for `new` and `adopt`: the built-in one, and personal ones in
+//! Templates for `new`: the built-in one, and personal ones in
 //! `~/.config/oss-sidecar/templates/<name>/`. A template is a directory
 //! laid out as the sidecar, with `.sidecar/manifest.toml`, without
 //! `version` and `public`, and `config.md`. See "Agents and templates" under
@@ -9,7 +9,6 @@ use std::io;
 
 use rustix::fs::FileType;
 
-use crate::base::json::Value;
 use crate::base::posix_path::join;
 use crate::base::shlex::quote;
 use crate::base::toml;
@@ -142,7 +141,8 @@ impl Template {
         {
             return Err(format!("{at}: sets {key}, which the tool writes").into());
         }
-        let mut text = bare_manifest(public);
+        let public = toml::quoted(&public.to_string());
+        let mut text = format!("version = {SUPPORTED_VERSION}\npublic = {public}\n");
         if !fragment.trim().is_empty() {
             text.push('\n');
             text.push_str(fragment);
@@ -161,13 +161,6 @@ impl Template {
         }
         Ok(text)
     }
-}
-
-/// A sidecar's manifest that turns no module on.
-pub fn bare_manifest(public: &RepoId) -> String {
-    // A JSON string is a valid TOML basic string.
-    let public = Value::from(public.to_string());
-    format!("version = {SUPPORTED_VERSION}\npublic = {public}\n")
 }
 
 /// Reads the files below `dir`, at `rel` in the template and shown as

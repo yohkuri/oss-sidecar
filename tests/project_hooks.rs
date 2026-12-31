@@ -574,10 +574,7 @@ fn each_sidecar_logs_its_own_failures() {
     let fx = approved("echo \"no formatter for $1\" >&2; exit 127");
     let bar = "https://github.com/example/bar.git";
     fx.clone("bar", Some(bar));
-    fx.git(&["init", "-q", "bar-local"]);
-    let manifest = "version = 1\npublic = \"github.com/example/bar\"\n";
-    put(&fx.at("bar-local/.sidecar/manifest.toml"), manifest);
-    put(&fx.at("bar-local/.gitignore"), "/.state/\n");
+    fx.sidecar_of("bar");
     let link = ["-C", "bar", "config", "oss-sidecar.store"];
     fx.git(&[&link[..], &[&fx.at("bar-local")]].concat());
     for hooks in ["bar-local/.sidecar/hooks", "bar/.git/oss-sidecar/hooks"] {

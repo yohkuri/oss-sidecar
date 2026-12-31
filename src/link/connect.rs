@@ -11,7 +11,7 @@ use std::path::Path;
 
 use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
 use crate::approval::{self, SCRIPTS, approved_path};
-use crate::base::posix_path::{basename, dirname, join, realpath};
+use crate::base::posix_path::{dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::settings::{self, Changed, Deny, Settings};
 use crate::connection::standing::{
@@ -26,11 +26,6 @@ use crate::public::{PROVISIONAL_KEY, mismatch};
 use crate::report::{Action, Report};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-/// The directory name that the guard lets the clone carry, in its Git
-/// config. Only an explicit `link` sets it: a hook that did would let a
-/// staged leak exempt itself.
-pub(crate) const ALLOW_KEY: &str = "oss-sidecar.allowName";
 
 /// The paths of each item in a worktree, and how it stands there.
 fn items(standings: &Standings) -> [(Paths, Standing); 3] {
@@ -103,32 +98,34 @@ pub(crate) struct Worktree {
     pub(crate) standings: Standings,
 }
 
-/// Links the clone of the worktree at `top` to the sidecar at `store`, or
-/// without one, to that which it is linked to, and returns the roots of the
-/// worktrees that it reached. `home` is the user's home directory.
+/// The sidecar that [`link`] links a clone to.
+#[derive(Clone, Copy)]
+pub enum To<'a> {
+    /// The one that it is linked to.
+    Linked,
+    /// The one at this path, also in the place of another.
+    Sidecar(&'a str),
+    /// The new one at this path, but not in the place of another, also one
+    /// that turned up since `new` checked.
+    New(&'a str),
+}
+
+/// Links the clone of the worktree at `top` to a sidecar, and returns the
+/// roots of the worktrees that it reached. `home` is the user's home
+/// directory.
 ///
 /// What was done goes to `report`, also before an error stops it. Running
 /// it again goes on from there.
-///
-/// A `first` link, by `new` or `adopt`, refuses to take the place of another
-/// link instead, also one that turned up since they checked.
-pub fn link(
-    git: &Git,
-    home: &str,
-    store: Option<&str>,
-    top: &str,
-    allow_name: bool,
-    first: bool,
-    report: &mut Report,
-) -> Result<Vec<String>> {
+pub fn link(git: &Git, home: &str, to: To, top: &str, report: &mut Report) -> Result<Vec<String>> {
     let common_dir = git.common_dir(top)?;
     let _lock = ownership::lock(&common_dir)?;
     // Read under the lock: an unlink may have just finished.
     let linked = git.config_get(top, STORE_KEY)?;
-    let store = match (store, &linked) {
-        (Some(store), _) => store,
-        (None, Some(linked)) => existing(linked, top)?,
-        (None, None) => {
+    let first = matches!(to, To::New(_));
+    let store = match (to, &linked) {
+        (To::Sidecar(store) | To::New(store), _) => store,
+        (To::Linked, Some(linked)) => existing(linked, top)?,
+        (To::Linked, None) => {
             let (name, top) = (crate::NAME, quote(top));
             let why = format!("not linked yet; in its sidecar, run {name} link {top}");
             return Err(why.into());
@@ -200,9 +197,6 @@ pub fn link(
     }
     if let Some(previous) = &previous {
         report.add("note", format!("the link moves from {previous}"));
-    }
-    if allow_name {
-        allow(git, top, basename(store), report)?;
     }
 
     let mut connection = Connection {
@@ -670,19 +664,6 @@ pub(super) fn remove_codex(ours: &codex::Ours, top: &str, report: &mut Report) -
     }
     report.did(Action::Removed, path);
     Ok(true)
-}
-
-/// Lets the guard pass the sidecar's directory name `name` in the clone.
-fn allow(git: &Git, top: &str, name: &str, report: &mut Report) -> Result<()> {
-    let state = if git.config_get(top, ALLOW_KEY)?.as_deref() == Some(name) {
-        "ok"
-    } else {
-        git.config_set(top, ALLOW_KEY, name)?;
-        "set"
-    };
-    let why = "the guard passes this name in the clone";
-    report.add(state, format!("{ALLOW_KEY} = {name}: {why}"));
-    Ok(())
 }
 
 /// What `link` writes, once everything is found to be in order.

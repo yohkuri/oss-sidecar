@@ -9,6 +9,7 @@ pub mod connection;
 pub mod git_hooks;
 pub mod global;
 pub mod sidecar;
+mod visibility;
 
 use std::collections::BTreeSet;
 

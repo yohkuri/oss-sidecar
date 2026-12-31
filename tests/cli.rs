@@ -355,13 +355,18 @@ fn where_error(why: &str) -> (Option<i32>, String, String) {
     )
 }
 
+/// What `where` leaves when it prints `root`.
+fn where_prints(root: &str) -> (Option<i32>, String, String) {
+    (Some(0), format!("{root}\n"), String::new())
+}
+
 #[test]
 fn where_store_prints_the_sidecars_root() {
     let fx = Linked::new();
     std::fs::create_dir(fx.at("foo/sub")).unwrap();
     std::fs::create_dir(fx.at("foo-local/sub")).unwrap();
     fx.git(&["-C", "foo", "worktree", "add", "-q", "--orphan", "../topic"]);
-    let want = (Some(0), fx.at("foo-local\n"), String::new());
+    let want = where_prints(&fx.at("foo-local"));
     for cwd in ["foo", "foo/sub", "topic", "foo-local", "foo-local/sub"] {
         assert_eq!(fx.where_store(cwd), want, "{cwd}");
     }
@@ -408,7 +413,7 @@ fn where_store_checks_the_link() {
     assert!(err.contains("version 2 is newer"), "{err}");
     // An invalid table of a module is not in the way.
     fx.manifest(1, "[handoff]\n");
-    let want = (Some(0), fx.at("foo-local\n"), String::new());
+    let want = where_prints(&fx.at("foo-local"));
     assert_eq!(fx.where_store("foo"), want);
     // Git's failure says nothing about the link.
     fx.manifest(1, "");
@@ -448,7 +453,7 @@ fn where_goes_by_the_directory_not_by_what_git_gives_a_hook() {
     };
     let want = |path: &str| (Some(0), fx.at(path) + "\n", String::new());
     assert_eq!(where_from("foo", &["store"]), want("foo-local"));
-    assert_eq!(where_from("foo-local", &["public"]), want("foo"));
+    assert_eq!(where_from("foo", &["public"]), want("foo"));
     assert_eq!(where_from("foo-local", &["public", "../foo"]), want("foo"));
 }
 
@@ -487,17 +492,16 @@ fn where_public_prints_the_root_of_the_checkout() {
     fx.clone("other", None);
     // Any worktree's own root, linked or not.
     for (cwd, top) in [("foo/sub", "foo"), ("topic", "topic"), ("other", "other")] {
-        let want = (Some(0), fx.at(top) + "\n", String::new());
+        let want = where_prints(&fx.at(top));
         assert_eq!(fx.run(cwd, &["where", "public"]), want, "{cwd}");
     }
-    // The search says nothing of ghq, which is not there, once it found one.
-    let want = (Some(0), fx.at("foo\n"), String::new());
-    assert_eq!(fx.run("foo-local", &["where", "public"]), want);
-    let home = fx.at("home");
-    let want = where_error(&format!(
-        "{home} is neither a sidecar nor inside a checkout"
-    ));
-    assert_eq!(fx.run("home", &["where", "public"]), want);
+    // The sidecar's checkout has to be given.
+    let store = fx.at("foo-local");
+    let sidecar = format!("{store} is a sidecar, not a checkout; pass the checkout's path");
+    let outside = format!("{} is not inside a Git working tree", fx.at("home"));
+    for (cwd, why) in [("foo-local", sidecar), ("home", outside)] {
+        assert_eq!(fx.run(cwd, &["where", "public"]), where_error(&why));
+    }
 }
 
 #[test]
@@ -506,7 +510,7 @@ fn where_public_checks_the_checkout_given() {
     std::fs::create_dir(fx.at("foo/sub")).unwrap();
     fx.clone("other", Some("https://github.com/example/other.git"));
     let public = |cwd: &str, checkout: &str| fx.run(cwd, &["where", "public", checkout]);
-    let want = (Some(0), fx.at("foo\n"), String::new());
+    let want = where_prints(&fx.at("foo"));
     // Against the sidecar the command runs in, or else the checkout's own.
     for cwd in ["foo-local", "home", "other"] {
         assert_eq!(public(cwd, "../foo/sub"), want, "{cwd}");
@@ -524,12 +528,20 @@ fn where_public_checks_the_checkout_given() {
     refused("foo", "../other", unlinked);
     let sidecar = format!("{} is a sidecar, not a checkout", fx.at("foo-local"));
     refused("foo", "../foo-local", &sidecar);
+    refused("foo-local", ".", &sidecar);
+    // Without a remote, by the public ID that its link recorded.
+    let bare = fx.clone("bare", None);
+    let no_remote = public("foo-local", "../bare");
+    assert_eq!(no_remote.0, Some(2), "{no_remote:?}");
+    let id = "github.com/example/foo";
+    fx.git(&["-C", "bare", "config", "oss-sidecar.public", id]);
+    assert_eq!(public("foo-local", "../bare"), where_prints(&bare));
     // `..` after a symlink is where it leads, not where it is.
     let origin = "https://github.com/example/foo.git";
     let far = fx.clone("far/foo", Some(origin));
     std::fs::create_dir(fx.at("far/sub")).unwrap();
     std::os::unix::fs::symlink(fx.at("far/sub"), fx.at("jump")).unwrap();
-    let want_far = (Some(0), far + "\n", String::new());
+    let want_far = where_prints(&far);
     assert_eq!(public("foo-local", "../jump/../foo"), want_far);
     // The remotes are listed once, through the link too.
     for cwd in ["foo-local", "home"] {
@@ -544,86 +556,6 @@ fn where_public_checks_the_checkout_given() {
     assert_eq!((code, out), (Some(2), String::new()));
     assert!(err.contains("the link does not check out"), "{err}");
     assert_eq!(public("foo-local", "../foo"), want);
-}
-
-#[test]
-fn where_public_finds_the_checkout_under_a_ghq_root() {
-    let fx = Linked::new();
-    std::fs::remove_dir_all(fx.at("foo")).unwrap();
-    let found = |count: u32| {
-        where_error(&format!(
-            "found {count} checkouts of github.com/example/foo"
-        ))
-    };
-    let public = || fx.run("foo-local", &["where", "public"]);
-    let origin = Some("https://github.com/example/foo.git");
-    // At the right place, but only a directory in a clone of it.
-    let around = fx.clone("ghq/github.com/example", origin);
-    let inside = format!("{around}/foo");
-    std::fs::create_dir(&inside).unwrap();
-    fx.ghq(&[&inside]);
-    assert_eq!(public(), found(0));
-    std::fs::remove_dir_all(around).unwrap();
-    // At the right place, but another repository's.
-    let path = "ghq/github.com/Example/foo";
-    let clone = fx.clone(path, Some("https://github.com/example/bar.git"));
-    fx.ghq(&[&clone, &fx.at("ghq/gone")]);
-    assert_eq!(public(), found(0));
-    let url = "git@github.com:example/foo.git";
-    fx.git(&["-C", path, "remote", "set-url", "origin", url]);
-    let want = (Some(0), format!("{clone}\n"), String::new());
-    assert_eq!(public(), want);
-    // Beside the sidecar by another name, alone and then listed as well:
-    // still one.
-    std::os::unix::fs::symlink(&clone, fx.at("foo")).unwrap();
-    fx.ghq(&[]);
-    assert_eq!(public(), want);
-    fx.ghq(&[&clone]);
-    assert_eq!(public(), want);
-    // Another clone there makes two.
-    std::fs::remove_file(fx.at("foo")).unwrap();
-    fx.clone("foo", origin);
-    assert_eq!(public(), found(2));
-}
-
-#[test]
-fn where_public_tells_what_the_search_left_out() {
-    let fx = Linked::new();
-    let public = || fx.run("foo-local", &["where", "public"]);
-    let none = "oss-sidecar where: found 0 checkouts of github.com/example/foo\n";
-    let failed = "oss-sidecar where: ghq failed; looked only beside the sidecar\n";
-    let found = (Some(0), fx.at("foo\n"), String::new());
-    std::fs::rename(fx.at("foo"), fx.at("away")).unwrap();
-    // It fails, or prints a path that is not UTF-8.
-    for body in ["exit 1", "printf '\\377\\n'"] {
-        let script = format!("#!/bin/sh\n{body}\n");
-        support::executable(&fx.at("bin/ghq"), &script, 0o755);
-        let want = (Some(2), String::new(), format!("{failed}{none}"));
-        assert_eq!(public(), want, "{body}");
-        // One that is found is all that is told.
-        std::fs::rename(fx.at("away"), fx.at("foo")).unwrap();
-        assert_eq!(public(), found, "{body}");
-        std::fs::rename(fx.at("foo"), fx.at("away")).unwrap();
-    }
-    std::fs::rename(fx.at("away"), fx.at("foo")).unwrap();
-    // With a provisional binding too: only its path links such a checkout.
-    fx.git(&["-C", "foo", "remote", "remove", "origin"]);
-    let id = "github.com/example/foo";
-    fx.git(&["-C", "foo", "config", "oss-sidecar.public", id]);
-    let no_remote = format!(
-        "{failed}oss-sidecar where: {}: no remote, so it was left out of the search\n",
-        fx.at("foo")
-    );
-    let want = (Some(2), String::new(), format!("{no_remote}{none}"));
-    assert_eq!(public(), want);
-    let want = (Some(0), fx.at("foo\n"), String::new());
-    assert_eq!(fx.run("foo-local", &["where", "public", "../foo"]), want);
-    // Git's failure ends the search, and the notes are still told.
-    let mut command = fx.command("foo-local", &["where", "public"]);
-    fx.break_git(&mut command, "=false config -z");
-    let args = r"config -z --name-only --get-regexp ^remote\..*\.(push)?url$";
-    let line = format!("{failed}oss-sidecar where: git {args}: no\n");
-    assert_eq!(told(&mut command), (Some(2), String::new(), line));
 }
 
 const HANDOFF: &str = "[handoff]\nsections = [\"Next\", \"Dropped\", \"Done\"]\n";

@@ -20,7 +20,6 @@ pub mod git;
 pub mod github;
 pub mod hook;
 pub mod link;
-pub mod locate;
 pub mod manifest;
 pub mod markdown;
 pub mod modules;
@@ -29,7 +28,6 @@ pub mod prelude;
 pub mod public;
 pub mod report;
 pub mod rt;
-pub mod visibility;
 
 /// The program name, the first word of `--version`.
 pub const NAME: &str = "oss-sidecar";

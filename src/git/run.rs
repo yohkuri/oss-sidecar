@@ -288,7 +288,7 @@ fn answer<S: AsRef<OsStr>>(args: &[S], output: Output) -> Result<Option<Output>,
 }
 
 /// Git's stdout as text, without the line feeds that end it.
-pub(super) fn stdout_text(stdout: Vec<u8>) -> Result<String, Error> {
+fn stdout_text(stdout: Vec<u8>) -> Result<String, Error> {
     let mut text = String::from_utf8(stdout).map_err(|_| not_utf8())?;
     text.truncate(text.trim_end_matches('\n').len());
     Ok(text)

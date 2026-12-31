@@ -4,11 +4,11 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Read};
 
-use super::{Printed, Result};
+use super::{Printed, Result, home};
 use crate::base::{posix_path, text};
 use crate::git::Git;
 use crate::manifest::MANIFEST_PATH;
-use crate::modules::guard::{self, Problem, WayOut};
+use crate::modules::guard::{self, Problem};
 use crate::rt::Deadline;
 
 /// Checks what Git is about to do for its hook `hook`, and exits 0 to let it
@@ -18,19 +18,13 @@ pub(super) fn run(hook: &str, args: &[OsString]) -> Result<Printed> {
     let stopped = match check(hook, args) {
         Ok(problems) if problems.is_empty() => return Ok(Printed::default()),
         Ok(problems) => {
-            let has = |way| problems.iter().any(|problem| problem.way_out == Some(way));
-            let mut allow = String::new();
-            if has(WayOut::AllowName) {
-                allow += &format!(
-                    ", or, if the directory name is meant to be public, run {name} link --allow-name"
-                );
-            }
-            if has(WayOut::NotForbidden) {
-                allow += &format!(
-                    ", or, if the forbidden word is meant to be public, take it out of [guard] \
-                     forbid in the sidecar's {MANIFEST_PATH}"
-                );
-            }
+            let allow = match problems.iter().any(|problem| problem.forbidden) {
+                true => format!(
+                    ". If a forbidden word is meant to be public, take it out of [guard] forbid \
+                     in the sidecar's {MANIFEST_PATH} instead, which lets nothing else pass"
+                ),
+                false => String::new(),
+            };
             let (what, remedy) = if hook == "pre-push" {
                 let remedy = "For a ref, push to another name; for a commit that is public \
                               already, fetch from the public repository's remote, which counts \
@@ -70,7 +64,7 @@ fn check(hook: &str, args: &[OsString]) -> Result<Vec<Problem>> {
     env.push(("GIT_GRAFT_FILE".into(), "/dev/null/grafts".into()));
     let deadline = Deadline::unarmed();
     let git = Git::new(&deadline, &env);
-    let home = posix_path::home(env::var_os("HOME").as_deref())?;
+    let home = home()?;
     let cwd = posix_path::abspath(".")?;
     let mut input = Vec::new();
     if hook == "pre-push" {

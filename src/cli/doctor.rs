@@ -3,9 +3,8 @@
 use std::env;
 use std::ffi::OsString;
 
-use super::{Printed, Result, with_git};
+use super::{Printed, Result, home, with_git};
 use crate::NAME;
-use crate::base::posix_path;
 use crate::doctor::{checkout, git_hooks, global, sidecar};
 use crate::git::Git;
 use crate::prelude::STORE_KEY;
@@ -26,7 +25,7 @@ enum Place {
 /// from anywhere.
 pub(super) fn run(hooks: bool) -> Result<Printed> {
     with_git(|git, cwd| {
-        let home = posix_path::home(env::var_os("HOME").as_deref())?;
+        let home = home()?;
         let env: Vec<_> = env::vars_os().collect();
         let mut report = Report::new();
         let place = check_place(git, &env, cwd, &home, &mut report).unwrap_or_else(|why| {
