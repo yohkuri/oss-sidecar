@@ -30,6 +30,17 @@ use published::Published;
 
 use crate::base::posix_path::join;
 use crate::git::{self, Call, Git, is_object_id};
+use crate::link;
+use crate::manifest;
+
+/// What the guard does while it cannot check a clone.
+pub const STOPS: &str = "the guard stops every commit, and every push that does more than delete";
+
+/// Whether a link that does not hold for `why` stops commands: not where the
+/// sidecar's manifest cannot be read, as when the sidecar is gone.
+pub fn stops_for(why: &link::Error) -> bool {
+    !matches!(why, link::Error::Manifest(manifest::Error::Unreadable(_)))
+}
 
 /// Why the guard cannot check a command, which stops it.
 #[derive(Debug)]

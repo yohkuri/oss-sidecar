@@ -106,6 +106,11 @@ impl Linked {
         format!("{}/{name}", self.root)
     }
 
+    /// Where the file at `path` in the translation set `set` is.
+    pub fn in_set(&self, set: &str, path: &str) -> String {
+        self.at(&format!("foo-local/translations/{set}/{path}"))
+    }
+
     /// Whether the tests run as root, whom permissions do not stop.
     pub fn as_root(&self) -> bool {
         std::fs::metadata(self.at("foo")).unwrap().uid() == 0

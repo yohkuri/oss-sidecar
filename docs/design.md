@@ -144,11 +144,11 @@ forbid = ["handoff/"]
 - **Versions.** `version` changes only with an incompatible change. A tool that
   finds a newer version than it knows reads nothing else of the manifest and
   asks to be upgraded, as with any manifest that is not valid: the link does not
-  check out, so hooks inject nothing and repair nothing, the guard stops every
-  commit and every push that does more than delete, and the commands that need
-  the manifest refuse. The sidecar syncs between machines, so once such a
-  version is out, upgrade the tool on each of them before the sidecar's manifest
-  takes it. `unlink` does not read the manifest.
+  check out (see [The link lives in `.git/config`](#the-link-lives-in-gitconfig)
+  and [guard](#guard)), and the commands that need the manifest refuse. The
+  sidecar syncs between machines, so once such a version is out, upgrade the
+  tool on each of them before the sidecar's manifest takes it. `unlink` does not
+  read the manifest.
 - **Invalid content.** Hooks ignore unknown keys, and `doctor` names them. An
   invalid value turns its module off in hooks and makes `link` fail. An invalid
   `[guard]`, or a link the guard cannot verify, stops the Git command with the

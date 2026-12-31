@@ -41,12 +41,12 @@ const UNCHECKED: &str = "unchecked";
 const BLOCKED: &str = "blocked";
 /// Stop told the document's missing translation without going on.
 const TOLD: &str = "told";
-/// {"turn": the id of the turn it was taken in, or null from an agent that
-/// gives none, "worktree": the real root, "head": HEAD's object id or null
-/// before the first commit, "docs": {path from the root: the SHA-256 of a
-/// changed or untracked Markdown file, or null when it is gone or could not
-/// be read}, "stopped": whether a Stop has used it}. Each Stop moves it on
-/// to what that Stop saw.
+/// {"turn": the id of the turn it was taken in, or null when it had none,
+/// "worktree": the real root, "head": HEAD's object id or null before the
+/// first commit, "docs": {path from the root: the SHA-256 of a changed or
+/// untracked Markdown file, or null when it is gone or could not be read},
+/// "stopped": whether a Stop has used it}. Each Stop moves it on to what that
+/// Stop saw.
 const TURN_BASE: &str = "turn_base";
 /// Changed Markdown files past which no base is kept.
 const MAX_BASE: usize = 200;
@@ -207,18 +207,15 @@ pub fn note_turn_start(
     found: Option<Scan>,
     root: &str,
 ) {
-    let id = agent.turn_id(payload);
-    if let Some(Some(id)) = id
-        && state.get(TURN_BASE).is_some_and(|held| held["turn"] == id)
-    {
+    let now = Value::from(agent.turn_id(payload));
+    let noted = |held: &Value| held["turn"] == now && !now.is_null();
+    if state.get(TURN_BASE).is_some_and(noted) {
         return;
     }
     match found {
-        Some(found) if id != Some(None) => {
-            set_base(state, &id.flatten().into(), root, false, found);
-        }
+        Some(found) => set_base(state, &now, root, false, found),
         // Stop must not compare with an older turn.
-        _ => {
+        None => {
             state.remove(TURN_BASE);
         }
     }
@@ -262,9 +259,8 @@ fn turn_changes<'n>(
 
 /// Adds to `written` the Markdown files the turn `now` changed since it
 /// began, or since its last Stop, that file tools did not leave as they
-/// are, and moves the turn's base on to what this Stop sees. `same_turn`
-/// says whether an earlier Stop came in this turn; a turn id that matched
-/// tells it already.
+/// are, and moves the turn's base on to what this Stop sees. Where `now` is
+/// null, `later` says whether an earlier Stop came in this turn.
 fn shell_writes(
     git: &Git,
     state: &mut State,
@@ -272,7 +268,7 @@ fn shell_writes(
     root: &str,
     written: &mut Map<String, Value>,
     now: &Value,
-    same_turn: Option<bool>,
+    later: Option<bool>,
 ) {
     let Some(held) = state.get(TURN_BASE) else {
         return;
@@ -280,7 +276,7 @@ fn shell_writes(
     if held["worktree"] != root || held["turn"] != *now {
         return;
     }
-    if held["stopped"] == true && same_turn != Some(true) {
+    if now.is_null() && held["stopped"] == true && later != Some(true) {
         // A turn's first Stop with a base an earlier Stop used: the base is
         // from an earlier turn, whose successor's start was not noted.
         state.remove(TURN_BASE);
@@ -332,11 +328,10 @@ pub fn note_writes(state: &mut State, top: &str, root: &str, docs: &[Doc]) {
 }
 
 /// What to tell of a write of the files `set_files` in translation sets of
-/// the sidecar `store`: those that are not in the set of the branch of the
-/// worktree at `top`.
-pub fn other_sets(git: &Git, top: &str, store: &str, set_files: &[SetFile]) -> Result<Vec<String>> {
-    let own = handoff::current_branch(git, top)?
-        .map(|full_ref| (handoff::note_name(&full_ref), full_ref));
+/// the sidecar `store`: those that are not in the set of the branch
+/// `full_ref`, None for a detached HEAD.
+pub fn other_sets(store: &str, full_ref: Option<&str>, set_files: &[SetFile]) -> Vec<String> {
+    let own = full_ref.map(|full_ref| (tr::set_name(full_ref), full_ref));
     let mut notices = Vec::new();
     for (path, name) in set_files {
         notices.push(match &own {
@@ -353,7 +348,7 @@ pub fn other_sets(git: &Git, top: &str, store: &str, set_files: &[SetFile]) -> R
             ),
         });
     }
-    Ok(notices)
+    notices
 }
 
 /// What Stop tells of translations.
@@ -391,47 +386,36 @@ pub fn at_stop(
 ) -> Result<Stopped> {
     let continued = agent.continued(payload);
     let mut written = written(state);
-    // Without turn ids, the agent tells whether an earlier Stop came in the
-    // turn.
-    let same_turn = match agent.turn_id(payload) {
-        Some(_) => Some(true),
-        None => agent.later_stop(payload),
-    };
-    let now = agent.turn_id(payload).flatten().into();
-    shell_writes(git, state, top, root, &mut written, &now, same_turn);
+    let now = agent.turn_id(payload).into();
+    let later = agent.later_stop(payload);
+    shell_writes(git, state, top, root, &mut written, &now, later);
     let mut here: Vec<Doc> = written
         .iter()
         .filter(|(_, entry)| entry["worktree"] == root)
         .filter_map(|(real, _)| Some((below(real, root)?.to_owned(), real.clone())))
         .collect();
-    let names = match here.is_empty() {
-        true => Ok(Vec::new()),
-        false => tr::listed(git, top),
-    };
-    if let Ok(names) = &names {
-        // One Git ignores is no public document, whatever the check finds.
-        here.retain(|(rel, real)| {
-            let listed = names.contains(rel);
-            if !listed {
-                written.shift_remove(real);
-            }
-            listed
-        });
-    }
-    // What this Stop found changed stays if the check fails.
-    keep(state, written.clone());
+    // One Git ignores is no public document, whatever the check finds.
+    let asked: Vec<&str> = here.iter().map(|(rel, _)| rel.as_str()).collect();
+    let listed = git.files_among(top, &asked)?;
+    here.retain(|(rel, real)| {
+        let public = listed.contains(rel);
+        if !public {
+            written.shift_remove(real);
+        }
+        public
+    });
     let mut stopped = Stopped::default();
     if here.is_empty() {
+        keep(state, written);
         session::fresh_notices(state, UNCHECKED, root, &[]);
         return Ok(stopped);
     }
-    let wanted: Vec<String> = here.iter().map(|(rel, _)| rel.clone()).collect();
-    let catalog =
-        names.and_then(|names| tr::catalog(git, top, store, settings, &names, Some(&wanted)));
-    let catalog = match catalog {
+    let catalog = match tr::catalog(git, top, store, settings, &listed, None) {
         Ok(catalog) => catalog,
         Err(Error::Git(e)) => return Err(e.into()),
         Err(Error::Unreadable(why)) => {
+            // What this Stop found changed stays.
+            keep(state, written);
             stopped.held = session::fresh_notices(state, UNCHECKED, root, &[unchecked(&why)]);
             return Ok(stopped);
         }
@@ -441,6 +425,13 @@ pub fn at_stop(
     let unread = catalog.unread();
     let mut waiting = None;
     let mut candidates = Vec::new();
+    let missing = |shown: &str| {
+        // Without a path or command: the next turn may be on another branch.
+        format!(
+            "{PREFIX}when a turn was about to end, {shown}, which this session wrote, had no \
+             matching translation; `{NAME} tr status` in the checkout tells how it is now."
+        )
+    };
     let changed = |shown: &str| {
         format!(
             "{PREFIX}{shown} changed after this session wrote it, and had no matching \
@@ -460,10 +451,7 @@ pub fn at_stop(
         let sha = entry["sha"].clone();
         let stop = entry.get("stop").and_then(Value::as_str).map(str::to_owned);
         let (digest, status) = match &found.state {
-            Read::Read {
-                status: Status::Matching { .. } | Status::Excluded,
-                ..
-            } => {
+            Read::Read { status, .. } if status.is_settled() => {
                 written.shift_remove(real);
                 continue;
             }
@@ -488,6 +476,9 @@ pub fn at_stop(
             waiting = unread;
             continue;
         }
+        if stop.as_deref() == Some(TOLD) && continued != Some(false) {
+            continue;
+        }
         // Every record was read, the own one too, so only the sidecar can be
         // in the way.
         let unusable = match &unusable {
@@ -502,33 +493,23 @@ pub fn at_stop(
             written.shift_remove(real);
             continue;
         }
-        if stop.as_deref() == Some(TOLD) && continued != Some(false) {
-            continue;
-        }
-        let blocked = stop.as_deref() == Some(BLOCKED);
-        // Antigravity's Stop asked in an earlier turn that had no Stop after
-        // it, so the model may not have got the request, and what this Stop
-        // tells the user reaches no one.
-        let unheard = blocked && same_turn == Some(false);
-        if unheard || !blocked && continued != Some(false) {
-            // Without a path or command: the next turn may be on another branch.
-            stopped.held.push(format!(
-                "{PREFIX}when a turn was about to end, {shown}, which this session wrote, had no \
-                 matching translation; `{NAME} tr status` in the checkout tells how it is now."
-            ));
-            if unheard {
-                written.shift_remove(real);
-                continue;
-            }
-            let entry = written[real.as_str()]
-                .as_object_mut()
-                .expect("listed above");
-            entry.insert("stop".into(), TOLD.into());
-            continue;
-        }
         let target = tr::set_path(store, own, &translation_name(rel, &settings.suffix));
         let command = format!("`{}`", tr::record_command(digest, &shown));
-        if !blocked {
+        if stop.as_deref() == Some(BLOCKED) {
+            if later == Some(false) {
+                // Antigravity's Stop asked in an earlier turn that had no Stop
+                // after it, so the model may not have got the request, and
+                // what this Stop tells the user reaches no one.
+                stopped.held.push(missing(&shown));
+            } else {
+                stopped.user.push(format!(
+                    "{PREFIX}{shown} still has no matching translation after the turn went on for \
+                     it; its translation goes in {target}, and {command} records one made for \
+                     this version."
+                ));
+            }
+            written.shift_remove(real);
+        } else if continued == Some(false) {
             let step = tr::next_step(&catalog, store, &settings.suffix, rel, &command);
             let former = match status {
                 Status::Stale { other } if *other != target => {
@@ -538,13 +519,13 @@ pub fn at_stop(
             };
             let line = format!("- {shown}: {former}{step}");
             candidates.push((rel, real, shown, line));
-            continue;
+        } else {
+            stopped.held.push(missing(&shown));
+            let entry = written[real.as_str()]
+                .as_object_mut()
+                .expect("listed above");
+            entry.insert("stop".into(), TOLD.into());
         }
-        stopped.user.push(format!(
-            "{PREFIX}{shown} still has no matching translation after the turn went on for it; its \
-             translation goes in {target}, and {command} records one made for this version."
-        ));
-        written.shift_remove(real);
     }
     let mut blocking = Vec::new();
     for (rel, real, shown, line) in candidates {

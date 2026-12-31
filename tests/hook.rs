@@ -14,7 +14,7 @@ use oss_sidecar::agents::{Agent, CODEX_GRANT};
 use oss_sidecar::base::digest::sha256;
 use oss_sidecar::prelude;
 use serde_json::json;
-use support::hook::{FAIL_SYMBOLIC_REF, Fx, HANDOFF, Out, ROOMY, run, trust};
+use support::hook::{FAIL_SYMBOLIC_REF, Fx, Out, ROOMY, run, trust};
 use support::linked::{IDENTITY, oss_sidecar, put};
 use support::{TestDir, gone, names, written};
 
@@ -99,8 +99,7 @@ fn an_invalid_module_is_off_not_a_failure() {
 #[test]
 fn a_newer_manifest_breaks_the_link() {
     let fx = Fx::new();
-    fx.manifest(2, HANDOFF);
-    fx.commit_sidecar("newer");
+    fx.manifest(2, "");
     // A worktree that would be repaired, too.
     fx.worktree("wt");
     let out = fx.start_in("claude", &fx.at("wt"));
@@ -110,7 +109,7 @@ fn a_newer_manifest_breaks_the_link() {
          there.",
         fx.at("wt")
     );
-    assert_eq!(out.json, serde_json::json!({"systemMessage": told}));
+    assert_eq!(out.json, json!({"systemMessage": told}));
 }
 
 #[test]

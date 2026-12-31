@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::repair::{self, When};
 use super::session::{self, NEXT_CALL, NEXT_TURN, State, hold, take};
 use super::session_start::Told;
-use super::translations::{self, Doc, STOP_RESERVE, SetFile, Stopped, time_for};
+use super::translations::{self, Doc, STOP_RESERVE, Stopped, time_for};
 use super::workspace::{
     TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify, written_files,
 };
@@ -136,12 +136,6 @@ pub(super) fn run(
         docs.clear();
         set_files.clear();
     }
-    let wrote = !notes.is_empty() || !docs.is_empty() || !set_files.is_empty();
-    if post_tool && !wrote && (!drifted || problems.is_none()) {
-        // Nothing to keep: a repair-only call that did not look writes no
-        // state.
-        return Ok(());
-    }
     // A branch switched within the turn shows here, whatever repair saw.
     let tracked = if stop {
         tracked_warning(git, top, env)?
@@ -153,6 +147,18 @@ pub(super) fn run(
     let all = problems.iter().chain(&tracked).flatten();
     call.notices.extend(all.cloned());
     call.publish();
+    let told = match notes.is_empty() && set_files.is_empty() {
+        true => None,
+        false => Some(Told::current(git, store, top)?),
+    };
+    let full_ref = told.as_ref().and_then(|told| told.parts().0);
+    let other_sets = translations::other_sets(store, full_ref, &set_files);
+    let wrote = !notes.is_empty() || !docs.is_empty() || !other_sets.is_empty();
+    if post_tool && !wrote && (!drifted || problems.is_none()) {
+        // Nothing to keep: a write into the branch's own set needs no word,
+        // and a repair-only call that did not look writes no state.
+        return Ok(());
+    }
     if !session::state_usable(git, store)? {
         return Ok(());
     }
@@ -177,7 +183,7 @@ pub(super) fn run(
     let mut given = None;
     let saved = session::update(git.deadline(), store, &name, |state| {
         let (context, mut notices, block) = if post_tool {
-            let told = at.after_write(state, &notes, &docs, &set_files)?;
+            let told = at.after_write(state, told.as_ref(), &notes, &docs, other_sets);
             (told.clone(), told, None)
         } else if stop {
             let (notices, block) = at.stop(state, tracked.as_deref())?;
@@ -241,43 +247,46 @@ struct Event<'e> {
 }
 
 impl Event<'_> {
-    /// After a tool call that wrote the notes `notes`, the Markdown files
-    /// `docs` and the files `set_files` in translation sets: remembers the
+    /// After a tool call that wrote the notes `notes`, where the session is
+    /// `told` of its own, and the Markdown files `docs`: remembers the
     /// version of this branch's note and the digest each write to a document
     /// left, and tells of what the lint finds in this branch's note, of a
-    /// change that the write to it may have undone, and of the notes and sets
-    /// of other branches, now or, where the model hears nothing now, at the
-    /// next call.
+    /// change that the write to it may have undone, of the notes of other
+    /// branches and what `other_sets` tells, now or, where the model hears
+    /// nothing now, at the next call.
     fn after_write(
         &self,
         state: &mut State,
+        told: Option<&Told>,
         notes: &[String],
         docs: &[Doc],
-        set_files: &[SetFile],
-    ) -> Result<Vec<String>> {
-        let mut told = Vec::new();
-        if !notes.is_empty() {
-            told.extend(self.wrote_notes(state, notes)?);
-        }
+        other_sets: Vec<String>,
+    ) -> Vec<String> {
+        let mut messages = match (self.handoff, told) {
+            (Some(settings), Some(told)) => Self::wrote_notes(state, settings, told, notes),
+            _ => Vec::new(),
+        };
         translations::note_writes(state, self.top, self.root, docs);
-        if !set_files.is_empty() {
-            told.extend(translations::other_sets(
-                self.git, self.top, self.store, set_files,
-            )?);
-        }
+        messages.extend(other_sets);
         if !self.agent.write_notice_now() {
-            hold(state, NEXT_CALL, &told);
-            return Ok(Vec::new());
+            hold(state, NEXT_CALL, &messages);
+            return Vec::new();
         }
-        Ok(told)
+        messages
     }
 
-    fn wrote_notes(&self, state: &mut State, notes: &[String]) -> Result<Vec<String>> {
-        let told = Told::current(self.git, self.store, self.top)?;
+    /// What a write of the notes `notes` tells, where the session is `told`
+    /// of its own, which `settings` are for.
+    fn wrote_notes(
+        state: &mut State,
+        settings: &HandoffSettings,
+        told: &Told,
+        notes: &[String],
+    ) -> Vec<String> {
         let mut messages = Vec::new();
         let mut wrote_current = false;
         for path in notes {
-            messages.push(match &told {
+            messages.push(match told {
                 Told::Branch { full_ref, note } => {
                     // By name: the directory may be a symlink, and `path` is real.
                     if basename(path) == basename(note) {
@@ -296,7 +305,7 @@ impl Event<'_> {
                 ),
             });
         }
-        if let Told::Branch { note, .. } = &told
+        if let Told::Branch { note, .. } = told
             && wrote_current
         {
             if handoff::wrote_over_change(state, note) {
@@ -306,21 +315,19 @@ impl Event<'_> {
                 ));
             }
             handoff::remember_version(state, note);
-            if let Some(settings) = self.handoff {
-                let mut report = Report::new();
-                handoff::lint(note, settings, &mut report);
-                // An unread note may have been deleted.
-                if report.attention && !report.incomplete {
-                    // One notice, however many are held.
-                    let found = report.to_string();
-                    messages.push(format!(
-                        "{PREFIX}after a write, `{NAME} handoff lint` found:\n{}",
-                        found.trim_end()
-                    ));
-                }
+            let mut report = Report::new();
+            handoff::lint(note, settings, &mut report);
+            // An unread note may have been deleted.
+            if report.attention && !report.incomplete {
+                // One notice, however many are held.
+                let found = report.to_string();
+                messages.push(format!(
+                    "{PREFIX}after a write, `{NAME} handoff lint` found:\n{}",
+                    found.trim_end()
+                ));
             }
         }
-        Ok(messages)
+        messages
     }
 
     /// At Stop: the tracked `.codex/` when its warning is new, how the note

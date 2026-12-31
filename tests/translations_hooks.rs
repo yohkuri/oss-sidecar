@@ -32,7 +32,7 @@ impl Tx {
 
     /// Where the own set takes the translation of `README.md`.
     fn target(&self) -> String {
-        self.at("foo-local/translations/main/README-ja.md")
+        self.in_set("main", "README-ja.md")
     }
 
     fn guide(&self) -> String {
@@ -59,10 +59,9 @@ impl Tx {
 
     /// Claude Code's write of `path` in the turn `turn`.
     fn write(&self, path: &str, turn: &str) -> Out {
-        let mut fields = json!({"tool_name": "Write", "tool_input": {"file_path": path}});
-        if !turn.is_empty() {
-            fields["prompt_id"] = json!(turn);
-        }
+        let fields = json!({
+            "tool_name": "Write", "tool_input": {"file_path": path}, "prompt_id": turn,
+        });
         self.claude("PostToolUse", fields)
     }
 
@@ -162,7 +161,7 @@ impl Tx {
 
     /// The same in the set of the branch `set`. Returns where it is.
     fn translate_in(&self, set: &str) -> String {
-        let target = self.at(&format!("foo-local/translations/{set}/README-ja.md"));
+        let target = self.in_set(set, "README-ja.md");
         let text = "# foo（日本語訳）\n";
         put(&target, text);
         let entry = json!({
@@ -175,10 +174,7 @@ impl Tx {
         let record = json!({
             "version": 1, "ref": full_ref, "translations": {"README.md": entry},
         });
-        put(
-            &self.at(&format!("foo-local/translations/{set}/.record.json")),
-            record.to_string(),
-        );
+        put(&self.in_set(set, ".record.json"), record.to_string());
         target
     }
 
@@ -205,6 +201,13 @@ impl Tx {
             self.readme()
         );
         assert!(line.contains(&want), "{line}");
+    }
+
+    /// Asserts that `context` holds the one notice kept for a later turn.
+    fn assert_held(&self, context: &str) {
+        let held = lines_with(context, "no matching translation");
+        assert_eq!(held.len(), 1, "{context}");
+        self.assert_leaves_the_branch_open(&held[0]);
     }
 
     /// Asserts that `line` tells where the translation goes and how to
@@ -270,7 +273,7 @@ fn lines_with(text: &str, part: &str) -> Vec<String> {
 fn a_write_looks_at_no_translation_and_says_nothing_of_it() {
     let tx = Tx::new();
     let new = tx.at("foo/docs/new.md");
-    let record = tx.at("foo-local/translations/main/.record.json");
+    let record = tx.in_set("main", ".record.json");
     put(&record, "not json\n");
     tx.unreadable();
     tx.detach();
@@ -324,7 +327,7 @@ fn a_translation_lost_after_a_matching_write_blocks() {
 #[test]
 fn a_write_to_another_branchs_set_is_told() {
     let tx = Tx::new();
-    let other = tx.at("foo-local/translations/topic/README-ja.md");
+    let other = tx.in_set("topic", "README-ja.md");
     put(&other, "x\n");
     let out = tx.write(&other, "p1");
     let context = out.context();
@@ -373,15 +376,12 @@ fn a_write_under_another_spelling_is_found_at_stop() {
 #[test]
 fn a_write_of_several_files_keeps_and_tells_of_each() {
     let tx = Tx::new();
-    tx.write_note(&tx.head());
-    tx.commit_sidecar("note");
-    tx.call("codex", "SessionStart", json!({}));
     put(
         &tx.note(),
         "branch: refs/heads/main\nhead: x\n\n## Next\n\n- more\n",
     );
     tx.change("# foo\n\nMore.\n");
-    let other = tx.at("foo-local/translations/topic/README-ja.md");
+    let other = tx.in_set("topic", "README-ja.md");
     put(&other, "# foo\n");
     let note = tx.note().replace(&tx.at(""), "../");
     let lines = format!(
@@ -406,10 +406,10 @@ fn a_write_of_several_files_keeps_and_tells_of_each() {
 
 #[test]
 fn an_unreadable_record_never_blocks() {
+    let tx = Tx::new();
     for set in ["topic", "main"] {
-        let tx = Tx::new();
         tx.edit("# foo\n\nMore.\n");
-        let record = tx.at(&format!("foo-local/translations/{set}/.record.json"));
+        let record = tx.in_set(set, ".record.json");
         put(&record, "not json\n");
         let out = tx.stop(false);
         assert_eq!(decision(&out), None, "{set}");
@@ -581,7 +581,7 @@ fn stop_says_where_an_earlier_translation_is() {
     tx.translate();
     tx.git(&["-C", "foo", "switch", "-q", "-c", "topic"]);
     tx.edit("# foo\n\nMore.\n");
-    let own = tx.at("foo-local/translations/topic/README-ja.md");
+    let own = tx.in_set("topic", "README-ja.md");
     let asks = format!(
         "- {}: one of another version, language or suffix is at {}; write {own}, then run {}",
         tx.readme(),
@@ -607,9 +607,7 @@ fn after_another_hook_continued_only_a_notice() {
     assert_eq!(tx.stop(true).json, json!({}));
     // Held for the next turn, since the model has not heard of it.
     let context = tx.begin("claude", "p2").context().join("\n");
-    let held = lines_with(&context, "no matching translation");
-    assert_eq!(held.len(), 1, "{context}");
-    tx.assert_leaves_the_branch_open(&held[0]);
+    tx.assert_held(&context);
     assert_eq!(decision(&tx.stop(false)), Some("block"));
     // And after a block, for a write since.
     tx.edit("# foo\n\nOther.\n");
@@ -766,9 +764,7 @@ fn a_request_that_antigravity_may_not_have_got_is_told_in_the_next_turn() {
     tx.invocation(0);
     assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));
     let context = antigravity_context(&tx.invocation(0));
-    let held = lines_with(&context, "no matching translation");
-    assert_eq!(held.len(), 1, "{context}");
-    tx.assert_leaves_the_branch_open(&held[0]);
+    tx.assert_held(&context);
     // Once, and never asked for again.
     assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));
 }
@@ -781,9 +777,7 @@ fn antigravity_continues_only_a_turn_that_stopped_normally() {
     let out = tx.stop_as("antigravity", false, json!({"terminationReason": "ERROR"}));
     assert_eq!(decision(&out), None);
     let context = antigravity_context(&tx.invocation(0));
-    let held = lines_with(&context, "no matching translation");
-    assert_eq!(held.len(), 1, "{context}");
-    tx.assert_leaves_the_branch_open(&held[0]);
+    tx.assert_held(&context);
     let tx = Tx::new();
     tx.edit_as("antigravity", &tx.readme(), "# foo\n\nMore.\n", "");
     let out = tx.call("antigravity", "Stop", json!({"executionNum": 0}));
@@ -863,8 +857,8 @@ fn only_the_base_of_this_turn_counts() {
     tx.change("# foo\n\nMore.\n");
     tx.begin("claude", "p1");
     assert_eq!(decision(&tx.stop(false)), Some("block"));
-    // Antigravity's next turn whose start was not seen does not move the
-    // count, and so does not use the earlier turn's base.
+    // Antigravity's next turn whose start was not seen does not use the
+    // earlier turn's base, which a Stop has used.
     let tx = Tx::new();
     tx.begin("antigravity", "");
     assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));

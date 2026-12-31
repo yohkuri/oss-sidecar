@@ -24,7 +24,7 @@ pub mod write;
 pub use catalog::{Catalog, Doc, Error, State, Status, catalog, digest, listed};
 pub use promote::promote;
 pub use prune::prune;
-pub use record::{is_source, set_dir, set_path};
+pub use record::{is_source, set_dir, set_name, set_path};
 pub use write::record;
 
 use std::collections::{BTreeMap, HashSet};

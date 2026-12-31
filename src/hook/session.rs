@@ -140,14 +140,12 @@ pub fn update<T>(
     let before = read(&file)?;
     let mut state = before.clone();
     let result = change(&mut state)?;
-    if state == before {
+    if state != before {
+        let data = serde_json::to_vec(&Value::Object(state))?;
+        let prepared = dir.prepare(&data, Some(Mode::from_raw_mode(0o600)))?;
         deadline.check()?;
-        return Ok(result);
+        prepared.rename_to(name)?;
     }
-    let data = serde_json::to_vec(&Value::Object(state))?;
-    let prepared = dir.prepare(&data, Some(Mode::from_raw_mode(0o600)))?;
-    deadline.check()?;
-    prepared.rename_to(name)?;
     drop(file);
     Ok(result)
 }

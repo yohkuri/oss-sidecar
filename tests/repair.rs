@@ -239,9 +239,13 @@ fn nothing_is_repaired_once_the_link_changed() {
 
 #[test]
 fn nothing_is_repaired_once_the_manifest_is_invalid() {
+    let fx = new_worktree();
+    let linked = linked(&fx, "wt");
+    let (home, bin) = (fx.at("home"), fx.at("bin"));
     for (version, rest) in [(1, "["), (2, "")] {
-        let fx = new_worktree();
-        assert_eq!(repair_after(&fx, || fx.manifest(version, rest)), None);
+        fx.manifest(version, rest);
+        let found = run_repair(&fx, &linked, "wt", When::SessionStart, &home, &bin);
+        assert_eq!(found, None);
         assert_eq!(names(&fx.at("wt")), [".git"]);
     }
 }

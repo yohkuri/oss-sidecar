@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::json::Value;
 use crate::base::posix_path::{dirname, isabs, join};
+use crate::base::text::too_new;
 use crate::fsx::{self, Dir};
 use crate::prelude::RECORD_PATH;
 
@@ -166,11 +167,7 @@ impl Record {
                 Ok(record)
             }
             Some(newer) if newer > VERSION => {
-                let name = crate::NAME;
-                let why = format!(
-                    "record version {newer} is newer than this tool supports; upgrade {name}"
-                );
-                Err(Error::new(&path, why))
+                Err(Error::new(&path, format!("record {}", too_new(newer))))
             }
             _ => {
                 let why = format!("not an ownership record of version {VERSION}");

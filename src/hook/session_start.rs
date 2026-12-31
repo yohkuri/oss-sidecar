@@ -241,10 +241,10 @@ impl Start<'_> {
         call.context.extend(call.agent.grant().map(str::to_owned));
         call.publish();
 
-        let mut told = None;
-        if self.linked.target.manifest.handoff.is_some() {
-            told = Some(Told::current(self.git, self.store(), self.top)?);
-        }
+        let told = match self.linked.target.manifest.handoff {
+            Some(_) => Some(Told::current(self.git, self.store(), self.top)?),
+            None => None,
+        };
         if let Some(told) = &told {
             // The longest verdict, until the freshness is known.
             call.context

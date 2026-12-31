@@ -11,6 +11,7 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
+use crate::base::text::too_new;
 use crate::base::{self, posix_path};
 use crate::markdown::heading_title;
 use crate::public::{RepoId, parse_public};
@@ -134,10 +135,7 @@ pub fn parse(text: &str, path: &str) -> Result<Manifest, Error> {
         .ok_or_else(|| invalid("version must be a positive integer"))?;
     if version > SUPPORTED_VERSION {
         // Nothing else is read: all of it may have changed.
-        return Err(invalid(&format!(
-            "version {version} is newer than this tool supports; upgrade {}",
-            crate::NAME
-        )));
+        return Err(invalid(&too_new(version)));
     }
     let public = data
         .get("public")

@@ -7,6 +7,17 @@ use super::run::{Call, Error, Git};
 /// runs hooks named in its config, as the guard is registered.
 const MIN_VERSION: (u32, u32) = (2, 54);
 
+/// Lists the files of a worktree, tracked or neither tracked nor ignored.
+const FILES: [&str; 6] = [
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    // Else a path with conflicts is there for each stage.
+    "--deduplicate",
+];
+
 /// Whether `text` is a full object id: 40 or 64 lowercase hex digits.
 pub fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
@@ -61,16 +72,23 @@ impl Git<'_> {
     /// The files of the worktree at `top`, tracked or neither tracked nor
     /// ignored, as paths from there that each end in a NUL.
     pub fn files(&self, top: &str) -> Result<Vec<u8>, Error> {
-        let args = [
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            // Else a path with conflicts is there for each stage.
-            "--deduplicate",
-        ];
-        Ok(self.run(&args, top, Call::CHECKED)?.stdout)
+        Ok(self.run(&FILES, top, Call::CHECKED)?.stdout)
+    }
+
+    /// Those of `paths`, relative to the worktree's root `top`, that are
+    /// among its [`Git::files`], in Git's order.
+    pub fn files_among(&self, top: &str, paths: &[&str]) -> Result<Vec<String>, Error> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let specs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+        let mut args = FILES.to_vec();
+        args.push("--");
+        args.extend(specs.iter().map(String::as_str));
+        let output = self.run(&args, top, Call::CHECKED)?.stdout;
+        let found = output.split(|&b| b == 0);
+        let named = found.filter_map(|name| paths.iter().find(|p| p.as_bytes() == name));
+        Ok(named.map(|&path| path.to_owned()).collect())
     }
 
     /// Whether Git found the file system at `cwd` to ignore case.

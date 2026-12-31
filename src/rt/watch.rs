@@ -18,9 +18,6 @@
 //! work does not know yet, writes it to a pipe that the watchdog reads, first
 //! thing after it leads a session of its own. Those of [`super::script`] are
 //! not registered.
-//!
-//! A save checks the deadline just before its rename. One that ends as the
-//! deadline comes stands, while the output is the one last published.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -37,7 +34,7 @@ use super::proc::{GRACE, exited, pollfd, signal};
 /// before it reads the child's id from the pipe.
 const SPAWN_WAIT: Duration = Duration::from_millis(50);
 /// How long after the deadline the process exits, whatever it is doing.
-pub const HARD_AFTER: Duration = Duration::from_millis(1500);
+const HARD_AFTER: Duration = Duration::from_millis(1500);
 
 /// What the work and its watchdog share.
 #[derive(Debug)]
@@ -76,7 +73,7 @@ impl Watch {
     /// Starts the watchdog of the call.
     pub fn start(self: &Arc<Watch>) -> io::Result<()> {
         // The hard limit holds whatever the watchdog is doing.
-        let hard = self.hard();
+        let hard = self.until + HARD_AFTER;
         std::thread::Builder::new()
             .name("hard limit".into())
             .spawn(move || {
@@ -100,11 +97,6 @@ impl Watch {
 
     pub fn until(&self) -> Instant {
         self.until
-    }
-
-    /// When the process exits, whatever it is doing.
-    fn hard(&self) -> Instant {
-        self.until + HARD_AFTER
     }
 
     /// Makes `output` what the watchdog writes at the deadline.

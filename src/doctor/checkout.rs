@@ -7,8 +7,8 @@ use crate::NAME;
 use crate::approval::{self, SCRIPTS, Standing};
 use crate::git::Git;
 use crate::link;
-use crate::manifest::{self, Manifest};
-use crate::modules::{handoff, translations};
+use crate::manifest::Manifest;
+use crate::modules::{guard, handoff, translations};
 use crate::public::PROVISIONAL_KEY;
 use crate::report::Report;
 
@@ -27,13 +27,9 @@ pub fn check(
     let (link::Target { store, manifest }, common_dir) = match resolved {
         Ok(found) => (found.target, found.common_dir),
         Err(why) => {
-            // The guard goes on without a sidecar that is not there.
-            let gone = matches!(why, link::Error::Manifest(manifest::Error::Unreadable(_)));
-            let guard = match gone {
-                true => "",
-                false => {
-                    ", and the guard stops every commit, and every push that does more than delete"
-                }
+            let guard = match guard::stops_for(&why) {
+                true => format!(", and {}", guard::STOPS),
+                false => String::new(),
             };
             let next = link::mend(git, linked, top, &why);
             let next = next.map_or_else(String::new, |next| format!(". To mend it, {next}"));

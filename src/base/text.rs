@@ -21,6 +21,12 @@ pub fn one_line(text: &str) -> String {
     out
 }
 
+/// Why a file of `version`, newer than any the tool knows, is not read.
+pub fn too_new(version: impl std::fmt::Display) -> String {
+    let name = crate::NAME;
+    format!("version {version} is newer than this tool supports; upgrade {name}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
