@@ -910,7 +910,7 @@ fn tr_status_uses_another_sets_translation() {
     // Made for this version, it can be recorded again.
     fx.record("topic", GUIDE, GUIDE_JA);
     put(&own, "# 旧い\n");
-    let again = format!("{applies}; to use the changed one, run {run}");
+    let again = format!("{applies}; to use the changed one, once it is right, run {run}");
     fx.says(1, &[&matching, &again]);
     // Nor is one that cannot be read passed over, though no record names it.
     std::fs::remove_dir_all(fx.set("topic", "")).unwrap();
@@ -921,11 +921,19 @@ fn tr_status_uses_another_sets_translation() {
     let unreadable = format!("unreadable {own} is no regular file");
     assert!(lines[1].starts_with(&unreadable), "{lines:?}");
     std::fs::remove_dir_all(&own).unwrap();
-    // Nothing is copied while a record cannot be read.
+    // Nothing is copied while a record cannot be read. What was never recorded
+    // is told all the same.
     put(&fx.set("odd", ".record.json"), "{");
     let (code, lines) = fx.status(&[]);
     assert_eq!((code, lines.len()), (Some(2), 2), "{lines:?}");
     assert_eq!(lines[1], matching);
+    put(&own, "# 別\n");
+    let (code, lines) = fx.status(&[]);
+    assert_eq!(
+        (code, &lines[1..]),
+        (Some(2), &[matching.clone(), unrecorded][..])
+    );
+    std::fs::remove_file(&own).unwrap();
     // Or a translation.
     let odd = fx.record("odd", GUIDE, GUIDE_JA);
     std::fs::remove_file(&odd).unwrap();
@@ -993,6 +1001,45 @@ fn tr_status_says_why_the_sidecar_takes_no_translation() {
         );
         fx.says(1, &[&why, &matching]);
     }
+    // Nor does a sidecar whose Git does not answer hide the documents.
+    std::fs::write(fx.0.at("foo-local/.git/index"), "x").unwrap();
+    let (code, lines) = fx.status(&[]);
+    assert_eq!((code, lines.len()), (Some(2), 2), "{lines:?}");
+    let why = format!(
+        "unchecked {}: whether it takes a translation is unknown; ",
+        fx.0.at("foo-local")
+    );
+    assert!(lines[0].starts_with(&why), "{lines:?}");
+    assert_eq!(lines[1], matching);
+}
+
+#[test]
+fn tr_status_tells_of_a_changed_translation_once() {
+    // Where the case of a name does not count, both suffixes name one file.
+    let fx = Translated::new();
+    fx.write_record("main", &entry("docs/guide.md", GUIDE, GUIDE_JA));
+    let own = fx.set("main", "docs/guide-ja.md");
+    put(&own, "# 変\n");
+    let upper = fx.set("main", "docs/guide-JA.md");
+    let ignored = std::fs::symlink_metadata(&upper).is_ok();
+    if !ignored {
+        put(&upper, "# 変\n");
+    }
+    fx.manifest("[translations]\nlang = \"ja\"\nsuffix = \"-JA\"\n");
+    let theirs = fx.set("topic", "docs/guide-JA.md");
+    put(&theirs, GUIDE_JA);
+    let theirs_entry = entry("docs/guide.md", GUIDE, GUIDE_JA).replace("-ja", "-JA");
+    fx.write_record("topic", &theirs_entry);
+    let (code, lines) = fx.status(&[]);
+    let states: Vec<_> = lines
+        .iter()
+        .map(|line| line.split(' ').next().unwrap())
+        .collect();
+    let want = ["matching", "modified", "unrecorded"];
+    assert_eq!(
+        (code, &states[..]),
+        (Some(1), &want[..if ignored { 2 } else { 3 }])
+    );
 }
 
 #[test]

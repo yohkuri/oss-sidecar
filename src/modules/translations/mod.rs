@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, HashSet};
 use crate::base::posix_path::{below, join};
 use crate::base::shlex::quote;
 use crate::connection::standing::{STATE, Standing, TRANSLATIONS, each};
+use crate::fsx::same_path;
 use crate::git::{self, Git};
 use crate::manifest::Translations;
 use crate::report::Report;
@@ -94,10 +95,14 @@ pub fn next_step(
             format!("update {target}, then run {command}")
         }
         // As when only `tr record` was denied, or after a later change.
-        _ => format!(
-            "{target} is there but not recorded as it is now; once it is right, run {command}"
-        ),
+        _ => unrecorded(&target, command),
     }
+}
+
+/// What to do with the own set's translation at `target`, which its record
+/// does not hold as it is.
+fn unrecorded(target: &str, command: &str) -> String {
+    format!("{target} is there but not recorded as it is now; once it is right, run {command}")
 }
 
 /// `tr status` for the worktree at `top`, run in `cwd`: a line for each
@@ -113,11 +118,19 @@ pub fn status(
     wanted: &[String],
     report: &mut Report,
 ) -> Result<(), git::Error> {
-    let unusable = unusable(git, store)?;
-    if let Some(why) = &unusable {
-        let why = format!("{why}; {} tr writes nothing until it is", crate::NAME);
-        report.problem("not-ignored", why);
-    }
+    let usable = match unusable(git, store) {
+        Ok(None) => true,
+        Ok(Some(why)) => {
+            let why = format!("{why}; {} tr writes nothing until it is", crate::NAME);
+            report.problem("not-ignored", why);
+            false
+        }
+        Err(e) => {
+            let why = format!("{store}: whether it takes a translation is unknown; {e}");
+            report.unchecked("unchecked", why);
+            false
+        }
+    };
     let named = (!wanted.is_empty()).then_some(wanted);
     let catalog = match listed(git, top)
         .and_then(|listed| catalog::catalog(git, top, store, settings, &listed, named))
@@ -147,25 +160,25 @@ pub fn status(
         shown.add(doc, report);
     }
     // Else `tr promote` copies nothing.
-    if catalog.unread().is_none() {
-        for doc in &catalog.docs {
-            match promote::promotion(&catalog, store, &settings.suffix, doc) {
-                Ok(promote::Promotion::Copy { from, own, .. }) if unusable.is_none() => {
-                    let source = &doc.source;
-                    let command = format!(
-                        "{} tr promote -- {}",
-                        crate::NAME,
-                        quote(&shown.argument(source))
-                    );
-                    let why = format!(
-                        "the translation in {from} matches; {command} copies it into {own}"
-                    );
-                    report.add("promotable", format!("{source}: {why}"));
-                }
-                Ok(promote::Promotion::Kept(own)) => shown.add_unrecorded(doc, &own, report),
-                Ok(_) => {}
-                Err(why) => report.unchecked("unreadable", why),
+    let promotes = usable && catalog.unread().is_none();
+    for doc in &catalog.docs {
+        match promote::promotion(&catalog, store, &settings.suffix, doc) {
+            Ok(promote::Promotion::Copy { from, own, .. }) if promotes => {
+                let source = &doc.source;
+                let command = format!(
+                    "{} tr promote -- {}",
+                    crate::NAME,
+                    quote(&shown.argument(source))
+                );
+                let why =
+                    format!("the translation in {from} matches; {command} copies it into {own}");
+                report.add("promotable", format!("{source}: {why}"));
             }
+            Ok(promote::Promotion::Kept(own)) => shown.add_unrecorded(doc, &own, report),
+            Ok(_) => {}
+            // Told above when a record names it.
+            Err(why) if catalog.unreadable.contains(&why) => {}
+            Err(why) => report.unchecked("unreadable", why),
         }
     }
     Ok(())
@@ -319,7 +332,10 @@ impl Shown<'_> {
                 let mut applies = format!("so the translation in {set} applies");
                 let entry = own.and_then(|(_, record)| record.entries.get(source));
                 if entry.is_some_and(|entry| entry.is_for(digest, self.settings)) {
-                    applies += &format!("; to use the changed one, run {}", record());
+                    applies += &format!(
+                        "; to use the changed one, once it is right, run {}",
+                        record()
+                    );
                 }
                 applies
             }
@@ -339,13 +355,13 @@ impl Shown<'_> {
         let State::Read { digest, edited, .. } = &doc.state else {
             return;
         };
-        if edited.as_deref() == Some(own) {
+        // Another suffix may name the same file in another case.
+        let told = |edited: &String| same_path(edited, own).unwrap_or(false);
+        if edited.as_ref().is_some_and(told) {
             return;
         }
         let source = &doc.source;
-        let record = record_command(digest, &self.argument(source));
-        let suffix = &self.settings.suffix;
-        let next = next_step(self.catalog, self.store, suffix, source, &record);
+        let next = unrecorded(own, &record_command(digest, &self.argument(source)));
         report.problem("unrecorded", format!("{source}: {next}"));
     }
 

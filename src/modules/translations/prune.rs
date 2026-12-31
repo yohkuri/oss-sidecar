@@ -117,11 +117,19 @@ impl Pruning<'_> {
                 continue;
             }
             let Some(why) = self.redundant(source, entry) else {
-                let why = format!(
-                    "no other set keeps this translation; to keep it, try {} tr promote with its \
-                     document named, on a branch whose source it matches",
-                    crate::NAME
-                );
+                let then = match entry.is_for(&entry.source_sha256, self.settings) {
+                    true => format!(
+                        "try {} tr promote with its document named, on a branch whose source it \
+                         matches",
+                        crate::NAME
+                    ),
+                    // Which `tr promote` does not copy, and a later prune may delete.
+                    false => format!(
+                        "copy it out of {DIR}/, since it has another language or suffix than the \
+                         manifest"
+                    ),
+                };
+                let why = format!("no other set keeps this translation; to keep it, {then}");
                 keep(&target, &why, report);
                 continue;
             };

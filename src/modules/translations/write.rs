@@ -134,7 +134,8 @@ pub fn record(
     };
     // As a write that failed leaves it. Without headings and fenced blocks in
     // the source, the check below would take it.
-    if translated.trim_ascii().is_empty() && !original.trim_ascii().is_empty() {
+    let blank = |text: &[u8]| str::from_utf8(text).is_ok_and(|text| text.trim().is_empty());
+    if blank(&translated) && !blank(&original) {
         return Err(Error::Refused(format!("{shown}: the translation is empty")));
     }
     if let Some(mismatch) = structure_mismatch(&original, &translated) {

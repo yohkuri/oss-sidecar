@@ -182,6 +182,10 @@ fn tr_record_tells_of_a_translation_left_as_it_was() {
     fx.guide_is("stale");
     assert_eq!(recorded(DOC_NEW), same);
     assert_eq!(recorded(DOC_NEW), "");
+    fx.manifest("[translations]\nlang = \"fr\"\nsuffix = \"-fr\"\n");
+    fs::copy(&target, fx.set("main", "docs/guide-fr.md")).unwrap();
+    assert!(fx.record_now("docs/guide.md").1.trim_end().ends_with(same));
+    fx.manifest("[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
     fx.write("docs/guide.md", DOC);
     put(&target, DOC_JA_NEW);
     assert_eq!(recorded(DOC), "");
@@ -192,14 +196,14 @@ fn tr_record_refuses_an_empty_translation() {
     let fx = Translated::new();
     fx.write("plain.md", "Text.\n");
     let target = fx.set("main", "plain-ja.md");
-    for text in ["", " \n\n"] {
+    for text in ["", " \n\n", "\u{3000}\n"] {
         put(&target, text);
         fx.refused("plain.md", &format!("{target}: the translation is empty"));
     }
     put(&target, "本文。\n");
     assert_eq!(fx.record_now("plain.md").0, Some(0));
     // Of an empty document it is right.
-    fx.write("plain.md", "\n");
+    fx.write("plain.md", "\u{3000}\n");
     put(&target, "");
     assert_eq!(fx.record_now("plain.md").0, Some(0));
 }
@@ -635,6 +639,16 @@ fn tr_prune_removes_a_translation_of_a_former_version() {
         assert_eq!((code, lines(&out)), (Some(1), vec![why]));
         assert_eq!(fs::read_to_string(path).unwrap(), text);
     };
+    // `tr promote` would not copy one in another language.
+    fx.manifest("[translations]\nlang = \"fr\"\nsuffix = \"-ja\"\n");
+    let path = fx.record("gone", DOC, DOC_JA);
+    let (code, out, _) = fx.prune(&[]);
+    let why = format!(
+        "kept {path}: no other set keeps this translation; to keep it, copy it out of \
+         translations/, since it has another language or suffix than the manifest; {BY_HAND}"
+    );
+    assert_eq!((code, lines(&out)), (Some(1), vec![why]));
+    fx.manifest("[translations]\nlang = \"ja\"\nsuffix = \"-ja\"\n");
     let other = format!("{DOC_JA_NEW}手直し。\n");
     let path = fx.record("gone", DOC_NEW, &other);
     kept(&fx, &path, &other);

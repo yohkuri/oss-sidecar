@@ -1772,9 +1772,11 @@ same path (see [Connection per agent](#connection-per-agent)).
   records, and `--disable plugins` keeps it from syncing plugins over the
   network (measured). The hooks are unchecked, and `doctor --global` exits 2,
   when `codex` is not on `PATH`, cannot write its home, gives a config error,
-  answers one of the two requests with an error, or does not answer within 10
-  seconds. `app-server` is experimental, and the reply reflects a session
-  started without a profile.
+  answers `hooks/list` with an error, or does not answer within 10 seconds. When
+  only `experimentalFeature/list` gets an error, doctor reports each hook all
+  the same, and exits 2, since Codex runs none while the feature is off.
+  `app-server` is experimental, and the reply reflects a session started without
+  a profile.
 
 ## Modules
 
@@ -2084,16 +2086,16 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   `.untranslated`. Where the current branch's set has a file that no record
   holds as it is, it says to record it once it is right rather than to write it.
   Where one in another set changed so, it says to write one in the branch's own.
-  Beside a match in another set, it lists such a file of the current branch's
-  set as unrecorded. What it cannot read it reports as unreadable; a document
-  whose name is not UTF-8 leaves all the others unlisted. It lists the
-  candidates for `tr promote`, and what is unrecorded beside a match, only when
-  it read every record and translation it looked at, and the candidates only
-  while the sidecar takes translations (see Recording). The `tr` commands run in
-  a linked checkout, since the worktree's branch picks the set and its files are
-  the sources; `tr record` takes the worktree that holds the document it names
-  (see Recording). `doctor` reports how many documents of the worktree it runs
-  in are missing, stale or modified.
+  Where another set has a match with other content, it lists as unrecorded a
+  file of the current branch's set that was never recorded. What it cannot read
+  it reports as unreadable; a document whose name is not UTF-8 leaves all the
+  others unlisted. It lists the candidates for `tr promote` only when it read
+  every record, and every translation that a record names for the documents it
+  lists, and only when it knows that the sidecar takes translations (see
+  Recording). The `tr` commands run in a linked checkout, since the worktree's
+  branch picks the set and its files are the sources; `tr record` takes the
+  worktree that holds the document it names (see Recording). `doctor` reports
+  how many documents of the worktree it runs in are missing, stale or modified.
 - **Settings**: target language and file suffix in the manifest, for example
   `lang = "ja"` and `suffix = "-ja"`.
 

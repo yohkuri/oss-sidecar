@@ -49,8 +49,8 @@ struct Hook {
 
 #[derive(Debug, PartialEq)]
 pub struct Answer {
-    /// `features.hooks`, when Codex tells.
-    pub feature: Option<bool>,
+    /// `features.hooks`, when Codex tells, or the error it gave instead.
+    pub feature: Result<Option<bool>, String>,
     /// The hooks it loaded, whether it runs them or not.
     hooks: Vec<Hook>,
     pub warnings: Vec<String>,
@@ -97,18 +97,23 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         proc::Error::Timeout => format!("no answer within {} seconds", TIMEOUT.as_secs()),
         e => e.to_string(),
     })?;
+    let features = reply(&output.stdout, FEATURES).unwrap_or_default();
+    let on = || {
+        let mut features = features["result"]["data"].as_array()?.iter();
+        features.find(|feature| feature["name"] == "hooks")?["enabled"].as_bool()
+    };
+    let feature = match features.get("error") {
+        Some(error) => Err(format!("experimentalFeature/list: {}", message(error))),
+        None => Ok(on()),
+    };
     let Some(listed) = reply(&output.stdout, HOOKS) else {
+        feature?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         let why = format!("it exited {} without an answer: {stderr}", output.code);
         return Err(why.trim_end_matches([':', ' ', '\n']).to_owned());
     };
     if let Some(error) = listed.get("error") {
         return Err(format!("hooks/list: {}", message(error)));
-    }
-    let features = reply(&output.stdout, FEATURES);
-    // Else a feature that is off would pass for one that is on.
-    if let Some(error) = features.as_ref().and_then(|reply| reply.get("error")) {
-        return Err(format!("experimentalFeature/list: {}", message(error)));
     }
     let entry = &listed["result"]["data"][0];
     let texts = |key: &str| entry[key].as_array().into_iter().flatten().map(message);
@@ -126,10 +131,7 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         status: status(&hook["enabled"], &hook["trustStatus"]),
     });
     Ok(Answer {
-        feature: features.and_then(|reply| {
-            let mut features = reply["result"]["data"].as_array()?.iter();
-            features.find(|feature| feature["name"] == "hooks")?["enabled"].as_bool()
-        }),
+        feature,
         hooks: hooks.collect(),
         warnings: texts("warnings").collect(),
     })
@@ -214,7 +216,7 @@ done"#
             status: Status::Trusted,
         };
         let want = Answer {
-            feature: Some(true),
+            feature: Ok(Some(true)),
             hooks: vec![hook],
             warnings: vec!["w".into()],
         };
@@ -243,7 +245,7 @@ done"#
         let dir = TestDir::new();
         let bare = r#"echo '{"id":3,"result":{"data":[{"hooks":[]}]}}'"#;
         let want = Answer {
-            feature: None,
+            feature: Ok(None),
             hooks: Vec::new(),
             warnings: Vec::new(),
         };
@@ -264,8 +266,7 @@ done"#
                 "hooks/list: no such method",
             ),
             (
-                r#"echo '{"id":2,"error":{"code":-1,"message":"no such method"}}'
-                   echo '{"id":3,"result":{"data":[{"hooks":[]}]}}'"#,
+                r#"echo '{"id":2,"error":{"code":-1,"message":"no such method"}}'"#,
                 "experimentalFeature/list: no such method",
             ),
             (

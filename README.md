@@ -430,10 +430,10 @@ rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
 exists only for another version of the source, or in another language or with
 another suffix, and *modified* when it was edited after it was recorded. A file
 in the branch's own set that was never recorded is listed as *unrecorded* when
-another set has a match. A set holds one version of each translation, so a
-document can become stale on a branch that never touched it, once the default
-branch has a newer version and its translation; it matches again when the branch
-takes in that change.
+another set has a match with other content. A set holds one version of each
+translation, so a document can become stale on a branch that never touched it,
+once the default branch has a newer version and its translation; it matches
+again when the branch takes in that change.
 
 After merging a branch, run `tr promote` on the default branch, so its set holds
 the merged translations. Then delete the branch, run `git fetch --prune` so that
