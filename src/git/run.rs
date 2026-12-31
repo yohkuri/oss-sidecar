@@ -98,6 +98,14 @@ impl Call<'_> {
         check: false,
         ..Call::CHECKED
     };
+
+    /// This call, in the time given.
+    pub fn within(self, timeout: Duration) -> Self {
+        Call {
+            timeout: Some(timeout),
+            ..self
+        }
+    }
 }
 
 /// Why a Git command left no [`Output`] or text.
@@ -211,12 +219,7 @@ impl<'c> Git<'c> {
     /// it says yes, None when it says no. Any other exit is Git's failure,
     /// an error.
     pub fn ask<S: AsRef<OsStr>>(&self, args: &[S], cwd: &str) -> Result<Option<Output>, Error> {
-        let output = self.run(args, cwd, Call::UNCHECKED)?;
-        match output.code {
-            0 => Ok(Some(output)),
-            1 => Ok(None),
-            _ => Err(failed(args, &output)),
-        }
+        answer(args, self.run(args, cwd, Call::UNCHECKED)?)
     }
 
     /// Runs a command that looks something up and may fail in any way when
@@ -253,6 +256,17 @@ impl<'c> Git<'c> {
         output.map(|output| stdout_text(output.stdout)).transpose()
     }
 
+    /// [`Git::ask_text`] in the time given.
+    pub fn ask_text_within<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        cwd: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, Error> {
+        let output = answer(args, self.run(args, cwd, Call::UNCHECKED.within(timeout))?)?;
+        output.map(|output| stdout_text(output.stdout)).transpose()
+    }
+
     /// Git's stdout as text, without the line feeds that end it.
     pub fn out<S: AsRef<OsStr>>(
         &self,
@@ -261,6 +275,15 @@ impl<'c> Git<'c> {
         call: Call<'_>,
     ) -> Result<String, Error> {
         stdout_text(self.run(args, cwd, call)?.stdout)
+    }
+}
+
+/// What a command that answers no by exiting with 1 said.
+fn answer<S: AsRef<OsStr>>(args: &[S], output: Output) -> Result<Option<Output>, Error> {
+    match output.code {
+        0 => Ok(Some(output)),
+        1 => Ok(None),
+        _ => Err(failed(args, &output)),
     }
 }
 

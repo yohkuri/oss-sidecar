@@ -8,8 +8,8 @@ use std::os::unix::fs::symlink;
 
 use serde_json::{Value, json};
 use support::hook::{
-    Fx, HANDOFF, Out, ROOMY, TRANSLATIONS, antigravity_context, line_for, payload, put_note, run,
-    trust,
+    FAIL_SYMBOLIC_REF, Fx, HANDOFF, Out, ROOMY, TRANSLATIONS, antigravity_context, line_for,
+    payload, put_note, run, trust,
 };
 use support::linked::{IDENTITY, put};
 
@@ -80,6 +80,38 @@ fn start_with_note(fx: &Fx) {
     fx.write_note(&fx.head());
     fx.commit_sidecar("note");
     claude(fx, "SessionStart");
+}
+
+/// This branch's note for `head`, rewritten by the session and committed.
+fn rewrite_note(fx: &Fx, head: &str) {
+    fx.write_note(head);
+    call(fx, "claude", "PostToolUse", write_payload(&fx.note()));
+    fx.commit_sidecar("rewritten");
+}
+
+/// This branch's note at HEAD with `text`, written by another and committed.
+fn theirs(fx: &Fx, text: &str) {
+    let head = fx.head();
+    put(
+        &fx.note(),
+        format!("branch: refs/heads/main\nhead: {head}\n\n{text}\n"),
+    );
+    fx.commit_sidecar(text);
+}
+
+/// Stop tells that this branch's note is stale.
+fn assert_told_stale(fx: &Fx) {
+    let notices = claude(fx, "Stop").notices();
+    assert!(notices.contains("note for main is stale"), "{notices}");
+}
+
+/// What tells that another changed this branch's note.
+fn changed_note(fx: &Fx) -> String {
+    format!(
+        "oss-sidecar: the handoff note {} changed since this session last read or wrote it; \
+         re-read it before rewriting it.",
+        fx.note()
+    )
 }
 
 fn switch(fx: &Fx, args: &[&str]) {
@@ -471,27 +503,22 @@ fn a_detached_head_makes_every_note_another() {
 fn a_note_changed_by_another_session_is_told_once() {
     let fx = Fx::new();
     start_with_note(&fx);
-    put(
-        &fx.note(),
-        format!(
-            "branch: refs/heads/main\nhead: {}\n\n## Next\n\n- theirs\n",
-            fx.head()
-        ),
-    );
-    fx.commit_sidecar("theirs");
+    theirs(&fx, "one");
     let out = claude(&fx, "Stop");
     // Never a decision or context at Stop.
     let keys: Vec<_> = out.json.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["systemMessage"]);
-    let want = format!(
-        "oss-sidecar: the handoff note {} changed since this session last read or wrote it; \
-         re-read it before rewriting it.",
-        fx.note()
-    );
+    let want = changed_note(&fx);
     assert_eq!(out.notices(), want);
     assert_eq!(claude(&fx, "Stop").json, json!({}));
-    // The model hears it with the next prompt, once.
-    assert_eq!(claude(&fx, "UserPromptSubmit").context(), [want]);
+    // The model hears it with the next prompt that a turn ends for, once.
+    for _ in 0..2 {
+        assert_eq!(
+            claude(&fx, "UserPromptSubmit").context(),
+            [changed_note(&fx)]
+        );
+    }
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
     assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
 }
 
@@ -517,13 +544,15 @@ fn the_next_turn_hears_how_the_note_is_by_then() {
     let fx = Fx::new();
     start_with_note(&fx);
     commit_checkout(&fx, "a.txt");
-    let notices = claude(&fx, "Stop").notices();
-    assert!(notices.contains("note for main is stale"), "{notices}");
+    assert_told_stale(&fx);
     // Another session wrote it meanwhile.
     fx.write_note(&fx.head());
     let context = claude(&fx, "UserPromptSubmit").context();
-    assert_eq!(context, [line_for(&fx.note(), "fresh")]);
-    assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
+    assert_eq!(context, [changed_note(&fx), line_for(&fx.note(), "fresh")]);
+    assert_eq!(
+        claude(&fx, "UserPromptSubmit").context(),
+        [changed_note(&fx)]
+    );
 }
 
 #[test]
@@ -547,16 +576,73 @@ fn a_new_commit_makes_the_note_stale_until_rewritten() {
     let fx = Fx::new();
     start_with_note(&fx);
     commit_checkout(&fx, "a.txt");
-    let notices = claude(&fx, "Stop").notices();
-    assert!(
-        notices.contains("the handoff note for main is stale"),
-        "{notices}"
-    );
+    assert_told_stale(&fx);
     // Rewritten by this session: nothing more to say.
-    fx.write_note(&fx.head());
-    call(&fx, "claude", "PostToolUse", write_payload(&fx.note()));
-    fx.commit_sidecar("rewritten");
+    rewrite_note(&fx, &fx.head());
     put(&fx.at("foo/b.txt"), "b\n");
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+}
+
+#[test]
+fn a_return_to_the_start_makes_a_rewritten_note_stale() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    commit_checkout(&fx, "a.txt");
+    rewrite_note(&fx, &fx.head());
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    fx.git(&["-C", "foo", "reset", "-q", "--soft", "HEAD~1"]);
+    assert_told_stale(&fx);
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context, [line_for(&fx.note(), "stale")]);
+}
+
+#[test]
+fn each_return_to_the_start_is_told() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    let a = fx.head();
+    commit_checkout(&fx, "a.txt");
+    let b = fx.head();
+    rewrite_note(&fx, &b);
+    for _ in 0..2 {
+        fx.git(&["-C", "foo", "reset", "-q", "--soft", &b]);
+        assert_eq!(claude(&fx, "Stop").json, json!({}));
+        fx.git(&["-C", "foo", "reset", "-q", "--soft", &a]);
+        assert_told_stale(&fx);
+    }
+}
+
+#[test]
+fn a_missing_note_is_told_once_though_another_is_fresh() {
+    let fx = Fx::new();
+    fx.git(&["-C", "foo", "branch", "topic"]);
+    start_with_note(&fx);
+    commit_checkout(&fx, "a.txt");
+    rewrite_note(&fx, &fx.head());
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        switch(&fx, &["topic"]);
+        told.push(claude(&fx, "Stop").notices());
+        switch(&fx, &["main"]);
+        assert_eq!(claude(&fx, "Stop").json, json!({}));
+    }
+    assert!(told[0].contains("note for topic is missing"), "{told:?}");
+    assert_eq!(told[1], "");
+}
+
+#[test]
+fn a_note_made_stale_where_it_was_fresh_is_told() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    let a = fx.head();
+    commit_checkout(&fx, "a.txt");
+    rewrite_note(&fx, &fx.head());
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    // The start did not move to where the note was fresh.
+    rewrite_note(&fx, &a);
+    assert_told_stale(&fx);
     assert_eq!(claude(&fx, "Stop").json, json!({}));
 }
 
@@ -568,7 +654,10 @@ fn uncommitted_changes_are_told_when_they_change() {
     let out = claude(&fx, "Stop");
     assert_eq!(
         out.notices(),
-        format!("oss-sidecar: the sidecar {store} has uncommitted changes: draft.md.")
+        format!(
+            "oss-sidecar: when a turn was about to end, the sidecar {store} had uncommitted changes: \
+             draft.md."
+        )
     );
     // The same path and state.
     draft(&fx, "y\n");
@@ -606,14 +695,7 @@ fn antigravity_hears_stop_notices_at_the_next_turn_even_after_a_continued_one() 
 fn a_note_changed_before_a_compaction_is_told_all_the_same() {
     let fx = Fx::new();
     start_with_note(&fx);
-    let theirs = |text: &str| {
-        put(
-            &fx.note(),
-            format!("branch: refs/heads/main\nhead: {}\n\n{text}\n", fx.head()),
-        );
-        fx.commit_sidecar(text);
-    };
-    theirs("one");
+    theirs(&fx, "one");
     claude(&fx, "SessionStart");
     let changed = "changed since this session last read or wrote it";
     let notices = claude(&fx, "Stop").notices();
@@ -621,11 +703,10 @@ fn a_note_changed_before_a_compaction_is_told_all_the_same() {
     // Nor does a turn on another branch in between lose it.
     switch(&fx, &["-b", "topic"]);
     claude(&fx, "UserPromptSubmit");
-    theirs("two");
+    theirs(&fx, "two");
     switch(&fx, &["main"]);
-    claude(&fx, "UserPromptSubmit");
-    let notices = claude(&fx, "Stop").notices();
-    assert!(notices.contains(changed), "{notices}");
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert!(context.contains(&changed_note(&fx)), "{context:?}");
     assert_eq!(claude(&fx, "Stop").json, json!({}));
 }
 
@@ -636,11 +717,7 @@ fn a_session_start_again_keeps_the_start() {
     commit_checkout(&fx, "a.txt");
     // As after compaction.
     claude(&fx, "SessionStart");
-    let notices = claude(&fx, "Stop").notices();
-    assert!(
-        notices.contains("the handoff note for main is stale"),
-        "{notices}"
-    );
+    assert_told_stale(&fx);
 }
 
 #[test]
@@ -740,6 +817,172 @@ fn a_branch_change_is_told_once_at_the_next_prompt() {
     let context = claude(&fx, "UserPromptSubmit").context();
     assert_eq!(context, [line_for(&fx.note_at("topic.md"), "missing")]);
     assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
+}
+
+#[test]
+fn a_changed_note_is_told_until_a_turn_ends() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    theirs(&fx, "one");
+    for _ in 0..2 {
+        assert_eq!(
+            claude(&fx, "UserPromptSubmit").context(),
+            [changed_note(&fx)]
+        );
+    }
+    // Told already.
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
+    // Another change in the turn.
+    theirs(&fx, "two");
+    assert_eq!(
+        claude(&fx, "UserPromptSubmit").context(),
+        [changed_note(&fx)]
+    );
+    theirs(&fx, "three");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    // Once, though Stop told of an earlier change.
+    theirs(&fx, "four");
+    assert_eq!(
+        claude(&fx, "UserPromptSubmit").context(),
+        [changed_note(&fx)]
+    );
+}
+
+/// This branch's note and that of `topic`, a branch at HEAD, and a session that
+/// saw both.
+fn two_branches() -> Fx {
+    let fx = Fx::new();
+    fx.git(&["-C", "foo", "branch", "topic"]);
+    topic_note(&fx);
+    start_with_note(&fx);
+    switch(&fx, &["topic"]);
+    claude(&fx, "UserPromptSubmit");
+    switch(&fx, &["main"]);
+    claude(&fx, "UserPromptSubmit");
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    fx
+}
+
+#[test]
+fn a_changed_note_told_at_a_prompt_taken_back_is_told_after_a_switch() {
+    let fx = two_branches();
+    theirs(&fx, "one");
+    assert_eq!(
+        claude(&fx, "UserPromptSubmit").context(),
+        [changed_note(&fx)]
+    );
+    // Taken back, and sent again on the other branch.
+    switch(&fx, &["topic"]);
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context, [line_for(&fx.note_at("topic.md"), "fresh")]);
+    switch(&fx, &["main"]);
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+}
+
+#[test]
+fn a_changed_note_is_told_once_though_the_turn_ends_elsewhere() {
+    for (args, writes) in [
+        (&["topic"][..], false),
+        (&["topic"], true),
+        (&["--detach"], false),
+    ] {
+        let fx = two_branches();
+        theirs(&fx, "one");
+        assert_eq!(
+            claude(&fx, "UserPromptSubmit").context(),
+            [changed_note(&fx)]
+        );
+        switch(&fx, args);
+        if writes {
+            call(
+                &fx,
+                "claude",
+                "PostToolUse",
+                write_payload(&topic_note(&fx)),
+            );
+        }
+        assert_eq!(claude(&fx, "Stop").json, json!({}));
+        claude(&fx, "UserPromptSubmit");
+        switch(&fx, &["main"]);
+        let context = claude(&fx, "UserPromptSubmit").context();
+        assert_eq!(context, [line_for(&fx.note(), "fresh")], "{args:?}");
+    }
+}
+
+#[test]
+fn stop_tells_of_a_changed_note_once_though_a_turn_started_elsewhere() {
+    let fx = Fx::new();
+    fx.git(&["-C", "foo", "branch", "topic"]);
+    topic_note(&fx);
+    start_with_note(&fx);
+    theirs(&fx, "one");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    switch(&fx, &["topic"]);
+    claude(&fx, "UserPromptSubmit");
+    switch(&fx, &["main"]);
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context[0], changed_note(&fx));
+}
+
+#[test]
+fn a_write_over_a_change_that_only_stop_told_of_is_told() {
+    let undone = "check that the write did not undo that change.";
+    let fx = Fx::new();
+    start_with_note(&fx);
+    theirs(&fx, "one");
+    // The turn goes on after it, for another hook.
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    fx.write_note(&fx.head());
+    let write = || call(&fx, "claude", "PostToolUse", write_payload(&fx.note()));
+    let out = write();
+    assert!(out.context().concat().contains(undone), "{:?}", out.json);
+    assert!(out.notices().contains(undone), "{:?}", out.json);
+    assert!(!write().notices().contains(undone));
+    fx.commit_sidecar("mine");
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
+    // Not once the start of a turn told the model.
+    theirs(&fx, "two");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    claude(&fx, "UserPromptSubmit");
+    fx.write_note(&fx.head());
+    assert!(!write().notices().contains(undone));
+}
+
+#[test]
+fn antigravity_hears_of_a_write_over_a_change_at_the_next_call() {
+    let fx = Fx::new();
+    fx.write_note(&fx.head());
+    fx.commit_sidecar("note");
+    call(&fx, "antigravity", "SessionStart", json!({}));
+    invocation(&fx, 0);
+    theirs(&fx, "one");
+    let stop = json!({"terminationReason": "NO_TOOL_CALL", "executionNum": 0});
+    call(&fx, "antigravity", "Stop", stop);
+    fx.write_note(&fx.head());
+    let write = antigravity_write(&fx.note());
+    call(&fx, "antigravity", "PostToolUse", write);
+    let context = antigravity_context(&invocation(&fx, 1));
+    assert!(context.contains("did not undo that change"), "{context}");
+}
+
+#[test]
+fn a_note_put_back_over_the_sessions_own_is_told() {
+    let fx = Fx::new();
+    start_with_note(&fx);
+    theirs(&fx, "one");
+    // By Stop, and by the start of the turn.
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    claude(&fx, "UserPromptSubmit");
+    rewrite_note(&fx, &fx.head());
+    theirs(&fx, "one");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    assert_eq!(
+        claude(&fx, "UserPromptSubmit").context(),
+        [changed_note(&fx)]
+    );
 }
 
 #[test]
@@ -1065,13 +1308,19 @@ fn track(fx: &Fx, cwd: &str) {
     fx.git(&["-C", cwd, "add", "-f", ".codex/config.toml"]);
 }
 
+/// A checkout that Codex trusts and that tracks its `.codex/`.
+fn tracked_foo() -> Fx {
+    let fx = Fx::new();
+    trust(&fx, &fx.at("foo"), "");
+    track(&fx, &fx.at("foo"));
+    fx
+}
+
 #[test]
 fn a_check_that_fails_keeps_what_was_told() {
     for broken in ["projects = [\n", "projects = []\n"] {
-        let fx = Fx::new();
+        let fx = tracked_foo();
         let foo = fx.at("foo");
-        trust(&fx, &foo, "");
-        track(&fx, &foo);
         assert_eq!(tracked(&fx, &foo, "SessionStart").len(), 1);
         let config = fx.at("home/.codex/config.toml");
         let good = fx.read("home/.codex/config.toml");
@@ -1085,15 +1334,87 @@ fn a_check_that_fails_keeps_what_was_told() {
 
 #[test]
 fn a_warning_that_cleared_is_told_again_at_stop() {
-    let fx = Fx::new();
+    let fx = tracked_foo();
     let foo = fx.at("foo");
-    trust(&fx, &foo, "");
-    track(&fx, &foo);
     assert_eq!(tracked(&fx, &foo, "SessionStart").len(), 1);
     fx.git(&["-C", "foo", "rm", "-q", "--cached", ".codex/config.toml"]);
     assert_eq!(tracked(&fx, &foo, "SessionStart"), Vec::<String>::new());
     track(&fx, &foo);
     assert_eq!(tracked(&fx, &foo, "Stop").len(), 1);
+}
+
+#[test]
+fn a_tracked_codex_is_warned_of_when_git_names_no_branch() {
+    // With the handoff, Stop asks for the branch too, and so fails later.
+    for handoff in [false, true] {
+        let fx = tracked_foo();
+        if !handoff {
+            fx.manifest(1, "");
+        }
+        let out = claude_with(&fx, "Stop", FAIL_SYMBOLIC_REF, ROOMY);
+        let told = out.tracked_warnings();
+        assert_eq!(told.len(), 1, "{handoff} {told:?}");
+        assert!(told[0].contains("the current branch tracks"), "{told:?}");
+        assert_eq!(out.notices().contains("the hook failed ("), handoff);
+    }
+}
+
+#[test]
+fn a_tracked_codex_is_warned_of_when_the_branch_name_is_slow() {
+    let first = "case \"$*\" in *symbolic-ref*) /bin/sleep 20;; esac";
+    for event in ["SessionStart", "Stop"] {
+        let fx = tracked_foo();
+        fx.manifest(1, "");
+        let told = claude_with(&fx, event, first, "4000").tracked_warnings();
+        assert_eq!(told.len(), 1, "{event} {told:?}");
+    }
+}
+
+#[test]
+fn a_tracked_codex_is_warned_of_when_the_save_fails() {
+    let fx = Fx::new();
+    if fx.as_root() {
+        return;
+    }
+    let foo = fx.at("foo");
+    trust(&fx, &foo, "");
+    claude(&fx, "SessionStart");
+    track(&fx, &foo);
+    // Of which a repair tells too.
+    put(&fx.at("foo/.codex/a.toml"), "");
+    let sessions = "foo-local/.state/sessions";
+    fx.chmod(sessions, 0o500);
+    let out = claude(&fx, "Stop");
+    fx.chmod(sessions, 0o700);
+    assert!(
+        out.notices().contains("the hook failed ("),
+        "{:?}",
+        out.json
+    );
+    assert_eq!(out.tracked_warnings().len(), 1, "{:?}", out.json);
+    assert!(
+        out.notices().contains("is the project's by now"),
+        "{:?}",
+        out.json
+    );
+    // Nothing was kept, so it is told again.
+    assert_eq!(tracked(&fx, &foo, "Stop").len(), 1);
+}
+
+#[test]
+fn a_tracked_codex_in_a_bisect_is_not_the_branchs() {
+    let fx = tracked_foo();
+    let foo = fx.at("foo");
+    fx.commit("track");
+    commit_checkout(&fx, "a.txt");
+    commit_checkout(&fx, "b.txt");
+    assert!(tracked(&fx, &foo, "SessionStart")[0].contains("the branch main"));
+    fx.git(&["-C", "foo", "bisect", "start", "HEAD", "HEAD~2"]);
+    let told = tracked(&fx, &foo, "Stop");
+    assert!(
+        told.len() == 1 && told[0].contains("the detached HEAD"),
+        "{told:?}"
+    );
 }
 
 #[test]
@@ -1113,7 +1434,7 @@ fn antigravity_hears_of_a_tracked_codex_at_its_next_turn() {
         call(&fx, "antigravity", "Stop", stop);
         let context = antigravity_context(&invocation(&fx, 0));
         assert!(
-            context.contains("the current branch tracks"),
+            context.contains("the branch main tracks"),
             "{before_start}: {context}"
         );
     }
@@ -1142,7 +1463,20 @@ fn stop_warns_after_a_branch_switch_once() {
     assert_eq!(tracked(&fx, &wt, "SessionStart").len(), 1);
     fx.git(&["-C", &wt, "switch", "-q", "-c", "plain", "main"]);
     assert_eq!(tracked(&fx, &wt, "Stop"), Vec::<String>::new());
-    fx.git(&["-C", &wt, "switch", "-q", "foo-wt"]);
-    assert_eq!(tracked(&fx, &wt, "Stop").len(), 1);
-    assert_eq!(tracked(&fx, &wt, "Stop"), Vec::<String>::new());
+    // Each that tracks one, whichever was told of before.
+    for (args, at) in [
+        (&["foo-wt"][..], "the branch foo-wt"),
+        (&["-c", "other"], "the branch other"),
+        (&["--detach"], "the detached HEAD"),
+        (&["foo-wt"], "the branch foo-wt"),
+    ] {
+        fx.git(&[&["-C", &wt, "switch", "-q"], args].concat());
+        let told = tracked(&fx, &wt, "Stop");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains(&format!("{at} tracks {wt}/.codex/")),
+            "{told:?}"
+        );
+        assert_eq!(tracked(&fx, &wt, "Stop"), Vec::<String>::new());
+    }
 }

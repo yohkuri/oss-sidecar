@@ -25,7 +25,7 @@ use crate::approval::{self, BEFORE_STOP, OWN, SCRIPTS};
 use crate::base::digest::Digester;
 use crate::base::posix_path::{basename, isabs, join};
 use crate::fsx::{self, Component, Dir, FileType, Found, Mode};
-use crate::git::{Git, git_dir_from_marker};
+use crate::git::{self, Git, git_dir_from_marker};
 use crate::ownership::CHECK_PATH;
 use crate::rt::script::{self, End, Streams};
 
@@ -347,7 +347,7 @@ fn look(git: &Git, runner: &Runner) -> Option<Look> {
     };
     add(&changes.raw);
     for path in changes.paths.iter().chain(&changes.unmerged) {
-        add(&file(&runner.top, path, until)?);
+        add(&file(git, &runner.top, path, until)?);
     }
     Some(Look {
         head: changes.head,
@@ -357,8 +357,9 @@ fn look(git: &Git, runner: &Runner) -> Option<Look> {
 
 /// What tells whether the file at `path` below `top` changed: what it is, and
 /// what it holds. One that cannot be read counts as it is, since the script
-/// cannot read it either. None when `until` comes first.
-fn file(top: &str, path: &str, until: Instant) -> Option<String> {
+/// cannot read it either. None when `until` comes first, or Git does not say
+/// where a submodule is.
+fn file(git: &Git, top: &str, path: &str, until: Instant) -> Option<String> {
     Some(match fsx::open_regular(top, path) {
         Ok(Found::File(file)) => {
             let mode = fsx::fstat(&file).ok()?.mode().as_raw_mode();
@@ -381,6 +382,13 @@ fn file(top: &str, path: &str, until: Instant) -> Option<String> {
             let path = join(top, path);
             match fsx::path_kind(&path) {
                 Ok(Some(FileType::Symlink)) => format!("to {:?}", std::fs::read_link(&path)),
+                // A submodule, by its commit: Git says only that it is another.
+                // With a slash, it is a repository that is not tracked.
+                Ok(Some(FileType::Directory)) if !path.ends_with('/') => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    let call = git::Call::CHECKED.within(left);
+                    git.out(&["rev-parse", "HEAD"], &path, call).ok()?
+                }
                 kind => format!("{kind:?}"),
             }
         }

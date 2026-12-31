@@ -1509,3 +1509,54 @@ fn scripts_that_cannot_be_looked_for_are_told() {
     }
     assert_eq!(runs(&fx), 0);
 }
+
+#[test]
+fn a_submodule_counts_by_its_commit() {
+    let fx = approved_as("before-stop", CHECK);
+    let commit_in = |dir: &str| {
+        let args = ["-C", dir, "commit", "-q", "--allow-empty", "-m", "x"];
+        fx.git(&[&IDENTITY[..], &args].concat());
+    };
+    // One is in the index, and one lies untracked.
+    for dir in ["foo/sub", "foo/nested"] {
+        fx.git(&["init", "-q", dir]);
+        commit_in(dir);
+    }
+    let quiet = "advice.addEmbeddedRepo=false";
+    fx.git(&["-C", "foo", "-c", quiet, "add", "sub"]);
+    fx.commit("sub");
+    // To another than the index has, and from there to a third.
+    for n in 1..=2 {
+        commit_in("foo/sub");
+        for text in ["x", "y"] {
+            put(&fx.at("foo/sub/new"), text);
+            commit_in("foo/nested");
+            says_nothing(&stop(&fx, "claude", false));
+            assert_eq!(runs(&fx), n);
+        }
+    }
+}
+
+#[test]
+fn a_submodule_that_git_does_not_read_is_checked_each_time() {
+    let fx = approved_as("before-stop", CHECK);
+    fx.git(&["init", "-q", "foo/sub"]);
+    let commit = ["-C", "foo/sub", "commit", "-q", "--allow-empty", "-m", "x"];
+    let commit = [&IDENTITY[..], &commit].concat();
+    fx.git(&commit);
+    let quiet = "advice.addEmbeddedRepo=false";
+    fx.git(&["-C", "foo", "-c", quiet, "add", "sub"]);
+    fx.commit("sub");
+    fx.git(&commit);
+    fx.git(&[
+        "-C",
+        "foo/sub",
+        "config",
+        "core.worktree",
+        "/nonexistent/sub",
+    ]);
+    for n in 1..=2 {
+        says_nothing(&stop(&fx, "claude", false));
+        assert_eq!(runs(&fx), n);
+    }
+}

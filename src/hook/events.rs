@@ -6,11 +6,11 @@
 //! `.codex/` ([`super::repair`]); and at Stop, a current branch that tracks
 //! `.codex/` where Codex trusts the checkout.
 //!
-//! Stop holds its notices for the next turn, and a write's notices that
-//! reach no model now wait for the next call. Handoff checks only ever give
-//! notices; only the translations module continues a turn. See "handoff"
-//! and "translations" under Modules, and "Deadlines and failures" and
-//! "Event mapping" in docs/design.md.
+//! Stop holds its notices for the next turn, but for those of the note, and a
+//! write's notices that reach no model now wait for the next call. Handoff
+//! checks only ever give notices; only the translations module continues a
+//! turn. See "handoff" and "translations" under Modules, and "Deadlines and
+//! failures" and "Event mapping" in docs/design.md.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -97,13 +97,12 @@ pub(super) fn run(
             .transpose()?;
         repair::codex_drifted(top, store.as_deref())
     };
-    let mut notes = handoff::written_notes(&written, &found.linked)?;
     let root = realpath(top)?;
-    let (mut docs, mut set_files) = if written.is_empty() {
-        Default::default()
-    } else {
-        translations::written_paths(&written, &root, &found.linked)?
-    };
+    let (mut notes, mut docs, mut set_files) = (Vec::new(), Vec::new(), Vec::new());
+    if !written.is_empty() {
+        notes = handoff::written_notes(&written, &found.linked)?;
+        (docs, set_files) = translations::written_paths(&written, &root, &found.linked)?;
+    }
     let documents = !docs.is_empty() || !set_files.is_empty();
     if post_tool && !drifted && notes.is_empty() && !(documents && translations_on(&found.linked)) {
         // Neither a watched write nor a repair: no link check.
@@ -148,10 +147,12 @@ pub(super) fn run(
     } else {
         None
     };
+    // All of it, unless the session's state is saved and says what was told.
+    let before = call.notices.len();
+    let all = problems.iter().chain(&tracked).flatten();
+    call.notices.extend(all.cloned());
+    call.publish();
     if !session::state_usable(git, store)? {
-        // Without state, told each time.
-        call.notices.extend(problems.into_iter().flatten());
-        call.notices.extend(tracked.into_iter().flatten());
         return Ok(());
     }
     // Before the state's lock, and bounded, so that the turn's other
@@ -191,14 +192,17 @@ pub(super) fn run(
             // every turn, so one that cleared is told again later.
             notices.extend(session::fresh_notices(state, repair::TOLD, top, problems));
         }
-        given = Some(call.give_saved(context, notices, block));
+        let all = call.notices.split_off(before);
+        given = Some((call.give_saved(context, notices, block), all));
         Ok(())
     });
     if saved.is_err()
-        && let Some(given) = given
+        && let Some((given, all)) = given
     {
         // Also at a deadline that comes while the failure is logged.
         call.take_back(given);
+        call.notices.extend(all);
+        call.publish();
     }
     saved
 }
@@ -210,6 +214,14 @@ pub(super) fn run(
 /// this early read.
 fn translations_on(linked: &str) -> bool {
     isabs(linked) && manifest::load(linked).is_ok_and(|found| found.translations.is_some())
+}
+
+/// What tells that the note at `path` is no longer as the session last saw it.
+fn changed_note(path: &str) -> String {
+    format!(
+        "{PREFIX}the handoff note {path} changed since this session last read or wrote it; \
+         re-read it before rewriting it."
+    )
 }
 
 /// A call in the worktree `top`, whose real path is `root` and whose link
@@ -231,9 +243,9 @@ impl Event<'_> {
     /// `docs` and the files `set_files` in translation sets: remembers the
     /// version of this branch's note and the digest each write to a public
     /// document left, and tells of what the lint finds in this branch's note,
-    /// of the notes of other branches and of what keeps a translation from
-    /// being recorded, now or, where the model hears nothing now, at the next
-    /// call.
+    /// of a change that the write to it may have undone, of the notes of other
+    /// branches and of what keeps a translation from being recorded, now or,
+    /// where the model hears nothing now, at the next call.
     fn after_write(
         &self,
         state: &mut State,
@@ -295,6 +307,12 @@ impl Event<'_> {
         if let Told::Branch { note, .. } = &told
             && wrote_current
         {
+            if handoff::wrote_over_change(state, note) {
+                messages.push(format!(
+                    "{PREFIX}the handoff note {note} had changed since this session last read or \
+                     wrote it, before this write; check that the write did not undo that change."
+                ));
+            }
             handoff::remember_version(state, note);
             if let Handoff::On(settings) = self.handoff {
                 let mut report = Report::new();
@@ -313,11 +331,11 @@ impl Event<'_> {
         Ok(messages)
     }
 
-    /// At Stop: the tracked `.codex/` when its warning is new, the note's
-    /// freshness, the sidecar's uncommitted changes and the translations of
-    /// the documents the session wrote, held for the next turn too, but for
-    /// the freshness and what the turn went on for; and why the turn goes
-    /// on, if it does.
+    /// At Stop: the tracked `.codex/` when its warning is new, how the note
+    /// is, the sidecar's uncommitted changes and the translations of the
+    /// documents the session wrote, held for the next turn too, but for the
+    /// note and what the turn went on for; and why the turn goes on, if it
+    /// does.
     fn stop(
         &self,
         state: &mut State,
@@ -327,11 +345,10 @@ impl Event<'_> {
             Some(tracked) => session::fresh_notices(state, TRACKED_TOLD, self.top, tracked),
             None => Vec::new(),
         };
-        let (note, changed) = match self.handoff {
+        let note = match self.handoff {
             Handoff::On(_) => self.handoff_at_stop(state)?,
-            _ => (None, None),
+            _ => Vec::new(),
         };
-        notices.extend(changed);
         notices.extend(self.uncommitted(state)?);
         // Last, so that the documents are read as close to the decision as
         // can be.
@@ -355,21 +372,23 @@ impl Event<'_> {
         Ok((notices, stopped.reason))
     }
 
-    /// When the branch or HEAD changed since the session started, a note
-    /// that is missing or stale, once for each branch, HEAD and verdict,
-    /// for the user alone: the next turn's context tells the model how the
-    /// note is by then. And a note that changed since the session last read
-    /// or wrote it, for both.
-    fn handoff_at_stop(&self, state: &mut State) -> Result<(Option<String>, Option<String>)> {
+    /// When the branch or HEAD is not where the session started, or a Stop
+    /// found the note fresh elsewhere, a note that is missing or stale, once
+    /// for each branch, HEAD and verdict, for the user alone: the next turn's
+    /// context tells the model how the note is by then. And a note that
+    /// changed since the session last read or wrote it, unless the start of the
+    /// turn told of it, for the user alone too.
+    fn handoff_at_stop(&self, state: &mut State) -> Result<Vec<String>> {
+        handoff::settle_told(state, true);
         let Told::Branch {
             full_ref,
             note: path,
         } = Told::current(self.git, self.store, self.top)?
         else {
             // The next turn's context says HEAD is detached.
-            return Ok((None, None));
+            return Ok(Vec::new());
         };
-        let mut note = None;
+        let mut notices = Vec::new();
         let head = handoff::head_snapshot(self.git, self.top)?;
         let moved = handoff::start_point(state).map(|start| {
             start[0] != full_ref.as_str()
@@ -379,29 +398,36 @@ impl Event<'_> {
             None => handoff::remember_start(state, Some(&full_ref), || Ok(head))?,
             Some(false) => {}
             Some(true) => {
-                let found = handoff::verdict(&path, &full_ref, || Ok(head.clone()))?;
-                if matches!(found, Verdict::Missing | Verdict::Stale) {
-                    let key = json!([full_ref, head, found.as_str()]);
-                    if state.get("noticed") != Some(&key) {
-                        note = Some(format!(
-                            "{PREFIX}the branch or HEAD changed in this session, and the \
-                             handoff note for {} is {}: {path}.",
-                            handoff::branch_name(&full_ref),
-                            found.as_str()
-                        ));
-                        state.insert("noticed".into(), key);
-                        handoff::forget_note(state);
+                match handoff::verdict(&path, &full_ref, || Ok(head.clone()))? {
+                    Verdict::Fresh => {
+                        // From now on, a stale note counts wherever HEAD is,
+                        // also where the session started.
+                        handoff::leave_start(state);
+                        if state.get("noticed").is_some_and(|key| key[0] == full_ref) {
+                            state.remove("noticed");
+                        }
                     }
+                    found @ (Verdict::Missing | Verdict::Stale) => {
+                        let key = json!([full_ref, head, found.as_str()]);
+                        if state.get("noticed") != Some(&key) {
+                            notices.push(format!(
+                                "{PREFIX}the branch or HEAD changed in this session, and the \
+                                 handoff note for {} is {}: {path}.",
+                                handoff::branch_name(&full_ref),
+                                found.as_str()
+                            ));
+                            state.insert("noticed".into(), key);
+                            handoff::forget_note(state);
+                        }
+                    }
+                    Verdict::Unknown => {}
                 }
             }
         }
-        let changed = handoff::update_seen_version(state, &path).then(|| {
-            format!(
-                "{PREFIX}the handoff note {path} changed since this session last read or wrote \
-                 it; re-read it before rewriting it."
-            )
-        });
-        Ok((note, changed))
+        if handoff::changed_at_stop(state, &path) {
+            notices.push(changed_note(&path));
+        }
+        Ok(notices)
     }
 
     /// A notice when the sidecar's uncommitted changes, by path and state,
@@ -413,10 +439,7 @@ impl Event<'_> {
             return Ok(Vec::new());
         };
         let args = ["status", "--porcelain", "-z", "--untracked-files=all"];
-        let call = GitCall {
-            timeout: Some(timeout),
-            ..GitCall::UNCHECKED
-        };
+        let call = GitCall::UNCHECKED.within(timeout);
         let output = match self.git.run(&args, self.store, call) {
             Ok(output) if output.code == 0 => output,
             Ok(_) => return Ok(self.unknown_status(state, "failed")),
@@ -439,8 +462,10 @@ impl Event<'_> {
             more => format!(" and {more} more"),
         };
         let shown = paths[..shown].join(", ");
+        // The turn may go on, and they may be committed by the model's next one.
         Ok(vec![format!(
-            "{PREFIX}the sidecar {} has uncommitted changes: {shown}{more}.",
+            "{PREFIX}when a turn was about to end, the sidecar {} had uncommitted changes: \
+             {shown}{more}.",
             self.store
         )])
     }
@@ -460,8 +485,9 @@ impl Event<'_> {
     }
 
     /// The context of a call that is no tool call or Stop: what waits for
-    /// the next call, and at a turn's start, what waits for the next turn
-    /// and the branch's note when it differs from what the session was told.
+    /// the next call, and at a turn's start, what waits for the next turn,
+    /// that the branch's note changed since the session last read or wrote it,
+    /// and the note when it differs from what the session was told.
     fn next_context(&self, state: &mut State, turn_start: bool) -> Result<Vec<String>> {
         let mut context = take(state, NEXT_CALL);
         if !turn_start {
@@ -471,12 +497,21 @@ impl Event<'_> {
         if matches!(self.handoff, Handoff::Off) {
             return Ok(context);
         }
+        // Without a Stop since, the model may not have got what it was told.
+        handoff::settle_told(state, false);
         let told = Told::current(self.git, self.store, self.top)?;
         let (full_ref, note) = told.parts();
+        let checked = matches!(self.handoff, Handoff::On(_));
+        // Before a write of the turn makes that version the session's own.
+        if checked
+            && let Some(note) = note
+            && handoff::changed_at_turn_start(state, note)
+        {
+            context.push(changed_note(note));
+        }
         if handoff::was_told(state, full_ref, note) {
             return Ok(context);
         }
-        let checked = matches!(self.handoff, Handoff::On(_));
         let verdict = match &told {
             Told::Branch { full_ref, note } if checked => handoff::verdict(note, full_ref, || {
                 handoff::head_snapshot(self.git, self.top)

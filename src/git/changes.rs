@@ -24,7 +24,7 @@ pub struct Changes {
 
 impl Git<'_> {
     /// [`Changes`] of the worktree at `top`, among the paths `specs` match,
-    /// in the time given.
+    /// in the time given. Of a submodule, only another commit counts.
     pub fn changes(&self, top: &str, specs: &[&str], timeout: Duration) -> Result<Changes, Error> {
         let mut args = vec![
             "status",
@@ -33,14 +33,11 @@ impl Git<'_> {
             "--branch",
             "--no-ahead-behind",
             "--untracked-files=all",
+            "--ignore-submodules=dirty",
             "--",
         ];
         args.extend(specs);
-        let call = Call {
-            timeout: Some(timeout),
-            ..Call::CHECKED
-        };
-        let output = self.run(&args, top, call)?;
+        let output = self.run(&args, top, Call::CHECKED.within(timeout))?;
         let raw = decode(&output.stdout)?;
         let mut changes = Changes {
             head: None,
@@ -179,6 +176,26 @@ mod tests {
         );
         fx.setup(&["checkout", "-q", "--detach"]);
         assert!(git.changes(fx.path(), &["*.md"], LONG).unwrap().detached);
+    }
+
+    #[test]
+    fn a_submodule_changes_with_its_commit_alone() {
+        let fx = Fixture::repo_with_commit();
+        let sub = |args: &[&str]| fx.setup(&[&["-C", "sub"], &IDENTITY[..], args].concat());
+        fx.setup(&["init", "-q", "sub"]);
+        fs::write(fx.dir.at("sub/a"), "a").unwrap();
+        sub(&["add", "a"]);
+        sub(&["commit", "-q", "-m", "a"]);
+        fx.setup(&["-c", "advice.addEmbeddedRepo=false", "add", "sub"]);
+        fx.commit();
+        let changes = || fx.git().changes(fx.path(), &[], LONG).unwrap();
+        let clean = changes();
+        assert!(clean.paths.is_empty());
+        fs::write(fx.dir.at("sub/a"), "b").unwrap();
+        fs::write(fx.dir.at("sub/new"), "x").unwrap();
+        assert_eq!(changes(), clean);
+        sub(&["commit", "-q", "-a", "-m", "b"]);
+        assert_eq!(changes().paths, ["sub"]);
     }
 
     #[test]

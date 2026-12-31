@@ -845,12 +845,14 @@ where the two are the same.
   `.state/sessions/<agent>-<session id>.json`: the documents the session wrote
   with their digests, the notices given per turn, the changed Markdown files as
   the turn began, the branch and HEAD at its first SessionStart, which resume
-  and compaction run again, the branch and note it was last told, and what it
-  holds for the next turn. Each write takes an `flock` on that file and replaces
-  it by one rename. A context that carries held notices is ready before the
-  state that drops them is saved, so a deadline during the save gives them twice
-  rather than never. A hook writes into `.state/` only when it is ignored and
-  untracked in the sidecar, and a session's file only for a session id of
+  and compaction run again, or neither once Stop found the note fresh elsewhere,
+  the version of each note it last saw, those that Stop told you of and that the
+  start of the turn told the model of, the branch and note it was last told, and
+  what it holds for the next turn. Each write takes an `flock` on that file and
+  replaces it by one rename. A context that carries held notices is ready before
+  the state that drops them is saved, so a deadline during the save gives them
+  twice rather than never. A hook writes into `.state/` only when it is ignored
+  and untracked in the sidecar, and a session's file only for a session id of
   letters, digits, `-` and `_`, at most 128 of them; without that file, the
   notices that depend on it are not given. Where the sidecar does not ignore
   `.state/`, SessionStart says so in Claude Code and Codex, and so do `link` and
@@ -892,21 +894,26 @@ notices are also held for the next turn is under Blocking scope in
 modules are on, Stop also gives a notice when the sidecar's uncommitted changes,
 by path and status as `git status` lists them, differ from those at the
 session's previous such notice; a clean sidecar in between starts over, and a
-`git status` that fails is told once. One that no time is left for waits for the
+`git status` that fails is told once. The notice says that they were there when
+a turn was about to end, since the turn may go on after it, and they may be
+committed by the model's next one. One that no time is left for waits for the
 next Stop. Codex keeps `.git` read-only inside its writable roots, so a Codex
 session cannot commit the sidecar without approval (source).
 
 Context for the next turn, from UserPromptSubmit in Claude Code and Codex and
 from the turn's first PreInvocation in Antigravity, carries what the session
-holds for the model: notices from the previous turn's Stop, and, when the
-worktree's branch or note differs from what the session was last told, the
-current note's path and verdict. Otherwise it carries nothing. Where
-`[translations]` is set, the turn's start also keeps the base Stop compares with
-(see Blocking scope in [translations](#translations)); its `git status` and the
-digests run before the state's lock, only when the state can be used, and within
-a second and the call's budget, so a slow one costs the turn no other context.
-In a checkout of 50,000 tracked files, 5,000 of them Markdown, with four
-changed, it took about 50 ms with warm caches (measured by hand).
+holds for the model: notices from the previous turn's Stop; that the current
+note changed since the session last read or wrote it; and, when the worktree's
+branch or note differs from what the session was last told, the current note's
+path and verdict. Otherwise it carries nothing. Stop's notices and the note's
+path are given once, so a prompt taken back with Esc while the hooks run loses
+them for the model; Stop told you of its notices. Where `[translations]` is set,
+the turn's start also keeps the base Stop compares with (see Blocking scope in
+[translations](#translations)); its `git status` and the digests run before the
+state's lock, only when the state can be used, and within a second and the
+call's budget, so a slow one costs the turn no other context. In a checkout of
+50,000 tracked files, 5,000 of them Markdown, with four changed, it took about
+50 ms with warm caches (measured by hand).
 
 ### Project hooks
 
@@ -1008,15 +1015,16 @@ ends.
   last ran: HEAD and what `git status` prints, the content, permissions and
   target of each changed or untracked file, and the approved script. So a turn
   that changed nothing costs no check, whichever agent the last one passed for.
-  A commit, a pull and an edit of yours count as changes. What Git ignores and
-  what changes inside a submodule, or in another repository that lies untracked
-  in the worktree, do not. When asking Git and reading the changed files take
-  more than 5 seconds, or Git fails, the script runs and nothing is recorded, so
-  in a worktree where that is always so, it runs at every Stop. A failure is not
-  repeated either until something changes, unless another agent met it: a script
-  that wraps itself in `codex sandbox` can fail there alone. So once you mended
-  what is outside the worktree, such as a missing tool, the next change runs it
-  again.
+  A commit, a pull and an edit of yours count as changes. A submodule at another
+  commit than the index has counts by that commit, for which Git is asked once
+  more. What Git ignores and what else changes inside a submodule, or in another
+  repository that lies untracked in the worktree, do not. When asking Git and
+  reading the changed files take more than 5 seconds, or Git fails, the script
+  runs and nothing is recorded, so in a worktree where that is always so, it
+  runs at every Stop. A failure is not repeated either until something changes,
+  unless another agent met it: a script that wraps itself in `codex sandbox` can
+  fail there alone. So once you mended what is outside the worktree, such as a
+  missing tool, the next change runs it again.
 - **The record** of the last run is `oss-sidecar/before-stop.json` in the
   worktree's own Git directory: a digest of that state, taken before the script
   started, so that what changed meanwhile is checked at the next Stop, the
@@ -1275,10 +1283,16 @@ other keys, another root, `rules/`, a symlink, or any other file.
   of its own. The tool never overwrites a tracked file. The hook looks at
   session start, where Antigravity has no channel to tell you, and at Stop, so a
   branch switched within a turn is told once; Antigravity gets Stop's warning at
-  its next turn. It starts Git only where Codex trusts the checkout, apart from
-  the repair, which a file staged unchanged would not stir. It goes by the trust
-  of the worktree's root; a tracked `.codex/` below the root is left to
-  `doctor`, also where Codex loads it by the root's trust.
+  its next turn. The warning names the branch, so Stop also gives it after a
+  switch from one branch that tracks `.codex/` to another, whose `.codex/` may
+  differ. During a rebase or bisect that is the detached HEAD, not, as for a
+  note, the branch it started from. Where Git does not name the branch within a
+  second, the warning goes without the name, and may then be given again. A Stop
+  that fails later on still gives it. The hook starts Git only where Codex
+  trusts the checkout, apart from the repair, which a file staged unchanged
+  would not stir. It goes by the trust of the worktree's root; a tracked
+  `.codex/` below the root is left to `doctor`, also where Codex loads it by the
+  root's trust.
 - **`oss-sidecar codex`** checks `.codex/` before it starts Codex. It checks
   every `.codex/` from the checkout root down to the directory it starts in,
   refuses while one holds untracked foreign content, shows it with the reason,
@@ -1834,23 +1848,31 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   through a shell command gets no such notice; a pre-commit hook in the sidecar
   that runs `handoff lint` catches those too.
 
-- **Stop** gives a notice without blocking the turn, to you and, through the
-  next turn's context, to the model, once for each change it reports:
+- **Stop** gives a notice without blocking the turn, to you alone, once for each
+  change it reports; the model hears of it at the start of the next turn:
 
-  - the branch or HEAD changed during the session, and the current branch's note
-    is missing or stale. This is for you alone: the next turn's context gives
-    the model the note's path with its verdict by then, since another session
-    may have written it meanwhile
+  - the branch or HEAD is not where the session started, or a Stop found the
+    note fresh after such a change, and the current branch's note is missing or
+    stale. The next turn's context gives the model the note's path with its
+    verdict by then, since another session may have written it meanwhile
   - the note differs from the version this session last saw, at its first
     SessionStart, at the start of a turn that first named the note, as after a
-    change of branch, after one of its own writes or when it was last told of a
-    change: re-read it before rewriting. A SessionStart after compaction or on
-    resume does not count as seeing it, since the model may go on from what it
-    knew before. Of two sessions writing one note, the later write wins; Claude
-    Code's Edit and Write tools do not refuse to overwrite a file changed since
-    it was read (docs). The hook does not see a write through a shell command,
-    or one that spells the note's directory in another case, so such a write
-    counts as another's
+    change of branch, after one of its own writes or when a turn ended that
+    started with being told of a change: re-read it before rewriting. A
+    SessionStart after compaction or on resume does not count as seeing it,
+    since the model may go on from what it knew before. The start of a turn
+    tells the model, since a write in the turn makes the note's version this
+    session's own, and does so at each turn until a Stop or a write, since a
+    prompt taken back with Esc while the hooks run never reaches the model
+    (Claude Code's docs); Stop does not tell of that version again. A change
+    between the turn's start and that write is not told, unless a Stop in
+    between, which had the turn go on, found it: then the model is told right
+    after the write, or in Antigravity before the next model call, to check that
+    the write did not undo it. Of two sessions writing one note, the later write
+    wins; Claude Code's Edit and Write tools do not refuse to overwrite a file
+    changed since it was read (docs). The hook does not see a write through a
+    shell command, or one that spells the note's directory in another case, so
+    such a write counts as another's
 
 - **Writes to another branch's note.** After a file-tool write to a note other
   than the current branch's, the hook gives a notice right away, as for a write
@@ -1863,10 +1885,13 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   fetch refspec that stores a remote's branches elsewhere is not followed back,
   so their notes and sets count as unmatched, and one that leaves some out does
   not keep their names from counting. It lists the notes outside them, each with
-  the branch its header names. The tool never parses a file name back into a
-  branch. Such a note may belong to another clone or to a renamed or deleted
-  branch, so removal is manual. Each needs attention, and the check runs only
-  from a linked checkout, since the sidecar keeps no list of its clones.
+  the branch its header names, but not one whose header names one of those
+  branches by its full ref: that is a note in use under a wrong name, such as
+  one that a file system which ignores case finds all the same, and
+  `handoff lint` tells the right one. The tool never parses a file name back
+  into a branch. Such a note may belong to another clone or to a renamed or
+  deleted branch, so removal is manual. Each needs attention, and the check runs
+  only from a linked checkout, since the sidecar keeps no list of its clones.
 
 ### translations
 
@@ -2042,14 +2067,17 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   request, that notice outweighed a request in the next turn to change no file
   in 1 of 5 runs in the codex-cli 0.174.0 TUI, and in none of 3 in `codex exec`
   or of 6 in `claude -p` and the Claude Code 2.1.339 TUI (measured by hand). A
-  document Stop could not continue the turn for gets a notice worded as a fact,
+  document Stop could not continue the turn for gets a notice worded as a fact
+  of when the turn was about to end, since the translation may be made by then,
   held for the next turn, where it reaches the model; in Antigravity that is the
-  only place it goes, which is not measured there. Whether that notice leads the
-  model to write against a request is not measured. Other documents without a
-  matching translation, changed after the session's write in a way Stop does not
-  count as a write, such as by another worktree, or by a checkout, a merge, a
-  pull or a shell command in a turn without a base, get a notice, as does a
-  session whose candidate files cannot be pinned down.
+  only place it goes, which is not measured there. It points to `tr status`
+  rather than to where the translation goes, since the next turn may be on
+  another branch, with a set of its own. Whether that notice leads the model to
+  write against a request is not measured. Other documents without a matching
+  translation, changed after the session's write in a way Stop does not count as
+  a write, such as by another worktree, or by a checkout, a merge, a pull or a
+  shell command in a turn without a base, get a notice, as does a session whose
+  candidate files cannot be pinned down.
 - **`tr status`** lists each public document as matching, with the set the
   translation comes from; missing; stale, when translations exist only for
   another version of the source, or in another language or with another suffix;

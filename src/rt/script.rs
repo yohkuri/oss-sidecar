@@ -124,13 +124,13 @@ pub fn tail(file: &File, limit: u64) -> io::Result<String> {
     let cut = start > 0;
     let data = read_range(file, start - u64::from(cut)..end)?;
     let shown = |rest: &[u8]| plain(&String::from_utf8_lossy(rest));
+    let text = shown(&data);
     if !cut {
-        return Ok(shown(&data));
+        return Ok(text);
     }
-    let end = data.iter().position(|&byte| byte == b'\n');
-    let lines = end.map(|end| shown(&data[end + 1..]));
-    Ok(match lines {
-        Some(lines) if !lines.trim().is_empty() => lines,
+    // As shown, where a carriage return ends a line too.
+    Ok(match text.split_once('\n') {
+        Some((_, lines)) if !lines.trim().is_empty() => lines.to_owned(),
         _ => {
             let rest = &data[1..];
             let inside = |byte: &u8| byte & 0xc0 == 0x80;
@@ -228,6 +228,9 @@ mod tests {
             // Cut inside the first line, and right before the second.
             ("ab\ncd\n", 4, "cd\n"),
             ("ab\ncd\n", 3, "cd\n"),
+            // A carriage return ends a line as well, once with a line feed.
+            ("10%\r20%\rE\nF\n", 6, "E\nF\n"),
+            ("10%\r20%\r\nF\n", 5, "F\n"),
             // One line that is longer by itself.
             ("abcdef", 3, "def"),
             ("abcdef\n", 3, "ef\n"),

@@ -561,8 +561,9 @@ pub fn at_stop(
     let mut candidates = Vec::new();
     let changed = |shown: &str| {
         format!(
-            "{PREFIX}{shown} changed after this session wrote it, and has no matching \
-             translation; `{NAME} tr status` lists it."
+            "{PREFIX}{shown} changed after this session wrote it, and had no matching \
+             translation when a turn was about to end; `{NAME} tr status` in the checkout tells \
+             how it is now."
         )
     };
     for (rel, real) in &here {
@@ -612,8 +613,8 @@ pub fn at_stop(
         };
         if let Some(why) = unusable {
             stopped.held.push(format!(
-                "{PREFIX}{shown}, which this session wrote, has no matching translation, but \
-                 {why}."
+                "{PREFIX}when a turn was about to end, {shown}, which this session wrote, had no \
+                 matching translation, but {why}."
             ));
             written.shift_remove(real);
             continue;
@@ -621,9 +622,22 @@ pub fn at_stop(
         if stop.as_deref() == Some(TOLD) && continued != Some(false) {
             continue;
         }
+        let blocked = stop.as_deref() == Some(BLOCKED);
+        if !blocked && continued != Some(false) {
+            // Without a path or command: the next turn may be on another branch.
+            stopped.held.push(format!(
+                "{PREFIX}when a turn was about to end, {shown}, which this session wrote, had no \
+                 matching translation; `{NAME} tr status` in the checkout tells how it is now."
+            ));
+            let entry = written[real.as_str()]
+                .as_object_mut()
+                .expect("listed above");
+            entry.insert("stop".into(), TOLD.into());
+            continue;
+        }
         let target = tr::set_path(store, own, &translation_name(rel, &settings.suffix));
         let command = format!("`{}`", tr::record_command(digest, &shown));
-        if stop.as_deref() != Some(BLOCKED) && continued == Some(false) {
+        if !blocked {
             let step = tr::next_step(&catalog, store, &settings.suffix, rel, &command);
             let former = match status {
                 Status::Stale { other } if *other != target => {
@@ -635,24 +649,11 @@ pub fn at_stop(
             candidates.push((rel, real, shown, line));
             continue;
         }
-        let fact = format!(
-            "its translation goes in {target}, and {command} records one made for this version"
-        );
-        if stop.as_deref() == Some(BLOCKED) {
-            stopped.user.push(format!(
-                "{PREFIX}{shown} still has no matching translation after the turn went on for \
-                 it; {fact}."
-            ));
-            written.shift_remove(real);
-        } else {
-            stopped.held.push(format!(
-                "{PREFIX}{shown}, which this session wrote, has no matching translation; {fact}."
-            ));
-            let entry = written[real.as_str()]
-                .as_object_mut()
-                .expect("listed above");
-            entry.insert("stop".into(), TOLD.into());
-        }
+        stopped.user.push(format!(
+            "{PREFIX}{shown} still has no matching translation after the turn went on for it; its \
+             translation goes in {target}, and {command} records one made for this version."
+        ));
+        written.shift_remove(real);
     }
     let mut blocking = Vec::new();
     for (rel, real, shown, line) in candidates {

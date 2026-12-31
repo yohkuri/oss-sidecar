@@ -234,6 +234,12 @@ pub fn verdict(
 
 // --- What sessions record --------------------------------------------------
 
+/// The session state's key for the note, and its version, that the start of the
+/// turn told the model of.
+const TURN_TOLD: &str = "note-told";
+/// The one that Stop told the user of.
+const STOP_TOLD: &str = "note-told-user";
+
 /// Those of the real paths `paths`, each given once, that are Markdown
 /// notes directly in the handoff directory of the sidecar `store`.
 pub fn written_notes(paths: &[String], store: &str) -> io::Result<Vec<String>> {
@@ -248,7 +254,8 @@ pub fn digest(path: &str) -> Option<String> {
     Some(sha256(&data))
 }
 
-/// The branch and HEAD that a session's state says it started from.
+/// The branch and HEAD that a session's state says it started from, or nulls,
+/// which differ from any ([`leave_start`]).
 pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
     let start = state.get("start")?.as_array()?;
     (start.len() == 2).then_some(start.as_slice())
@@ -257,11 +264,26 @@ pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
 /// Records in a session's state the version of the note at `path` that it
 /// saw.
 pub fn remember_version(state: &mut Map<String, Value>, path: &str) {
+    forget_told(state, TURN_TOLD, path);
+    see_version(state, path, digest(path).into());
+}
+
+/// Drops what `key` says was told of the note at `path`; whether it said so.
+fn forget_told(state: &mut Map<String, Value>, key: &str, path: &str) -> bool {
+    let told = state.get(key).is_some_and(|told| told[0] == path);
+    if told {
+        state.remove(key);
+    }
+    told
+}
+
+/// Records in a session's state that it saw `version` of the note at `path`.
+fn see_version(state: &mut Map<String, Value>, path: &str, version: Value) {
     let mut seen = match state.remove("seen") {
         Some(Value::Object(seen)) => seen,
         _ => Map::new(),
     };
-    seen.insert(path.to_owned(), digest(path).into());
+    seen.insert(path.to_owned(), version);
     state.insert("seen".into(), Value::Object(seen));
 }
 
@@ -282,22 +304,57 @@ pub fn remember_start(
     Ok(())
 }
 
-/// Updates the version of the note at `path` that a session's state says
-/// it saw, if it saw one; whether that changed.
-pub fn update_seen_version(state: &mut Map<String, Value>, path: &str) -> bool {
-    let Some(known) = state
-        .get_mut("seen")
-        .and_then(Value::as_object_mut)
-        .and_then(|seen| seen.get_mut(path))
-    else {
+/// Has a session count as started elsewhere, wherever it is.
+pub fn leave_start(state: &mut Map<String, Value>) {
+    state.insert("start".into(), json!([null, null]));
+}
+
+/// The version of the note at `path`, for [`see_version`], when it is not the
+/// one that a session's state says it saw, if it saw one.
+fn unseen_version(state: &Map<String, Value>, path: &str) -> Option<Value> {
+    let known = state.get("seen")?.get(path)?;
+    let version = Value::from(digest(path));
+    (*known != version).then_some(version)
+}
+
+/// Whether the note at `path` changed since the session last saw it, for the
+/// start of a turn to tell the model. That version counts as seen only once the
+/// turn ends, since the user can take the prompt back before the model gets it.
+pub fn changed_at_turn_start(state: &mut Map<String, Value>, path: &str) -> bool {
+    forget_told(state, STOP_TOLD, path);
+    let Some(version) = unseen_version(state, path) else {
         return false;
     };
-    let version = Value::from(digest(path));
-    if *known == version {
-        return false;
-    }
-    *known = version;
+    state.insert(TURN_TOLD.into(), json!([path, version]));
     true
+}
+
+/// Whether the note at `path` changed since the session last saw it, for Stop to
+/// tell the user, once for each version. The next turn's start tells the model.
+pub fn changed_at_stop(state: &mut Map<String, Value>, path: &str) -> bool {
+    let Some(version) = unseen_version(state, path) else {
+        return false;
+    };
+    let told = json!([path, version]);
+    state.insert(STOP_TOLD.into(), told.clone()) != Some(told)
+}
+
+/// Whether the session wrote the note at `path` over a change that Stop told the
+/// user of and no turn's start told the model of, as in a turn that Stop had go
+/// on.
+pub fn wrote_over_change(state: &mut Map<String, Value>, path: &str) -> bool {
+    forget_told(state, STOP_TOLD, path)
+}
+
+/// Forgets which version the start of a turn told of. When the turn `ended`, it
+/// counts as seen, whatever the branch is by now.
+pub fn settle_told(state: &mut Map<String, Value>, ended: bool) {
+    if let Some(Value::Array(told)) = state.remove(TURN_TOLD)
+        && ended
+        && let [Value::String(path), version] = told.as_slice()
+    {
+        see_version(state, path, version.clone());
+    }
 }
 
 /// What a session's state keeps of the branch `full_ref` and the note
@@ -600,7 +657,9 @@ pub fn lint_all(store: &str, settings: &HandoffSettings, report: &mut Report) {
 }
 
 /// Reports each note of the sidecar `store` whose name is not in `live`, those
-/// that the clone's branches derive, with the branch that its header names.
+/// that the clone's branches derive, with the branch that its header names. One
+/// that names a branch of the clone is left to `handoff lint`, which tells the
+/// name it should have.
 pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report) {
     let paths = match notes(store) {
         Ok(paths) => paths,
@@ -615,7 +674,12 @@ pub fn report_unmatched(store: &str, live: &HashSet<String>, report: &mut Report
             Ok(Some(Header {
                 branch: Some(branch),
                 ..
-            })) => format!("its header names {branch}"),
+            })) => {
+                if branch.starts_with("refs/heads/") && live.contains(&note_name(&branch)) {
+                    continue;
+                }
+                format!("its header names {branch}")
+            }
             Ok(_) => "it names no branch".to_owned(),
             Err(e) => format!("its header cannot be read: {e}"),
         };
