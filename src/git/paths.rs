@@ -6,7 +6,7 @@ use std::path::Path;
 
 use memchr::memmem;
 
-use super::run::{Call, Error, Git, decode, failed};
+use super::run::{Call, Error, Git, answer, decode};
 use crate::base::posix_path::{below, join};
 
 /// The paths in `git status --porcelain -z`, without the sources of
@@ -237,16 +237,14 @@ impl Git<'_> {
     pub fn ignore_rule(&self, top: &str, path: &str) -> Result<Option<IgnoreRule>, Error> {
         // Only for paths on its standard input does it end each field with a
         // NUL, and so not quote them.
-        let args = ["check-ignore", "-v", "-n", "-z", "--stdin"];
+        let args = ["check-ignore", "-v", "-z", "--stdin"];
         let call = Call {
             input: Some(path.as_bytes()),
             ..Call::UNCHECKED
         };
-        let output = self.run(&args, top, call)?;
-        // 1 when no rule matches.
-        if !matches!(output.code, 0 | 1) {
-            return Err(failed(&args, &output));
-        }
+        let Some(output) = answer(&args, self.run(&args, top, call)?)? else {
+            return Ok(None);
+        };
         // The source, the line number, the pattern and the path.
         let fields: Vec<&str> = decode(&output.stdout)?.split('\0').collect();
         let [source, _, pattern, _, ""] = fields[..] else {
@@ -254,7 +252,7 @@ impl Git<'_> {
                 "git check-ignore: the answer does not match the paths".to_owned(),
             ));
         };
-        Ok((!source.is_empty()).then(|| IgnoreRule {
+        Ok(Some(IgnoreRule {
             source: source.to_owned(),
             pattern: pattern.to_owned(),
         }))

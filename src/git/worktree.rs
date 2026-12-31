@@ -55,9 +55,9 @@ pub const WORKTREE_PATH_ARGS: [&str; 5] = [
 /// None when one holds a line feed, or is empty or missing: an empty one would
 /// lead to files in the current directory.
 pub fn parse_worktree_paths(text: &str) -> Option<[String; 3]> {
-    let paths: Vec<String> = text.split('\n').map(str::to_owned).collect();
-    let paths: [String; 3] = paths.try_into().ok()?;
-    paths.iter().all(|path| !path.is_empty()).then_some(paths)
+    let paths: Vec<&str> = text.split('\n').collect();
+    let paths: [&str; 3] = paths.try_into().ok()?;
+    (!paths.contains(&"")).then(|| paths.map(str::to_owned))
 }
 
 impl Git<'_> {

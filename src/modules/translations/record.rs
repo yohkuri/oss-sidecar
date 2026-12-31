@@ -63,18 +63,18 @@ pub struct Record {
 
 impl Record {
     /// None when the value is not a record the tool wrote.
-    fn read(mut value: Value) -> Option<Record> {
+    fn read(value: &Value) -> Option<Record> {
         if *value.get("version")? != VERSION {
             return None;
         }
-        let entries = value.get_mut("translations")?.take();
-        // The derive would take a list of an entry's values, too.
-        if !entries.as_object()?.values().all(Value::is_object) {
-            return None;
-        }
+        let entries = value.get("translations")?.as_object()?.iter();
+        // As an object: the derive would take a list of an entry's values, too.
+        let entries = entries.map(|(source, entry)| {
+            Some((source.clone(), Entry::deserialize(entry.as_object()?).ok()?))
+        });
         Some(Record {
             full_ref: Some(value.get("ref")?.as_str()?.to_owned()),
-            entries: serde_json::from_value(entries).ok()?,
+            entries: entries.collect::<Option<_>>()?,
         })
     }
 
@@ -172,11 +172,10 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
     let shown = set_path(store, set, RECORD);
     let then = "remove it and record its translations again on its branch";
     let value = json::loads_bytes(&data).map_err(|e| format!("{shown}: not JSON: {e}; {then}"))?;
-    Record::read(value).ok_or_else(|| format!("{shown}: not a record this tool wrote; {then}"))
+    Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote; {then}"))
 }
 
-/// Writes the set's record in place of the one there, by one rename. The
-/// entries go in the order of their sources.
+/// Writes the set's record in place of the one there, by one rename.
 pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String> {
     let value = serde_json::json!({
         "ref": record.full_ref,
@@ -220,37 +219,32 @@ mod tests {
                            "translation_sha256": "b"});
         let good = json!({"ref": "refs/heads/main",
                           "translations": {"a.md": entry, "b.md": entry}, "version": VERSION});
-        let read = Record::read(good.clone()).unwrap();
+        let read = Record::read(&good).unwrap();
         assert_eq!(read.full_ref.as_deref(), Some("refs/heads/main"));
         assert_eq!(read.entries["a.md"].translation_sha256, "b");
-        let wrong = [
-            ("/version", json!(2)),
-            ("/ref", Value::Null),
-            ("/translations", Value::Null),
-            ("/translations/a.md", Value::Null),
-            ("/translations/a.md", json!(["ja", "a", "-ja", "b"])),
-            ("/translations/a.md/lang", json!(1)),
-        ];
-        for (at, value) in wrong {
-            let mut broken = good.clone();
-            *broken.pointer_mut(at).unwrap() = value;
-            assert_eq!(Record::read(broken), None, "{at}");
-        }
+        let list = json!(["ja", "a", "-ja", "b"]);
         let entry = "/translations/a.md";
-        let fields = [
-            ("", "version"),
-            ("", "ref"),
-            ("", "translations"),
-            (entry, "lang"),
-            (entry, "source_sha256"),
-            (entry, "suffix"),
-            (entry, "translation_sha256"),
-        ];
-        for (at, field) in fields {
+        // Where, the field, and what it holds instead, None once it is gone.
+        for (at, field, value) in [
+            ("", "version", Some(json!(2))),
+            ("", "version", None),
+            ("", "ref", Some(Value::Null)),
+            ("", "ref", None),
+            ("", "translations", Some(Value::Null)),
+            ("", "translations", None),
+            ("/translations", "a.md", Some(Value::Null)),
+            ("/translations", "a.md", Some(list)),
+            (entry, "lang", Some(json!(1))),
+            (entry, "lang", None),
+            (entry, "source_sha256", None),
+            (entry, "suffix", None),
+            (entry, "translation_sha256", None),
+        ] {
             let mut broken = good.clone();
             let holder = broken.pointer_mut(at).unwrap().as_object_mut().unwrap();
             assert!(holder.remove(field).is_some());
-            assert_eq!(Record::read(broken), None, "{field}");
+            holder.extend(value.map(|value| (field.to_owned(), value)));
+            assert_eq!(Record::read(&broken), None, "{broken}");
         }
     }
 }

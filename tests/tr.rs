@@ -81,6 +81,7 @@ fn tr_record_records_the_translation_for_the_source_it_was_made_for() {
     let digest = sha256(DOC.as_bytes());
     let line = format!("recorded {target} for docs/guide.md at {digest}");
     assert_eq!((code, lines(&out), err.as_str()), (Some(0), vec![line], ""));
+    let digest_ja = sha256(DOC_JA.as_bytes());
     let want = format!(
         r#"{{
   "ref": "refs/heads/main",
@@ -89,13 +90,12 @@ fn tr_record_records_the_translation_for_the_source_it_was_made_for() {
       "lang": "ja",
       "source_sha256": "{digest}",
       "suffix": "-ja",
-      "translation_sha256": "{}"
+      "translation_sha256": "{digest_ja}"
     }}
   }},
   "version": 1
 }}
-"#,
-        sha256(DOC_JA.as_bytes())
+"#
     );
     let text = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
     assert_eq!(text, want);

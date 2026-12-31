@@ -559,7 +559,7 @@ pub fn at_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rt::deadline::Deadline;
+    use crate::rt::Deadline;
 
     #[test]
     fn a_turn_changes_what_differs_from_its_start_or_from_head() {
@@ -603,8 +603,10 @@ mod tests {
         // Some of the time left is gone by the time it is asked for.
         for (left, limit, reserve, most) in [
             (1200, TURN_START_LIMIT, TURN_START_RESERVE, 700),
+            (5000, TURN_START_LIMIT, TURN_START_RESERVE, 1000),
             (2500, STOP_LIMIT, STOP_RESERVE, 500),
-            (2500, HEAD_LIMIT, STOP_RESERVE, 500),
+            (5000, STOP_LIMIT, STOP_RESERVE, 1500),
+            (5000, HEAD_LIMIT, STOP_RESERVE, 1000),
         ] {
             let time = Deadline::after(ms(left)).time_for(limit, reserve);
             assert!(time.is_none_or(|time| time <= ms(most)), "{time:?}");
