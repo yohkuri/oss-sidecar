@@ -264,13 +264,21 @@ pub fn start_point(state: &Map<String, Value>) -> Option<&[Value]> {
 /// Records in a session's state the version of the note at `path` that it
 /// saw.
 pub fn remember_version(state: &mut Map<String, Value>, path: &str) {
-    state.remove(TURN_TOLD);
+    forget_told(state, TURN_TOLD, path);
     see_version(state, path, digest(path).into());
+}
+
+/// Drops what `key` says was told of the note at `path`; whether it said so.
+fn forget_told(state: &mut Map<String, Value>, key: &str, path: &str) -> bool {
+    let told = state.get(key).is_some_and(|told| told[0] == path);
+    if told {
+        state.remove(key);
+    }
+    told
 }
 
 /// Records in a session's state that it saw `version` of the note at `path`.
 fn see_version(state: &mut Map<String, Value>, path: &str, version: Value) {
-    state.remove(STOP_TOLD);
     let mut seen = match state.remove("seen") {
         Some(Value::Object(seen)) => seen,
         _ => Map::new(),
@@ -313,6 +321,7 @@ fn unseen_version(state: &Map<String, Value>, path: &str) -> Option<Value> {
 /// start of a turn to tell the model. That version counts as seen only once the
 /// turn ends, since the user can take the prompt back before the model gets it.
 pub fn changed_at_turn_start(state: &mut Map<String, Value>, path: &str) -> bool {
+    forget_told(state, STOP_TOLD, path);
     let Some(version) = unseen_version(state, path) else {
         return false;
     };
@@ -328,6 +337,13 @@ pub fn changed_at_stop(state: &mut Map<String, Value>, path: &str) -> bool {
     };
     let told = json!([path, version]);
     state.insert(STOP_TOLD.into(), told.clone()) != Some(told)
+}
+
+/// Whether the session wrote the note at `path` over a change that Stop told the
+/// user of and no turn's start told the model of, as in a turn that Stop had go
+/// on.
+pub fn wrote_over_change(state: &mut Map<String, Value>, path: &str) -> bool {
+    forget_told(state, STOP_TOLD, path)
 }
 
 /// Forgets which version the start of a turn told of. When the turn `ended`, it

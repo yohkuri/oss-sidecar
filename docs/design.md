@@ -1848,30 +1848,31 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   through a shell command gets no such notice; a pre-commit hook in the sidecar
   that runs `handoff lint` catches those too.
 
-- **Stop** gives a notice without blocking the turn, to you and, through the
-  next turn's context, to the model, once for each change it reports:
+- **Stop** gives a notice without blocking the turn, to you alone, once for each
+  change it reports; the model hears of it at the start of the next turn:
 
   - the branch or HEAD is not where the session started, or a Stop found the
     note fresh after such a change, and the current branch's note is missing or
-    stale. This is for you alone: the next turn's context gives the model the
-    note's path with its verdict by then, since another session may have written
-    it meanwhile
+    stale. The next turn's context gives the model the note's path with its
+    verdict by then, since another session may have written it meanwhile
   - the note differs from the version this session last saw, at its first
     SessionStart, at the start of a turn that first named the note, as after a
     change of branch, after one of its own writes or when a turn ended that
-    started with being told of a change: re-read it before rewriting. This is
-    for you alone too, once for each version. A SessionStart after compaction or
-    on resume does not count as seeing it, since the model may go on from what
-    it knew before. The model hears of it at the start of a turn, before a write
-    in the turn makes the note's version this session's own, and at each turn's
-    start until a Stop or a write, since a prompt taken back with Esc while the
-    hooks run never reaches the model (Claude Code's docs); Stop does not tell
-    of that version again. A change between the turn's start and that write is
-    not told. Of two sessions writing one note, the later write wins; Claude
-    Code's Edit and Write tools do not refuse to overwrite a file changed since
-    it was read (docs). The hook does not see a write through a shell command,
-    or one that spells the note's directory in another case, so such a write
-    counts as another's
+    started with being told of a change: re-read it before rewriting. A
+    SessionStart after compaction or on resume does not count as seeing it,
+    since the model may go on from what it knew before. The start of a turn
+    tells the model, since a write in the turn makes the note's version this
+    session's own, and does so at each turn until a Stop or a write, since a
+    prompt taken back with Esc while the hooks run never reaches the model
+    (Claude Code's docs); Stop does not tell of that version again. A change
+    between the turn's start and that write is not told, unless a Stop in
+    between, which had the turn go on, found it: then the model is told right
+    after the write, or in Antigravity before the next model call, to check that
+    the write did not undo it. Of two sessions writing one note, the later write
+    wins; Claude Code's Edit and Write tools do not refuse to overwrite a file
+    changed since it was read (docs). The hook does not see a write through a
+    shell command, or one that spells the note's directory in another case, so
+    such a write counts as another's
 
 - **Writes to another branch's note.** After a file-tool write to a note other
   than the current branch's, the hook gives a notice right away, as for a write

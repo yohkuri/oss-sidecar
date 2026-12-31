@@ -6,11 +6,11 @@
 //! `.codex/` ([`super::repair`]); and at Stop, a current branch that tracks
 //! `.codex/` where Codex trusts the checkout.
 //!
-//! Stop holds its notices for the next turn, and a write's notices that
-//! reach no model now wait for the next call. Handoff checks only ever give
-//! notices; only the translations module continues a turn. See "handoff"
-//! and "translations" under Modules, and "Deadlines and failures" and
-//! "Event mapping" in docs/design.md.
+//! Stop holds its notices for the next turn, but for those of the note, and a
+//! write's notices that reach no model now wait for the next call. Handoff
+//! checks only ever give notices; only the translations module continues a
+//! turn. See "handoff" and "translations" under Modules, and "Deadlines and
+//! failures" and "Event mapping" in docs/design.md.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -243,9 +243,9 @@ impl Event<'_> {
     /// `docs` and the files `set_files` in translation sets: remembers the
     /// version of this branch's note and the digest each write to a public
     /// document left, and tells of what the lint finds in this branch's note,
-    /// of the notes of other branches and of what keeps a translation from
-    /// being recorded, now or, where the model hears nothing now, at the next
-    /// call.
+    /// of a change that the write to it may have undone, of the notes of other
+    /// branches and of what keeps a translation from being recorded, now or,
+    /// where the model hears nothing now, at the next call.
     fn after_write(
         &self,
         state: &mut State,
@@ -307,6 +307,12 @@ impl Event<'_> {
         if let Told::Branch { note, .. } = &told
             && wrote_current
         {
+            if handoff::wrote_over_change(state, note) {
+                messages.push(format!(
+                    "{PREFIX}the handoff note {note} had changed since this session last read or \
+                     wrote it, before this write; check that the write did not undo that change."
+                ));
+            }
             handoff::remember_version(state, note);
             if let Handoff::On(settings) = self.handoff {
                 let mut report = Report::new();

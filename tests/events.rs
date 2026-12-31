@@ -882,7 +882,11 @@ fn a_changed_note_told_at_a_prompt_taken_back_is_told_after_a_switch() {
 
 #[test]
 fn a_changed_note_is_told_once_though_the_turn_ends_elsewhere() {
-    for args in [&["topic"][..], &["--detach"]] {
+    for (args, writes) in [
+        (&["topic"][..], false),
+        (&["topic"], true),
+        (&["--detach"], false),
+    ] {
         let fx = two_branches();
         theirs(&fx, "one");
         assert_eq!(
@@ -890,12 +894,78 @@ fn a_changed_note_is_told_once_though_the_turn_ends_elsewhere() {
             [changed_note(&fx)]
         );
         switch(&fx, args);
+        if writes {
+            call(
+                &fx,
+                "claude",
+                "PostToolUse",
+                write_payload(&topic_note(&fx)),
+            );
+        }
         assert_eq!(claude(&fx, "Stop").json, json!({}));
         claude(&fx, "UserPromptSubmit");
         switch(&fx, &["main"]);
         let context = claude(&fx, "UserPromptSubmit").context();
         assert_eq!(context, [line_for(&fx.note(), "fresh")], "{args:?}");
     }
+}
+
+#[test]
+fn stop_tells_of_a_changed_note_once_though_a_turn_started_elsewhere() {
+    let fx = Fx::new();
+    fx.git(&["-C", "foo", "branch", "topic"]);
+    topic_note(&fx);
+    start_with_note(&fx);
+    theirs(&fx, "one");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    switch(&fx, &["topic"]);
+    claude(&fx, "UserPromptSubmit");
+    switch(&fx, &["main"]);
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    let context = claude(&fx, "UserPromptSubmit").context();
+    assert_eq!(context[0], changed_note(&fx));
+}
+
+#[test]
+fn a_write_over_a_change_that_only_stop_told_of_is_told() {
+    let undone = "check that the write did not undo that change.";
+    let fx = Fx::new();
+    start_with_note(&fx);
+    theirs(&fx, "one");
+    // The turn goes on after it, for another hook.
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    fx.write_note(&fx.head());
+    let write = || call(&fx, "claude", "PostToolUse", write_payload(&fx.note()));
+    let out = write();
+    assert!(out.context().concat().contains(undone), "{:?}", out.json);
+    assert!(out.notices().contains(undone), "{:?}", out.json);
+    assert!(!write().notices().contains(undone));
+    fx.commit_sidecar("mine");
+    assert_eq!(claude(&fx, "Stop").json, json!({}));
+    assert_eq!(claude(&fx, "UserPromptSubmit").json, json!({}));
+    // Not once the start of a turn told the model.
+    theirs(&fx, "two");
+    assert_eq!(claude(&fx, "Stop").notices(), changed_note(&fx));
+    claude(&fx, "UserPromptSubmit");
+    fx.write_note(&fx.head());
+    assert!(!write().notices().contains(undone));
+}
+
+#[test]
+fn antigravity_hears_of_a_write_over_a_change_at_the_next_call() {
+    let fx = Fx::new();
+    fx.write_note(&fx.head());
+    fx.commit_sidecar("note");
+    call(&fx, "antigravity", "SessionStart", json!({}));
+    invocation(&fx, 0);
+    theirs(&fx, "one");
+    let stop = json!({"terminationReason": "NO_TOOL_CALL", "executionNum": 0});
+    call(&fx, "antigravity", "Stop", stop);
+    fx.write_note(&fx.head());
+    let write = antigravity_write(&fx.note());
+    call(&fx, "antigravity", "PostToolUse", write);
+    let context = antigravity_context(&invocation(&fx, 1));
+    assert!(context.contains("did not undo that change"), "{context}");
 }
 
 #[test]
