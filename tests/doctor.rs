@@ -741,8 +741,8 @@ fn a_link_that_does_not_hold_leaves_the_guard_checked() {
     fx.git(&["-C", "foo", "remote", "set-url", "origin", url]);
     let why = format!(
         "failed: the link does not check out: {}: no remote matches github.com/example/foo; \
-         hooks inject nothing and repair nothing until it does, and the guard stops every commit \
-         and push. To mend it, if the public repository has another name now, correct public in",
+         hooks inject nothing and repair nothing until it does, and the guard stops every commit, \
+         and every push that does more than delete. To mend it, if the public repository has another name now, correct public in",
         fx.at("foo")
     );
     finds_guarded(&fx, 2, &why);
@@ -773,7 +773,8 @@ fn a_link_that_does_not_hold_leaves_the_guard_checked() {
     let why = format!(
         "failed: the link does not check out: {}: the provisional binding github.com/example/old \
          does not match github.com/example/foo; hooks inject nothing and repair nothing until it \
-         does, and the guard stops every commit and push. To mend it, once public in the \
+         does, and the guard stops every commit, and every push that does more than delete. To mend \
+         it, once public in the \
          sidecar's .sidecar/manifest.toml is right, run oss-sidecar link here",
         fx.at("foo")
     );

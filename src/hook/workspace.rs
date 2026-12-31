@@ -118,7 +118,8 @@ pub(super) fn verify(
         Err(link::Error::Git(e)) => Err(e.into()),
         Err(_) => {
             call.notices.push(format!(
-                "{PREFIX}the link of this checkout does not check out; run `{NAME} doctor`."
+                "{PREFIX}the link of the checkout {} does not check out; run `{NAME} doctor` there.",
+                found.top
             ));
             Ok(None)
         }

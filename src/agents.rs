@@ -210,8 +210,8 @@ impl Agent {
 
     /// The id that tells this turn from others in `payload`: Claude Code's
     /// `prompt_id` and Codex's `turn_id`, the same through a Stop
-    /// continuation. Outer None for Antigravity, which gives none, so that
-    /// its turns are counted; inner None when the payload lacks it.
+    /// continuation. Outer None for Antigravity, which gives none; inner None
+    /// when the payload lacks it.
     pub fn turn_id(self, payload: &Map<String, Value>) -> Option<Option<&str>> {
         let key = match self {
             Agent::Claude => "prompt_id",

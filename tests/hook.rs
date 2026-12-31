@@ -16,7 +16,7 @@ use oss_sidecar::prelude;
 use serde_json::json;
 use support::hook::{FAIL_SYMBOLIC_REF, Fx, HANDOFF, Out, ROOMY, run, trust};
 use support::linked::{IDENTITY, oss_sidecar, put};
-use support::{TestDir, gone, written};
+use support::{TestDir, gone, names, written};
 
 #[test]
 fn session_start_points_at_config_and_note() {
@@ -101,9 +101,15 @@ fn a_newer_manifest_breaks_the_link() {
     let fx = Fx::new();
     fx.manifest(2, HANDOFF);
     fx.commit_sidecar("newer");
-    let out = fx.start("claude");
-    let told =
-        "oss-sidecar: the link of this checkout does not check out; run `oss-sidecar doctor`.";
+    // A worktree that would be repaired, too.
+    fx.worktree("wt");
+    let out = fx.start_in("claude", &fx.at("wt"));
+    assert_eq!(names(&fx.at("wt")), [".git"]);
+    let told = format!(
+        "oss-sidecar: the link of the checkout {} does not check out; run `oss-sidecar doctor` \
+         there.",
+        fx.at("wt")
+    );
     assert_eq!(out.json, serde_json::json!({"systemMessage": told}));
 }
 

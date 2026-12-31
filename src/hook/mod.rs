@@ -113,10 +113,9 @@ impl Call<'_> {
     /// Adds `context` and `notices`, which rest on the session's state being
     /// saved, and publishes them before the save: a deadline before it gives
     /// them now and may give them again, but never loses them. `block`, the
-    /// reason for the turn to go on, is given only when the call ends in time;
-    /// one that ends its save as the deadline comes may lose it, though the
-    /// state holds that it was given. What the call had is returned for
-    /// [`Call::take_back`].
+    /// reason for the turn to go on, is given only once the save is done; a
+    /// deadline that comes as it ends may lose it, though the state holds that
+    /// it was given. What the call had is returned for [`Call::take_back`].
     pub fn give_saved(
         &mut self,
         context: Vec<String>,
@@ -317,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn a_block_is_given_only_when_the_call_ends_in_time() {
+    fn a_block_is_given_only_by_a_call_that_does_not_fail() {
         let watch = Watch::new(Instant::now());
         let mut call = Call::new(Agent::Claude, "Stop", &watch);
         call.linked = true;

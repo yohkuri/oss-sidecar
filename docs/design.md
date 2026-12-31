@@ -847,18 +847,18 @@ where the two are the same.
   turn. Each write takes an `flock` on that file and replaces it by one rename.
   A context that carries held notices is ready before the state that drops them
   is saved, so a deadline around the save gives them twice rather than never.
-  Stop's request to go on is given only when the call ends in time, so a
-  deadline that comes as the save ends loses it, though the state says that it
-  was given: `tr status` still lists the document. A hook writes into `.state/`
-  only when it is ignored and untracked in the sidecar, and a session's file
-  only for a session id of letters, digits, `-` and `_`, at most 128 of them;
-  without that file, the notices that depend on it are not given. Where the
-  sidecar does not ignore `.state/`, SessionStart says so in Claude Code and
-  Codex, and so do `link` and `doctor`. No session's file is ever deleted by the
-  tool. With no session open, you can delete all of `sessions/`; a session
-  resumed later then starts without what it knew. Beside it are
-  `hook-errors.log`, for you to delete once you read it, and `moved/`, which
-  holds files of yours that were in `.codex/`.
+  Stop's request to go on is given only once the state is saved, so a deadline
+  that comes as the save ends may lose it, though the state says that it was
+  given: `tr status` still lists the document. A hook writes into `.state/` only
+  when it is ignored and untracked in the sidecar, and a session's file only for
+  a session id of letters, digits, `-` and `_`, at most 128 of them; without
+  that file, the notices that depend on it are not given. Where the sidecar does
+  not ignore `.state/`, SessionStart says so in Claude Code and Codex, and so do
+  `link` and `doctor`. No session's file is ever deleted by the tool. With no
+  session open, you can delete all of `sessions/`; a session resumed later then
+  starts without what it knew. Beside it are `hook-errors.log`, for you to
+  delete once you read it, and `moved/`, which holds files of yours that were in
+  `.codex/`.
 
 ### Event mapping
 
@@ -1991,9 +1991,9 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   - **Where Stop cannot continue the turn**, because another Stop hook continued
     it first, the agent gave no loop guard, or, in Antigravity, the turn did not
     end with `NO_TOOL_CALL`, the document gets a notice and waits for a later
-    Stop that can continue the turn. Past the deadline, Stop neither continues
-    the turn nor gives this notice, and the document waits too, unless only that
-    Stop found it (see Blocking scope).
+    Stop that can continue the turn. A Stop that the deadline ends neither
+    continues the turn nor gives this notice, and the document waits too, unless
+    only that Stop found it (see Blocking scope).
   - **A write through a shell command** names its file in no payload. Stop finds
     it, by comparing the worktree's changed Markdown files with those the turn
     began with (see Blocking scope), and a turn whose start was not seen leaves
@@ -2029,24 +2029,24 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   Markdown files `git status` lists in the worktree, unmerged ones aside. Each
   Stop of that turn compares them with what it sees and then keeps what it saw,
   so a later Stop of the turn counts only what changed since; the turn is told
-  by its id or, in Antigravity, which gives none, by the turn count and by
-  whether this is the turn's first Stop while a Stop has used the base already,
-  which means the base is from an earlier turn. A file whose digest differs
-  counts as a write, and so does one missing from the base whose content differs
-  from what the HEAD the base was taken at holds; a document written and
-  committed within the turn therefore does not count, nor one a mode change,
-  `git rm --cached` or a soft reset leaves with its earlier content. A change by
-  you, another session or a Git command during the turn counts as well, since
-  the hook cannot tell it from the session's own; one between turns does not,
-  and neither does one that leaves the file clean, such as a fast-forward merge,
-  a pull or `git reset --hard`. No base is kept on a detached HEAD, past 200
-  changed Markdown files, when the name of one is not UTF-8, when `git status`
-  fails, when it and the digests take longer than a second at the turn's start
-  or 1.5 seconds at Stop, or when the turn's start was not seen, and such a
-  turn's Stop finds no change this way. A change Stop finds is lost when that
-  Stop's `git status` or its look at HEAD fails or runs out of time, or when the
-  Stop passes its deadline before saving, since the next turn takes a new base.
-  A write that names the file in another case than Git does counts only as a
+  by its id or, in Antigravity, which gives none, by whether this is the turn's
+  first Stop while a Stop has used the base already, which means the base is
+  from an earlier turn. A file whose digest differs counts as a write, and so
+  does one missing from the base whose content differs from what the HEAD the
+  base was taken at holds; a document written and committed within the turn
+  therefore does not count, nor one a mode change, `git rm --cached` or a soft
+  reset leaves with its earlier content. A change by you, another session or a
+  Git command during the turn counts as well, since the hook cannot tell it from
+  the session's own; one between turns does not, and neither does one that
+  leaves the file clean, such as a fast-forward merge, a pull or
+  `git reset --hard`. No base is kept on a detached HEAD, past 200 changed
+  Markdown files, when the name of one is not UTF-8, when `git status` fails,
+  when it and the digests take longer than a second at the turn's start or 1.5
+  seconds at Stop, or when the turn's start was not seen, and such a turn's Stop
+  finds no change this way. A change Stop finds is lost when that Stop's
+  `git status` or its look at HEAD fails or runs out of time, or when the Stop
+  passes its deadline before saving, since the next turn takes a new base. A
+  write that names the file in another case than Git does counts only as a
   change Stop finds. Where the agent gives turn ids, a turn start with the id of
   the turn already noted keeps its base, in case a message sent while a turn
   runs starts one. A document blocks at most once per write: after Stop has
@@ -2063,13 +2063,15 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   document Stop could not continue the turn for gets a notice worded as a fact
   of when the turn was about to end, since the translation may be made by then,
   held for the next turn, where it reaches the model; in Antigravity that is the
-  only place it goes, which is not measured there. It points to `tr status`
-  rather than to where the translation goes, since the next turn may be on
-  another branch, with a set of its own. Whether that notice leads the model to
-  write against a request is not measured. Other documents without a matching
-  translation, changed after the session's write in a way Stop does not count as
-  a write, such as by another worktree, or by a checkout, a merge, a pull or a
-  shell command in a turn without a base, get a notice, as does a session whose
+  only place it goes, which is not measured there. Its Stop gives the same
+  notice when the one that asked had no Stop after it in its turn, as when the
+  deadline lost the request. The notice points to `tr status` rather than to
+  where the translation goes, since the next turn may be on another branch, with
+  a set of its own. Whether that notice leads the model to write against a
+  request is not measured. Other documents without a matching translation,
+  changed after the session's write in a way Stop does not count as a write,
+  such as by another worktree, or by a checkout, a merge, a pull or a shell
+  command in a turn without a base, get a notice, as does a session whose
   candidate files cannot be pinned down.
 - **`tr status`** lists each public document as matching, with the set the
   translation comes from; missing; stale, when translations exist only for

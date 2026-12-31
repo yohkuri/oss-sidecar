@@ -239,9 +239,11 @@ fn nothing_is_repaired_once_the_link_changed() {
 
 #[test]
 fn nothing_is_repaired_once_the_manifest_is_invalid() {
-    let fx = new_worktree();
-    assert_eq!(repair_after(&fx, || fx.manifest(1, "[")), None);
-    assert_eq!(names(&fx.at("wt")), [".git"]);
+    for (version, rest) in [(1, "["), (2, "")] {
+        let fx = new_worktree();
+        assert_eq!(repair_after(&fx, || fx.manifest(version, rest)), None);
+        assert_eq!(names(&fx.at("wt")), [".git"]);
+    }
 }
 
 #[test]

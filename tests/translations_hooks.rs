@@ -472,6 +472,18 @@ fn unreadable_translations_at_stop_keep_what_it_found() {
     assert_eq!(decision(&tx.stop(false)), Some("block"));
 }
 
+#[test]
+fn an_ignored_file_is_dropped_while_nothing_can_be_checked() {
+    let tx = Tx::new();
+    put(&tx.at("foo/.git/info/exclude"), "/notes.md\n");
+    let notes = tx.at("foo/notes.md");
+    tx.edit_as("claude", &notes, "# n\n", "p1");
+    assert!(tx.state("claude")["written"].get(tx.real(&notes)).is_some());
+    tx.unreadable();
+    assert_eq!(tx.stop(false).json, json!({}));
+    assert!(tx.state("claude").get("written").is_none());
+}
+
 // --- Stop --------------------------------------------------------------------
 
 #[test]
@@ -741,6 +753,24 @@ fn antigravity_continues() {
     assert_eq!(tx.stop_as("antigravity", true, json!({})).json, json!({}));
     let context = antigravity_context(&tx.invocation(0));
     assert!(!context.contains("no matching translation"), "{context}");
+}
+
+#[test]
+fn a_request_that_antigravity_may_not_have_got_is_told_in_the_next_turn() {
+    let tx = Tx::new();
+    tx.invocation(0);
+    tx.edit_as("antigravity", &tx.readme(), "# foo\n\nMore.\n", "");
+    let out = tx.stop_as("antigravity", false, json!({}));
+    assert_eq!(decision(&out), Some("continue"));
+    // No later Stop in that turn, as when the request was lost.
+    tx.invocation(0);
+    assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));
+    let context = antigravity_context(&tx.invocation(0));
+    let held = lines_with(&context, "no matching translation");
+    assert_eq!(held.len(), 1, "{context}");
+    tx.assert_leaves_the_branch_open(&held[0]);
+    // Once, and never asked for again.
+    assert_eq!(tx.stop_as("antigravity", false, json!({})).json, json!({}));
 }
 
 #[test]

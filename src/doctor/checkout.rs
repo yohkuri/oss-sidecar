@@ -31,7 +31,9 @@ pub fn check(
             let gone = matches!(why, link::Error::Manifest(manifest::Error::Unreadable(_)));
             let guard = match gone {
                 true => "",
-                false => ", and the guard stops every commit and push",
+                false => {
+                    ", and the guard stops every commit, and every push that does more than delete"
+                }
             };
             let next = link::mend(git, linked, top, &why);
             let next = next.map_or_else(String::new, |next| format!(". To mend it, {next}"));

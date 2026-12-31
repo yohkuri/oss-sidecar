@@ -34,8 +34,6 @@ use crate::modules::translations::{
 /// "worktree": the real root it was written in, "stop": [`BLOCKED`] or
 /// [`TOLD`] once Stop has}.
 const WRITTEN: &str = "written";
-/// The turns counted, for an agent that gives no turn id.
-const TURN: &str = "turn";
 /// Worktree root -> why Stop could not check its translations, as
 /// [`session::fresh_notices`] keeps it.
 const UNCHECKED: &str = "unchecked";
@@ -43,11 +41,12 @@ const UNCHECKED: &str = "unchecked";
 const BLOCKED: &str = "blocked";
 /// Stop told the document's missing translation without going on.
 const TOLD: &str = "told";
-/// {"turn": the turn it was taken in, "worktree": the real root, "head":
-/// HEAD's object id or null before the first commit, "docs": {path from the
-/// root: the SHA-256 of a changed or untracked Markdown file, or null when
-/// it is gone or could not be read}, "stopped": whether a Stop has used
-/// it}. Each Stop moves it on to what that Stop saw.
+/// {"turn": the id of the turn it was taken in, or null from an agent that
+/// gives none, "worktree": the real root, "head": HEAD's object id or null
+/// before the first commit, "docs": {path from the root: the SHA-256 of a
+/// changed or untracked Markdown file, or null when it is gone or could not
+/// be read}, "stopped": whether a Stop has used it}. Each Stop moves it on
+/// to what that Stop saw.
 const TURN_BASE: &str = "turn_base";
 /// Changed Markdown files past which no base is kept.
 const MAX_BASE: usize = 200;
@@ -90,24 +89,6 @@ pub fn written_paths(
         }
     }
     Ok((docs, set_files))
-}
-
-/// What tells this turn from others, as the state keeps it: the agent's
-/// id for it, or the turns counted so far; null when neither is known.
-fn turn(state: &State, agent: Agent, payload: &Map<String, Value>) -> Value {
-    match agent.turn_id(payload) {
-        None => turn_count(state).into(),
-        Some(id) => id.map_or(Value::Null, Value::from),
-    }
-}
-
-fn turn_count(state: &State) -> i64 {
-    state.get(TURN).and_then(Value::as_i64).unwrap_or(0)
-}
-
-/// Counts a turn, for an agent that gives no turn id.
-fn advance_turn(state: &mut State) {
-    state.insert(TURN.into(), turn_count(state).saturating_add(1).into());
 }
 
 /// The entries of [`WRITTEN`].
@@ -214,13 +195,11 @@ fn set_base(state: &mut State, now: &Value, root: &str, stopped: bool, found: Sc
     state.insert(TURN_BASE.into(), base);
 }
 
-/// Notes a turn's start, from the `payload` of `agent`: counts it for an
-/// agent that gives no turn id, and keeps `found`, the changed Markdown
-/// files as the turn begins in the worktree at the real `root`, for Stop
-/// to tell what the turn changed. A turn start within a turn already
-/// noted, as a message sent while the turn runs might give, keeps the
-/// earlier base; without turn ids each start counts a new turn, so that
-/// never happens.
+/// Notes a turn's start, from the `payload` of `agent`: keeps `found`, the
+/// changed Markdown files as the turn begins in the worktree at the real
+/// `root`, for Stop to tell what the turn changed. A turn start within a
+/// turn already noted, as a message sent while the turn runs might give,
+/// keeps the earlier base; without turn ids each start is a new turn's.
 pub fn note_turn_start(
     state: &mut State,
     agent: Agent,
@@ -228,24 +207,18 @@ pub fn note_turn_start(
     found: Option<Scan>,
     root: &str,
 ) {
-    if agent.turn_id(payload).is_none() {
-        advance_turn(state);
-    }
-    let now = &turn(state, agent, payload);
-    if now.is_null() {
-        state.remove(TURN_BASE);
-        return;
-    }
-    if state
-        .get(TURN_BASE)
-        .is_some_and(|held| held["turn"] == *now)
+    let id = agent.turn_id(payload);
+    if let Some(Some(id)) = id
+        && state.get(TURN_BASE).is_some_and(|held| held["turn"] == id)
     {
         return;
     }
     match found {
-        Some(found) => set_base(state, now, root, false, found),
+        Some(found) if id != Some(None) => {
+            set_base(state, &id.flatten().into(), root, false, found);
+        }
         // Stop must not compare with an older turn.
-        None => {
+        _ => {
             state.remove(TURN_BASE);
         }
     }
@@ -342,6 +315,9 @@ fn shell_writes(
 /// `docs` left in the worktree at `top`, whose real root is `root`. Whether
 /// one is a public document is for Stop to find.
 pub fn note_writes(state: &mut State, top: &str, root: &str, docs: &[Doc]) {
+    if docs.is_empty() {
+        return;
+    }
     let mut written = written(state);
     for (rel, real) in docs {
         match digest_of(top, rel) {
@@ -400,7 +376,8 @@ pub struct Stopped {
 /// still missing its translation after the turn went on for it is told to
 /// the user only: the model has its path and command from the
 /// continuation, and a notice held for the next turn can outweigh what that
-/// turn asks.
+/// turn asks. Antigravity's next turn is told instead when no Stop came after
+/// the one that asked in its turn.
 #[allow(clippy::too_many_arguments)]
 pub fn at_stop(
     git: &Git,
@@ -420,23 +397,37 @@ pub fn at_stop(
         Some(_) => Some(true),
         None => agent.later_stop(payload),
     };
-    let now = turn(state, agent, payload);
+    let now = agent.turn_id(payload).flatten().into();
     shell_writes(git, state, top, root, &mut written, &now, same_turn);
-    // What this Stop found changed stays if the check fails.
-    keep(state, written.clone());
-    let here: Vec<Doc> = written
+    let mut here: Vec<Doc> = written
         .iter()
         .filter(|(_, entry)| entry["worktree"] == root)
         .filter_map(|(real, _)| Some((below(real, root)?.to_owned(), real.clone())))
         .collect();
+    let names = match here.is_empty() {
+        true => Ok(Vec::new()),
+        false => tr::listed(git, top),
+    };
+    if let Ok(names) = &names {
+        // One Git ignores is no public document, whatever the check finds.
+        here.retain(|(rel, real)| {
+            let listed = names.contains(rel);
+            if !listed {
+                written.shift_remove(real);
+            }
+            listed
+        });
+    }
+    // What this Stop found changed stays if the check fails.
+    keep(state, written.clone());
     let mut stopped = Stopped::default();
     if here.is_empty() {
         session::fresh_notices(state, UNCHECKED, root, &[]);
         return Ok(stopped);
     }
     let wanted: Vec<String> = here.iter().map(|(rel, _)| rel.clone()).collect();
-    let catalog = tr::listed(git, top)
-        .and_then(|names| tr::catalog(git, top, store, settings, &names, Some(&wanted)));
+    let catalog =
+        names.and_then(|names| tr::catalog(git, top, store, settings, &names, Some(&wanted)));
     let catalog = match catalog {
         Ok(catalog) => catalog,
         Err(Error::Git(e)) => return Err(e.into()),
@@ -461,7 +452,7 @@ pub fn at_stop(
         let shown = join(top, rel);
         let found = catalog.docs.iter().find(|doc| doc.source == *rel);
         let (Some(own), Some(found)) = (catalog.own.as_deref(), found) else {
-            // On a detached HEAD, or gone or no public document.
+            // On a detached HEAD, or gone.
             written.shift_remove(real);
             continue;
         };
@@ -515,12 +506,20 @@ pub fn at_stop(
             continue;
         }
         let blocked = stop.as_deref() == Some(BLOCKED);
-        if !blocked && continued != Some(false) {
+        // Antigravity's Stop asked in an earlier turn that had no Stop after
+        // it, so the model may not have got the request, and what this Stop
+        // tells the user reaches no one.
+        let unheard = blocked && same_turn == Some(false);
+        if unheard || !blocked && continued != Some(false) {
             // Without a path or command: the next turn may be on another branch.
             stopped.held.push(format!(
                 "{PREFIX}when a turn was about to end, {shown}, which this session wrote, had no \
                  matching translation; `{NAME} tr status` in the checkout tells how it is now."
             ));
+            if unheard {
+                written.shift_remove(real);
+                continue;
+            }
             let entry = written[real.as_str()]
                 .as_object_mut()
                 .expect("listed above");
