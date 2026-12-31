@@ -133,7 +133,7 @@ For Codex's own options, run: command codex --help")]
         args: Vec<OsString>,
     },
     /// Say what is wrong with the link, the sidecar and the guard's hooks, and
-    /// change nothing
+    /// change none of them
     #[group(skip)]
     Doctor {
         /// Also check the hooks of each agent, and Git's outside a linked
@@ -474,10 +474,10 @@ mod tests {
         Cli::command().debug_assert();
     }
 
-    /// Only --help shows a second paragraph of a doc comment, which is a note
-    /// for who reads the code.
+    /// A second paragraph of a doc comment would show in --help alone, and not
+    /// in -h.
     #[test]
-    fn the_help_holds_no_note_on_the_code() {
+    fn all_help_is_one_paragraph() {
         fn check(command: &clap::Command) {
             let name = command.get_name();
             assert!(command.get_about().is_some(), "{name}");

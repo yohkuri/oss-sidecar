@@ -28,7 +28,8 @@ pub(super) fn run(args: &[OsString]) -> Result<Printed> {
     let launch = args::parse(&words)?;
     let (store, loaded) = with_git(|git, cwd| check(git, cwd, &launch))?;
     if !loaded.foreign.is_empty() {
-        return Ok(refused(&loaded.foreign, &store));
+        let sidecar = launch.new.then_some(store.as_str());
+        return Ok(refused(&loaded.foreign, sidecar));
     }
     let codex = which("codex", None).ok_or("codex is not on PATH")?;
     if !loaded.tracked.is_empty() {
@@ -99,19 +100,20 @@ fn check_markers(launch: &Launch) -> Result<()> {
 }
 
 /// Says what is `foreign` in `.codex/`, a line each, and how to start Codex
-/// with it and the sidecar at `store`: with `command`, past the shell function
-/// that the README has call this command.
-fn refused(foreign: &[String], store: &str) -> Printed {
+/// with it, and with the sidecar at `store` for a new session: with `command`,
+/// past the shell function that the README has call this command.
+fn refused(foreign: &[String], store: Option<&str>) -> Printed {
     let mut stderr = line(&format!(
         "{NAME} codex: the tool did not write all there is in .codex/, which Codex may load:"
     ));
     for why in foreign {
         stderr += &line(&format!("  {why}"));
     }
+    let grant = store.map_or_else(String::new, |store| format!(" --add-dir {}", quote(store)));
     stderr += &line(&format!(
         "Move it out, which {NAME} link does in the tool's own .codex/, \
-         or, if the project needs it there, run: command codex --add-dir {}",
-        quote(store)
+         or, if the project needs it there, run with the same arguments: \
+         command codex{grant}"
     ));
     Printed {
         stderr,

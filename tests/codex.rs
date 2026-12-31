@@ -191,10 +191,14 @@ fn what_the_tool_did_not_write_is_refused() {
     put(&fx.at(OWN), &own);
     put(&fx.at("foo/.codex/sub/config.toml"), &own);
     let err = foreign(&fx, "foo", "foo/.codex/sub/config.toml", "not written by");
-    let directly = format!("run: command codex --add-dir {}\n", fx.at("foo-local"));
+    let run = "run with the same arguments: command codex";
+    let directly = format!("{run} --add-dir {}\n", fx.at("foo-local"));
     for way in ["oss-sidecar link", &directly] {
         assert!(err.contains(way), "{err}");
     }
+    // One that goes on gets no sidecar here either.
+    let err = refused(&fx, "foo", &["resume", "--last"]);
+    assert!(err.ends_with(&format!("{run}\n")), "{err}");
 }
 
 #[test]
