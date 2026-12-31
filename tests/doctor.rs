@@ -1446,7 +1446,8 @@ fn a_sidecar_that_link_has_not_verified_is_told() {
     let want = [
         format!(
             "unverified: oss-sidecar link has not verified {new}, but {old}; until it does, the \
-             guard stops every commit"
+             guard stops every commit, and every push that does more than delete, and hooks repair \
+             nothing"
         ),
         format!("stale: {foo}/GEMINI.md: {other}"),
         format!("stale: {foo}/.codex/config.toml: {other}"),

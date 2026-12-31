@@ -1991,9 +1991,11 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   - **Where Stop cannot continue the turn**, because another Stop hook continued
     it first, the agent gave no loop guard, or, in Antigravity, the turn did not
     end with `NO_TOOL_CALL`, the document gets a notice and waits for a later
-    Stop that can continue the turn. A Stop that the deadline ends neither
-    continues the turn nor gives this notice, and the document waits too, unless
-    only that Stop found it (see Blocking scope).
+    Stop that can continue the turn. A Stop that the deadline ends before it
+    comes to save the state neither continues the turn nor gives this notice,
+    and the document waits too, unless only that Stop found it (see Blocking
+    scope); what a later deadline does is under State in
+    [Deadlines and failures](#deadlines-and-failures).
   - **A write through a shell command** names its file in no payload. Stop finds
     it, by comparing the worktree's changed Markdown files with those the turn
     began with (see Blocking scope), and a turn whose start was not seen leaves
@@ -2568,11 +2570,11 @@ oss-sidecar --version                                      print the version
   can add it to `info/exclude`, or names the rule that outranks one there, such
   as a negation in a `.gitignore`. Run in a linked checkout, it checks the link
   and whether Git runs the guard's hooks there. When the link checks out, it
-  also checks the sidecar, whether `link` has verified it, without which the
-  guard stops every commit, whether the sidecar's hook scripts are approved as
-  they are, each reachable worktree's connection items against the ownership
-  records, the settings file Claude Code reads, and what Codex
-  trusts and loads in those worktrees (see
+  also checks the sidecar, whether `link` has verified it (until then, the guard
+  stops every commit, and every push that does more than delete), whether the
+  sidecar's hook scripts are approved as they are, each reachable worktree's
+  connection items against the ownership records, the settings file Claude Code
+  reads, and what Codex trusts and loads in those worktrees (see
   [Keeping `.codex/` the tool's own](#keeping-codex-the-tools-own)). When a
   record or Git's answer for one of the worktrees cannot be read, it leaves the
   items of all of them, and what Codex loads there, unchecked, as `link` stops

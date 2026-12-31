@@ -7,17 +7,6 @@ use super::run::{Call, Error, Git};
 /// runs hooks named in its config, as the guard is registered.
 const MIN_VERSION: (u32, u32) = (2, 54);
 
-/// Lists the files of a worktree, tracked or neither tracked nor ignored.
-const FILES: [&str; 6] = [
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    // Else a path with conflicts is there for each stage.
-    "--deduplicate",
-];
-
 /// Whether `text` is a full object id: 40 or 64 lowercase hex digits.
 pub fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
@@ -72,21 +61,28 @@ impl Git<'_> {
     /// The files of the worktree at `top`, tracked or neither tracked nor
     /// ignored, as paths from there that each end in a NUL.
     pub fn files(&self, top: &str) -> Result<Vec<u8>, Error> {
-        Ok(self.run(&FILES, top, Call::CHECKED)?.stdout)
+        let args = [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            // Else a path with conflicts is there for each stage.
+            "--deduplicate",
+        ];
+        Ok(self.run(&args, top, Call::CHECKED)?.stdout)
     }
 
     /// Those of `paths`, relative to the worktree's root `top`, that are
-    /// among its [`Git::files`], in Git's order.
+    /// among its [`Git::files`], in Git's order. Git is not given them: where
+    /// case is ignored, it answers a path whose directory is in another case as
+    /// if it listed that.
     pub fn files_among(&self, top: &str, paths: &[&str]) -> Result<Vec<String>, Error> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let specs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
-        let mut args = FILES.to_vec();
-        args.push("--");
-        args.extend(specs.iter().map(String::as_str));
-        let output = self.run(&args, top, Call::CHECKED)?.stdout;
-        let found = output.split(|&b| b == 0);
+        let files = self.files(top)?;
+        let found = files.split(|&b| b == 0);
         let named = found.filter_map(|name| paths.iter().find(|p| p.as_bytes() == name));
         Ok(named.map(|&path| path.to_owned()).collect())
     }
@@ -168,6 +164,23 @@ mod tests {
             std::fs::canonicalize(format!("{}/.git", fx.path())).unwrap()
         );
         assert!(fx.git().git_dir(Fixture::new().path()).is_err());
+    }
+
+    #[test]
+    fn files_among_takes_a_path_only_as_git_lists_it() {
+        let fx = Fixture::repo();
+        for name in ["docs/a.md", "[b]/c*.md", "ignored.md"] {
+            let path = fx.dir.at(name);
+            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(path, "a\n").unwrap();
+        }
+        std::fs::write(fx.dir.at(".gitignore"), "/ignored.md\n").unwrap();
+        let among = |paths: &[&str]| fx.git().files_among(fx.path(), paths).unwrap();
+        // Alone: Git's own match would open the directory as it is spelled here.
+        assert!(among(&["Docs/a.md"]).is_empty());
+        let paths = ["docs/a.md", "ignored.md", "gone.md", "[b]/c*.md"];
+        assert_eq!(among(&paths), ["[b]/c*.md", "docs/a.md"]);
+        assert!(among(&[]).is_empty());
     }
 
     #[test]
