@@ -103,8 +103,8 @@ fn check_layers(
             };
             let why = format!(
                 "{}{more}: not tracked, so {NAME} codex refuses to start in {dir} or below, and \
-                 Codex without it loads what is there{only}; move it out, or run codex directly \
-                 if the project needs it there",
+                 Codex without it loads what is there{only}; move it out, or, if the project \
+                 needs it there, run: command codex",
                 join(top, file)
             );
             match (trusted, root) {

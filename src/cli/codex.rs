@@ -13,7 +13,7 @@ use crate::NAME;
 use crate::base::posix_path::{below, utf8};
 use crate::base::shlex::quote;
 use crate::base::which::which;
-use crate::codex::args::{self, Launch};
+use crate::codex::args::{self, DIRECTLY, Launch};
 use crate::codex::layers::{self, Loaded};
 use crate::codex::trust::{self, MARKERS};
 use crate::git::Git;
@@ -27,8 +27,11 @@ pub(super) fn run(args: &[OsString]) -> Result<Printed> {
     let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
     let launch = args::parse(&words)?;
     let (store, loaded) = with_git(|git, cwd| check(git, cwd, &launch))?;
+    // `exec` takes it from the top level too.
+    let grant = ["--add-dir", &store];
+    let grant = if launch.new { &grant[..] } else { &[] };
     if !loaded.foreign.is_empty() {
-        return Ok(refused(&loaded.foreign, &store));
+        return Ok(refused(&loaded.foreign, grant));
     }
     let codex = which("codex", None).ok_or("codex is not on PATH")?;
     if !loaded.tracked.is_empty() {
@@ -44,12 +47,7 @@ pub(super) fn run(args: &[OsString]) -> Result<Printed> {
                    was added; to write to the sidecar, start a new one";
         io::stderr().write_all(told("codex", why).as_bytes())?;
     }
-    let mut command = Command::new(&codex);
-    if launch.new {
-        // `exec` takes it from the top level too.
-        command.args(["--add-dir", &store]);
-    }
-    let failed = command.args(args).exec();
+    let failed = Command::new(&codex).args(grant).args(args).exec();
     Err(format!("{codex}: {failed}").into())
 }
 
@@ -99,18 +97,21 @@ fn check_markers(launch: &Launch) -> Result<()> {
 }
 
 /// Says what is `foreign` in `.codex/`, a line each, and how to start Codex
-/// with it and the sidecar at `store`.
-fn refused(foreign: &[String], store: &str) -> Printed {
+/// all the same, with the arguments `grant` before those given.
+fn refused(foreign: &[String], grant: &[&str]) -> Printed {
     let mut stderr = line(&format!(
         "{NAME} codex: the tool did not write all there is in .codex/, which Codex may load:"
     ));
     for why in foreign {
         stderr += &line(&format!("  {why}"));
     }
+    let grant: String = grant
+        .iter()
+        .map(|word| format!(" {}", quote(word)))
+        .collect();
     stderr += &line(&format!(
         "Move it out, which {NAME} link does in the tool's own .codex/, \
-         or run codex --add-dir {} directly if the project needs it there",
-        quote(store)
+         or, if the project needs it there, {DIRECTLY}{grant}"
     ));
     Printed {
         stderr,

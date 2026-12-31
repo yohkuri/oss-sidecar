@@ -311,8 +311,7 @@ sidecar needs a grant.
   `--remote`, `--cloud` and other subcommands such as `login`; every other
   option goes to Codex as it is, but `--help` alone, which describes this
   command. It also refuses while a `.codex/` there holds untracked files other
-  than the tool's, and says why, and how to start Codex with the sidecar all the
-  same.
+  than the tool's, and says why, and how to start Codex all the same.
 - **To start it by typing `codex`**, add a shell function, in place of any alias
   of that name. It leaves Codex as it is where nothing is linked and
   `oss-sidecar codex` would refuse:
@@ -533,7 +532,7 @@ not fetched the public repository, the first push checks the whole history.
 
 | Command | Effect |
 | --- | --- |
-| `oss-sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]` | Creates a sidecar beside the checkout from a template, commits it, and links it (see [Quick start](#quick-start)) |
+| `oss-sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]` | Creates a sidecar beside the main checkout from a template, commits it, and links it (see [Quick start](#quick-start)) |
 | `oss-sidecar link [<checkout>]` | From the sidecar, links the checkout, whose path it needs; from a linked checkout, repairs every worktree of the clone. Safe to run again |
 | `oss-sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays. `--dry-run` prints the actions without taking them |
 | `oss-sidecar doctor` | Says what is wrong with the link, the connection, the sidecar and the guard's hooks in this clone; changes nothing |

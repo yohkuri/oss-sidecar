@@ -1647,15 +1647,17 @@ fn a_codex_directory_below_the_root_is_told() {
     }
     // Codex has never run.
     finds(&fx, 0, &[]);
-    let nested = |state: &str, dir: &str| {
+    let nested = |state: &str, only: &str, dir: &str| {
         format!(
             "{state}: {foo}/{dir}/.codex/config.toml: not tracked, so oss-sidecar codex refuses \
-             to start in {foo}/{dir} or below, and Codex without it loads what is there"
+             to start in {foo}/{dir} or below, and Codex without it loads what is there{only}; \
+             move it out, or, if the project needs it there, run: command codex"
         )
     };
-    let [x, pkg] = ["node_modules/x", "pkg"].map(|dir| nested("note", dir));
+    let [x, pkg] =
+        ["node_modules/x", "pkg"].map(|dir| nested("note", " if it trusts it there", dir));
     put(&fx.at(CONFIG), project(&fx.at("foo"), "trusted"));
-    let [x_loaded, pkg_loaded] = ["node_modules/x", "pkg"].map(|dir| nested("nested", dir));
+    let [x_loaded, pkg_loaded] = ["node_modules/x", "pkg"].map(|dir| nested("nested", "", dir));
     finds(&fx, 1, &[&trusted(&fx), &x_loaded, &pkg_loaded]);
     let (distrust, trust) = (
         project(&foo, "untrusted"),

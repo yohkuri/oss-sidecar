@@ -1,5 +1,5 @@
-//! `new`: creates a sidecar from a template beside the checkout, and links
-//! it.
+//! `new`: creates a sidecar from a template beside the main checkout, and
+//! links it.
 
 use super::link::linked;
 use super::{Printed, Result, checkout_root, directory, home, with_git_writing};

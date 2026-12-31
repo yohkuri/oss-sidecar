@@ -102,7 +102,7 @@ fn help_alone_tells_what_the_command_does() {
     for (cwd, arg) in [("foo", "--help"), (".", "-h")] {
         let (code, out, err) = fx.run(cwd, &["codex", arg]);
         assert_eq!((code, err.as_str()), (Some(0), ""));
-        for part in ["--add-dir", "--worktree", "run codex --help"] {
+        for part in ["--add-dir", "--worktree", "run: command codex --help"] {
             assert!(out.contains(part), "{out}");
         }
     }
@@ -191,10 +191,14 @@ fn what_the_tool_did_not_write_is_refused() {
     put(&fx.at(OWN), &own);
     put(&fx.at("foo/.codex/sub/config.toml"), &own);
     let err = foreign(&fx, "foo", "foo/.codex/sub/config.toml", "not written by");
-    let directly = format!("run codex --add-dir {} directly", fx.at("foo-local"));
+    let run = "run with the same arguments: command codex";
+    let directly = format!("{run} --add-dir {}\n", fx.at("foo-local"));
     for way in ["oss-sidecar link", &directly] {
         assert!(err.contains(way), "{err}");
     }
+    // One that goes on gets no sidecar here either.
+    let err = refused(&fx, "foo", &["resume", "--last"]);
+    assert!(err.ends_with(&format!("{run}\n")), "{err}");
 }
 
 #[test]
