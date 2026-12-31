@@ -14,8 +14,7 @@ use super::{TestDir, executable, kill_left};
 
 /// A checkout of github.com/example/foo in `foo`, linked to the sidecar
 /// `foo-local` beside it, for commands with the real Git. Only `bin` is on
-/// their PATH, which holds Git and what a test puts there, so no ghq of the
-/// machine's.
+/// their PATH, which holds Git and what a test puts there.
 pub struct Linked {
     _dir: TestDir,
     root: String,
@@ -252,16 +251,6 @@ impl Linked {
             self.git(&["-C", path, "remote", "add", "origin", url]);
         }
         self.at(path)
-    }
-
-    /// A ghq that lists `paths` for github.com/example/foo.
-    pub fn ghq(&self, paths: &[&str]) {
-        let script = format!(
-            "#!/bin/sh\n[ \"$*\" = 'list -p -e github.com/example/foo' ] || exit 64\n\
-             printf '%s\\n' '{}'\n",
-            paths.join("' '")
-        );
-        executable(&self.at("bin/ghq"), &script, 0o755);
     }
 
     /// Puts a Git first on the PATH of `command` that fails with `no` when

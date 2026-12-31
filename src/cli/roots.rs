@@ -1,15 +1,14 @@
 //! `where`: the sidecar's or the checkout's root, for scripts in the sidecar.
 
 use std::env;
-use std::io::{self, Write};
 use std::path::Path;
 
-use super::{Printed, Result, told, with_git, worktree_root};
+use super::{Printed, Result, with_git, worktree_root};
 use crate::base::posix_path;
 use crate::git::Git;
 use crate::prelude::STORE_KEY;
 use crate::public::mismatch;
-use crate::{link, locate, manifest};
+use crate::{link, manifest};
 
 /// What a directory is in.
 pub(super) enum Place {
@@ -25,13 +24,13 @@ pub(super) fn store() -> Result<Printed> {
     with_git(|git, cwd| Ok(line(store_of(git, cwd)?)))
 }
 
-/// `where public`: the root of the worktree; from the sidecar, that of the
-/// one checkout a search finds, or that of `checkout` when it is `public`'s.
+/// `where public`: the root of the worktree it runs in, linked or not, or
+/// that of `checkout` when it is `public`'s.
 pub(super) fn public(checkout: Option<&str>) -> Result<Printed> {
     with_git(|git, cwd| {
         Ok(line(match checkout {
             Some(checkout) => checked(git, cwd, checkout)?,
-            None => current_or_found(git, cwd)?,
+            None => current(git, cwd)?,
         }))
     })
 }
@@ -62,26 +61,15 @@ fn checked(git: &Git, cwd: &str, checkout: &str) -> Result<String> {
     }
 }
 
-/// The root of the worktree that holds `cwd`, linked or not; when that is
-/// the sidecar, of its one checkout a search finds.
-fn current_or_found(git: &Git, cwd: &str) -> Result<String> {
+/// The root of the worktree that holds `cwd`, which must not be a sidecar.
+fn current(git: &Git, cwd: &str) -> Result<String> {
     let Some(top) = git.toplevel(cwd)? else {
-        return Err(format!("{cwd} is neither a sidecar nor inside a checkout").into());
+        return Err(format!("{cwd} is not inside a checkout").into());
     };
-    if !manifest::present(&top) {
-        return Ok(top);
+    if manifest::present(&top) {
+        return Err(format!("{top} is a sidecar, not a checkout; pass the checkout's path").into());
     }
-    let public = manifest::load(&top)?.public;
-    let mut notes = Vec::new();
-    let found = locate::matching(git, &top, &public, &mut notes);
-    if let Ok([only]) = found.as_deref() {
-        return Ok(only.clone());
-    }
-    // What may have kept it from being found.
-    for note in notes {
-        io::stderr().write_all(told("where", &note).as_bytes())?;
-    }
-    Err(format!("found {} checkouts of {public}", found?.len()).into())
+    Ok(top)
 }
 
 /// The root of the sidecar that `cwd` is in, or that its checkout's link

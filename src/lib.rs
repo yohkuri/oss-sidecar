@@ -20,7 +20,6 @@ pub mod git;
 pub mod github;
 pub mod hook;
 pub mod link;
-pub mod locate;
 pub mod manifest;
 pub mod markdown;
 pub mod modules;

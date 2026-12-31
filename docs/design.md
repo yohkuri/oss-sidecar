@@ -108,8 +108,8 @@ is a problem such a setup showed, and the design's answer.
 
 ## Manifest
 
-The sidecar tracks `.sidecar/manifest.toml`. `new` and `adopt` write it; `link`
-and the hooks only read it.
+The sidecar tracks `.sidecar/manifest.toml`. `new` writes it; `link` and the
+hooks only read it.
 
 ```toml
 version = 1
@@ -181,8 +181,8 @@ forbid = ["handoff/"]
   `ssh.github.com` on port 443, GitHub's SSH route over the HTTPS port, which
   counts as `github.com`.
 - **Any remote may match**, so in a fork `public` can name the fork or the
-  upstream. When remotes name different repositories, `new` and `adopt` list
-  them and need `--public <id>`.
+  upstream. When remotes name different repositories, `new` lists them and needs
+  `--public <id>`.
 - **No remote yet.** With remotes but no match, the link fails its check. With
   no remote at all, as in a new project, an explicit `link` records the planned
   `public` as `git config --local oss-sidecar.public`, and the check compares
@@ -2189,15 +2189,11 @@ recorded.
   which may lead to the project's own file. Of such a copy it tells no words
   that its lines hold, since to allow them would not let it pass. The directory
   name comes from the verified link, not from the manifest, so each machine
-  checks its own. For a name that the project holds on purpose,
-  `link --allow-name` records in the clone's `.git/config` that this clone skips
-  it. The record, `oss-sidecar.allowName`, holds the name itself, so a link to a
-  sidecar under another name checks that one. It stays until `unlink`, or until
-  you unset it, and `doctor` notes it. A stop for the name says so, and one for
-  a forbidden word names the manifest that lists it, since a template may have
-  put it there. No hook sets it: one that did would let a staged leak exempt
-  itself. Every match stops the command. There are no warnings: hook output is
-  easy to miss, and agents rarely read it.
+  checks its own. There is no exception for a name that the project holds on
+  purpose: give the sidecar's directory another one, and link it again. A stop
+  for a forbidden word names the manifest that lists it, since a template may
+  have put it there. Every match stops the command. There are no warnings: hook
+  output is easy to miss, and agents rarely read it.
 - **`pre-commit` and `pre-merge-commit`.** Staged added lines, the paths of
   added, copied and renamed files, and symlink targets. Renames are detected, so
   a file moved as it is adds no line; a copy's lines count as added. Every file
@@ -2324,9 +2320,7 @@ recorded.
 oss-sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]
                                                            create a sidecar from the template and link it
                                                            (--remote creates it private and verifies that before pushing)
-oss-sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]
-                                                           add a manifest to an existing sidecar and link it
-oss-sidecar link [<checkout>] [--allow-name]               create or repair the connection (idempotent)
+oss-sidecar link [<checkout>]                              create or repair the connection (idempotent)
 oss-sidecar unlink [--dry-run]                             remove the clone's link and the items the tool owns
 oss-sidecar approve                                        show the sidecar's hook scripts, ask, and let hooks run them here
 oss-sidecar doctor [--global]                              check the manifest, link, ignore rules, ownership records,
@@ -2351,7 +2345,7 @@ oss-sidecar --version                                      print the version
   it, also one past your `GIT_CEILING_DIRECTORIES` or on another file system, as
   beside a submodule, where a `git add` would take the sidecar, its name
   included; for a home directory that is a repository, say, it names the line
-  for that one's `info/exclude`. This is only a default: `adopt` takes a sidecar
+  for that one's `info/exclude`. This is only a default: `link` takes a sidecar
   at any path under any name, and the tool never infers a link from names. The
   link is `oss-sidecar.store` and its check against `public`.
 
@@ -2386,18 +2380,17 @@ oss-sidecar --version                                      print the version
 
   `new` makes the directory itself, runs `git init --template=` so that no Git
   template directory adds hooks or excludes, copies the template, writes the
-  manifest, appends [the same root `.gitignore` rules as
-  `adopt`](#adopting-a-hand-built-sidecar) where the root file does not hold
-  them yet, and commits what it wrote, and nothing else, as `chore: initialize
-  sidecar`, also what the template's or your own ignore rules cover, with your
-  Git hooks and signing as configured. The root rules are shared with other
-  clones, while `info/exclude` and `core.excludesFile` are local. It then checks
-  that Git ignores `.state/` and `translations/` and tracks nothing there, but
-  not what your hooks made of the commit. When any of this fails, the directory
-  stays as it is, and `new` says how to delete it: a clone that still names a
-  sidecar at that path may have put something there meanwhile, also files of
-  yours that a `link` moves, which `new` then lists. With `--remote`,
-  publication comes next, before the link.
+  manifest, appends `/.state/` and `/translations/` to the root `.gitignore`
+  where it does not hold them yet, and commits what it wrote, and nothing else,
+  as `chore: initialize sidecar`, also what the template's or your own ignore
+  rules cover, with your Git hooks and signing as configured. The root rules are
+  shared with other clones, while `info/exclude` and `core.excludesFile` are
+  local. It then checks that Git ignores `.state/` and `translations/` and
+  tracks nothing there, but not what your hooks made of the commit. When any of
+  this fails, the directory stays as it is, and `new` says how to delete it: a
+  clone that still names a sidecar at that path may have put something there
+  meanwhile, also files of yours that a `link` moves, which `new` then lists.
+  With `--remote`, publication comes next, before the link.
 
   It then links as `link` does, under the clone's lock. If linking fails, the
   sidecar stays, and `oss-sidecar link <checkout>` run from it resumes.
@@ -2422,27 +2415,16 @@ oss-sidecar --version                                      print the version
   start Codex and otherwise as Codex does. `--help` or `-h` as its only argument
   is the wrapper's own, which it answers with 0.
 
-- **Finding the checkout.** Run from the sidecar without an argument, `link`
-  looks in two places: the directory beside the sidecar named after the last
-  component of `public` (`foo` for `github.com/example/foo`), and, when `ghq` is
-  installed, those that `ghq list -p -e <public>` names under any of its roots,
-  in the same case. A candidate counts only at the root of its working tree, a
-  clone found in both places counts once, and each is checked against `public`.
-  With exactly one, it links that one. With none or several, it links nothing,
-  prints the command to run, for each checkout it found, and exits 2; it does
-  not ask. It then also says when `ghq` is missing or fails, so that finding
-  none is not taken for a full search; where it finds one, neither it nor
-  `where public` says anything of the search. A candidate with no remote is
-  never linked by this search, since `public` cannot be checked against it. A
-  checkout in neither place is not found; pass its path. Run from a linked
+- **Which checkout `link` takes.** Run in the sidecar, `link` needs the
+  checkout's path: it looks for none, since the sidecar keeps no list of its
+  clones, and one that it found need not be the one you mean. Run from a linked
   checkout, `link` repairs every worktree of the clone it can reach. A worktree
   that was moved without `git worktree move` is not one of them, since Git still
   has it at its old path, and `git worktree prune` would delete its Git
-  directory, index and all. Run there, or given its path, `link`, `unlink`,
-  `new` and `adopt` change nothing, name `git worktree repair` and exit 2, and
-  `doctor` reports it. Run from a checkout that is not linked yet, or whose
-  sidecar is gone from where the link says, it prints the command to run in the
-  sidecar.
+  directory, index and all. Run there, or given its path, `link`, `unlink` and
+  `new` change nothing, name `git worktree repair` and exit 2, and `doctor`
+  reports it. Run from a checkout that is not linked yet, or whose sidecar is
+  gone from where the link says, it prints the command to run in the sidecar.
 
 - **`setup`** prints JSON to merge into the agent's user configuration: the
   `hooks` object for Claude Code and Codex, and the named `oss-sidecar` entry
@@ -2461,16 +2443,14 @@ oss-sidecar --version                                      print the version
 
 - **`where`** serves scripts in the sidecar. `where store` prints the sidecar's
   root, from the sidecar or from a linked checkout. `where public` prints the
-  current worktree's root in a checkout, and in the sidecar the one checkout
-  that the same search as `link` finds; with none or several it fails.
+  current worktree's root in a checkout, and fails in the sidecar.
   `where public <checkout>` checks the given checkout against `public` and
   prints its root. An invalid table of a module in the manifest is not in the
   way of either. Nor, when they run in the sidecar, is a manifest of a newer
   version; run elsewhere, `where store` and `where public <checkout>` refuse it.
-  The sidecar keeps no list of its clones.
 
-- **Another machine.** Clone both repositories, side by side or with `ghq get`,
-  and run `oss-sidecar link` from the sidecar. Git brings the manifest,
+- **Another machine.** Clone both repositories, and run
+  `oss-sidecar link <checkout>` in the sidecar. Git brings the manifest,
   `config.md` and the handoff notes, and `link` rebuilds the connection items
   and their records. Translations, their records and `.state/` are ignored in
   the sidecar and stay on each machine: a new machine starts with no
@@ -2646,14 +2626,14 @@ oss-sidecar --version                                      print the version
   `hook.<event>.enabled` turns off as a whole, which `git hook list` marks since
   Git 2.55 (source). Each module adds its own checks.
 
-- **Visibility.** `adopt` and `doctor` check that the repositories the sidecar's
-  push URLs name are private. The push URLs are what
-  `git remote get-url --push --all` prints for each remote, with `insteadOf` and
-  `pushInsteadOf` applied; a failure to list the remotes is not taken for having
-  none and leaves the whole check unchecked, and a failure to list one remote's
-  URLs, as of one that only your own config names, leaves that remote unchecked.
-  A URL is looked up only in one of these forms, with nothing else around its
-  authority and path: `https://<host>/<owner>/<name>`,
+- **Visibility.** `doctor` checks that the repositories the sidecar's push URLs
+  name are private. The push URLs are what `git remote get-url --push --all`
+  prints for each remote, with `insteadOf` and `pushInsteadOf` applied; a
+  failure to list the remotes is not taken for having none and leaves the whole
+  check unchecked, and a failure to list one remote's URLs, as of one that only
+  your own config names, leaves that remote unchecked. A URL is looked up only
+  in one of these forms, with nothing else around its authority and path:
+  `https://<host>/<owner>/<name>`,
   `ssh://[<user>@]<host>[:<port>]/<owner>/<name>` or
   `[<user>@]<host>:<owner>/<name>`, each with an optional `.git`, where `owner`
   and `name` are single path components and an HTTPS URL has no port. An SSH
@@ -2684,58 +2664,11 @@ oss-sidecar --version                                      print the version
   and the last `@` before a slash or a space. `gh` runs without `GH_DEBUG` and
   `DEBUG`, whose log could come first.
 
-  - `adopt` refuses, before it writes anything, when a push target is not
-    private. When it cannot check, as when `gh` is missing or fails, it says so
-    in a note and goes on.
-  - `doctor` checks once the sidecar is known: from the sidecar, and from a
-    linked checkout when the link checks out. A push target that is not private
-    needs attention, which exits 1. A check left incomplete, a missing or
-    failing `gh` and an unchecked push URL included, exits 2, which wins over 1
-    as under Output. A sidecar with no push target needs no lookup.
-
-## Adopting a hand-built sidecar
-
-1. `oss-sidecar adopt` adds a manifest with `version` and `public`, found as
-   `new` finds it. Only the guard is then on. With `--template <name>`, the
-   manifest also takes the template's module tables; nothing else of the
-   template is copied. It needs the sidecar's own `config.md`, and refuses when
-   a manifest already exists, since `oss-sidecar link` is then the command,
-   while `.state/` or `translations/` is tracked in the sidecar, or while
-   something else, such as a symlink, is where it needs one of these
-   directories, `.sidecar/` or `.gitignore`. Like `new`, it also refuses, before
-   any writes, what would stop the link, and the visibility rules under
-   [CLI](#cli) apply then. It appends `/.state/` and `/translations/` to the
-   sidecar's root `.gitignore` where it does not hold them yet, and checks that
-   Git then ignores both. It writes the manifest last, so that after a failure
-   `adopt` can run again, and commits nothing: a hand-built sidecar may hold
-   other uncommitted work, so it lists the files to commit. Allow rules already
-   in the checkout's `settings.local.json` stay there, under Claude Code's own
-   management. Existing connection symlinks and settings entries are used but
-   not recorded, so `unlink` leaves them; a `GEMINI.md` symlink counts as used
-   only when it names the sidecar's `config.md` by the absolute path `link`
-   writes, so replace a relative one by hand. State files of a hand-built guard
-   are not read. Existing notes need the header and file name under
-   [handoff](#handoff), and existing translations go into the branch's set,
-   `translations/<name>/`; with no persistent record yet, they need `tr record`
-   before `tr status` treats them as matching.
-2. Hooks move from the checkout's `settings.local.json` to the global
-   dispatcher.
-3. `link` creates `.codex/config.toml` and the Claude Code deny entry for
-   `.codex/` where `.codex/` is absent. A hand-built `.codex/` that differs from
-   the tool's file, even by a comment, is foreign: `link` reports it, and
-   `oss-sidecar codex` refuses to start until you remove it after review and run
-   `oss-sidecar link`. The tool does not add trust; a checkout that already has
-   it also gets the grant on launches that bypass `oss-sidecar codex`.
-4. Once the dispatcher's injection reaches Claude Code and Codex in that
-   checkout, remove the old `CLAUDE.local.md` and `AGENTS.override.md` by hand.
-   Until then, `CLAUDE.local.md` can keep Claude Code from reading the project's
-   `AGENTS.md`. The tool does not guess which files a hand-built setup
-   generated.
-5. Once Codex sessions in linked checkouts get their grant from
-   `oss-sidecar codex` or option 3, remove the sidecars from the user-level
-   `writable_roots`, keeping any other entries, so new Codex sessions in
-   unlinked repositories are no longer granted any sidecar. Codex sessions
-   started before the change keep their grant when resumed.
+  It checks once the sidecar is known: from the sidecar, and from a linked
+  checkout when the link checks out. A push target that is not private needs
+  attention, which exits 1. A check left incomplete, a missing or failing `gh`
+  and an unchecked push URL included, exits 2, which wins over 1 as under
+  Output. A sidecar with no push target needs no lookup.
 
 ## Implementation
 

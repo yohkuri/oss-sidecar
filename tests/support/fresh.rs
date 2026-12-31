@@ -74,7 +74,7 @@ impl Fresh {
 
     pub fn linked() -> Fresh {
         let fx = Fresh::new();
-        assert_eq!(fx.link("foo-local", &[]).code, Some(0));
+        assert_eq!(fx.link("foo-local", &["../foo"]).code, Some(0));
         fx
     }
 

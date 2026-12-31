@@ -7,7 +7,6 @@
 //! nothing. Its own diagnostics go to stderr on one line, after the
 //! command's name. `codex` ends as Codex does once it has started it.
 
-mod adopt;
 mod approve;
 mod codex;
 mod doctor;
@@ -114,30 +113,12 @@ fn command() -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Also create its private repository on GitHub with gh, and push to it"),
         );
-    let adopt = Command::new("adopt")
-        .about("Add a manifest to a sidecar built by hand, and link it")
-        .arg(
-            Arg::new("sidecar")
-                .required(true)
-                .help("The root of the private repository"),
-        )
-        .arg(checkout)
-        .arg(public)
-        .arg(template.help(
-            "A template in ~/.config/oss-sidecar/templates/ whose modules to turn on (default: none)",
-        ));
     let link = Command::new("link")
         .about("Create or repair the connection between a checkout and its sidecar")
         .arg(Arg::new("checkout").help(
-            "The checkout, from the sidecar (default: the one found beside it or with ghq); \
-             from a checkout, its clone is repaired",
-        ))
-        .arg(
-            Arg::new("allow-name")
-                .long("allow-name")
-                .action(ArgAction::SetTrue)
-                .help("Let the guard pass the sidecar's directory name in this clone"),
-        );
+            "The checkout, needed in the sidecar (default: the one it runs in, \
+             whose clone is repaired)",
+        ));
     let dry_run = Arg::new("dry-run")
         .long("dry-run")
         .action(ArgAction::SetTrue)
@@ -155,7 +136,10 @@ fn command() -> Command {
         .subcommand(
             Command::new("public")
                 .about("Print the root of the checkout")
-                .arg(Arg::new("checkout").help("Check this checkout and print its root")),
+                .arg(Arg::new("checkout").help(
+                    "Check this checkout and print its root (needed in the sidecar; \
+                     default: the one it runs in)",
+                )),
         );
     let handoff = Command::new("handoff")
         .about("Check the current branch's handoff note, or lint every note")
@@ -234,7 +218,6 @@ fn command() -> Command {
         .args_override_self(true)
         .subcommand_required(true)
         .subcommand(new)
-        .subcommand(adopt)
         .subcommand(link)
         .subcommand(unlink)
         .subcommand(approve)
@@ -293,18 +276,9 @@ fn run(args: Vec<OsString>) -> u8 {
             };
             finish("new", new::run(checkout, wanted))
         }
-        Some(("adopt", adopt)) => {
-            let arg = |name: &str| adopt.get_one::<String>(name).map(String::as_str);
-            let sidecar = arg("sidecar").expect("required");
-            let checkout = arg("checkout").expect("required");
-            finish(
-                "adopt",
-                adopt::run(sidecar, checkout, arg("public"), arg("template")),
-            )
-        }
         Some(("link", link)) => {
             let checkout = link.get_one::<String>("checkout").map(String::as_str);
-            finish("link", link::run(checkout, link.get_flag("allow-name")))
+            finish("link", link::run(checkout))
         }
         Some(("unlink", unlink)) => finish("unlink", unlink::run(unlink.get_flag("dry-run"))),
         Some(("approve", _)) => finish("approve", approve::run()),

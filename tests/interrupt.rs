@@ -165,20 +165,17 @@ fn a_finished_sidecar_stays_while_the_link_waits_for_the_lock() {
 }
 
 #[test]
-fn a_visibility_check_ends_with_its_gh_and_nothing_is_written() {
-    let fx = Linked::checkout();
-    fx.clone("foo-local", Some("https://github.com/me/foo-local"));
-    put(&fx.at("foo-local/config.md"), "x\n");
+fn a_visibility_check_ends_with_its_gh() {
+    let fx = Linked::unlinked();
+    fx.publish();
     let pid = fx.at("pid");
     let gh = format!("#!/bin/sh\necho $$ > '{pid}'\nexec /bin/sleep 30\n");
     executable(&fx.at("bin/gh"), &gh, 0o755);
-    let child = start_job(&mut fx.command(".", &["adopt", "foo-local", "foo"]));
+    let child = start_job(&mut fx.command("foo-local", &["doctor"]));
     let gh = written(&pid);
     ctrl_c(&child);
     interrupted(child);
     assert!(gone(gh));
-    let status = fx.git(&["-C", "foo-local", "status", "--porcelain", "-uall"]);
-    assert_eq!(status, "?? config.md");
 }
 
 /// They reach the command alone, unlike Ctrl-C.

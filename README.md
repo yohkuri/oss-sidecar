@@ -242,8 +242,7 @@ uncommitted changes differ from the last time you were told.
 
 ## What linking puts in the checkout
 
-`new`, `adopt` and `link` place these items, the *connection*, none of them
-tracked:
+`new` and `link` place these items, the *connection*, none of them tracked:
 
 | Item | What it does |
 | --- | --- |
@@ -524,8 +523,8 @@ not fetched the public repository, the first push checks the whole history.
   GitHub. An app that brings its own Git older than 2.54, as a graphical client
   may, commits and pushes without it and says nothing.
 - **A name meant to be public.** When the project holds the sidecar's directory
-  name on purpose, `oss-sidecar link --allow-name` lets it pass in that clone,
-  until `oss-sidecar unlink` there. For a forbidden word, take it out of
+  name on purpose, give the sidecar's directory another name and run
+  `oss-sidecar link <checkout>` in it. For a forbidden word, take it out of
   `[guard] forbid`; the built-in template puts `handoff/` there.
 
 ## Commands
@@ -533,8 +532,7 @@ not fetched the public repository, the first push checks the whole history.
 | Command | Effect |
 | --- | --- |
 | `oss-sidecar new <checkout> [--name <dir>] [--public <id>] [--template <name>] [--remote]` | Creates a sidecar beside the checkout from a template, commits it, and links it (see [Quick start](#quick-start)) |
-| `oss-sidecar adopt <sidecar> <checkout> [--public <id>] [--template <name>]` | Adds a manifest to a sidecar you built by hand, and links it (see [More situations](#more-situations)) |
-| `oss-sidecar link [<checkout>] [--allow-name]` | From the sidecar, links the checkout; from a linked checkout, repairs every worktree of the clone. Safe to run again. `--allow-name` lets the guard pass the sidecar's directory name in this clone (see [The guard](#the-guard)) |
+| `oss-sidecar link [<checkout>]` | From the sidecar, links the checkout, whose path it needs; from a linked checkout, repairs every worktree of the clone. Safe to run again |
 | `oss-sidecar unlink [--dry-run]` | Removes the link and the connection; the sidecar stays. `--dry-run` prints the actions without taking them |
 | `oss-sidecar doctor` | Says what is wrong with the link, the connection, the sidecar and the guard's hooks in this clone; changes nothing |
 | `oss-sidecar doctor --global` | Checks the hook registration of each agent and of Git, and asks Codex whether it runs the hooks. Codex then writes logs and databases of its own, in its home unless configured otherwise |
@@ -542,7 +540,7 @@ not fetched the public repository, the first push checks the whole history.
 | `oss-sidecar codex [args...]` | Checks `.codex/`, then starts Codex with the sidecar writable (see [Codex](#codex)) |
 | `oss-sidecar handoff check` / `lint` | Checks the current branch's note, or every note (see [Handoff notes](#handoff-notes)) |
 | `oss-sidecar tr status` / `record` / `promote` / `prune` | Manages translations (see [Translations](#translations)) |
-| `oss-sidecar where store` / `public [<checkout>]` | Prints the sidecar's or the checkout's root, for scripts in the sidecar |
+| `oss-sidecar where store` / `public [<checkout>]` | Prints the sidecar's or the checkout's root, for scripts in the sidecar. Run in the sidecar, `public` needs the checkout's path, which it checks |
 | `oss-sidecar setup <agent>\|git [--exe <path>]` | Prints the snippet to register the hooks. `--exe` registers an executable other than the `oss-sidecar` on `PATH` (see [Installation](#installation)) |
 | `oss-sidecar --version` | Prints the version |
 
@@ -553,15 +551,6 @@ print one line per finding. `oss-sidecar hook` and `oss-sidecar guard` are what
 the registered hooks call; you do not run them yourself. `guard` exits 1 to stop
 the Git command, and `hook` always exits 0. `codex` exits 2 when it does not
 start Codex, 0 for `--help` alone, and otherwise as Codex does.
-
-### Finding the checkout
-
-`link`, run from the sidecar without an argument, looks for the checkout beside
-the sidecar, named after the last part of `public`, and, when
-[ghq](https://github.com/x-motemen/ghq) is installed, in `ghq list`. With
-exactly one match it links that one; otherwise it links nothing, prints the
-command to run for each checkout it found, and exits 2. Pass the path for a
-checkout elsewhere.
 
 ## Templates
 
@@ -584,10 +573,10 @@ tool's. Changing a template does not change sidecars made from it.
 
 ## More situations
 
-- **Another machine.** Clone both repositories, side by side or with
-  `ghq get`, and run `oss-sidecar link` from the sidecar. Register the hooks
-  there too. Translations, hook state, agent trust and Claude Code's saved
-  permissions stay per machine.
+- **Another machine.** Clone both repositories, and run
+  `oss-sidecar link <checkout>` in the sidecar. Register the hooks there too.
+  Translations, hook state, agent trust and Claude Code's saved permissions stay
+  per machine.
 - **The sidecar moved.** Run `oss-sidecar link <checkout>` in it, where it is
   now. Until then agents get nothing from it, and `doctor` says so; the guard
   still looks for its old path and name, but not for the new ones, the words in
@@ -604,15 +593,6 @@ tool's. Changing a template does not change sidecars made from it.
   that fetches from the public repository and pushes to a private one: give the
   private one a remote of its own, and then run that command for the public one
   too.
-- **A sidecar built by hand.** `oss-sidecar adopt <sidecar> <checkout>` adds a
-  manifest and links it. It needs a `config.md` at the sidecar's root, and
-  refuses a sidecar whose remote is not private. With `--template <name>` it
-  takes the template's modules; it copies no other file. It commits nothing and
-  lists what to commit. Once the global hooks reach your agents, remove by hand
-  the old `CLAUDE.local.md` or `AGENTS.override.md`, a `GEMINI.md` or `.codex/`
-  of your own that leads to the sidecar, once you moved out what else you keep
-  in it, for `link` to make its own, and any sidecar paths in Codex's user-level
-  `writable_roots`.
 - **Removing a worktree** needs no `unlink`: `git worktree remove` deletes the
   connection with it. After moving one without `git worktree move`, run
   `git worktree repair` in it before `oss-sidecar link`; `git worktree prune`

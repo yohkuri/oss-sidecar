@@ -102,7 +102,8 @@ fn name() {
 fn an_existing_path_is_refused() {
     let fx = checkout();
     fs::create_dir(fx.at("foo-local")).unwrap();
-    failed(&new(&fx, &["foo"]), "foo-local already exists");
+    let ran = new(&fx, &["foo"]);
+    failed(&ran, "foo-local already exists; --name gives");
     assert!(fs::read_dir(fx.at("foo-local")).unwrap().next().is_none());
 
     // One that Ctrl-C kept from its link.
@@ -146,7 +147,6 @@ fn a_place_in_another_working_tree_is_refused() {
         fx.at("").trim_end_matches('/')
     );
     failed_without_sidecar(&fx, &ran, &why);
-    assert!(ran.err.contains("oss-sidecar adopt <sidecar>"), "{ran:?}");
     let exclude = fx.at(".git/info/exclude");
     let rule = format!("add /foo-local/ to {exclude} and run this again");
     assert!(ran.err.contains(&rule), "{ran:?}");

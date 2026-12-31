@@ -26,7 +26,6 @@ use std::fmt;
 use std::fs;
 
 use policy::Policy;
-pub use policy::directory_name;
 use published::Published;
 
 use crate::base::posix_path::join;
@@ -60,17 +59,9 @@ impl From<git::Error> for Stop {
 pub struct Problem {
     /// Where it is and what it holds.
     pub text: String,
-    /// What lets it pass, if it is meant to be public.
-    pub way_out: Option<WayOut>,
-}
-
-/// What the user can do to have the guard not look for a word.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WayOut {
-    /// `link --allow-name`, for the sidecar's directory name.
-    AllowName,
-    /// Taking it out of the manifest's `[guard] forbid`.
-    NotForbidden,
+    /// Whether it is a word of the manifest's `[guard] forbid`, which can be
+    /// taken out of it.
+    pub forbidden: bool,
 }
 
 type Result<T> = std::result::Result<T, Stop>;

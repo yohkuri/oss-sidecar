@@ -790,20 +790,6 @@ fn a_link_that_does_not_hold_leaves_the_guard_checked() {
 }
 
 #[test]
-fn a_name_that_the_guard_lets_pass_is_noted() {
-    let fx = linked();
-    let allow = |name| fx.git(&["-C", "foo", "config", "oss-sidecar.allowName", name]);
-    allow("foo-local");
-    let note = "note: the guard does not look for the sidecar's directory name foo-local in \
-                this clone (oss-sidecar.allowName), but still for its path and for the words in \
-                [guard] forbid";
-    finds(&fx, 0, &[note]);
-    // One that it does not.
-    allow("bar-local");
-    finds(&fx, 0, &[]);
-}
-
-#[test]
 fn what_the_manifest_holds_is_told() {
     let fx = linked();
     let path = fx.at("foo-local/.sidecar/manifest.toml");

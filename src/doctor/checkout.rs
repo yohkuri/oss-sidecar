@@ -6,9 +6,8 @@ use super::{codex, connection, sidecar};
 use crate::NAME;
 use crate::approval::{self, SCRIPTS, Standing};
 use crate::git::Git;
-use crate::link::{self, connect::ALLOW_KEY};
+use crate::link;
 use crate::manifest::{self, Handoff, Manifest};
-use crate::modules::guard::directory_name;
 use crate::modules::{handoff, translations};
 use crate::public::PROVISIONAL_KEY;
 use crate::report::Report;
@@ -45,7 +44,6 @@ pub fn check(
     };
     report.add("ok", format!("the link to {store}"));
     check_provisional(git, top, report);
-    check_allowed_name(git, top, [&store, linked], report);
     match connection::check(git, home, top, &store, report) {
         Ok(worktrees) => codex::check(git, env, &worktrees, &store, report),
         Err(why) => {
@@ -125,21 +123,5 @@ fn check_branches(git: &Git, top: &str, store: &str, manifest: &Manifest, report
     }
     if let Some(settings) = settings {
         translations::check(git, top, store, settings, live.as_ref(), report);
-    }
-}
-
-/// Notes a name of the sidecar's directory, which the guard has from
-/// `paths`, that it does not look for in the clone.
-fn check_allowed_name(git: &Git, top: &str, paths: [&str; 2], report: &mut Report) {
-    match git.config_get(top, ALLOW_KEY) {
-        Ok(Some(allowed)) if paths.map(directory_name).contains(&allowed.as_str()) => {
-            let note = format!(
-                "the guard does not look for the sidecar's directory name {allowed} in this clone \
-                 ({ALLOW_KEY}), but still for its path and for the words in [guard] forbid"
-            );
-            report.add("note", note);
-        }
-        Ok(_) => {}
-        Err(why) => report.unchecked("unchecked", format!("{ALLOW_KEY}: {why}")),
     }
 }

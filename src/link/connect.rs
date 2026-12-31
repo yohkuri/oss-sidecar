@@ -11,7 +11,7 @@ use std::path::Path;
 
 use super::{Checkout, Reach, astray, away, moved, replaces, sidecar};
 use crate::approval::{self, SCRIPTS, approved_path};
-use crate::base::posix_path::{basename, dirname, join, realpath};
+use crate::base::posix_path::{dirname, join, realpath};
 use crate::base::shlex::quote;
 use crate::connection::settings::{self, Changed, Deny, Settings};
 use crate::connection::standing::{
@@ -26,11 +26,6 @@ use crate::public::{PROVISIONAL_KEY, mismatch};
 use crate::report::{Action, Report};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-/// The directory name that the guard lets the clone carry, in its Git
-/// config. Only an explicit `link` sets it: a hook that did would let a
-/// staged leak exempt itself.
-pub(crate) const ALLOW_KEY: &str = "oss-sidecar.allowName";
 
 /// The paths of each item in a worktree, and how it stands there.
 fn items(standings: &Standings) -> [(Paths, Standing); 3] {
@@ -110,14 +105,13 @@ pub(crate) struct Worktree {
 /// What was done goes to `report`, also before an error stops it. Running
 /// it again goes on from there.
 ///
-/// A `first` link, by `new` or `adopt`, refuses to take the place of another
-/// link instead, also one that turned up since they checked.
+/// A `first` link, by `new`, refuses to take the place of another link
+/// instead, also one that turned up since it checked.
 pub fn link(
     git: &Git,
     home: &str,
     store: Option<&str>,
     top: &str,
-    allow_name: bool,
     first: bool,
     report: &mut Report,
 ) -> Result<Vec<String>> {
@@ -200,9 +194,6 @@ pub fn link(
     }
     if let Some(previous) = &previous {
         report.add("note", format!("the link moves from {previous}"));
-    }
-    if allow_name {
-        allow(git, top, basename(store), report)?;
     }
 
     let mut connection = Connection {
@@ -670,19 +661,6 @@ pub(super) fn remove_codex(ours: &codex::Ours, top: &str, report: &mut Report) -
     }
     report.did(Action::Removed, path);
     Ok(true)
-}
-
-/// Lets the guard pass the sidecar's directory name `name` in the clone.
-fn allow(git: &Git, top: &str, name: &str, report: &mut Report) -> Result<()> {
-    let state = if git.config_get(top, ALLOW_KEY)?.as_deref() == Some(name) {
-        "ok"
-    } else {
-        git.config_set(top, ALLOW_KEY, name)?;
-        "set"
-    };
-    let why = "the guard passes this name in the clone";
-    report.add(state, format!("{ALLOW_KEY} = {name}: {why}"));
-    Ok(())
 }
 
 /// What `link` writes, once everything is found to be in order.
