@@ -29,7 +29,7 @@ use policy::Policy;
 use published::Published;
 
 use crate::base::posix_path::join;
-use crate::git::{self, Call, Git, WORKTREE_PATHS, is_object_id, worktree_paths};
+use crate::git::{self, Call, Git, WORKTREE_PATH_ARGS, is_object_id, parse_worktree_paths};
 use crate::link;
 use crate::manifest;
 
@@ -88,11 +88,13 @@ impl Repo {
     /// Where there is no working tree, as with `core.bare`, it stops: Git can
     /// push from there too.
     fn find(git: &Git, cwd: &str) -> Result<Repo> {
-        let text = git.out(&WORKTREE_PATHS, cwd, Call::CHECKED).map_err(|e| {
-            let mend = "if core.bare was set by mistake, git config core.bare false mends it";
-            Stop(format!("{e}; {mend}"))
-        })?;
-        let [top, git_dir, common_dir] = worktree_paths(&text).ok_or_else(|| {
+        let text = git
+            .out(&WORKTREE_PATH_ARGS, cwd, Call::CHECKED)
+            .map_err(|e| {
+                let mend = "if core.bare was set by mistake, git config core.bare false mends it";
+                Stop(format!("{e}; {mend}"))
+            })?;
+        let [top, git_dir, common_dir] = parse_worktree_paths(&text).ok_or_else(|| {
             Stop::new("cannot read the repository's paths; does one hold a line break?")
         })?;
         Ok(Repo {

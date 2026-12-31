@@ -22,4 +22,4 @@ pub use paths::{IgnoreRule, at_or_below, directory_pattern, holds, status_paths}
 pub use remote::{SSH_PORT, SSH_TIMEOUT};
 pub use repo::is_object_id;
 pub use run::{Call, Error, Git, decode, environment, environment_fetching};
-pub use worktree::{NoWorktree, WORKTREE_PATHS, Worktree, worktree_paths};
+pub use worktree::{NoWorktree, WORKTREE_PATH_ARGS, Worktree, parse_worktree_paths};

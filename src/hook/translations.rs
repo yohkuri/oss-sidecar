@@ -559,6 +559,7 @@ pub fn at_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rt::deadline::Deadline;
 
     #[test]
     fn a_turn_changes_what_differs_from_its_start_or_from_head() {
@@ -594,6 +595,20 @@ mod tests {
         let changed = turn_changes(&before, &now, |_| None);
         assert_eq!(changed, ["edited.md", "unread_then.md"]);
         assert!(turn_changes(&now, &now, |_| panic!("nothing unseen")).is_empty());
+    }
+
+    #[test]
+    fn a_look_leaves_the_call_its_reserve() {
+        let ms = Duration::from_millis;
+        // Some of the time left is gone by the time it is asked for.
+        for (left, limit, reserve, most) in [
+            (1200, TURN_START_LIMIT, TURN_START_RESERVE, 700),
+            (2500, STOP_LIMIT, STOP_RESERVE, 500),
+            (2500, HEAD_LIMIT, STOP_RESERVE, 500),
+        ] {
+            let time = Deadline::after(ms(left)).time_for(limit, reserve);
+            assert!(time.is_none_or(|time| time <= ms(most)), "{time:?}");
+        }
     }
 
     #[test]

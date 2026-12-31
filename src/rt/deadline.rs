@@ -154,6 +154,8 @@ mod tests {
         assert_eq!(step(Some(ms(1200))), Some(ms(700)));
         assert_eq!(step(Some(ms(500))), None);
         assert_eq!(step(Some(ms(400))), None);
+        let deadline = Deadline::unarmed();
+        assert_eq!(deadline.time_for(LONG, ms(500)), Some(LONG));
     }
 
     #[test]

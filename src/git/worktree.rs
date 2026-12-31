@@ -41,8 +41,8 @@ impl fmt::Display for NoWorktree {
     }
 }
 
-/// The command that gives the paths [`worktree_paths`] reads.
-pub const WORKTREE_PATHS: [&str; 5] = [
+/// The command whose answer [`parse_worktree_paths`] reads.
+pub const WORKTREE_PATH_ARGS: [&str; 5] = [
     "rev-parse",
     "--path-format=absolute",
     "--show-toplevel",
@@ -51,10 +51,13 @@ pub const WORKTREE_PATHS: [&str; 5] = [
 ];
 
 /// The root of a worktree, its own Git directory and [`Git::common_dir`], as
-/// [`WORKTREE_PATHS`] gives them, or None when one holds a line feed.
-pub fn worktree_paths(text: &str) -> Option<[String; 3]> {
+/// [`WORKTREE_PATH_ARGS`] gives them, without the line feed that ends them.
+/// None when one holds a line feed, or is empty or missing: an empty one would
+/// lead to files in the current directory.
+pub fn parse_worktree_paths(text: &str) -> Option<[String; 3]> {
     let paths: Vec<String> = text.split('\n').map(str::to_owned).collect();
-    paths.try_into().ok()
+    let paths: [String; 3] = paths.try_into().ok()?;
+    paths.iter().all(|path| !path.is_empty()).then_some(paths)
 }
 
 impl Git<'_> {
@@ -62,12 +65,12 @@ impl Git<'_> {
     /// [`Git::common_dir`], in one call, or None when Git finds none there. So
     /// it is too where Git cannot read the config.
     pub fn find_worktree(&self, cwd: &str) -> Result<Option<[String; 3]>, Error> {
-        let Some(text) = self.find_text(&WORKTREE_PATHS, cwd)? else {
+        let Some(text) = self.find_text(&WORKTREE_PATH_ARGS, cwd)? else {
             return Ok(None);
         };
-        let paths = worktree_paths(&text)
+        let paths = parse_worktree_paths(&text)
             .ok_or_else(|| Error::Failed(format!("{cwd}: a Git path holds a line feed")))?;
-        Ok(Some(paths).filter(|[top, ..]| !top.is_empty()))
+        Ok(Some(paths))
     }
 
     /// The root of the worktree that holds `cwd`, or None when it is in none,
@@ -246,6 +249,23 @@ mod tests {
         fx.setup(&["init", "-q", "a\nb"]);
         let odd = git.find_worktree(&format!("{top}/a\nb"));
         assert!(matches!(odd, Err(Error::Failed(_))), "{odd:?}");
+    }
+
+    #[test]
+    fn only_an_answer_with_all_three_paths_is_read() {
+        let read = parse_worktree_paths("/a b\n/a b/.git\n/c");
+        assert_eq!(read, Some(["/a b", "/a b/.git", "/c"].map(str::to_owned)));
+        for text in [
+            "",
+            "/a\n/b",
+            "/a\n/b\n/c\n/d",
+            "\n/b\n/c",
+            "/a\n\n/c",
+            "/a\n/b\n",
+            "/a\n\n/b\n/c",
+        ] {
+            assert_eq!(parse_worktree_paths(text), None, "{text:?}");
+        }
     }
 
     #[test]

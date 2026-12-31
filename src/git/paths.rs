@@ -243,7 +243,7 @@ impl Git<'_> {
             ..Call::UNCHECKED
         };
         let output = self.run(&args, top, call)?;
-        // 1 when the path is not ignored.
+        // 1 when no rule matches.
         if !matches!(output.code, 0 | 1) {
             return Err(failed(&args, &output));
         }
@@ -496,8 +496,6 @@ mod tests {
     fn an_ignore_rule_is_the_one_that_decides() {
         let fx = Fixture::repo();
         fs::write(fx.dir.at(".gitignore"), "a/\nb.txt\n!b.txt\n").unwrap();
-        // Git names a negation only for a path that is there.
-        fs::write(fx.dir.at("b.txt"), "").unwrap();
         let rule = |path: &str| fx.git().ignore_rule(fx.path(), path);
         let expected = |pattern: &str| IgnoreRule {
             source: ".gitignore".to_owned(),

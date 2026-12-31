@@ -67,9 +67,14 @@ impl Record {
         if *value.get("version")? != VERSION {
             return None;
         }
+        let entries = value.get_mut("translations")?.take();
+        // The derive would take a list of an entry's values, too.
+        if !entries.as_object()?.values().all(Value::is_object) {
+            return None;
+        }
         Some(Record {
             full_ref: Some(value.get("ref")?.as_str()?.to_owned()),
-            entries: serde_json::from_value(value["translations"].take()).ok()?,
+            entries: serde_json::from_value(entries).ok()?,
         })
     }
 
@@ -213,8 +218,8 @@ mod tests {
     fn only_a_record_with_all_its_fields_is_read() {
         let entry = json!({"lang": "ja", "source_sha256": "a", "suffix": "-ja",
                            "translation_sha256": "b"});
-        let good = json!({"ref": "refs/heads/main", "translations": {"a.md": entry},
-                          "version": VERSION});
+        let good = json!({"ref": "refs/heads/main",
+                          "translations": {"a.md": entry, "b.md": entry}, "version": VERSION});
         let read = Record::read(good.clone()).unwrap();
         assert_eq!(read.full_ref.as_deref(), Some("refs/heads/main"));
         assert_eq!(read.entries["a.md"].translation_sha256, "b");
@@ -223,6 +228,7 @@ mod tests {
             ("/ref", Value::Null),
             ("/translations", Value::Null),
             ("/translations/a.md", Value::Null),
+            ("/translations/a.md", json!(["ja", "a", "-ja", "b"])),
             ("/translations/a.md/lang", json!(1)),
         ];
         for (at, value) in wrong {
@@ -230,9 +236,20 @@ mod tests {
             *broken.pointer_mut(at).unwrap() = value;
             assert_eq!(Record::read(broken), None, "{at}");
         }
-        for field in ["version", "ref", "translations"] {
+        let entry = "/translations/a.md";
+        let fields = [
+            ("", "version"),
+            ("", "ref"),
+            ("", "translations"),
+            (entry, "lang"),
+            (entry, "source_sha256"),
+            (entry, "suffix"),
+            (entry, "translation_sha256"),
+        ];
+        for (at, field) in fields {
             let mut broken = good.clone();
-            broken.as_object_mut().unwrap().remove(field);
+            let holder = broken.pointer_mut(at).unwrap().as_object_mut().unwrap();
+            assert!(holder.remove(field).is_some());
             assert_eq!(Record::read(broken), None, "{field}");
         }
     }
