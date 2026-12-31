@@ -523,6 +523,16 @@ fn where_public_checks_the_checkout_given() {
     refused("foo", "../other", unlinked);
     let sidecar = format!("{} is a sidecar, not a checkout", fx.at("foo-local"));
     refused("foo", "../foo-local", &sidecar);
+    // Without a remote, by the public ID that its link recorded.
+    let bare = fx.clone("bare", None);
+    let no_remote = fx.run("foo-local", &["where", "public", "../bare"]);
+    assert_eq!(no_remote.0, Some(2), "{no_remote:?}");
+    let id = "github.com/example/foo";
+    fx.git(&["-C", "bare", "config", "oss-sidecar.public", id]);
+    assert_eq!(
+        public("foo-local", "../bare"),
+        (Some(0), bare + "\n", String::new())
+    );
     // `..` after a symlink is where it leads, not where it is.
     let origin = "https://github.com/example/foo.git";
     let far = fx.clone("far/foo", Some(origin));

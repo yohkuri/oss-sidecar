@@ -117,7 +117,15 @@ pub fn new(
         let ignore = match real.strip_prefix(&outer) {
             Some(below) => {
                 let file = exclude::path(&git.common_dir(&outer)?);
-                format!("add {below}/ to {file}")
+                // As a pattern that matches only itself.
+                let mut rule = String::new();
+                for c in below.chars() {
+                    if matches!(c, '\\' | '*' | '?' | '[') {
+                        rule.push('\\');
+                    }
+                    rule.push(c);
+                }
+                format!("add {rule}/ to {file}, which a .gitignore there can override,")
             }
             None => "have Git ignore it there".to_owned(),
         };

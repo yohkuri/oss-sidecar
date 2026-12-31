@@ -523,9 +523,9 @@ not fetched the public repository, the first push checks the whole history.
   GitHub. An app that brings its own Git older than 2.54, as a graphical client
   may, commits and pushes without it and says nothing.
 - **A name meant to be public.** When the project holds the sidecar's directory
-  name on purpose, give the sidecar's directory another name and run
-  `oss-sidecar link <checkout>` in it. For a forbidden word, take it out of
-  `[guard] forbid`; the built-in template puts `handoff/` there.
+  name on purpose, give the sidecar's directory another name, as under "The
+  sidecar moved" in [More situations](#more-situations). For a forbidden word,
+  take it out of `[guard] forbid`; the built-in template puts `handoff/` there.
 
 ## Commands
 
@@ -577,10 +577,17 @@ tool's. Changing a template does not change sidecars made from it.
   `oss-sidecar link <checkout>` in the sidecar. Register the hooks there too.
   Translations, hook state, agent trust and Claude Code's saved permissions stay
   per machine.
-- **The sidecar moved.** Run `oss-sidecar link <checkout>` in it, where it is
-  now. Until then agents get nothing from it, and `doctor` says so; the guard
-  still looks for its old path and name, but not for the new ones, the words in
-  `[guard] forbid` or a copy of `config.md`.
+- **The sidecar moved**, or got another name. Run `oss-sidecar link <checkout>`
+  in it, where it is now, and commit and push nothing in the checkout until that
+  succeeds. Until then agents get nothing from it, and `doctor` says so; the
+  guard still looks for its old path and name, but not for the new ones, the
+  words in `[guard] forbid` or a copy of `config.md`.
+  - Inside another repository's working tree, have that one ignore the new path
+    before you move it; a `git add` there would take the sidecar, its name
+    included.
+  - After moving one that is a linked worktree without `git worktree move`, run
+    `git worktree repair` in it before `oss-sidecar link`; `git worktree prune`
+    would delete its index.
 - **The public repository got another name.** Change the remote's URL and
   `public` in the manifest together, and commit `public`. While no remote
   matches `public`, the guard stops every commit. In a checkout that has no

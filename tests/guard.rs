@@ -256,8 +256,9 @@ fn a_commit_that_adds_a_trace_stops() {
             "c d.txt:1: holds the forbidden word 'plans/'",
             "c d.txt:2: holds the forbidden word '秘密'",
             "pre-commit stopped: the commit would carry the sidecar's traces into the public \
-             repository. Remove them, or, if the forbidden word is meant to be public, take it \
-             out of [guard] forbid in the sidecar's .sidecar/manifest.toml",
+             repository. Remove them. If a forbidden word is meant to be public, take it out of \
+             [guard] forbid in the sidecar's .sidecar/manifest.toml instead, which lets nothing \
+             else pass",
         ]
     );
     fx.stopped(&["commit", "-q", "-m", "a"], "pre-commit", NAME);

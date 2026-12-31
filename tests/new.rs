@@ -148,11 +148,19 @@ fn a_place_in_another_working_tree_is_refused() {
     );
     failed_without_sidecar(&fx, &ran, &why);
     let exclude = fx.at(".git/info/exclude");
-    let rule = format!("add /foo-local/ to {exclude} and run this again");
+    let rule = format!(
+        "add /foo-local/ to {exclude}, which a .gitignore there can override, and run this again"
+    );
     assert!(ran.err.contains(&rule), "{ran:?}");
     put(&exclude, "/foo-local/\n");
     let ran = new(&fx, &["foo"]);
     assert_eq!(ran.code, Some(0), "{ran:?}");
+    // One whose name is a pattern matches itself alone.
+    let ran = new(&fx, &["foo", "--name", "a[1]"]);
+    assert!(ran.err.contains(r"add /a\[1]/ to "), "{ran:?}");
+    put(&exclude, "/a\\[1]/\n");
+    let ran = new(&fx, &["foo", "--name", "a[1]"]);
+    assert!(!ran.err.contains("working tree of"), "{ran:?}");
 }
 
 #[test]

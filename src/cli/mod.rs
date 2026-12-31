@@ -94,8 +94,8 @@ fn command() -> Command {
     let template = Arg::new("template").long("template").value_name("name");
     let new = Command::new("new")
         .about("Create a sidecar from a template beside the checkout, and link it")
-        .arg(checkout.clone())
-        .arg(public.clone())
+        .arg(checkout)
+        .arg(public)
         .arg(
             Arg::new("name")
                 .long("name")
@@ -104,7 +104,6 @@ fn command() -> Command {
         )
         .arg(
             template
-                .clone()
                 .help("A template in ~/.config/oss-sidecar/templates/ (default: the built-in one)"),
         )
         .arg(

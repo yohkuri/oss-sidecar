@@ -20,8 +20,8 @@ pub(super) fn run(hook: &str, args: &[OsString]) -> Result<Printed> {
         Ok(problems) => {
             let allow = match problems.iter().any(|problem| problem.forbidden) {
                 true => format!(
-                    ", or, if the forbidden word is meant to be public, take it out of [guard] \
-                     forbid in the sidecar's {MANIFEST_PATH}"
+                    ". If a forbidden word is meant to be public, take it out of [guard] forbid \
+                     in the sidecar's {MANIFEST_PATH} instead, which lets nothing else pass"
                 ),
                 false => String::new(),
             };

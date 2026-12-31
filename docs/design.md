@@ -2190,10 +2190,12 @@ recorded.
   that its lines hold, since to allow them would not let it pass. The directory
   name comes from the verified link, not from the manifest, so each machine
   checks its own. There is no exception for a name that the project holds on
-  purpose: give the sidecar's directory another one, and link it again. A stop
-  for a forbidden word names the manifest that lists it, since a template may
-  have put it there. Every match stops the command. There are no warnings: hook
-  output is easy to miss, and agents rarely read it.
+  purpose: give the sidecar's directory another one, and link it again before
+  the next commit or push, since until then the guard looks for neither the
+  forbidden words nor a copy of `config.md`. A stop for a forbidden word names
+  the manifest that lists it, since a template may have put it there. Every
+  match stops the command. There are no warnings: hook output is easy to miss,
+  and agents rarely read it.
 - **`pre-commit` and `pre-merge-commit`.** Staged added lines, the paths of
   added, copied and renamed files, and symlink targets. Renames are detected, so
   a file moved as it is adds no line; a copy's lines count as added. Every file
