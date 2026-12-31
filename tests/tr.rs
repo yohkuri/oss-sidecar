@@ -174,12 +174,34 @@ fn tr_record_tells_of_a_translation_left_as_it_was() {
     assert_eq!(recorded(DOC), "");
     assert_eq!(recorded(DOC), "");
     // Which is recorded all the same: the change may need none.
-    let same = "; the translation is unchanged since it was recorded for another version";
+    let same = "; the translation is unchanged since it was recorded for another version, \
+                language or suffix";
     assert_eq!(recorded(DOC_NEW), same);
     fx.guide_is("matching");
+    fx.manifest("[translations]\nlang = \"fr\"\nsuffix = \"-ja\"\n");
+    fx.guide_is("stale");
+    assert_eq!(recorded(DOC_NEW), same);
+    assert_eq!(recorded(DOC_NEW), "");
     fx.write("docs/guide.md", DOC);
     put(&target, DOC_JA_NEW);
     assert_eq!(recorded(DOC), "");
+}
+
+#[test]
+fn tr_record_refuses_an_empty_translation() {
+    let fx = Translated::new();
+    fx.write("plain.md", "Text.\n");
+    let target = fx.set("main", "plain-ja.md");
+    for text in ["", " \n\n"] {
+        put(&target, text);
+        fx.refused("plain.md", &format!("{target}: the translation is empty"));
+    }
+    put(&target, "本文。\n");
+    assert_eq!(fx.record_now("plain.md").0, Some(0));
+    // Of an empty document it is right.
+    fx.write("plain.md", "\n");
+    put(&target, "");
+    assert_eq!(fx.record_now("plain.md").0, Some(0));
 }
 
 #[test]
@@ -454,8 +476,8 @@ fn tr_promote_copies_nothing_while_a_record_cannot_be_used() {
 
 /// How `tr prune` says what to do with what it keeps.
 const BY_HAND: &str = "remove it by hand if you do not need it";
-const UNSHARED: &str = "no other set keeps this translation; oss-sidecar tr promote copies it into the \
-                    set of a branch whose source it matches";
+const UNSHARED: &str = "no other set keeps this translation; to keep it, try oss-sidecar tr promote \
+                        with its document named, on a branch whose source it matches";
 const ONLY: &str = "# only\n";
 const ONLY_JA: &str = "# 唯一\n";
 

@@ -890,10 +890,13 @@ fn tr_status_uses_another_sets_translation() {
     // The own one, there but never recorded, would be lost.
     let own = fx.set("topic", "docs/guide-ja.md");
     put(&own, "# 別\n");
-    fx.says(0, &[&matching]);
+    let run = to_record(GUIDE, "docs/guide.md");
+    let there = format!("{own} is there but not recorded as it is now; once it is right, run");
+    let unrecorded = format!("unrecorded docs/guide.md: {there} {run}");
+    fx.says(1, &[&matching, &unrecorded]);
     // Also when the record has the same text for another file.
     fx.write_record("topic", &entry("other.md", "# o\n", "# 別\n"));
-    fx.says(0, &[&matching]);
+    fx.says(1, &[&matching, &unrecorded]);
     put(&own, GUIDE_JA);
     fx.says(0, &[&matching, &promotable]);
     // One that still matches its record gives way.
@@ -907,7 +910,6 @@ fn tr_status_uses_another_sets_translation() {
     // Made for this version, it can be recorded again.
     fx.record("topic", GUIDE, GUIDE_JA);
     put(&own, "# 旧い\n");
-    let run = to_record(GUIDE, "docs/guide.md");
     let again = format!("{applies}; to use the changed one, run {run}");
     fx.says(1, &[&matching, &again]);
     // Nor is one that cannot be read passed over, though no record names it.
@@ -969,8 +971,28 @@ fn tr_status_uses_another_sets_translation() {
     let none = format!(
         "{edited}, and no recorded translation applies; keep its changes when you update it"
     );
-    let there = format!("{own} is there but not recorded as it is now; once it is right, run");
     fx.says(1, &[&changed(&there), &none]);
+}
+
+#[test]
+fn tr_status_says_why_the_sidecar_takes_no_translation() {
+    let fx = Translated::new();
+    let theirs = fx.record("main", GUIDE, GUIDE_JA);
+    fx.git(&["switch", "-q", "--orphan", "topic"]);
+    fx.write("docs/guide.md", GUIDE);
+    let matching = format!("matching docs/guide.md: {theirs}");
+    for (ignored, item) in [
+        (".state/\n", "translations/"),
+        ("translations/\n", ".state/"),
+    ] {
+        put(&fx.0.at("foo-local/.gitignore"), ignored);
+        let dir = fx.0.at(&format!("foo-local/{item}"));
+        let why = format!(
+            "not-ignored {dir} is not an ignored, untracked directory in the sidecar; \
+             oss-sidecar tr writes nothing until it is"
+        );
+        fx.says(1, &[&why, &matching]);
+    }
 }
 
 #[test]
@@ -1120,7 +1142,9 @@ fn tr_status_reports_what_it_cannot_read() {
     let sets = fx.0.at("foo-local/translations");
     std::fs::remove_dir_all(&sets).unwrap();
     put(&sets, "");
-    fx.says(2, &[&format!("unreadable {sets} is not a directory")]);
+    let ignored = format!("not-ignored {sets}/ is not an ignored");
+    let file = format!("unreadable {sets} is not a directory");
+    starts(&[], 2, &[&ignored, &file]);
     std::fs::remove_file(sets).unwrap();
 
     let list = fx.0.at("foo-local/.untranslated");

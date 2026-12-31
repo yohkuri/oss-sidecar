@@ -102,6 +102,8 @@ pub fn next_step(
 
 /// `tr status` for the worktree at `top`, run in `cwd`: a line for each
 /// document, or for each of `wanted`, paths from `top`, when there are any.
+/// Why the sidecar takes no translation comes first, since the commands that
+/// the other lines name refuse until that is mended.
 pub fn status(
     git: &Git,
     top: &str,
@@ -111,6 +113,11 @@ pub fn status(
     wanted: &[String],
     report: &mut Report,
 ) -> Result<(), git::Error> {
+    let unusable = unusable(git, store)?;
+    if let Some(why) = &unusable {
+        let why = format!("{why}; {} tr writes nothing until it is", crate::NAME);
+        report.problem("not-ignored", why);
+    }
     let named = (!wanted.is_empty()).then_some(wanted);
     let catalog = match listed(git, top)
         .and_then(|listed| catalog::catalog(git, top, store, settings, &listed, named))
@@ -143,7 +150,7 @@ pub fn status(
     if catalog.unread().is_none() {
         for doc in &catalog.docs {
             match promote::promotion(&catalog, store, &settings.suffix, doc) {
-                Ok(promote::Promotion::Copy { from, own, .. }) => {
+                Ok(promote::Promotion::Copy { from, own, .. }) if unusable.is_none() => {
                     let source = &doc.source;
                     let command = format!(
                         "{} tr promote -- {}",
@@ -155,6 +162,7 @@ pub fn status(
                     );
                     report.add("promotable", format!("{source}: {why}"));
                 }
+                Ok(promote::Promotion::Kept(own)) => shown.add_unrecorded(doc, &own, report),
                 Ok(_) => {}
                 Err(why) => report.unchecked("unreadable", why),
             }
@@ -322,6 +330,23 @@ impl Shown<'_> {
             let line = format!("{source}: {edited} changed after its record, {applies}");
             report.problem("modified", line);
         }
+    }
+
+    /// Reports the own set's translation of the document at `own`, which no
+    /// record holds as it is, beside the one of another set that applies,
+    /// unless the line of an edited one has told of it.
+    fn add_unrecorded(&self, doc: &Doc, own: &str, report: &mut Report) {
+        let State::Read { digest, edited, .. } = &doc.state else {
+            return;
+        };
+        if edited.as_deref() == Some(own) {
+            return;
+        }
+        let source = &doc.source;
+        let record = record_command(digest, &self.argument(source));
+        let suffix = &self.settings.suffix;
+        let next = next_step(self.catalog, self.store, suffix, source, &record);
+        report.problem("unrecorded", format!("{source}: {next}"));
     }
 
     /// The source as a command run in the working directory takes it,

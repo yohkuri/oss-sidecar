@@ -105,6 +105,11 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
     if let Some(error) = listed.get("error") {
         return Err(format!("hooks/list: {}", message(error)));
     }
+    let features = reply(&output.stdout, FEATURES);
+    // Else a feature that is off would pass for one that is on.
+    if let Some(error) = features.as_ref().and_then(|reply| reply.get("error")) {
+        return Err(format!("experimentalFeature/list: {}", message(error)));
+    }
     let entry = &listed["result"]["data"][0];
     let texts = |key: &str| entry[key].as_array().into_iter().flatten().map(message);
     let errors: Vec<String> = texts("errors").collect();
@@ -121,7 +126,7 @@ pub fn ask(exe: &str, env: &[(OsString, OsString)]) -> Result<Answer, String> {
         status: status(&hook["enabled"], &hook["trustStatus"]),
     });
     Ok(Answer {
-        feature: reply(&output.stdout, FEATURES).and_then(|reply| {
+        feature: features.and_then(|reply| {
             let mut features = reply["result"]["data"].as_array()?.iter();
             features.find(|feature| feature["name"] == "hooks")?["enabled"].as_bool()
         }),
@@ -257,6 +262,11 @@ done"#
             (
                 r#"echo '{"id":3,"error":{"code":-1,"message":"no such method"}}'"#,
                 "hooks/list: no such method",
+            ),
+            (
+                r#"echo '{"id":2,"error":{"code":-1,"message":"no such method"}}'
+                   echo '{"id":3,"result":{"data":[{"hooks":[]}]}}'"#,
+                "experimentalFeature/list: no such method",
             ),
             (
                 r#"echo '{"id":3,"result":{"data":[{"hooks":[],"errors":[{"path":"p","message":"bad"}]}]}}'"#,

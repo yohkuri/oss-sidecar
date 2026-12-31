@@ -22,7 +22,8 @@ pub enum Promotion<'c> {
     /// Nothing: no other set's translation applies, or the own set takes
     /// none.
     None,
-    /// The own set's stays, for this reason.
+    /// The own set's, at this path, stays: it differs from its record or has
+    /// none.
     Kept(String),
     /// The translation in the set `from`, recorded as `entry`, goes to
     /// `target` in the own set `own`, in place of the one there, if any.
@@ -68,9 +69,7 @@ pub fn promotion<'c>(
         && *there != entry.translation_sha256
         && !record.holds(&target, there)
     {
-        let shown = set_path(store, own, &target);
-        let why = "differs from its record or has none; move it aside to promote";
-        return Ok(Promotion::Kept(format!("{shown} {why}")));
+        return Ok(Promotion::Kept(set_path(store, own, &target)));
     }
     Ok(Promotion::Copy {
         from: set,
@@ -179,7 +178,12 @@ pub fn promote(
                 }
                 continue;
             }
-            Ok(Promotion::Kept(why)) | Err(why) => {
+            Ok(Promotion::Kept(shown)) => {
+                let why = "differs from its record or has none; move it aside to promote";
+                report.problem("kept", format!("{shown} {why}"));
+                continue;
+            }
+            Err(why) => {
                 report.problem("kept", why);
                 continue;
             }

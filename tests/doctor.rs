@@ -138,9 +138,14 @@ fn codex(fx: &Linked, hooks: Vec<Value>, warnings: &[&str]) {
 
 fn codex_of(fx: &Linked, feature: bool, list: Value) {
     let feature = json!({"name": "hooks", "enabled": feature});
+    codex_with(fx, json!({"id": 2, "result": {"data": [feature]}}), list);
+}
+
+/// A Codex that answers with `features` when asked for its features.
+fn codex_with(fx: &Linked, features: Value, list: Value) {
     let [first, features, hooks] = [
         json!({"id": 1, "result": {}}),
-        json!({"id": 2, "result": {"data": [feature]}}),
+        features,
         json!({"id": 3, "result": {"data": [list]}}),
     ]
     .map(|reply| reply.to_string());
@@ -537,6 +542,18 @@ fn with_the_feature_off_codex_runs_none() {
     let (code, findings) = doctor(&fx, &[]);
     let off = "disabled: codex: features.hooks is off, so no hook runs".to_owned();
     assert_eq!((code, asked(&findings)), (1, &[off][..]));
+
+    // Nor is it known to be on when Codex does not tell.
+    let list = json!({"hooks": running(&fx.at(CODEX)), "warnings": [], "errors": []});
+    let error = json!({"id": 2, "error": {"code": -32601, "message": "unknown method"}});
+    codex_with(&fx, error, list);
+    let (code, findings) = doctor(&fx, &[]);
+    let why = format!(
+        "unchecked: codex: could not ask {} whether it runs the hooks: \
+         experimentalFeature/list: unknown method",
+        fx.at("bin/codex")
+    );
+    assert_eq!((code, asked(&findings)), (2, &[why][..]));
 }
 
 #[test]
@@ -731,7 +748,12 @@ fn elsewhere_only_the_hooks_are_checked() {
     );
     assert_eq!((code, out, err), (Some(2), String::new(), why));
     let (code, found) = findings(&mut fx.command("foo", &["doctor", "--global"]));
-    assert_eq!((code, &found[..GIT.len()]), (0, &guarded()[..]));
+    let note = format!(
+        "note: {top}: not linked, so there is no link to check; to link it, run oss-sidecar link \
+         with its path in its sidecar"
+    );
+    assert_eq!((code, &found[0]), (0, &note));
+    assert_eq!(found[1..=GIT.len()], guarded());
 }
 
 #[test]
