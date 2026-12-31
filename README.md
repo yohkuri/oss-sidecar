@@ -578,13 +578,15 @@ tool's. Changing a template does not change sidecars made from it.
   Translations, hook state, agent trust and Claude Code's saved permissions stay
   per machine.
 - **The sidecar moved**, or got another name. Run `oss-sidecar link <checkout>`
-  in it, where it is now, and commit and push nothing in the checkout until that
-  succeeds. Until then agents get nothing from it, and `doctor` says so; the
-  guard still looks for its old path and name, but not for the new ones, the
-  words in `[guard] forbid` or a copy of `config.md`.
-  - Inside another repository's working tree, have that one ignore the new path
-    before you move it; a `git add` there would take the sidecar, its name
-    included.
+  in it, where it is now, for each clone linked to it, and commit and push
+  nothing in a clone until that succeeds for it. Until then agents get nothing
+  from the sidecar there, and `doctor` says so; the guard still looks for its
+  old path and name, but not for the new ones, the words in `[guard] forbid` or
+  a copy of `config.md`.
+  - Inside another repository's working tree, first add the new path to that
+    one's `.git/info/exclude`, not to a `.gitignore`, which would publish the
+    name. Move the sidecar once `git check-ignore <new path>/` there prints the
+    path; else a `git add` there would take the sidecar, its name included.
   - Where it is itself a linked worktree, see "Moving a worktree" below first.
 - **The public repository got another name.** Change the remote's URL and
   `public` in the manifest together, and commit `public`. While no remote
