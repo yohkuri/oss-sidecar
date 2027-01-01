@@ -399,9 +399,10 @@ To turn translations on, add the table to the manifest and commit it, add the
 rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
 
 ```markdown
-- When you change a Markdown file of the public checkout, also by a shell
-  command, run `oss-sidecar tr status <file>` in the same turn. If it says
-  missing or stale, update the translation and record it, as it says there.
+- When you change a Markdown file of the public checkout, update its
+  translation in the same turn, also when a shell command wrote the file, and
+  record it with `oss-sidecar tr record`. Leave out a file that Git ignores or
+  that `oss-sidecar tr status` lists as excluded.
 ```
 
 - **One set per branch.** A worktree writes into its own branch's set, the
@@ -414,7 +415,8 @@ rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
   show this continuation as a hook problem ("Stop hook reported a problem" in
   Claude Code, "Blocked by hook" in Codex); it is not an error. With a rule in
   `config.md` that asks for the translation in the same turn, the agents tested
-  made it there, without that extra step.
+  made it there, without that extra step, unless they were asked to change no
+  other file.
 - **Not in Git.** Translations stay on the machine that made them, and a new one
   starts with none.
 
@@ -493,9 +495,10 @@ again for a new script of that name.
   its next turn; in Antigravity, only to the agent. The check does not run again
   until something changes, unless another agent ends a turn there.
 - **For a session without these scripts**, such as a review, start the agent
-  with `OSS_SIDECAR_PROJECT_HOOKS=off`. The tool's own hooks go on, and still
-  make `GEMINI.md` and `.codex/` in a new worktree; for a session that should
-  write nothing, use a clone that is not linked.
+  with `OSS_SIDECAR_PROJECT_HOOKS=off`, or the server where Antigravity connects
+  to a shared one. The tool's own hooks go on, and still make `GEMINI.md` and
+  `.codex/` in a new worktree; for a session that should write nothing, work
+  only inside a clone that is not linked.
 
 ## The guard
 
@@ -581,7 +584,7 @@ tool's. Changing a template does not change sidecars made from it.
   and run `oss-sidecar approve` in the checkout where the sidecar has
   [hook scripts](#project-hooks): what you approved counts for one clone.
   Translations, hook state, agent trust and Claude Code's saved permissions stay
-  per machine; `tr status` lists every document there at first.
+  per machine.
 - **The sidecar moved**, or got another name. Run `oss-sidecar link <checkout>`
   in it, where it is now, for each clone linked to it, and commit and push
   nothing in a clone until that succeeds for it. Until then agents get nothing
@@ -596,9 +599,9 @@ tool's. Changing a template does not change sidecars made from it.
 - **The public repository moved**, or got another name. Change the remote's URL
   in each clone and `public` in the manifest together, and commit `public`.
   While no remote of a clone matches `public`, the link fails its check, the
-  hooks say so, and the guard stops every commit there, and every push that does
-  more than delete. In a checkout that has no remote yet, run `oss-sidecar link`
-  there after changing `public`.
+  hooks say so in Claude Code and Codex, and the guard stops every commit there,
+  and every push that does more than delete. In a checkout that has no remote
+  yet, run `oss-sidecar link` there after changing `public`.
 - **From a private repository to the public one.** After you point a remote from
   the first to the second with `git remote set-url`, run
   `git fetch --prune <remote>`, naming that remote, before you push. Until then

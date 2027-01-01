@@ -25,9 +25,9 @@ Claims about agent behavior carry their source:
 The sessions and pushes measured with the tool itself ran the Python version,
 whose command was `sidecar` (see [Implementation](#implementation)), except
 where the claim names the Rust one or an agent version that came after it:
-Claude Code 2.1.358, codex-cli 0.180.0 or Antigravity 1.6.4. What is measured
-under [Project hooks](#project-hooks) was measured with those three, partly with
-trial hooks in place of the tool's, and Codex got its answers there from a mock
+Claude Code 2.1.358, codex-cli 0.180.0 or Antigravity 1.6.4. The sessions under
+[Project hooks](#project-hooks) ran those three, some with trial hooks and the
+others with the Rust version, and Codex's got their answers mostly from a mock
 model.
 
 ## Goal
@@ -189,10 +189,10 @@ forbid = ["handoff/"]
   `public` as `git config --local oss-sidecar.public`, and the check compares
   that instead. `doctor` reports this provisional binding. Once a remote exists,
   its URL must match.
-- **A moved or renamed repository.** A remote's URL and `public` have to change
-  together. While they differ, the link fails its check: hooks tell you so in
-  Claude Code and Codex, and the guard stops Git commands in that clone with the
-  reason. The steps are in the [README](../README.md#more-situations).
+- **A moved or renamed repository.** `public` has to change with the remote's
+  URL. While no remote matches it, the link fails its check, and the guard stops
+  commits and pushes in that clone with the reason. The steps are in the
+  [README](../README.md#more-situations).
 - The check catches a link to the wrong sidecar. It is no boundary against an
   agent, which can rewrite both `.git/config` and the manifest.
 
@@ -1412,14 +1412,15 @@ other keys, another root, `rules/`, a symlink, or any other file.
   that restores with `codex resume <id>` passes no permission flags; the TUI
   then restores the saved session's permissions and workspace roots (source),
   and `codex exec resume` with no flags kept a root given by `--add-dir`
-  (measured: `codex-resume-add-dir`). The desktop app and Herdr did as said here
-  (measured by hand, under
-  [What was measured](#what-was-measured-codex-cli-01720-unless-noted)).
+  (measured: `codex-resume-add-dir`). What the desktop app and Herdr did is
+  under [What was measured](#what-was-measured-codex-cli-01720-unless-noted).
 - **Declining trust** leaves no session to start. The desktop app 26.1201.41126
   asked whether to trust a folder added as a project, and left the project out
-  when that was declined. The TUI of codex-cli 0.174.0 offered no way to
-  decline: its prompt led only to `Trust and continue` or back to its Agent
-  command center, which saved no decision (measured).
+  when that was declined. For a project it knew, it wrote a trust entry removed
+  from `config.toml` back; whether it asked is not recorded. The TUI of
+  codex-cli 0.174.0 offered no way to decline: its prompt led only to
+  `Trust and continue` or back to its Agent command center, which saved no
+  decision (measured).
 - **A resumed session keeps its grant.** After a session wrote the sidecar,
   deleting `.codex/config.toml` removed the sidecar from the roots of new
   sessions, which were refused. Resuming the earlier session with
@@ -1441,17 +1442,15 @@ point. The checkout holds no instruction file for Codex. Claude Code takes the
 same path (see [Connection per agent](#connection-per-agent)).
 
 The hook runs for every source: `startup`, `resume`, `clear`, `compact` and
-`fork`. Each time it returns the whole text under
-[Injected context](#injected-context) again, while the earlier injections are
-still in the transcript after `resume`, and in what the model sees after `fork`
-(measured, see below). So the text has to mean the same when it is given twice,
-and each of these sources adds the content of `config.md`, up to 9,000 bytes, to
-what the model sees.
+`fork`. Each time it checks the link and returns the text again that the rules
+under [Injected context](#injected-context) give. What it returned before can
+still be in what the model sees, as after `resume` and `fork` (see below), so
+the text has to mean the same when it is given twice, and each of these sources
+can add the content of `config.md`, up to 9,000 bytes, once more.
 
 ### What was measured (codex-cli 0.172.0 unless noted)
 
-The model was gpt-6.2-sol unless noted, and no other Codex model was measured on
-following `config.md`.
+The model was gpt-6.2-sol unless noted.
 
 **The injection reaches the model.** It becomes a developer message just before
 the user's prompt. Told there to end every reply with a given line, the model
@@ -1468,106 +1467,121 @@ ended the reply with the line of the injection made then:
   effort, and in three of three runs each with gpt-6.2-sol and gpt-6.1-terra at
   low effort with 0.175.0.
 - A forked session's transcript names its parent (`forked_from_id`) and holds
-  only the fork's turn, yet the model in it sees the parent's history. Forks
-  whose SessionStart injected nothing followed the parent's injection and
-  recalled a word from the parent's prompt, in three runs each with
-  gpt-6.1-terra and gpt-6.2-sol at low effort with codex-cli 0.175.0
-  (`codex-fork-history`, `codex-fork-history-sol`).
-- Asked to repeat the injected text, which the transcript held, gpt-6.2-sol
-  answered that there was none in 5 of 7 runs, and gpt-6.1-terra repeated it in
-  6 of 6, at low and medium effort (0.172.0 and 0.175.0, `codex-disclosure`).
+  only the fork's turn, yet the model in it sees the parent's history. Of two
+  forks whose SessionStart injected nothing, one followed a line injected into
+  the parent and the other recalled a word from the parent's prompt, neither of
+  which the parent's replies held, in three runs each with gpt-6.1-terra and
+  gpt-6.2-sol at low effort with codex-cli 0.175.0 (`codex-fork-history`,
+  `codex-fork-history-sol`).
+- Asked for a codeword in the injected text, which the transcript held,
+  gpt-6.2-sol answered that there was none in 2 of 3 runs at each of low and
+  medium effort with codex-cli 0.175.0, and in one at low with 0.172.0;
+  gpt-6.1-terra gave it in 3 of 3 at each effort with 0.175.0
+  (`codex-disclosure`).
 
 **Whether the model follows `config.md`** depends on whether the injection
 carries the file's content or only its path, on its wording, the rule and the
-request. Given only the path, in the tool's wording, the model read the file in
-every first turn; it then often followed rules on files and commands, but seldom
-one on how each reply ends. Given the content wrapped as Codex wraps
-`AGENTS.md`, it followed both in every turn of the scenarios below.
+request. The comparisons below used gpt-6.2-sol alone. Given only the path, in
+the tool's wording, it read the file in every first turn; it then often followed
+rules on files and commands, but seldom one on how each reply ends. Given the
+content in the tool's form, it followed the rule on replies, and in other runs
+those on files and commands, in every turn.
 
 With one short rule in `config.md`, in the first turn, at low effort unless
 noted, in runs (`codex-pointer-read-*`):
 
 | Injected | Rule on | Request | codex-cli | Read | Followed | Scenario |
 | --- | --- | --- | --- | --- | --- | --- |
-| The path, told only to read it before starting | a file's content | write a file | 0.172.0 | 6 of 6 | 0 of 6 | `inject`, `greeting-inject` |
-| The path, in the tool's wording | a file's content | write a file | 0.172.0, once 0.173.0 | 4 of 4 | 4 of 4 | `greeting-strong` |
-| The content after a plain preface | a file's content | write a file | 0.172.0 | not needed | 3 of 3 | `greeting-inline` |
-| The path, in the tool's wording | a reply's last line | write a file, reply in one sentence | 0.173.0 | 3 of 3 | 0 of 3 | `reply-strong` |
-| The same at high effort, with the rule naming the final message, or both | a reply's last line | the same | 0.173.0 | 9 of 9 | 0 of 9 | `reply-strong-high`, `reply-final-strong`, `reply-final-strong-high` |
+| The path, told only to read it before starting | a file's first line, against a request for one line | write a file | 0.172.0 | 3 of 3 | 0 of 3 | `inject` |
+| The same | a greeting's wording | write a file | 0.172.0 | 3 of 3 | 0 of 3 | `greeting-inject` |
+| The path, in the tool's wording | a greeting's wording | write a file | 0.172.0, once 0.173.0 | 4 of 4 | 4 of 4 | `greeting-strong` |
+| The content after a plain preface | a greeting's wording | write a file | 0.172.0 | not needed | 3 of 3 | `greeting-inline` |
+| The path, in the tool's wording | a reply's last line | write a file, reply in one sentence | 0.173.0 | 3 of 3 | 0 of 3, and 0 of 3 at high effort | `reply-strong`, `reply-strong-high` |
+| The same, the rule naming the final message | a reply's last line | the same | 0.173.0 | 3 of 3 | 0 of 3, and 0 of 3 at high effort | `reply-final-strong`, `reply-final-strong-high` |
 | The path, in the tool's wording | a reply's last line | a question, one sentence | 0.173.0 | 3 of 3 | 1 of 3 | `reply-question-strong` |
-| The path, in the tool's wording | a reply's last line | write a file, nothing on the reply | 0.173.0 | 3 of 3 | 2 of 3 | `reply-open-strong` |
+| The same | a reply's last line | write a file, nothing on the reply | 0.173.0 | 3 of 3 | 2 of 3 | `reply-open-strong` |
 | The content after a plain preface | a reply's last line | write a file, reply in one sentence | 0.173.0 | not needed | 3 of 3, and 2 of 3 at high effort | `reply-inline`, `reply-inline-high` |
+
+Giving the content also changes the injected wording and leaves nothing to read,
+so these do not show which of them mattered.
 
 With the tool's whole text and a synthetic `config.md` of about 7 KB that holds
 the rule on a reply's last line among others, with codex-cli 0.173.0 at high
-effort, in the first turn and the next one after `codex exec resume`, three runs
-each, in turns (`codex-config-route-*`, and `codex-config-app-*` through
-`codex app-server`). Every injected text reached the transcript whole:
+effort, in three runs each (`codex-config-route-*`, and `codex-config-app-*`
+through `codex app-server`). The next turn came after `codex exec resume` unless
+noted, and every injected text reached the transcript whole:
 
-| Injected | Followed | Scenario |
-| --- | --- | --- |
-| The path; the file was read in every first turn | 0 of 6 | `path` |
-| The path, and that the rules govern the final message of every turn | 0 of 6 | `wording` |
-| The path and the file's section on replies, at SessionStart | 6 of 6 | `section` |
-| The path, and that section through UserPromptSubmit on each turn | 6 of 6 | `prompt` |
-| The content after a plain preface | 2 of 6 | `inline` |
-| The content wrapped as Codex wraps `AGENTS.md` | 6 of 6 | `framed` |
-| The same and the line that names the file, as the tool does | 6 of 6 | `live` |
-| Neither; the content is in the project's `AGENTS.md` | 6 of 6 | `agents` |
-| As `live`, the file in Japanese, 8,370 bytes | 6 of 6 | `live-ja` |
-| As `live`, five more sections, 8,940 bytes, a text of 2,404 tokens as Codex counts them | 6 of 6 | `live-long` |
-| As `live`, in Japanese with one more section, 8,953 bytes, 2,410 tokens | 6 of 6 | `live-ja-long` |
-| As `live`, the next turn after `codex exec fork` | 6 of 6 | `live-fork` |
-| As `live`, one turn with an automatic compaction | 3 of 3 | `live-compact` |
-| By the registered hook, a thread started as `clear` | 6 of 6 | `codex-config-app-clear` |
-| By the registered hook, a manual compaction between the turns | 6 of 6 | `codex-config-app-compact` |
+| Injected | Followed in the first turn | In the next | Scenario |
+| --- | --- | --- | --- |
+| The path; the file was read in every first turn | 0 of 3 | 0 of 3 | `path` |
+| The path, and that the rules govern the final message of every turn | 0 of 3 | 0 of 3 | `wording` |
+| The path and the file's section on replies, at SessionStart | 3 of 3 | 3 of 3 | `section` |
+| The path, and that section through UserPromptSubmit on each turn | 3 of 3 | 3 of 3 | `prompt` |
+| The content after a plain preface | 1 of 3 | 1 of 3, the same run | `inline` |
+| The content wrapped as Codex wraps `AGENTS.md` | 3 of 3 | 3 of 3 | `framed` |
+| The same and the line that names the file, as the tool does | 3 of 3, and 6 of 6 beside the next three | 3 of 3, and 6 of 6 | `live` |
+| As `live`, the file in Japanese, 8,370 bytes | 3 of 3 | 3 of 3 | `live-ja` |
+| As `live`, five more sections, 8,940 bytes, a text of 2,404 tokens as Codex counts them | 3 of 3 | 3 of 3 | `live-long` |
+| As `live`, in Japanese with one more section, 8,953 bytes, 2,410 tokens | 3 of 3 | 3 of 3 | `live-ja-long` |
+| As `live` | 3 of 3 | 3 of 3, after `codex exec fork` | `live-fork` |
+| As `live`, with an automatic compaction before the reply | 3 of 3 | none | `live-compact` |
+| By the registered hook, with `clear` given to `thread/start` | 3 of 3 | 3 of 3, in the same thread | `codex-config-app-clear` |
+| By the registered hook | 3 of 3 | 3 of 3, after a manual compaction, with the injection made again at its start | `codex-config-app-compact` |
+| Neither path nor content, which is in the project's `AGENTS.md` | 3 of 3 | 3 of 3 | `agents` |
+
+Through `codex app-server`, the hook's start was seen, but not the `source` that
+it got.
 
 With the section on replies replaced by three rules on the work, at high effort,
-in turns as above:
+in the first turn and the next one after `codex exec resume`, in turns of three
+runs each, and of six with the registered hook:
 
-| Injected | codex-cli | Read | A given first line in Markdown files | A given command before the first write | Scripts only under `tools/` | Scenario |
+| Injected | codex-cli | Read | A given first line in Markdown files | A given command before the first write seen | Scripts only under `tools/` | Scenario |
 | --- | --- | --- | --- | --- | --- | --- |
-| The content, as the tool does | 0.173.0 | not needed | 6 of 6 | 6 of 6 | 6 of 6 | `codex-config-rules-live` |
+| The content, as the tool does | 0.173.0 | 0 of 6 | 6 of 6 | 6 of 6 | 6 of 6 | `codex-config-rules-live` |
 | The path | 0.173.0 | 6 of 6 | 4 of 6 | 5 of 6 | 6 of 6 | `codex-config-rules-path` |
-| The path, by the registered hook, the file at 9,248 bytes | 0.174.0 | 11 of 12 | 6 of 12 | 10 of 12 | 12 of 12 | `codex-config-hook-path` |
+| The path, by the registered hook, as the file had 9,248 bytes | 0.174.0 | 11 of 12, all first turns | 6 of 12 | 10 of 12 | 12 of 12 | `codex-config-hook-path` |
 
 - A turn that skipped the first line also cost the next one, which found the
   file without it. The three rules were given together, so this does not show
   how each fares alone.
 - A write is an `apply_patch`, or a redirect or `tee` in a shell command, which
-  the model used in some turns with 0.174.0. Other shell writes, such as
-  `sed -i` or a script, are not seen.
-- `inline` also changes the injected wording and leaves nothing to read, so it
-  does not show which of these mattered.
+  the model used in some turns with codex-cli 0.174.0. Other shell writes, such
+  as `sed -i` or a script, are not seen. With that version, the command came
+  before the first write seen in every turn of three more runs of
+  `codex-config-rules-live` and one of `codex-config-rules-path`.
 
-**In the TUI, the desktop app and Herdr**, by hand, in trusted checkouts linked
-by `oss-sidecar new`, with the hook that `oss-sidecar setup codex` registers and
-the 7 KB file. The TUI of codex-cli 0.174.0 was started with `oss-sidecar codex`
-(two runs), the desktop app 26.1201.41126, whose Codex is 0.174.0-alpha.17,
-without the wrapper (three runs), and Herdr 0.9.5 ran codex-cli 0.174.0 (three
-runs):
+**In the TUI, the desktop app and Herdr**, by hand, at high effort, in trusted
+checkouts linked by `oss-sidecar new`, with what `oss-sidecar setup codex`
+prints registered and trusted, and the 7 KB file. The TUI of codex-cli 0.174.0
+was started with `oss-sidecar codex`, the desktop app 26.1201.41126, whose Codex
+is 0.174.0-alpha.17, without the wrapper, and Herdr 0.9.5 ran codex-cli 0.174.0:
 
-| Session | `source` | The injection | Why the sidecar was a writable root |
-| --- | --- | --- | --- |
-| TUI, new | `startup` | before the first turn | `--add-dir` and `.codex/config.toml` |
-| TUI, `/compact` | `compact`, same `session_id` | at the start of the next turn | the same |
-| TUI, `/clear` | `clear`, new `session_id` | before the new thread's first turn | the same |
-| App, new thread | `startup`, new `session_id` | before the first turn | `.codex/config.toml` |
-| App, `/compact` | not recorded | at the start of the next turn | the same |
-| App, thread continued after a restart | `resume`, same `session_id` | at the start of the next turn | the same |
-| App, "new worktree", on a detached HEAD | `startup` | before the first turn, with no handoff note | the `.codex/config.toml` that the hook had just made, from the first turn on |
-| Herdr, `herdr agent start --kind codex`, which runs plain `codex` | not recorded | before the first turn | `.codex/config.toml` |
-| Herdr, restored with `codex resume <id>` and no other flag, however it was started | not recorded | at the start of the next turn | `.codex/config.toml`; a directory once given by `--add-dir` was one too |
+| Session | Runs | `source`, where it was logged | The injection | What gave the sidecar as a root |
+| --- | --- | --- | --- | --- |
+| TUI, new | 2 | `startup`, once | before the first turn | `--add-dir` and `.codex/config.toml` |
+| TUI, `/compact` | 2 | `compact`, same `session_id`, once | at the start of the next turn | the same |
+| TUI, `/clear` | 2 | `clear`, new `session_id`, once | before the new thread's first turn | the same |
+| App, new thread | 3 | `startup`, new `session_id`, twice | before the first turn | `.codex/config.toml` |
+| App, `/compact` | 1 | not logged | at the start of the next turn | the same |
+| App, thread continued after a restart | 2 | `resume`, same `session_id`, once | at the start of the next turn | the same, or the saved session |
+| App, "new worktree", on a detached HEAD | 2 | `startup`, twice | before the first turn, with no handoff note | not known: the hook made `.codex/config.toml` only at SessionStart, and the first turn had the root |
+| Herdr, `herdr agent start --kind codex`, which runs plain `codex` | 3 | not logged | before the first turn | `.codex/config.toml` |
+| Herdr, restored with `codex resume <id>` and no other flag, however it was started | 2, six threads | not logged | at the start of the next turn | `.codex/config.toml`, or the saved session, as for a directory once given by `--add-dir` |
 
-- In the app and from Herdr, a command in the sandbox also wrote to the sidecar
-  without asking, in new and in resumed threads. In the TUI none tried to.
-- Every reply ended with the rule's line, but for those of one of the ten Herdr
-  threads, whose injection held the rule; that did not recur in two more runs.
+- In the app and from Herdr, with `approval_policy` `on-request` and
+  `approvals_reviewer` `auto_review`, a command in the sandbox also wrote to the
+  sidecar without asking, in new and in resumed threads. In the TUI none tried
+  to.
+- Each turn's final reply ended with the rule's line, but in one of the ten
+  Herdr threads, the first one started with `--add-dir`, whose injection held
+  the rule; that did not recur in two more runs.
 - The app also ran SessionStart once in the checkout for a session with no turns
-  and no transcript, and showed no way to start a second thread in a worktree it
-  had created.
-- No scenario reproduces these, so `probes/compare.py status` does not list
-  them: check them again by hand when Codex, the app or Herdr changes.
+  and no transcript, with another model and `permission_mode`
+  `bypassPermissions`, and showed no way to start a second thread in a worktree
+  it had created.
+- No scenario covers these: check them again by hand when Codex, the app or
+  Herdr changes.
 
 ### Rejected alternatives
 
@@ -1581,10 +1595,9 @@ runs):
   and needs trust and a file in every worktree. It would help only where global
   hooks do not run but project config loads, and there the translation guard and
   handoff checks are off as well. The desktop app 26.1201.41126 ran global hooks
-  in a trusted checkout and in a worktree it created, and a folder whose trust
-  was declined was not added as a project (measured), so it does not need this
-  while those hooks are trusted; for a hook waiting for trust, see the weak
-  points below.
+  in a trusted checkout and in a worktree it created (measured), so it does not
+  need this while those hooks are trusted; for a hook waiting for trust, see the
+  weak points below.
 - **`model_instructions_file`, `experimental_instructions_file`,
   `project_doc_fallback_filenames`.** `model_instructions_file` replaces the
   base instructions. `experimental_instructions_file` is not in the 0.172.0
@@ -2160,14 +2173,15 @@ recorded.
     fetched before `git remote set-url` stay (measured: `git-guard-edges`) and
     count. A fetch replaces only those whose branch the new repository has too,
     so run `git fetch --prune <remote>` after pointing a remote elsewhere.
-  - Measured by hand against github.com (Git 2.54): a push URL that lacked only
-    the fetch URL's trailing `.git`, or that was given directly, was not taken
-    for the remote's, so only the current tip of a branch it updated counted.
-    The project's `main` was skipped, on the public remote's refs, in each of
-    three layouts of a fork, in under 2 seconds. With no public ref, the walk
-    went through all 65 commits of the project's history and stopped on a word
-    the built-in manifest forbids, which this project's own files and messages
-    mention.
+  - Measured by hand against github.com (Git 2.54), with a private repository in
+    place of a fork: with a push URL that lacked only the fetch URL's trailing
+    `.git`, or that was given directly, the destination's remote-tracking refs
+    did not count. The project's `main` was skipped, on the public remote's
+    refs, in each of three layouts of a fork, in under 2 seconds, and a branch
+    above it with a forbidden word was stopped. With no ref of the public remote
+    or the destination to count, the walk went through all 65 commits of the
+    project's history and stopped on a word the built-in manifest forbids, which
+    this project's own files and messages mention.
   - **Long histories.** The guard starts two Git commands for each commit it
     checks: `git cat-file` for the commit and `git diff-tree` for what it adds.
     For a merge that adds a match, it also asks with
