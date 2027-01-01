@@ -8,7 +8,6 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use oss_sidecar::base::json::{self, Value};
-use oss_sidecar::base::which::which;
 
 use super::{TestDir, executable, kill_left};
 
@@ -58,8 +57,13 @@ impl Linked {
         put(&fx.at(".gitignore"), "*\n");
         std::fs::create_dir(fx.at("home")).unwrap();
         std::fs::create_dir(fx.at("bin")).unwrap();
-        let git = std::fs::canonicalize(which("git", None).unwrap()).unwrap();
-        std::os::unix::fs::symlink(git, fx.at("bin/git")).unwrap();
+        // The Git itself, as macOS's /usr/bin/git looks for it at every start.
+        // No symlink: Apple's Git takes the directory above a `bin` that it is
+        // started from for its own, and finds none of its programs there.
+        let path = Command::new("git").arg("--exec-path").output().unwrap();
+        let path = String::from_utf8(path.stdout).unwrap();
+        let git = format!("#!/bin/sh\nexec '{}/git' \"$@\"\n", path.trim_end());
+        executable(&fx.at("bin/git"), &git, 0o755);
         fx.git(&["init", "-q", "-b", "main", "foo"]);
         let origin = "https://github.com/example/foo.git";
         fx.git(&["-C", "foo", "remote", "add", "origin", origin]);
