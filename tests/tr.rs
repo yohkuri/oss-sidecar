@@ -7,7 +7,7 @@ use std::fs;
 use std::process::Command;
 
 use oss_sidecar::base::digest::sha256;
-use serde_json::{Value, json};
+use serde_json::Value;
 use support::linked::{put, told};
 use support::translated::{GUIDE, TRANSLATIONS, Translated, entry, lines, to_record};
 
@@ -81,29 +81,44 @@ fn tr_record_records_the_translation_for_the_source_it_was_made_for() {
     let digest = sha256(DOC.as_bytes());
     let line = format!("recorded {target} for docs/guide.md at {digest}");
     assert_eq!((code, lines(&out), err.as_str()), (Some(0), vec![line], ""));
-    let entry = json!({
-        "source_sha256": digest,
-        "translation_sha256": sha256(DOC_JA.as_bytes()),
-        "lang": "ja",
-        "suffix": "-ja",
-    });
-    let want = json!({
-        "version": 1, "ref": "refs/heads/main", "translations": {"docs/guide.md": entry},
-    });
-    let text = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), want);
-    assert!(
-        text.starts_with("{\n  \"") && text.ends_with("}\n"),
-        "{text}"
-    );
+    let entry = |source: &str, text: &str, translation: &str| {
+        format!(
+            r#"    "{source}": {{
+      "lang": "ja",
+      "source_sha256": "{}",
+      "suffix": "-ja",
+      "translation_sha256": "{}"
+    }}"#,
+            sha256(text.as_bytes()),
+            sha256(translation.as_bytes())
+        )
+    };
+    let holds = |entries: &str| {
+        let text = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
+        let want = format!(
+            r#"{{
+  "ref": "refs/heads/main",
+  "translations": {{
+{entries}
+  }},
+  "version": 1
+}}
+"#
+        );
+        assert_eq!(text, want);
+    };
+    let guide = entry("docs/guide.md", DOC, DOC_JA);
+    holds(&guide);
     fx.says(0, &[&format!("matching docs/guide.md: {target}")]);
 
-    // Another one goes beside it, from a directory below, as not yet added.
-    fx.write("docs/new.md", "# New\n");
-    put(&fx.set("main", "docs/new-ja.md"), "# 新\n");
-    let (code, _, err) = fx.record_in("foo/docs", "new.md", "# New\n");
+    // Another one goes in its place by name, from a directory below, as not
+    // yet added.
+    fx.write("docs/added.md", "# New\n");
+    put(&fx.set("main", "docs/added-ja.md"), "# 新\n");
+    let (code, _, err) = fx.record_in("foo/docs", "added.md", "# New\n");
     assert_eq!(code, Some(0), "{err}");
-    fx.holds("main", &["docs/guide.md", "docs/new.md"]);
+    let added = entry("docs/added.md", "# New\n", "# 新\n");
+    holds(&format!("{added},\n{guide}"));
 }
 
 #[test]

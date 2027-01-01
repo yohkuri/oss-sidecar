@@ -78,10 +78,7 @@ pub fn run(git: &Git, home: &str, linked: &Linked, top: &str, when: When) -> Opt
         repair.tell(&deny);
         return Some(repair.found);
     }
-    let wait = match git.deadline().remaining() {
-        None => LOCK_WAIT,
-        Some(left) => left.checked_sub(LOCK_MARGIN)?.min(LOCK_WAIT),
-    };
+    let wait = git.deadline().time_for(LOCK_WAIT, LOCK_MARGIN)?;
     let repaired = match ownership::lock_within(&linked.common_dir, wait) {
         Ok(None) => return None,
         Ok(Some(_lock)) => repair.locked(when),

@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::repair::{self, When};
 use super::session::{self, NEXT_CALL, NEXT_TURN, State, hold, take};
 use super::session_start::Told;
-use super::translations::{self, Doc, STOP_RESERVE, Stopped, time_for};
+use super::translations::{self, Doc, STOP_RESERVE, Stopped};
 use super::workspace::{
     TRACKED_TOLD, find_link, first_link, home, tracked_warning, verify, written_files,
 };
@@ -433,7 +433,7 @@ impl Event<'_> {
     /// differ from those at the previous such notice; a clean sidecar
     /// starts over.
     fn uncommitted(&self, state: &mut State) -> Result<Vec<String>> {
-        let Some(timeout) = time_for(self.git, STATUS_LIMIT, STOP_RESERVE) else {
+        let Some(timeout) = self.git.deadline().time_for(STATUS_LIMIT, STOP_RESERVE) else {
             // The next Stop looks again.
             return Ok(Vec::new());
         };

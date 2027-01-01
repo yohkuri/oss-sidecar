@@ -151,7 +151,8 @@ impl Fresh {
         self.run_with(&mut self.command(cwd, &["unlink"]), first)
     }
 
-    fn run_with(&self, command: &mut Command, first: &str) -> Ran {
+    /// Runs `command` with a Git that first runs the shell line `first`.
+    pub fn run_with(&self, command: &mut Command, first: &str) -> Ran {
         let git = self.git_after("wrapped", first);
         let ran = Ran::of(command.env("PATH", &git));
         fs::remove_dir_all(git).unwrap();

@@ -131,18 +131,6 @@ pub struct Scan {
     docs: Map<String, Value>,
 }
 
-/// The time a look may take: `limit`, or less, so as to leave `reserve`
-/// of the call's; None when that leaves nothing.
-pub(super) fn time_for(git: &Git, limit: Duration, reserve: Duration) -> Option<Duration> {
-    share(git.deadline().remaining(), limit, reserve)
-}
-
-/// [`time_for`], with `left` of the call's time, None when it has no end.
-fn share(left: Option<Duration>, limit: Duration, reserve: Duration) -> Option<Duration> {
-    let time = left.map_or(limit, |left| left.saturating_sub(reserve).min(limit));
-    (!time.is_zero()).then_some(time)
-}
-
 /// The [`Scan`] of the worktree at `top`, None on a detached HEAD, past
 /// [`MAX_BASE`] files, or when Git fails or the whole takes longer than
 /// `timeout`.
@@ -174,7 +162,9 @@ fn scan(git: &Git, top: &str, timeout: Duration) -> Option<Scan> {
 /// The look at a turn's start, before the state's lock and bounded, so
 /// that a slow `git status` costs the turn none of its other context.
 pub fn scan_at_turn_start(git: &Git, top: &str) -> Option<Scan> {
-    let timeout = time_for(git, TURN_START_LIMIT, TURN_START_RESERVE)?;
+    let timeout = git
+        .deadline()
+        .time_for(TURN_START_LIMIT, TURN_START_RESERVE)?;
     scan(git, top, timeout)
 }
 
@@ -284,7 +274,7 @@ fn shell_writes(
     }
     let head = held["head"].as_str().map(str::to_owned);
     let before = held["docs"].as_object().cloned().unwrap_or_default();
-    let timeout = time_for(git, STOP_LIMIT, STOP_RESERVE);
+    let timeout = git.deadline().time_for(STOP_LIMIT, STOP_RESERVE);
     let Some(found) = timeout.and_then(|timeout| scan(git, top, timeout)) else {
         state.remove(TURN_BASE);
         return;
@@ -292,7 +282,7 @@ fn shell_writes(
     let at_head = |paths: &[&str]| match &head {
         None => Some(vec![None; paths.len()]),
         Some(head) => {
-            let timeout = time_for(git, HEAD_LIMIT, STOP_RESERVE)?;
+            let timeout = git.deadline().time_for(HEAD_LIMIT, STOP_RESERVE)?;
             git.digests_at(top, head, paths, timeout).ok()
         }
     };
@@ -569,6 +559,7 @@ pub fn at_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rt::deadline::share;
 
     #[test]
     fn a_turn_changes_what_differs_from_its_start_or_from_head() {
@@ -609,17 +600,17 @@ mod tests {
     #[test]
     fn a_look_takes_at_most_what_the_call_can_spare() {
         let ms = Duration::from_millis;
-        let start = |left| share(left, TURN_START_LIMIT, TURN_START_RESERVE);
-        assert_eq!(start(None), Some(ms(1000)));
-        assert_eq!(start(Some(ms(5000))), Some(ms(1000)));
-        assert_eq!(start(Some(ms(1200))), Some(ms(700)));
+        let start = |left| share(Some(ms(left)), TURN_START_LIMIT, TURN_START_RESERVE);
+        assert_eq!(start(5000), Some(ms(1000)));
+        assert_eq!(start(1200), Some(ms(700)));
         // No time for Git: no look, and so no base.
-        assert_eq!(start(Some(ms(400))), None);
-        let stop = |left| share(left, STOP_LIMIT, STOP_RESERVE);
-        assert_eq!(stop(Some(ms(5000))), Some(ms(1500)));
-        assert_eq!(stop(Some(ms(2500))), Some(ms(500)));
-        let head = share(Some(ms(2500)), HEAD_LIMIT, STOP_RESERVE);
-        assert_eq!(head, Some(ms(500)));
+        assert_eq!(start(400), None);
+        let stop = |left| share(Some(ms(left)), STOP_LIMIT, STOP_RESERVE);
+        assert_eq!(stop(5000), Some(ms(1500)));
+        assert_eq!(stop(2500), Some(ms(500)));
+        let head = |left| share(Some(ms(left)), HEAD_LIMIT, STOP_RESERVE);
+        assert_eq!(head(5000), Some(ms(1000)));
+        assert_eq!(head(2500), Some(ms(500)));
     }
 
     #[test]

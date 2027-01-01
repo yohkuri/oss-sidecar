@@ -4,7 +4,6 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use super::translations::time_for;
 use super::{Call, PREFIX, Result};
 use crate::NAME;
 use crate::base::env::var;
@@ -148,7 +147,9 @@ pub(super) fn tracked_warning(
         Ok(_) => {
             // By name, so that another branch that tracks its own is told of too.
             // The one checked out, not the one a rebase or bisect started from.
-            let found = time_for(git, NAME_LIMIT, NAME_LIMIT)
+            let found = git
+                .deadline()
+                .time_for(NAME_LIMIT, NAME_LIMIT)
                 .map(|limit| git.ask_text_within(&["symbolic-ref", "-q", "HEAD"], top, limit));
             let at = match found {
                 Some(Ok(Some(name))) => format!("the branch {}", handoff::branch_name(&name)),

@@ -279,7 +279,7 @@ impl<'c> Git<'c> {
 }
 
 /// What a command that answers no by exiting with 1 said.
-fn answer<S: AsRef<OsStr>>(args: &[S], output: Output) -> Result<Option<Output>, Error> {
+pub(super) fn answer<S: AsRef<OsStr>>(args: &[S], output: Output) -> Result<Option<Output>, Error> {
     match output.code {
         0 => Ok(Some(output)),
         1 => Ok(None),
@@ -295,7 +295,7 @@ fn stdout_text(stdout: Vec<u8>) -> Result<String, Error> {
 }
 
 /// The error of a command that exited with a failure.
-pub(super) fn failed<S: AsRef<OsStr>>(args: &[S], output: &Output) -> Error {
+fn failed<S: AsRef<OsStr>>(args: &[S], output: &Output) -> Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stderr = stderr.trim();
     Error::Failed(if stderr.is_empty() {

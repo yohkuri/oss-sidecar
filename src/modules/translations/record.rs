@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 
+use serde::{Deserialize, Serialize};
+
 use super::translation_name;
 use crate::base::digest::sha256;
 use crate::base::json::{self, Value};
@@ -18,27 +20,17 @@ pub(super) const DIR: &str = "translations";
 pub const RECORD: &str = ".record.json";
 const VERSION: u64 = 1;
 
-/// What a translation was recorded for, and what it then was.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a translation was recorded for, and what it then was. The fields are
+/// written in this order, that of their names, as the Python version did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
-    pub source_sha256: String,
-    pub translation_sha256: String,
     pub lang: String,
+    pub source_sha256: String,
     pub suffix: String,
+    pub translation_sha256: String,
 }
 
 impl Entry {
-    /// None when a field is missing.
-    fn read(value: &Value) -> Option<Entry> {
-        let text = |key: &str| Some(value.get(key)?.as_str()?.to_owned());
-        Some(Entry {
-            source_sha256: text("source_sha256")?,
-            translation_sha256: text("translation_sha256")?,
-            lang: text("lang")?,
-            suffix: text("suffix")?,
-        })
-    }
-
     /// Whether it records a translation for the version of the source with
     /// the SHA-256 `digest`, in the manifest's current language and suffix.
     pub fn is_for(&self, digest: &str, settings: &Translations) -> bool {
@@ -76,7 +68,10 @@ impl Record {
             return None;
         }
         let entries = value.get("translations")?.as_object()?.iter();
-        let entries = entries.map(|(source, entry)| Some((source.clone(), Entry::read(entry)?)));
+        // As an object: the derive would take a list of an entry's values, too.
+        let entries = entries.map(|(source, entry)| {
+            Some((source.clone(), Entry::deserialize(entry.as_object()?).ok()?))
+        });
         Some(Record {
             full_ref: Some(value.get("ref")?.as_str()?.to_owned()),
             entries: entries.collect::<Option<_>>()?,
@@ -180,23 +175,11 @@ pub fn load(store: &str, set: &str) -> Result<Record, String> {
     Record::read(&value).ok_or_else(|| format!("{shown}: not a record this tool wrote; {then}"))
 }
 
-/// Writes the set's record in place of the one there, by one rename. The
-/// entries go in the order of their sources, each with its fields in the
-/// order of their names, as the Python version wrote them.
+/// Writes the set's record in place of the one there, by one rename.
 pub(super) fn save(store: &str, set: &str, record: &Record) -> Result<(), String> {
-    let mut translations = json::Map::new();
-    for (source, entry) in &record.entries {
-        let fields = serde_json::json!({
-            "lang": entry.lang,
-            "source_sha256": entry.source_sha256,
-            "suffix": entry.suffix,
-            "translation_sha256": entry.translation_sha256,
-        });
-        translations.insert(source.clone(), fields);
-    }
     let value = serde_json::json!({
         "ref": record.full_ref,
-        "translations": translations,
+        "translations": record.entries,
         "version": VERSION,
     });
     let shown = set_path(store, set, RECORD);
@@ -222,4 +205,46 @@ pub(super) fn parent<'a>(
     let mut parts = parts.ok_or(io::ErrorKind::InvalidFilename)?;
     let name = parts.pop().ok_or(io::ErrorKind::InvalidFilename)?;
     Ok((Dir::open_under(store, &parts, create)?, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_a_record_with_all_its_fields_is_read() {
+        let entry = json!({"lang": "ja", "source_sha256": "a", "suffix": "-ja",
+                           "translation_sha256": "b"});
+        let good = json!({"ref": "refs/heads/main",
+                          "translations": {"a.md": entry, "b.md": entry}, "version": VERSION});
+        let read = Record::read(&good).unwrap();
+        assert_eq!(read.full_ref.as_deref(), Some("refs/heads/main"));
+        assert_eq!(read.entries["a.md"].translation_sha256, "b");
+        let list = json!(["ja", "a", "-ja", "b"]);
+        let entry = "/translations/a.md";
+        // Where, the field, and what it holds instead, None once it is gone.
+        for (at, field, value) in [
+            ("", "version", Some(json!(2))),
+            ("", "version", None),
+            ("", "ref", Some(Value::Null)),
+            ("", "ref", None),
+            ("", "translations", Some(Value::Null)),
+            ("", "translations", None),
+            ("/translations", "a.md", Some(Value::Null)),
+            ("/translations", "a.md", Some(list)),
+            (entry, "lang", Some(json!(1))),
+            (entry, "lang", None),
+            (entry, "source_sha256", None),
+            (entry, "suffix", None),
+            (entry, "translation_sha256", None),
+        ] {
+            let mut broken = good.clone();
+            let holder = broken.pointer_mut(at).unwrap().as_object_mut().unwrap();
+            assert!(holder.remove(field).is_some());
+            holder.extend(value.map(|value| (field.to_owned(), value)));
+            assert_eq!(Record::read(&broken), None, "{broken}");
+        }
+    }
 }
