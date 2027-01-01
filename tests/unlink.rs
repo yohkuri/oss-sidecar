@@ -1437,6 +1437,31 @@ fn a_sidecar_that_only_the_link_named_stays_known() {
 }
 
 #[test]
+fn a_git_that_gives_an_empty_git_directory_keeps_the_guard_and_gets_no_record() {
+    let fx = Fresh::linked();
+    fx.worktree("wt");
+    // A copy of the sidecar's file, which no record lists.
+    fs::copy(fx.at("foo-local/config.md"), fx.at("wt/GEMINI.md")).unwrap();
+    fx.git(&["-C", "wt", "add", "-f", "GEMINI.md"]);
+    let git = format!("'{}' rev-parse --path-format=absolute", fx.at("bin/git"));
+    let empty = format!(
+        "case \"$*\" in *'--show-toplevel --git-dir --git-common-dir') \
+         {git} --show-toplevel; echo; {git} --git-common-dir; exit;; esac"
+    );
+    let config = fx.config();
+    let why = "foo: a Git path holds a line feed";
+    let ran = fx.unlink_with("foo", &empty);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(ran.err.contains(why), "{ran:?}");
+    assert_eq!(fx.config(), config);
+    assert_eq!(fx.run("wt", &["guard", "pre-commit"]).0, Some(1));
+    let ran = fx.run_with(&mut fx.link_command("foo", &["."]), &empty);
+    assert_eq!(ran.code, Some(2), "{ran:?}");
+    assert!(ran.err.contains(why), "{ran:?}");
+    assert!(!fx.exists("foo/oss-sidecar"));
+}
+
+#[test]
 fn a_worktree_out_of_reach_may_hold_an_item_that_is_not_the_tools() {
     let fx = Fresh::linked();
     fx.worktree("wt");

@@ -81,24 +81,34 @@ fn tr_record_records_the_translation_for_the_source_it_was_made_for() {
     let digest = sha256(DOC.as_bytes());
     let line = format!("recorded {target} for docs/guide.md at {digest}");
     assert_eq!((code, lines(&out), err.as_str()), (Some(0), vec![line], ""));
-    let digest_ja = sha256(DOC_JA.as_bytes());
-    let want = format!(
-        r#"{{
+    let entry = |source: &str, text: &str, translation: &str| {
+        format!(
+            r#"    "{source}": {{
+      "lang": "ja",
+      "source_sha256": "{}",
+      "suffix": "-ja",
+      "translation_sha256": "{}"
+    }}"#,
+            sha256(text.as_bytes()),
+            sha256(translation.as_bytes())
+        )
+    };
+    let holds = |entries: &str| {
+        let text = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
+        let want = format!(
+            r#"{{
   "ref": "refs/heads/main",
   "translations": {{
-    "docs/guide.md": {{
-      "lang": "ja",
-      "source_sha256": "{digest}",
-      "suffix": "-ja",
-      "translation_sha256": "{digest_ja}"
-    }}
+{entries}
   }},
   "version": 1
 }}
 "#
-    );
-    let text = fs::read_to_string(fx.set("main", ".record.json")).unwrap();
-    assert_eq!(text, want);
+        );
+        assert_eq!(text, want);
+    };
+    let guide = entry("docs/guide.md", DOC, DOC_JA);
+    holds(&guide);
     fx.says(0, &[&format!("matching docs/guide.md: {target}")]);
 
     // Another one goes in its place by name, from a directory below, as not
@@ -107,7 +117,8 @@ fn tr_record_records_the_translation_for_the_source_it_was_made_for() {
     put(&fx.set("main", "docs/added-ja.md"), "# 新\n");
     let (code, _, err) = fx.record_in("foo/docs", "added.md", "# New\n");
     assert_eq!(code, Some(0), "{err}");
-    fx.holds("main", &["docs/added.md", "docs/guide.md"]);
+    let added = entry("docs/added.md", "# New\n", "# 新\n");
+    holds(&format!("{added},\n{guide}"));
 }
 
 #[test]

@@ -559,7 +559,7 @@ pub fn at_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rt::Deadline;
+    use crate::rt::deadline::share;
 
     #[test]
     fn a_turn_changes_what_differs_from_its_start_or_from_head() {
@@ -598,19 +598,19 @@ mod tests {
     }
 
     #[test]
-    fn a_look_leaves_the_call_its_reserve() {
+    fn a_look_takes_at_most_what_the_call_can_spare() {
         let ms = Duration::from_millis;
-        // Some of the time left is gone by the time it is asked for.
-        for (left, limit, reserve, most) in [
-            (1200, TURN_START_LIMIT, TURN_START_RESERVE, 700),
-            (5000, TURN_START_LIMIT, TURN_START_RESERVE, 1000),
-            (2500, STOP_LIMIT, STOP_RESERVE, 500),
-            (5000, STOP_LIMIT, STOP_RESERVE, 1500),
-            (5000, HEAD_LIMIT, STOP_RESERVE, 1000),
-        ] {
-            let time = Deadline::after(ms(left)).time_for(limit, reserve);
-            assert!(time.is_none_or(|time| time <= ms(most)), "{time:?}");
-        }
+        let start = |left| share(Some(ms(left)), TURN_START_LIMIT, TURN_START_RESERVE);
+        assert_eq!(start(5000), Some(ms(1000)));
+        assert_eq!(start(1200), Some(ms(700)));
+        // No time for Git: no look, and so no base.
+        assert_eq!(start(400), None);
+        let stop = |left| share(Some(ms(left)), STOP_LIMIT, STOP_RESERVE);
+        assert_eq!(stop(5000), Some(ms(1500)));
+        assert_eq!(stop(2500), Some(ms(500)));
+        let head = |left| share(Some(ms(left)), HEAD_LIMIT, STOP_RESERVE);
+        assert_eq!(head(5000), Some(ms(1000)));
+        assert_eq!(head(2500), Some(ms(500)));
     }
 
     #[test]
