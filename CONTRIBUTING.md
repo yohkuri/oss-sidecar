@@ -39,6 +39,9 @@ you mean those hooks to run your version.
 cargo test --locked
 ```
 
+The tests write scripts to the temporary directory (`TMPDIR`) and run them, so
+it must not be on a file system mounted `noexec`.
+
 The probes have tests of their own, which start no agent:
 
 ```sh
