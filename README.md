@@ -67,7 +67,7 @@ public checkout tracks, or has not added yet and does not ignore.
   config
 - One or more of Claude Code, Codex and Antigravity. What the tool relies on
   was measured with Claude Code up to 2.1.358, codex-cli up to 0.180.0 and the
-  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.6.4, mostly
+  Codex desktop app 26.1201.41126, and the Antigravity CLI up to 1.6.7, mostly
   in its print mode; the Antigravity IDE, Antigravity 2.0 and other versions are
   untested.
 - Optional: the GitHub CLI (`gh`), logged in, for `new --remote` and for
@@ -185,7 +185,8 @@ sidecar yourself. Run `oss-sidecar doctor` in the checkout to check the result,
 and push the sidecar only once it says that the repository it pushes to is
 private, or, where it cannot tell, as without `gh`, once you checked that
 yourself. Then start your agents in the checkout as usual, Codex through
-`oss-sidecar codex` (see [Codex](#codex)).
+`oss-sidecar codex` (see [Codex](#codex)) and Antigravity's print mode with
+`--add-dir <sidecar>` (see [Agents](#agents)).
 
 ## What the sidecar holds
 
@@ -293,7 +294,7 @@ uncommitted changes differ from the last time you were told.
 | --- | --- | --- |
 | Claude Code | The path of `config.md`, given at session start | Allowed through `additionalDirectories`; each edit still follows your permission mode |
 | Codex | The content of `config.md`, given at session start; its path when the file is over 9,000 bytes | Through `oss-sidecar codex`, or `.codex/config.toml` in a trusted checkout |
-| Antigravity | `GEMINI.md`, read beside `AGENTS.md` | No grant needed in print mode, which writes outside the workspace |
+| Antigravity | `GEMINI.md`, read beside `AGENTS.md` | In print mode, start it with `--add-dir <sidecar>`; without it, 1.6.7 denied the write in `default` mode (see [Things to know](#things-to-know)) |
 
 With `[handoff]` on, every agent also gets the path of the current branch's
 note and its verdict: fresh, stale, unknown or missing (see
@@ -417,6 +418,12 @@ rule to `config.md`, and run `oss-sidecar tr status` in the checkout:
   `config.md` that asks for the translation in the same turn, the agents tested
   made it there, without that extra step, unless they were asked to change no
   other file.
+- **Antigravity's print mode** cannot ask you, so besides `--add-dir <sidecar>`,
+  allow `command(oss-sidecar tr)` under `permissions.allow` in
+  `~/.gemini/antigravity-cli/settings.json` (a form from its docs, not tried
+  here). Do not allow all of `oss-sidecar`: its `codex` command can start Codex
+  without a sandbox. Without a rule for the tool, 1.5.25 was denied `tr status`,
+  which ended the turn; other commands may need rules too.
 - **Not in Git.** Translations stay on the machine that made them, and a new one
   starts with none.
 
@@ -644,9 +651,17 @@ tool's. Changing a template does not change sidecars made from it.
   manifest has uncommitted changes; for Antigravity, `doctor` reports them.
 - **The link check catches a wrong sidecar, not a hostile agent.** An agent
   that can write `.git/config` and the manifest can change both.
-- **Antigravity's print mode is not confined to the workspace.** It wrote
-  outside it without a prompt. Its interactive mode, the IDE and Antigravity
-  2.0 are not measured.
+- **Antigravity's print mode is not confined to the workspace.** Without
+  `--add-dir` or a prompt, 1.6.7 wrote in the system temp directory, and 1.5.25
+  also beside the workspace, where a sidecar normally is. Without `--add-dir`,
+  1.6.7 was denied a write there in `default` mode, and a read there in
+  `accept-edits` mode; each ended the turn with no reply, yet with exit code 0.
+  In `auto` mode, the default for accounts that have it, it writes a file
+  outside the workspace without asking if the file is in a Git repository, as
+  the sidecar is, or the change only adds content (its changelog, not measured).
+  Writes outside the workspace are not measured in `accept-edits` mode without
+  `--add-dir`, in interactive mode, from an untrusted launch workspace, in the
+  IDE or in Antigravity 2.0.
 - **Antigravity shows you no notices.** What the hooks of the others tell you at
   the end of a turn reaches only the agent there, at its next turn, if anyone. A
   link that fails its check, or a hook's failure in the log, is told by

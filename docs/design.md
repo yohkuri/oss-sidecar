@@ -107,7 +107,7 @@ is a problem such a setup showed, and the design's answer.
 | A generated copy of `settings.local.json` drifts from its template, since Claude Code rewrites the file when you save a permission with "Yes, and don't ask again" (docs) | The tool inserts only the keys it owns and keeps the rest |
 | A translation guard that compares snapshots within a session forgets everything when the session ends | Keep a persistent record, with the digests of both source and translation, and take from the snapshot guard only "check what this session wrote" |
 | A guard hooked into one agent misses writes from the others | All three agents' hooks call the same implementation, and `tr status` finds what changed by hand |
-| Listing sidecars in Codex's user-level `writable_roots` lets every Codex session, in any repository, write each listed sidecar, and every new sidecar needs a global edit | No global edit per sidecar. `oss-sidecar codex` grants a new Codex session the checkout's sidecar with `--add-dir`, and in a trusted checkout the generated `.codex/config.toml` does the same for launches that bypass it. Resumed Codex sessions and Antigravity are not confined this way; see [Codex write access](#codex-write-access) |
+| Listing sidecars in Codex's user-level `writable_roots` lets every Codex session, in any repository, write each listed sidecar, and every new sidecar needs a global edit | No global edit per sidecar. `oss-sidecar codex` grants a new Codex session the checkout's sidecar with `--add-dir`, and in a trusted checkout the generated `.codex/config.toml` does the same for launches that bypass it. Resumed Codex sessions, and Antigravity where it writes outside its workspace, are not confined this way; see [Codex write access](#codex-write-access) |
 | Connection files made by a bootstrap script are missing in a new worktree until the script runs again there | The link lives where all worktrees share it |
 
 ## Manifest
@@ -227,7 +227,7 @@ The tool records the link as
 | --- | --- | --- |
 | Claude Code | Nothing in the checkout. The global hook injects the paths of `config.md` and the current branch's handoff at SessionStart. Told the path in the wording under [Injected context](#injected-context), the model read `config.md` before its first write and followed a rule written only there, in each of three runs (measured: `claude-pointer-read-strong`; a milder wording also worked: `claude-pointer-read-inject`). It also followed a rule on how each reply ends, in the final reply of the first turn after a request to write a file, in each of three runs (measured: `claude-pointer-read-reply-strong`). A `CLAUDE.local.md` would stop Claude Code from reading the project's `AGENTS.md` under the default Project instructions setting, `claude-md-or-agents-md` (docs; measured: `claude-agents-md-local-user-settings`) | `permissions.additionalDirectories` in `.claude/settings.local.json`. Edits there still follow the permission mode (docs) |
 | Codex | Nothing in the checkout. At SessionStart the global hook injects the branch's handoff path and `config.md` wrapped as Codex wraps `AGENTS.md`. It gives the file's path when the content cannot go inline (see [Injected context](#injected-context)). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the comparison of injection methods | `--add-dir` through `oss-sidecar codex`, and the checkout's `.codex/config.toml` for launches that bypass it when the checkout is trusted. See [Codex write access](#codex-write-access) |
-| Antigravity | An ignored `GEMINI.md`, a symlink to `config.md`. It is read alongside `AGENTS.md`, also as a symlink to a file outside the workspace (measured: `agy-rules-regular`, `agy-rules-symlink`). Asked for work that did not mention it, the model followed a rule written only in `config.md` in each of three runs under each of three conditions: a rule on a greeting's wording, and a rule on how each reply ends, after a request to write a file and after a question (measured in the first turn of a session, with 1.5.23 in eight runs and in one during which it updated itself from 1.5.22: `agy-pointer-read-*-rules`). Antigravity truncates a rule file at 24,000 bytes (docs bundled with 1.5.18), so `doctor` warns about a longer `config.md`. The current branch's handoff path and verdict come by SessionStart injection, once per conversation (see [Event mapping](#event-mapping)) | None needed where measured. In print mode (`agy -p`), the `write_file` tool of 1.5.18 wrote outside the workspace without `--add-dir` or a prompt, both to a directory beside the workspace and to the system temp directory, which is outside `trustedWorkspaces` (measured: `agy-write-*`). Interactive mode, an untrusted launch workspace, the IDE and Antigravity 2.0 are not measured |
+| Antigravity | An ignored `GEMINI.md`, a symlink to `config.md`. It is read alongside `AGENTS.md`, also as a symlink to a file outside the workspace (measured: `agy-rules-regular`, `agy-rules-symlink`). Asked for work that did not mention it, the model followed a rule written only in `config.md` in each of three runs under each of three conditions: a rule on a greeting's wording, and a rule on how each reply ends, after a request to write a file and after a question (measured in the first turn of a session, with 1.5.23 in eight runs and in one during which it updated itself from 1.5.22: `agy-pointer-read-*-rules`). Antigravity truncates a rule file at 24,000 bytes (docs bundled with 1.5.18), so `doctor` warns about a longer `config.md`. The current branch's handoff path and verdict come by SessionStart injection, once per conversation (see [Event mapping](#event-mapping)) | `--add-dir <sidecar>` in print mode (`agy -p`), which you pass yourself. Without it, in `default` mode, 1.6.7 denied the `write_file` tool a write to a directory beside the workspace in each of three runs: it said on stderr that it could not ask, ended the turn with no reply and exited 0. With it, the write went through (one run). `--mode accept-edits` with it also wrote there (1.5.25, 1.6.1 and 1.6.4, measured by hand). In the system temp directory, which no entry of `trustedWorkspaces` covered in those runs, 1.6.7 wrote without `--add-dir` or a prompt (one run), and 1.5.18 and 1.5.25 wrote in both places that way (measured: `agy-write-*`). In `auto` mode, since 1.5.7 the default for accounts that have it, Antigravity since 1.5.16 writes a file outside the workspace without asking if the file is in a Git repository, as the sidecar is, or the change only adds content (its changelog; the account measured had no `auto` mode in 1.5.23). Writes outside the workspace are not measured in `auto` mode, with `--mode accept-edits` and no `--add-dir`, in interactive mode, from an untrusted launch workspace, in the IDE or in Antigravity 2.0 |
 
 Which of the project's instruction files Claude Code reads stays its own choice.
 With the user's own settings loaded, it read a lone `AGENTS.md`, and a
@@ -675,8 +675,10 @@ does not make that easier or automatic. Claude Code treats `.git` and `.claude`
 as protected paths, which it writes only after a prompt or a classifier review
 unless you run `bypassPermissions` (docs). Codex keeps `.git` and `.codex`
 read-only inside its writable roots (source). Codex does not protect
-`.claude/settings.local.json`, and Antigravity's print mode wrote outside its
-workspace, beside it and in the system temp directory (measured: `agy-write-*`).
+`.claude/settings.local.json`, and Antigravity's print mode is not confined to
+its workspace: without `--add-dir`, 1.6.7 was denied a write beside it but wrote
+in the system temp directory, and 1.5.25 wrote in both (measured:
+`agy-write-*`).
 
 `config.md` grants nothing, but it steers every later session, and any agent can
 rewrite it. Codex gets its content as a developer message. The tool cannot
@@ -1427,9 +1429,11 @@ other keys, another root, `rules/`, a symlink, or any other file.
   `codex exec resume` could still write it (measured:
   `codex-resume-grant-removed`). `unlink` says so: removing the link does not
   take the grant away from sessions resumed later.
-- **What stays open.** Antigravity's print mode writes outside its workspace
-  (measured: `agy-write-*`), so it could change `.codex/`, or Codex's user
-  configuration, regardless of this design (not tried). Codex does not protect
+- **What stays open.** Nothing in this design keeps Antigravity from changing
+  `.codex/`, which is in its workspace, or Codex's user configuration, if it can
+  write there (neither tried). Without `--add-dir`, its print mode wrote beside
+  the workspace in 1.5.25; 1.6.7 was denied that, but still wrote in the system
+  temp directory (measured: `agy-write-*`). Codex does not protect
   `.claude/settings.local.json` (source); session start reports a missing deny
   of the tool's there, `doctor` either of its entries, `oss-sidecar link`
   restores them, and no other key is checked. A change made between two hook
@@ -2008,10 +2012,11 @@ recorded.
   named the file tool, in three runs per case in `codex exec` and the TUI
   (codex-cli 0.174.0), `claude -p` and the TUI (Claude Code 2.1.339, without the
   user's settings and `CLAUDE.md`), and Antigravity's print mode (agy 1.5.25,
-  its hooks reached through a stand-in home directory), the model updated and
-  recorded the translation within the turn without a continuation. Asked to
-  change no other file, it left the translation, Stop continued the turn once,
-  and it said why.
+  its hooks reached through a stand-in home directory, with
+  `--mode accept-edits`, `--add-dir` and the tool's commands allowed), the model
+  updated and recorded the translation within the turn without a continuation.
+  Asked to change no other file, it left the translation, Stop continued the
+  turn once, and it said why.
 - **Without the rule**, in `codex exec` and `claude -p`, the model left the
   translation until Stop's continuation and then wrote and recorded it, in three
   runs each. In three earlier `claude -p` runs it wrote the translation but ran
@@ -2605,7 +2610,10 @@ gives its arguments. The registered hooks call two that you do not run yourself:
   runs under
   [What was measured with translations](#what-was-measured-with-translations)
   (measured by hand).
-- **Antigravity IDE and 2.0**: whether they write outside the workspace.
+- **Antigravity outside the workspace**: whether print mode in `auto` mode or
+  with `--mode accept-edits` and no `--add-dir`, a session from an untrusted
+  launch workspace, the CLI's interactive mode, the IDE and Antigravity 2.0
+  write there, and whether they ask first.
 - **Codex**:
   - what the desktop app's session with no turns, which also runs SessionStart,
     is for, and whether a later app version can run a second thread in a
