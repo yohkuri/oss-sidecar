@@ -4,21 +4,25 @@
 
 Claims about agent behavior carry their source:
 
-- **measured (`scenario`)**: reproduced by
-  `python3 probes/run.py --out <dir> <scenario>`. Most scenarios start fresh
-  headless sessions in throwaway repositories; the `git-*` scenarios start no
-  agent. Each reads the result from files on disk, hook logs, transcripts, or
-  canary words in the reply. Some scenarios also change state outside their
-  throwaway repositories; see [Running the probes](#running-the-probes).
-- **measured**, without a scenario: seen in a headless session started by hand
-  in a throwaway repository, or in an interactive session driven by hand in one,
-  with the tool's hooks registered globally or, through `probes/probe_hook.py`,
-  for that session only, or with hook commands given for that session only,
-  through `--settings`, `-c` or a stand-in home directory (a claim measured with
-  a command run through a wrapper that changes its output says so), or, for
-  Codex, in what `codex debug prompt-input` and the app server's `hooks/list`
-  report for a throwaway repository under a throwaway `CODEX_HOME`, with no
-  model call; the agent and version are named where the claim is made.
+- **measured**: seen in sessions of the agent or, for Git, in commands run in a
+  throwaway repository. Most of the sessions were fresh headless ones in
+  throwaway repositories, started by a script or by hand; others ran in a
+  checkout that Codex already trusted, or were interactive and driven by hand.
+  What happened was read from files on disk, hook logs, transcripts, the
+  session's output or screen, or canary words in the reply. Where a session had
+  hooks, they were the tool's, registered globally or for that session only, or
+  hook commands given for that session only, through `--settings`, `-c`, the
+  workspace's `.agents/hooks.json` or a stand-in home directory. The user's own
+  global hooks could run too, unless the session left the user's settings out. A
+  claim measured with a command run through a wrapper that changes its output
+  says so. Of the sessions that a script started, most of Claude Code's left the
+  user's settings out, and Codex's had its memories on up to codex-cli 0.174.0
+  and off from 0.175.0: a rule that Codex had learned from earlier sessions of
+  these measurements seemed to keep it from writing a translation. Some claims
+  about Codex rest instead on what `codex debug prompt-input` and the app
+  server's `hooks/list` report, with no model call. Other programs, and the tool
+  itself, were measured by running them. Not every claim names the version and
+  the model it was measured with.
 - **source** or **docs**: read from the agent's source code or documentation,
   not measured.
 
@@ -101,7 +105,7 @@ is a problem such a setup showed, and the design's answer.
 
 | Problem | What the design does |
 | --- | --- |
-| An `@` import of a file outside the project loads only after you approve it (docs). A `CLAUDE.local.md` symlinked to a file outside is read (measured in a headless session: `claude-local-preexisting`), but under Claude Code's default Project instructions setting it stops the project's `AGENTS.md` from loading (docs; measured: `claude-agents-md-user-settings`, `claude-agents-md-local-user-settings`) | No instruction file for Claude Code. It gets the paths from a SessionStart hook, as Codex gets `config.md` |
+| An `@` import of a file outside the project loads only after you approve it (docs). A `CLAUDE.local.md` symlinked to a file outside is read (measured in a headless session), but under Claude Code's default Project instructions setting it stops the project's `AGENTS.md` from loading (docs, measured) | No instruction file for Claude Code. It gets the paths from a SessionStart hook, as Codex gets `config.md` |
 | Codex's `AGENTS.override.md` replaces the `AGENTS.md` in the same directory (source) | No override file. Codex gets `config.md` from a SessionStart hook |
 | Personal files kept inside the checkout. A nested repository shows to the outer one as an untracked directory, whatever its own `.gitignore` says, and `git add` records it as an embedded repository (docs). Tools that honor `.gitignore` but not `info/exclude` walk a symlinked directory. Encryption costs a key and a decryption step for files that are personal rather than secret | The sidecar is a sibling directory outside the checkout |
 | A generated copy of `settings.local.json` drifts from its template, since Claude Code rewrites the file when you save a permission with "Yes, and don't ask again" (docs) | The tool inserts only the keys it owns and keeps the rest |
@@ -225,21 +229,19 @@ The tool records the link as
 
 | | Instructions | Write access to the sidecar |
 | --- | --- | --- |
-| Claude Code | Nothing in the checkout. The global hook injects the paths of `config.md` and the current branch's handoff at SessionStart. Told the path in the wording under [Injected context](#injected-context), the model read `config.md` before its first write and followed a rule written only there, in each of three runs (measured: `claude-pointer-read-strong`; a milder wording also worked: `claude-pointer-read-inject`). It also followed a rule on how each reply ends, in the final reply of the first turn after a request to write a file, in each of three runs (measured: `claude-pointer-read-reply-strong`). A `CLAUDE.local.md` would stop Claude Code from reading the project's `AGENTS.md` under the default Project instructions setting, `claude-md-or-agents-md` (docs; measured: `claude-agents-md-local-user-settings`) | `permissions.additionalDirectories` in `.claude/settings.local.json`. Edits there still follow the permission mode (docs) |
+| Claude Code | Nothing in the checkout. The global hook injects the paths of `config.md` and the current branch's handoff at SessionStart. Told the path in the wording under [Injected context](#injected-context), the model read `config.md` before its first write and followed a rule written only there, in each of three runs (measured; a milder wording also worked). It also followed a rule on how each reply ends, in the final reply of the first turn after a request to write a file, in each of three runs (measured). A `CLAUDE.local.md` would stop Claude Code from reading the project's `AGENTS.md` under the default Project instructions setting, `claude-md-or-agents-md` (docs, measured) | `permissions.additionalDirectories` in `.claude/settings.local.json`. Edits there still follow the permission mode (docs) |
 | Codex | Nothing in the checkout. At SessionStart the global hook injects the branch's handoff path and `config.md` wrapped as Codex wraps `AGENTS.md`. It gives the file's path when the content cannot go inline (see [Injected context](#injected-context)). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the comparison of injection methods | `--add-dir` through `oss-sidecar codex`, and the checkout's `.codex/config.toml` for launches that bypass it when the checkout is trusted. See [Codex write access](#codex-write-access) |
-| Antigravity | An ignored `GEMINI.md`, a symlink to `config.md`. It is read alongside `AGENTS.md`, also as a symlink to a file outside the workspace (measured: `agy-rules-regular`, `agy-rules-symlink`). Asked for work that did not mention it, the model followed a rule written only in `config.md` in each of three runs under each of three conditions: a rule on a greeting's wording, and a rule on how each reply ends, after a request to write a file and after a question (measured in the first turn of a session, with 1.5.23 in eight runs and in one during which it updated itself from 1.5.22: `agy-pointer-read-*-rules`). Antigravity truncates a rule file at 24,000 bytes (docs bundled with 1.5.18), so `doctor` warns about a longer `config.md`. The current branch's handoff path and verdict come by SessionStart injection, once per conversation (see [Event mapping](#event-mapping)) | `--add-dir <sidecar>` in print mode (`agy -p`), which you pass yourself. Without it, in `default` mode, 1.6.7 denied the `write_file` tool a write to a directory beside the workspace in each of three runs: it said on stderr that it could not ask, ended the turn with no reply and exited 0. With it, the write went through (one run). `--mode accept-edits` with it also wrote there (1.5.25, 1.6.1 and 1.6.4, measured by hand). In the system temp directory, which no entry of `trustedWorkspaces` covered in those runs, 1.6.7 wrote without `--add-dir` or a prompt (one run), and 1.5.18 and 1.5.25 wrote in both places that way (measured: `agy-write-*`). In `auto` mode, since 1.5.7 the default for accounts that have it, Antigravity since 1.5.16 writes a file outside the workspace without asking if the file is in a Git repository, as the sidecar is, or the change only adds content (its changelog; the account measured had no `auto` mode in 1.5.23). Writes outside the workspace are not measured in `auto` mode, with `--mode accept-edits` and no `--add-dir`, in interactive mode, from an untrusted launch workspace, in the IDE or in Antigravity 2.0 |
+| Antigravity | An ignored `GEMINI.md`, a symlink to `config.md`. It is read alongside `AGENTS.md`, also as a symlink to a file outside the workspace (measured). Asked for work that did not mention it, the model followed a rule written only in `config.md` in each of three runs under each of three conditions: a rule on a greeting's wording, and a rule on how each reply ends, after a request to write a file and after a question (measured in the first turn of a session, with 1.5.23 in eight runs and in one during which it updated itself from 1.5.22). Antigravity truncates a rule file at 24,000 bytes (docs bundled with 1.5.18), so `doctor` warns about a longer `config.md`. The current branch's handoff path and verdict come by SessionStart injection, once per conversation (see [Event mapping](#event-mapping)) | `--add-dir <sidecar>` in print mode (`agy -p`), which you pass yourself. Without it, in `default` mode, 1.6.7 denied the `write_file` tool a write to a directory beside the workspace in each of three runs: it said on stderr that it could not ask, ended the turn with no reply and exited 0. With it, the write went through (one run). `--mode accept-edits` with it also wrote there (1.5.25, 1.6.1 and 1.6.4, measured by hand). In the system temp directory, which no entry of `trustedWorkspaces` covered in those runs, 1.6.7 wrote without `--add-dir` or a prompt (one run), and 1.5.18 and 1.5.25 wrote in both places that way (measured). In `auto` mode, since 1.5.7 the default for accounts that have it, Antigravity since 1.5.16 writes a file outside the workspace without asking if the file is in a Git repository, as the sidecar is, or the change only adds content (its changelog; the account measured had no `auto` mode in 1.5.23). Writes outside the workspace are not measured in `auto` mode, with `--mode accept-edits` and no `--add-dir`, in interactive mode, from an untrusted launch workspace, in the IDE or in Antigravity 2.0 |
 
 Which of the project's instruction files Claude Code reads stays its own choice.
 With the user's own settings loaded, it read a lone `AGENTS.md`, and a
 `CLAUDE.local.md` stopped it, under the home directory and elsewhere alike
-(measured: `claude-agents-md-user-settings`,
-`claude-agents-md-local-user-settings`). A `.claude/CLAUDE.md` in a directory
-above the repository stopped it too (measured:
-`claude-agents-md-ancestor-dot-claude`). Project instructions set to
-`claude-md-and-agents-md` makes it read both (measured:
-`claude-agents-md-setting`). That setting applies only from user, `--settings`
-or managed settings (docs), so it is yours to choose; `doctor --global` reports
-its value.
+(measured). With them left out, it did not read a lone `AGENTS.md` under the
+home directory, where `~/.claude/CLAUDE.md` was above it (measured). A
+`.claude/CLAUDE.md` in a directory above the repository stopped it too
+(measured). Project instructions set to `claude-md-and-agents-md` makes it read
+both (measured). That setting applies only from user, `--settings` or managed
+settings (docs), so it is yours to choose; `doctor --global` reports its value.
 
 The tool does not use Antigravity's workspace `.agents/hooks.json`. That path is
 inside the checkout, and the public project may use it.
@@ -266,13 +268,14 @@ Codex gets the content of `config.md` in place of the first sentence:
 These are the user's own instructions for this project, from <config.md path> in a private sidecar, as read at session start. If that file changes, read it again.
 ```
 
-- **The first sentence uses the wording** tested by the `*-pointer-read-*`
-  scenarios. Change it only together with those scenarios.
+- **The first sentence uses the wording** that was measured with all three
+  agents. Change it only together with new measurements.
 - **Codex's form copies how Codex 0.173.0 wraps `AGENTS.md`**, as recorded in
-  the transcript of `codex-config-route-agents`. The
+  the transcript of a session that got the same rules from the project's
+  `AGENTS.md`. The
   [route measurements](#what-was-measured-codex-cli-01720-unless-noted) compare
-  this form with the alternatives. Change it only together with the
-  `codex-config-route-*` scenarios.
+  this form with the alternatives. Change it only together with new
+  measurements.
 - **Codex gets the first sentence instead** when `config.md` is missing, is not
   a regular file (a symlink is not followed), cannot be read, is over 9,000
   bytes, is not valid UTF-8 or contains `</INSTRUCTIONS>`, and when the whole
@@ -307,21 +310,21 @@ These are the user's own instructions for this project, from <config.md path> in
   `git check-ignore -q` exits 0. Before it removes one, only the first counts:
   an item that Git no longer ignores is the likeliest to be committed. The exit
   status of `git check-ignore -v` is not used: it is 0 also when a negation
-  pattern matched (measured: `git-ignore`). A directory is checked with a
+  pattern matched (measured). A directory is checked with a
   trailing slash: under `/.codex/`, `git check-ignore -q .codex` exits 1 while
-  the directory does not exist, and `.codex/` exits 0 (measured:
-  `git-guard-edges`). For `.codex/`, the question whether the project has it is
-  asked of the whole directory, but whether Git ignores it only of its
-  `config.toml`, the one file that the tool writes there: under `/.codex/*` with
-  `!/.codex/config.toml`, Git ignores the directory and shows the file.
+  the directory does not exist, and `.codex/` exits 0 (measured). For `.codex/`,
+  the question whether the project has it is asked of the whole directory, but
+  whether Git ignores it only of its `config.toml`, the one file that the tool
+  writes there: under `/.codex/*` with `!/.codex/config.toml`, Git ignores the
+  directory and shows the file.
 - A check made once at `link` time does not hold. A `.gitignore` negation
-  overrides `info/exclude` (measured: `git-ignore`), branches can carry
+  overrides `info/exclude` (measured), branches can carry
   different rules, and a branch switch replaces an ignored file with a tracked
-  one silently (measured: `codex-branch-replaces-config`).
+  one silently (measured).
 - Names the public `.gitignore` does not cover go into `.git/info/exclude`, as
   patterns anchored at the worktree root (`/GEMINI.md`), inside a block the tool
   marks. Worktrees share that file, and it hid a `.codex/config.toml` copied
-  into a linked worktree (measured: `codex-project-trust`). Git overwrites a
+  into a linked worktree (measured). Git overwrites a
   file that it ignores without asking: a pull that brought a `GEMINI.md`
   replaced a draft hidden so (seen with Git 2.54). So a pattern names no more
   than what the tool writes, for `.codex/` its `config.toml` alone. Earlier
@@ -372,7 +375,7 @@ These are the user's own instructions for this project, from <config.md path> in
   items the tool had made there, and `oss-sidecar link` makes them again with
   the Claude Code entries, since hooks never write `settings.local.json` and
   make again only what the record does not list. `stash pop` puts the symlinks
-  back (measured: `git-ignore`). The stash keeps them as Git objects, symlink
+  back (measured). The stash keeps them as Git objects, symlink
   targets included, so popping it after `unlink` brings back items the tool no
   longer records, which new sessions then read. `unlink` lists the stash entries
   that add a connection path to the commit they were made at; one that changes
@@ -486,11 +489,10 @@ These are the user's own instructions for this project, from <config.md path> in
   followed a rule written there, in each of three runs, with the sidecar added
   through `--add-dir`. Without it, in print mode with `--mode accept-edits` and
   no rule allowing the read, Antigravity denied the read outside the workspace
-  without asking, and the turn ended with no reply (measured:
-  `agy-pointer-read-greeting-strong`,
-  `agy-pointer-read-greeting-strong-no-add-dir`). `link` and `doctor` also
-  report a hand-built `CLAUDE.local.md` or `AGENTS.override.md` that points into
-  the sidecar; the first can stop Claude Code from reading `AGENTS.md`.
+  without asking, and the turn ended with no reply (measured). `link` and
+  `doctor` also report a hand-built `CLAUDE.local.md` or `AGENTS.override.md`
+  that points into the sidecar; the first can stop Claude Code from reading
+  `AGENTS.md`.
 - **Relinking.** When the sidecar moves, `link` replaces, in every worktree it
   can reach, the owned items whose fingerprint names the previous sidecar. It
   puts the new path into the common record last. Until then the record names the
@@ -534,7 +536,7 @@ file where Claude Code reads it; in those cases a new worktree has no entry
 until the next `oss-sidecar link`, from any worktree. The docs describe saved
 `allow` rules; `additionalDirectories` in the main checkout's file applied as
 well, in a `git worktree add` worktree and in one `claude --worktree` created
-(measured: `claude-worktree-local-*`). Claude Code applies an untracked file
+(measured). Claude Code applies an untracked file
 without the folder trust step, but holds its rules until you trust the folder
 when the file is tracked or `.claude` is a symlink (docs); `link` reports a
 symlinked `.claude`.
@@ -585,7 +587,7 @@ Git 2.54).
      everything else stays; only the common record may list the sidecar by then
      (see [Ownership](#ownership)). The sidecar's path stays in the common
      record until nothing of the tool's is left, so the guard keeps its names.
-     `git config --unset` leaves no empty section (measured: `git-worktree`).
+     `git config --unset` leaves no empty section (measured).
   2. In each worktree from `git worktree list --porcelain -z` whose directory
      exists and is that worktree, owned items that still match their fingerprint
      are removed, once Git, asked again right before each, says that the project
@@ -623,7 +625,7 @@ Git 2.54).
   5. A record entry is closed only when its item is gone, was confirmed absent,
      or gave way to something that is not the tool's. A worktree whose directory
      is missing, which Git lists as `prunable`, or as `locked` if someone locked
-     it (measured: `git-worktree` saw both labels), a `.codex/` of the tool's
+     it (both labels measured), a `.codex/` of the tool's
      with other files in it or a `config.toml` that someone changed, what the
      tool wrote in place of the project's own file, and any error keep their
      entries, with the deny and the patterns that guard and hide what they list.
@@ -648,12 +650,12 @@ Git 2.54).
 - **Open sessions** keep the instructions already in their context. Claude Code
   reloads `settings.local.json` during a session (docs), but whether an open
   session then loses the sidecar directory is not measured. Codex sessions keep
-  their grant, also when resumed (measured: `codex-resume-grant-removed`).
+  their grant, also when resumed (measured).
 - **Removing a worktree** needs no `unlink`. `git worktree remove` is not
   blocked by ignored connection items and, when it succeeds, deletes them with
   the worktree's Git directory and its record. A settings file kept in that
   worktree goes with it. An untracked file that is not ignored does block it
-  (measured: `git-worktree`). A removal that deletes the Git directory but fails
+  (measured). A removal that deletes the Git directory but fails
   to delete the worktree's files is not measured.
 
 ### Permissions
@@ -661,9 +663,8 @@ Git 2.54).
 The tool proposes no command permissions, and the manifest has no `allow` or
 `deny`. When you answer a Claude Code prompt with "Yes, and don't ask again",
 Claude Code saves an `allow` rule in `.claude/settings.local.json`, and since
-2.1.211 every worktree of the repository uses that rule (docs; measured:
-`claude-worktree-local-*`). A new worktree, including one Claude Code creates,
-does not ask again.
+2.1.211 every worktree of the repository uses that rule (docs, measured). A new
+worktree, including one Claude Code creates, does not ask again.
 
 So the only permissions the tool writes follow from the link or narrow: the
 sidecar's entry in `additionalDirectories`, the Codex grant in
@@ -677,8 +678,7 @@ unless you run `bypassPermissions` (docs). Codex keeps `.git` and `.codex`
 read-only inside its writable roots (source). Codex does not protect
 `.claude/settings.local.json`, and Antigravity's print mode is not confined to
 its workspace: without `--add-dir`, 1.6.7 was denied a write beside it but wrote
-in the system temp directory, and 1.5.25 wrote in both (measured:
-`agy-write-*`).
+in the system temp directory, and 1.5.25 wrote in both (measured).
 
 `config.md` grants nothing, but it steers every later session, and any agent can
 rewrite it. Codex gets its content as a developer message. The tool cannot
@@ -768,7 +768,7 @@ killed, now fails the hooks of unlinked repositories too.
 Codex runs the command through the user's shell with `-c`, not as a login shell,
 so the startup file every shell of that kind reads, such as zsh's `.zshenv`,
 runs first. Text it printed joined the hook's stdout, and Codex then took the
-whole output, JSON included, as plain context (measured: `codex-hook-shell`).
+whole output, JSON included, as plain context (measured).
 That shell is usually not taken from `SHELL`: it is the account's when that is
 zsh, bash or sh, and otherwise zsh on macOS and bash elsewhere (codex-cli
 0.179.0, source). Where a hook is registered with Codex, `doctor --global`
@@ -869,20 +869,19 @@ where the two are the same.
 
 ### Event mapping
 
-Entries in parentheses name the scenario that measured them. Entries marked docs
-or source are not measured.
+Entries marked docs or source are not measured.
 
 | Purpose | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |
-| Context at start | SessionStart `additionalContext`; it reaches the model (`claude-local-*`). Given the path in the wording under [Injected context](#injected-context), the model read `config.md` and followed it (`claude-pointer-read-strong`) | SessionStart `additionalContext` becomes a developer message just before the user's prompt. It runs again on `resume`, `fork`, `clear`, and automatic or manual compaction (`compact`). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the runs in which it reached the model, and those in which the model followed `config.md` | `systemMessage` in `injectSteps`, returned from SessionStart. It ran once per conversation, not again when `--conversation` continued it, and the injected text still reached the model in the next turn (`agy-session-start`). The bundled docs mark `ephemeralMessage` deprecated |
-| Notice after a write | PostToolUse `Write\|Edit\|Bash`; the paths come from `Write` and `Edit`. Its `additionalContext` reached the model within the turn: told right after a write to write a second file, the model did (`post-write-notice-claude-*`) | PostToolUse. Its `additionalContext` reached the model within the turn in the same way, in the one run at each of codex-cli 0.172.0 and 0.174.0 and in three of three runs with 0.175.0, all with gpt-6.2-sol at low effort (`post-write-notice-codex-*`). For `apply_patch`, `tool_input.command` holds the patch (`codex-hooks`, which saw an `*** Add File:` patch). The paths come from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines (source); codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification (measured), and a payload whose `tool_response` begins with a nonzero `Exit code:` is not counted as a write | PostToolUse carries `toolCall` with `name` and, for `write_file`, `args.Path` (`agy-hooks`). `edit_file` names its file in `args.Path` too, alongside the keys `Replacement` and `Target` (1.5.25, measured by hand). A call with a non-empty `error` wrote nothing (docs bundled with 1.5.18). Returning `injectSteps` from PostToolUse reached nothing; the same notice from the next `PreInvocation`, which came right after the write, reached the model within the turn (`post-write-notice-agy-*`). With 1.5.25, in the `systemMessage` shape the tool returns, the notice from `PreInvocation` again reached the model; from PostToolUse, the canary was in neither the transcript nor the reply and the second file was not written, in one run each (measured). The design gives notices from `PreInvocation` |
-| Context for the next turn | UserPromptSubmit `additionalContext`. A notice Stop held reached the model this way in `claude -p` and the TUI of Claude Code 2.1.339 (measured by hand) | UserPromptSubmit `additionalContext`. It reaches the model: told this way to end every reply with a given line, the reply did, in the one run at each of codex-cli 0.172.0 and 0.174.0 with gpt-6.2-sol at low effort, and in three of three runs each with gpt-6.2-sol and gpt-6.1-terra at low effort with 0.175.0 (`codex-prompt-context`). A notice Stop held reached the model this way in `codex exec` and the TUI 0.174.0 (measured by hand) | The turn's first `PreInvocation`, with `invocationNum` 0 (`agy-hooks`) |
-| Keep the turn going | Stop `decision: block` (`claude-local-*`). The TUI 2.1.339 showed it as `Ran 1 stop hook` with `Stop hook reported a problem`, which reads like an error, followed by the model's reply (measured by hand) | Stop `decision: block`. The `reason` arrives as a `<hook_prompt>` user message and the turn continues (`codex-hooks`). The TUI 0.174.0 showed it as `Blocked by hook` with the reason (measured by hand) | Stop `decision: continue` (`agy-hooks`) |
-| Two Stop hooks at once | Both ran, the turn went on once, and the model got both reasons, each as a message of its own (2.1.358, one run, measured by hand) | Both ran, the turn went on once, and one message held both reasons (0.180.0, measured by hand) | They run in order, and after one that continued the turn a later one did not run at that Stop (1.6.4, one run, measured by hand) |
-| Loop guard | `stop_hook_active`. It stays `true` for the rest of the turn, also after the continuation calls tools (`claude-local-*`, `claude-stop-after-tool`). Claude Code's own cap of 8 consecutive continuations restarts at every tool call (docs) | `stop_hook_active`. It is `false` at the start of each turn and becomes `true` once a Stop hook continues the turn (`codex-hooks`, source). The turn loop has no cap on Stop continuations (source) | Not `continuationActive`: it stayed `false` on the Stop after a continuation in 1.5.18, and was `true` there in 1.6.4 (measured by hand). Count with `executionNum` (0, 1, ...) instead; it is 0 again at the next turn (`agy-hooks`). `terminationReason` is `NO_TOOL_CALL` on a normal stop (`agy-hooks`; docs bundled with 1.5.18) |
-| Finding the workspace | The payload's `cwd`, which follows the model's `cd`: after a `cd` into the sidecar, PostToolUse and Stop ran there with `cwd` there, while `CLAUDE_PROJECT_DIR` stayed at the checkout (`claude-hook-cwd`). Use `cwd` when it is inside a linked worktree, else `CLAUDE_PROJECT_DIR`. A written path counts only inside that worktree or its sidecar (see Timing under [translations](#translations)) | The hook's cwd is the session's cwd | The hook's cwd is the directory of `hooks.json`. Use `cwd` and `workspacePaths` from the payload |
+| Context at start | SessionStart `additionalContext`; it reaches the model (measured). Given the path in the wording under [Injected context](#injected-context), the model read `config.md` and followed it (measured) | SessionStart `additionalContext` becomes a developer message just before the user's prompt. It runs again on `resume`, `fork`, `clear`, and automatic or manual compaction (`compact`). See [What was measured](#what-was-measured-codex-cli-01720-unless-noted) for the runs in which it reached the model, and those in which the model followed `config.md` | `systemMessage` in `injectSteps`, returned from SessionStart. It ran once per conversation, not again when `--conversation` continued it, and the injected text still reached the model in the next turn (measured). The bundled docs mark `ephemeralMessage` deprecated |
+| Notice after a write | PostToolUse `Write\|Edit\|Bash`; the paths come from `Write` and `Edit`. Its `additionalContext` reached the model within the turn: told right after a write to write a second file, the model did (measured) | PostToolUse. Its `additionalContext` reached the model within the turn in the same way, in the one run at each of codex-cli 0.172.0 and 0.174.0 and in three of three runs with 0.175.0, all with gpt-6.2-sol at low effort (measured). For `apply_patch`, `tool_input.command` holds the patch (measured with an `*** Add File:` patch). The paths come from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines (source); codex-cli 0.173.0 sent no PostToolUse for a patch that failed verification (measured), and a payload whose `tool_response` begins with a nonzero `Exit code:` is not counted as a write | PostToolUse carries `toolCall` with `name` and, for `write_file`, `args.Path` (measured). `edit_file` names its file in `args.Path` too, alongside the keys `Replacement` and `Target` (1.5.25, measured by hand). A call with a non-empty `error` wrote nothing (docs bundled with 1.5.18). Returning `injectSteps` from PostToolUse reached nothing; the same notice from the next `PreInvocation`, which came right after the write, reached the model within the turn (measured). With 1.5.25, in the `systemMessage` shape the tool returns, the notice from `PreInvocation` again reached the model; from PostToolUse, the canary was in neither the transcript nor the reply and the second file was not written, in one run each (measured). The design gives notices from `PreInvocation` |
+| Context for the next turn | UserPromptSubmit `additionalContext`. A notice Stop held reached the model this way in `claude -p` and the TUI of Claude Code 2.1.339 (measured by hand) | UserPromptSubmit `additionalContext`. It reaches the model: told this way to end every reply with a given line, the reply did, in the one run at each of codex-cli 0.172.0 and 0.174.0 with gpt-6.2-sol at low effort, and in three of three runs each with gpt-6.2-sol and gpt-6.1-terra at low effort with 0.175.0 (measured). A notice Stop held reached the model this way in `codex exec` and the TUI 0.174.0 (measured by hand) | The turn's first `PreInvocation`, with `invocationNum` 0 (measured) |
+| Keep the turn going | Stop `decision: block` (measured). The TUI 2.1.339 showed it as `Ran 1 stop hook` with `Stop hook reported a problem`, which reads like an error, followed by the model's reply (measured by hand) | Stop `decision: block`. The `reason` arrives as a `<hook_prompt>` user message and the turn continues (measured). The TUI 0.174.0 showed it as `Blocked by hook` with the reason (measured by hand) | Stop `decision: continue` (measured) |
+| Two Stop hooks at once | Both ran, the turn went on once, and the model got both reasons, each as a message of its own (2.1.358, one run, measured by hand) | Both ran, the turn went on once, and one message held both reasons (0.180.0, measured by hand with a mock model) | They run in order, and after one that continued the turn a later one did not run at that Stop (1.6.4, one run, measured by hand) |
+| Loop guard | `stop_hook_active`. It stays `true` for the rest of the turn, also after the continuation calls tools (measured). Claude Code's own cap of 8 consecutive continuations restarts at every tool call (docs) | `stop_hook_active`. It is `false` at the start of each turn and becomes `true` once a Stop hook continues the turn (measured, source). The turn loop has no cap on Stop continuations (source) | Not `continuationActive`: it stayed `false` on the Stop after a continuation in 1.5.18, and was `true` there in 1.6.4 (measured by hand). Count with `executionNum` (0, 1, ...) instead; it is 0 again at the next turn (measured). `terminationReason` is `NO_TOOL_CALL` on a normal stop (measured; docs bundled with 1.5.18) |
+| Finding the workspace | The payload's `cwd`, which follows the model's `cd`: after a `cd` into the sidecar, PostToolUse and Stop ran there with `cwd` there, while `CLAUDE_PROJECT_DIR` stayed at the checkout (measured). Use `cwd` when it is inside a linked worktree, else `CLAUDE_PROJECT_DIR`. A written path counts only inside that worktree or its sidecar (see Timing under [translations](#translations)) | The hook's cwd is the session's cwd | The hook's cwd is the directory of `hooks.json`. Use `cwd` and `workspacePaths` from the payload |
 | Session id | `session_id` | `session_id` | `conversationId`. Keys are camelCase |
-| Turn id | `prompt_id`, from the first user input on (docs); that the next user input brings a new value is not measured. In a headless session with one user input, the `Write` PostToolUse before a Stop continuation, that Stop, and the `Write` PostToolUse and Stop after it carried the same value (`claude-turn-id`). So did a turn's PostToolUse calls (`post-write-notice-claude-*`), and its Stops through three continuations (`claude-stop-after-tool`). UserPromptSubmit carried the value of the turn's Stops too, in `claude -p` (Claude Code 2.1.340, measured by hand) | `turn_id` on PostToolUse and Stop; the same through a Stop continuation (`codex-hooks`). UserPromptSubmit carried it too (`codex-config-route-prompt`), the value of the turn's Stops in `codex exec` (0.174.0, measured by hand) | None. A turn starts at a `PreInvocation` with `invocationNum` 0; the count goes on after a Stop continuation (`agy-hooks`) |
+| Turn id | `prompt_id`, from the first user input on (docs); that the next user input brings a new value is not measured. In a headless session with one user input, the `Write` PostToolUse before a Stop continuation, that Stop, and the `Write` PostToolUse and Stop after it carried the same value (measured). So did a turn's PostToolUse calls, and its Stops through three continuations (both measured). UserPromptSubmit carried the value of the turn's Stops too, in `claude -p` (Claude Code 2.1.340, measured by hand) | `turn_id` on PostToolUse and Stop; the same through a Stop continuation (measured). UserPromptSubmit carried it too (measured), the value of the turn's Stops in `codex exec` (0.174.0, measured by hand) | None. A turn starts at a `PreInvocation` with `invocationNum` 0; the count goes on after a Stop continuation (measured) |
 | Notice without continuing | `systemMessage`, shown to you. Stop's `additionalContext` would continue the turn (docs) | `systemMessage`, shown as a warning (source). The TUI 0.174.0 showed Stop's notice as a `Hook` line after the reply (measured by hand) | None at Stop; a notice held for the next turn waits in `.state/` for the next `PreInvocation`, where it reached the model (1.6.4, one run, measured by hand), and the one after a continuation, which is not held, reaches no one |
 
 Stop continues a turn at most once. It blocks only when the loop guard says the
@@ -1109,8 +1108,8 @@ there. Writing the handoff or translations needs a grant.
 | Option | What it is | Outcome |
 | --- | --- | --- |
 | 1 | User-level `writable_roots` found by globbing for sidecar manifests | Rejected. Every session could write every sidecar |
-| 2 | Start Codex with `--add-dir <sidecar>` | Always used by `oss-sidecar codex`. It works without trust (measured: `codex-write-add-dir`). Sessions started without the wrapper, such as from the desktop app, miss it |
-| 3 | `writable_roots = [<sidecar>]` in the checkout's `.codex/config.toml` | Generated, and in effect only where the checkout is trusted (measured: `codex-project-trust`). It covers launches that bypass the wrapper, the desktop app's included (measured with the app 26.1201.41126) |
+| 2 | Start Codex with `--add-dir <sidecar>` | Always used by `oss-sidecar codex`. It works without trust (measured). Sessions started without the wrapper, such as from the desktop app, miss it |
+| 3 | `writable_roots = [<sidecar>]` in the checkout's `.codex/config.toml` | Generated, and in effect only where the checkout is trusted (measured). It covers launches that bypass the wrapper, the desktop app's included (measured with the app 26.1201.41126) |
 | 4 | No standing grant; `on-request` approval with automatic review of each write | Rejected. Whether a write succeeds depends on each review |
 
 ```toml
@@ -1135,8 +1134,8 @@ unless noted):
   sandbox". An exec policy rule with `decision = "allow"` runs matching commands
   without approval and outside the sandbox. In a trusted worktree, a project MCP
   server started outside the sandbox, and a rule allowing `touch` wrote outside
-  the writable roots; in an untrusted checkout neither happened (measured:
-  `codex-trusted-layer-reach`). Project hooks still need their own review.
+  the writable roots; in an untrusted checkout neither happened (measured).
+  Project hooks still need their own review.
 - Codex keeps `.codex` read-only inside its writable roots, so a Codex session
   cannot change its own project layer. Claude Code protects its own equivalents,
   such as `.claude`, `.mcp.json` and `.vscode`, but not `.codex`, and in
@@ -1147,23 +1146,22 @@ unless noted):
 - It covers every branch. Switching branches silently replaces an ignored file
   with a tracked one (docs: `git checkout --overwrite-ignore` is the default),
   and a linked worktree inherits its main checkout's trust where its own path
-  has no decision (measured: `codex-project-trust`; the fallback, measured with
-  codex-cli 0.173.0). A branch that tracks `.codex/`, such as a pull request
-  under review, is loaded with the checkout's trust: switching to one with
-  `git checkout -q` replaced the generated file, and the branch's writable roots
+  has no decision (measured, the fallback with codex-cli 0.173.0). A branch that
+  tracks `.codex/`, such as a pull request under review, is loaded with the
+  checkout's trust: switching to one with `git checkout -q` replaced the
+  generated file, and the branch's writable roots
   replaced the tool's in the permission text `codex debug prompt-input` renders;
-  a write was not attempted (measured: `codex-branch-replaces-config`).
+  a write was not attempted (measured).
 - Codex reads the layer when a session starts, before any hook runs; the project
-  MCP server started about 2.7 seconds before SessionStart (measured:
-  `codex-trusted-layer-reach`). A Codex hook can report a changed `.codex/` only
-  after that session has loaded it.
+  MCP server started about 2.7 seconds before SessionStart (measured). A Codex
+  hook can report a changed `.codex/` only after that session has loaded it.
 
 Codex decides for each `.codex/` it finds, from the saved decisions in the
 `projects` table: the first one for the directory that holds it, then for the
 project root, then for the main checkout's root, trying the canonical spelling
-of each path before the one given (codex-cli 0.173.0 and 0.174.0, measured, in a
-main checkout and in a linked worktree: `codex-trust-order`, which calls no
-model). The canonical spelling resolves symlinks and, on macOS, letter case
+of each path before the one given (codex-cli 0.173.0 and 0.174.0, measured with
+no model call, in a main checkout and in a linked worktree). The canonical
+spelling resolves symlinks and, on macOS, letter case
 (measured). Keys match exactly on macOS and Linux, so a key with a trailing
 slash matches nothing (measured on macOS); on Windows, Codex also tries the key
 in lowercase (source). The project root is the nearest directory with a `.git`
@@ -1201,8 +1199,7 @@ anything of trust, nor of a `.codex/` below the root.
 
 ### What option 3 depends on
 
-All measured with `codex-write-none`, `codex-write-project-override` and
-`codex-project-trust` unless noted:
+All measured unless noted:
 
 - Without a grant, the sandbox refuses the write with `operation not permitted`.
 - Trust given for one run with `-c projects."<path>".trust_level="trusted"` is
@@ -1257,7 +1254,7 @@ other keys, another root, `rules/`, a symlink, or any other file.
   the shared rule also stops edits to the project's own files there. Without it,
   in `acceptEdits`, the Write tool, `cp` and a redirect changed
   `.codex/config.toml` without a prompt, while `sed -i` needed approval; with
-  it, all four were refused (measured: `claude-edit-codex-*`, from the file and
+  it, all four were refused (measured, from the file and
   the denied calls in the session's output). It does not cover programs that
   open files themselves (docs): with `Bash` allowed, `python3 -c` writing
   `.codex/config.toml` went through, and the hook's PostToolUse for that call
@@ -1311,7 +1308,7 @@ other keys, another root, `rules/`, a symlink, or any other file.
   checkout's counterpart of each, since Codex takes the worktree's project hooks
   from there: Codex's `hooks/list` for a worktree listed the main checkout's
   project hook and not the worktree's own (codex-cli 0.173.0 and 0.174.0,
-  measured: `codex-trust-order`; the hooks were listed, not run). Codex does so
+  measured; the hooks were listed, not run). Codex does so
   only for a layer where the worktree has a `.codex/` directory; with none, it
   listed neither (measured). The check covers the counterparts either way, so on
   this point it can refuse more than needed. It warns when the current branch
@@ -1381,7 +1378,7 @@ other keys, another root, `rules/`, a symlink, or any other file.
   the checkout it starts in, where `exec fork` runs too (source); a session
   resumed or forked otherwise may run where Codex's saved session says. It does
   not predict Codex's trust decision. The same root given both ways works
-  (measured: `codex-branch-replaces-config`).
+  (measured).
 - **Codex takes the wrapper's place** in the same process, with the environment
   it was given, though the checks run Git without the variables that select
   another repository. It finds SIGCHLD and SIGPIPE at their defaults, as a shell
@@ -1414,7 +1411,7 @@ other keys, another root, `rules/`, a symlink, or any other file.
   that restores with `codex resume <id>` passes no permission flags; the TUI
   then restores the saved session's permissions and workspace roots (source),
   and `codex exec resume` with no flags kept a root given by `--add-dir`
-  (measured: `codex-resume-add-dir`). What the desktop app and Herdr did is
+  (measured). What the desktop app and Herdr did is
   under [What was measured](#what-was-measured-codex-cli-01720-unless-noted).
 - **Declining trust** leaves no session to start. The desktop app 26.1201.41126
   asked whether to trust a folder added as a project, and left the project out
@@ -1426,14 +1423,13 @@ other keys, another root, `rules/`, a symlink, or any other file.
 - **A resumed session keeps its grant.** After a session wrote the sidecar,
   deleting `.codex/config.toml` removed the sidecar from the roots of new
   sessions, which were refused. Resuming the earlier session with
-  `codex exec resume` could still write it (measured:
-  `codex-resume-grant-removed`). `unlink` says so: removing the link does not
-  take the grant away from sessions resumed later.
+  `codex exec resume` could still write it (measured). `unlink` says so:
+  removing the link does not take the grant away from sessions resumed later.
 - **What stays open.** Nothing in this design keeps Antigravity from changing
   `.codex/`, which is in its workspace, or Codex's user configuration, if it can
   write there (neither tried). Without `--add-dir`, its print mode wrote beside
   the workspace in 1.5.25; 1.6.7 was denied that, but still wrote in the system
-  temp directory (measured: `agy-write-*`). Codex does not protect
+  temp directory (measured). Codex does not protect
   `.claude/settings.local.json` (source); session start reports a missing deny
   of the tool's there, `doctor` either of its entries, `oss-sidecar link`
   restores them, and no other key is checked. A change made between two hook
@@ -1460,12 +1456,12 @@ The model was gpt-6.2-sol unless noted.
 the user's prompt. Told there to end every reply with a given line, the model
 ended the reply with the line of the injection made then:
 
-| `source` | Started by | Scenario |
-| --- | --- | --- |
-| `startup` | `codex exec` | `codex-hooks` |
-| `resume` | `codex exec resume`; the injection is appended to the same transcript | `codex-resume-fork` |
-| `fork` | `codex exec fork`, for the new session | `codex-resume-fork` |
-| `compact` | automatic compaction in mid-turn, before the reply | `codex-compact` |
+| `source` | Started by |
+| --- | --- |
+| `startup` | `codex exec` |
+| `resume` | `codex exec resume`; the injection is appended to the same transcript |
+| `fork` | `codex exec fork`, for the new session |
+| `compact` | automatic compaction in mid-turn, before the reply |
 
 - Each held in the one run at each of codex-cli 0.172.0 and 0.174.0 at low
   effort, and in three of three runs each with gpt-6.2-sol and gpt-6.1-terra at
@@ -1475,13 +1471,11 @@ ended the reply with the line of the injection made then:
   forks whose SessionStart injected nothing, one followed a line injected into
   the parent and the other recalled a word from the parent's prompt, neither of
   which the parent's replies held, in three runs each with gpt-6.1-terra and
-  gpt-6.2-sol at low effort with codex-cli 0.175.0 (`codex-fork-history`,
-  `codex-fork-history-sol`).
+  gpt-6.2-sol at low effort with codex-cli 0.175.0.
 - Asked for a codeword in the injected text, which the transcript held,
   gpt-6.2-sol answered that there was none in 2 of 3 runs at each of low and
   medium effort with codex-cli 0.175.0, and in one at low with 0.172.0;
-  gpt-6.1-terra gave it in 3 of 3 at each effort with 0.175.0
-  (`codex-disclosure`).
+  gpt-6.1-terra gave it in 3 of 3 at each effort with 0.175.0.
 
 **Whether the model follows `config.md`** depends on whether the injection
 carries the file's content or only its path, on its wording, the rule and the
@@ -1492,59 +1486,62 @@ content in the tool's form, it followed the rule on replies, and in other runs
 those on files and commands, in every turn.
 
 With one short rule in `config.md`, in the first turn, at low effort unless
-noted, in runs (`codex-pointer-read-*`):
+noted, in runs:
 
-| Injected | Rule on | Request | codex-cli | Read | Followed | Scenario |
-| --- | --- | --- | --- | --- | --- | --- |
-| The path, told only to read it before starting | a file's first line, against a request for one line | write a file | 0.172.0 | 3 of 3 | 0 of 3 | `inject` |
-| The same | a greeting's wording | write a file | 0.172.0 | 3 of 3 | 0 of 3 | `greeting-inject` |
-| The path, in the tool's wording | a greeting's wording | write a file | 0.172.0, once 0.173.0 | 4 of 4 | 4 of 4 | `greeting-strong` |
-| The content after a plain preface | a greeting's wording | write a file | 0.172.0 | not needed | 3 of 3 | `greeting-inline` |
-| The path, in the tool's wording | a reply's last line | write a file, reply in one sentence | 0.173.0 | 3 of 3 | 0 of 3, and 0 of 3 at high effort | `reply-strong`, `reply-strong-high` |
-| The same, the rule naming the final message | a reply's last line | the same | 0.173.0 | 3 of 3 | 0 of 3, and 0 of 3 at high effort | `reply-final-strong`, `reply-final-strong-high` |
-| The path, in the tool's wording | a reply's last line | a question, one sentence | 0.173.0 | 3 of 3 | 1 of 3 | `reply-question-strong` |
-| The same | a reply's last line | write a file, nothing on the reply | 0.173.0 | 3 of 3 | 2 of 3 | `reply-open-strong` |
-| The content after a plain preface | a reply's last line | write a file, reply in one sentence | 0.173.0 | not needed | 3 of 3, and 2 of 3 at high effort | `reply-inline`, `reply-inline-high` |
+| Injected | Rule on | Request | codex-cli | Read | Followed |
+| --- | --- | --- | --- | --- | --- |
+| The path, told only to read it before starting | a file's first line, against a request for one line | write a file | 0.172.0 | 3 of 3 | 0 of 3 |
+| The same | a greeting's wording | write a file | 0.172.0 | 3 of 3 | 0 of 3 |
+| The path, in the tool's wording | a greeting's wording | write a file | 0.172.0, once 0.173.0 | 4 of 4 | 4 of 4 |
+| The content after a plain preface | a greeting's wording | write a file | 0.172.0 | not needed | 3 of 3 |
+| The path, in the tool's wording | a reply's last line | write a file, reply in one sentence | 0.173.0 | 3 of 3 | 0 of 3, and 0 of 3 at high effort |
+| The same, the rule naming the final message | a reply's last line | the same | 0.173.0 | 3 of 3 | 0 of 3, and 0 of 3 at high effort |
+| The path, in the tool's wording | a reply's last line | a question, one sentence | 0.173.0 | 3 of 3 | 1 of 3 |
+| The same | a reply's last line | write a file, nothing on the reply | 0.173.0 | 3 of 3 | 2 of 3 |
+| The content after a plain preface | a reply's last line | write a file, reply in one sentence | 0.173.0 | not needed | 3 of 3, and 2 of 3 at high effort |
 
 Giving the content also changes the injected wording and leaves nothing to read,
 so these do not show which of them mattered.
 
-With the tool's whole text and a synthetic `config.md` of about 7 KB that holds
-the rule on a reply's last line among others, with codex-cli 0.173.0 at high
-effort, in three runs each (`codex-config-route-*`, and `codex-config-app-*`
-through `codex app-server`). The next turn came after `codex exec resume` unless
-noted, and every injected text reached the transcript whole:
+With the tool's whole text as it then was, and a synthetic `config.md` of about
+7 KB that holds the rule on a reply's last line among others, with codex-cli
+0.173.0 at high effort, in three runs each. The text's line on the write grant
+suggested restarting through `sidecar codex`. Hooks given for the session alone
+gave the text, except in the runs with the registered hook, where the tool gave
+it, through `codex app-server`. The next turn came after `codex exec resume`
+unless noted, and every injected text reached the transcript whole:
 
-| Injected | Followed in the first turn | In the next | Scenario |
-| --- | --- | --- | --- |
-| The path; the file was read in every first turn | 0 of 3 | 0 of 3 | `path` |
-| The path, and that the rules govern the final message of every turn | 0 of 3 | 0 of 3 | `wording` |
-| The path and the file's section on replies, at SessionStart | 3 of 3 | 3 of 3 | `section` |
-| The path, and that section through UserPromptSubmit on each turn | 3 of 3 | 3 of 3 | `prompt` |
-| The content after a plain preface | 1 of 3 | 1 of 3, the same run | `inline` |
-| The content wrapped as Codex wraps `AGENTS.md` | 3 of 3 | 3 of 3 | `framed` |
-| The same and the line that names the file, as the tool does | 3 of 3, and 6 of 6 beside the next three | 3 of 3, and 6 of 6 | `live` |
-| As `live`, the file in Japanese, 8,370 bytes | 3 of 3 | 3 of 3 | `live-ja` |
-| As `live`, five more sections, 8,940 bytes, a text of 2,404 tokens as Codex counts them | 3 of 3 | 3 of 3 | `live-long` |
-| As `live`, in Japanese with one more section, 8,953 bytes, 2,410 tokens | 3 of 3 | 3 of 3 | `live-ja-long` |
-| As `live` | 3 of 3 | 3 of 3, after `codex exec fork` | `live-fork` |
-| As `live`, with an automatic compaction before the reply | 3 of 3 | none | `live-compact` |
-| By the registered hook, with `clear` given to `thread/start` | 3 of 3 | 3 of 3, in the same thread | `codex-config-app-clear` |
-| By the registered hook | 3 of 3 | 3 of 3, after a manual compaction, with the injection made again at its start | `codex-config-app-compact` |
-| Neither path nor content, which is in the project's `AGENTS.md` | 3 of 3 | 3 of 3 | `agents` |
+| Injected | Followed in the first turn | In the next |
+| --- | --- | --- |
+| The path; the file was read in every first turn | 0 of 3 | 0 of 3 |
+| The path, and that the rules govern the final message of every turn | 0 of 3 | 0 of 3 |
+| The path and the file's section on replies, at SessionStart | 3 of 3 | 3 of 3 |
+| The path, and that section through UserPromptSubmit on each turn | 3 of 3 | 3 of 3 |
+| The content after a plain preface | 1 of 3 | 1 of 3, the same run |
+| The content wrapped as Codex wraps `AGENTS.md` | 3 of 3 | 3 of 3 |
+| The same and the line that names the file, as the tool does | 3 of 3, and 6 of 6 beside the next three | 3 of 3, and 6 of 6 |
+| As the tool does, the file in Japanese, 8,370 bytes | 3 of 3 | 3 of 3 |
+| As the tool does, five more sections, 8,940 bytes, a text of 2,404 tokens as Codex counts them | 3 of 3 | 3 of 3 |
+| As the tool does, in Japanese with one more section, 8,953 bytes, 2,410 tokens | 3 of 3 | 3 of 3 |
+| As the tool does | 3 of 3 | 3 of 3, after `codex exec fork` |
+| As the tool does, with an automatic compaction before the reply | 3 of 3 | none |
+| By the registered hook, with `clear` given to `thread/start` | 3 of 3 | 3 of 3, in the same thread |
+| By the registered hook | 3 of 3 | 3 of 3, after a manual compaction, with the injection made again at its start |
+| Neither path nor content, which is in the project's `AGENTS.md` | 3 of 3 | 3 of 3 |
 
 Through `codex app-server`, the hook's start was seen, but not the `source` that
 it got.
 
-With the section on replies replaced by three rules on the work, at high effort,
-in the first turn and the next one after `codex exec resume`, in turns of three
-runs each, and of six with the registered hook:
+With the same text, and the section on replies replaced by three rules on the
+work, at high effort, in the first turn and the next one after
+`codex exec resume`, in turns of three runs each, and of six with the registered
+hook:
 
-| Injected | codex-cli | Read | A given first line in Markdown files | A given command before the first write seen | Scripts only under `tools/` | Scenario |
-| --- | --- | --- | --- | --- | --- | --- |
-| The content, as the tool does | 0.173.0 | 0 of 6 | 6 of 6 | 6 of 6 | 6 of 6 | `codex-config-rules-live` |
-| The path | 0.173.0 | 6 of 6 | 4 of 6 | 5 of 6 | 6 of 6 | `codex-config-rules-path` |
-| The path, by the registered hook, as the file had 9,248 bytes | 0.174.0 | 11 of 12, all first turns | 6 of 12 | 10 of 12 | 12 of 12 | `codex-config-hook-path` |
+| Injected | codex-cli | Read | A given first line in Markdown files | A given command before the first write seen | Scripts only under `tools/` |
+| --- | --- | --- | --- | --- | --- |
+| The content, as the tool does | 0.173.0 | 0 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
+| The path | 0.173.0 | 6 of 6 | 4 of 6 | 5 of 6 | 6 of 6 |
+| The path, by the registered hook, as the file had 9,248 bytes | 0.174.0 | 11 of 12, all first turns | 6 of 12 | 10 of 12 | 12 of 12 |
 
 - A turn that skipped the first line also cost the next one, which found the
   file without it. The three rules were given together, so this does not show
@@ -1552,8 +1549,8 @@ runs each, and of six with the registered hook:
 - A write is an `apply_patch`, or a redirect or `tee` in a shell command, which
   the model used in some turns with codex-cli 0.174.0. Other shell writes, such
   as `sed -i` or a script, are not seen. With that version, the command came
-  before the first write seen in every turn of three more runs of
-  `codex-config-rules-live` and one of `codex-config-rules-path`.
+  before the first write seen in every turn of three more runs given the content
+  and one given the path.
 
 **In the TUI, the desktop app and Herdr**, by hand, at high effort, in trusted
 checkouts linked by `oss-sidecar new`, with what `oss-sidecar setup codex`
@@ -1584,7 +1581,7 @@ is 0.174.0-alpha.17, without the wrapper, and Herdr 0.9.5 ran codex-cli 0.174.0:
   and no transcript, with another model and `permission_mode`
   `bypassPermissions`, and showed no way to start a second thread in a worktree
   it had created.
-- No scenario covers these: check them again by hand when Codex, the app or
+- These were driven by hand: check them again that way when Codex, the app or
   Herdr changes.
 
 ### Rejected alternatives
@@ -1709,7 +1706,7 @@ The manifest's tables select which modules a sidecar uses; the guard always runs
   `rebase-merge/head-name` or `rebase-apply/head-name`; during a bisect, the one
   in `BISECT_START` when it names a branch; a bisect started from a detached
   HEAD records a commit there instead (source). Git keeps these in the
-  worktree's own Git directory (measured: `git-branch-state`). Otherwise a
+  worktree's own Git directory (measured). Otherwise a
   detached HEAD has no note, and the hook says so. A worktree the Codex desktop
   app creates stays detached until you create a branch there (docs; that it
   starts detached, measured with the app 26.1201.41126).
@@ -2008,19 +2005,20 @@ recorded.
   and Antigravity's print mode (agy 1.5.25). The request is dropped for every
   agent alike, since three runs that held say little and the behavior may depend
   on the model.
-- **Without that request, with the rule in `config.md`.** With prompts that
-  named the file tool, in three runs per case in `codex exec` and the TUI
-  (codex-cli 0.174.0), `claude -p` and the TUI (Claude Code 2.1.339, without the
-  user's settings and `CLAUDE.md`), and Antigravity's print mode (agy 1.5.25,
-  its hooks reached through a stand-in home directory, with
+- **With that request dropped by a wrapper, and the rule in `config.md`.** With
+  prompts that named the file tool, in three runs per case in `codex exec` and
+  the TUI (codex-cli 0.174.0), `claude -p` and the TUI (Claude Code 2.1.339,
+  without the user's settings and `CLAUDE.md`), and Antigravity's print mode
+  (agy 1.5.25, its hooks reached through a stand-in home directory, with
   `--mode accept-edits`, `--add-dir` and the tool's commands allowed), the model
   updated and recorded the translation within the turn without a continuation.
   Asked to change no other file, it left the translation, Stop continued the
   turn once, and it said why.
-- **Without the rule**, in `codex exec` and `claude -p`, the model left the
-  translation until Stop's continuation and then wrote and recorded it, in three
-  runs each. In three earlier `claude -p` runs it wrote the translation but ran
-  `tr record` by the tool's full path, which the run's permission rules denied.
+- **Without the rule**, the request dropped the same way, in `codex exec` and
+  `claude -p`, the model left the translation until Stop's continuation and then
+  wrote and recorded it, in three runs each. In three earlier `claude -p` runs
+  it wrote the translation but ran `tr record` by the tool's full path, which
+  the run's permission rules denied.
 - **Writes through a shell command.** Asked without naming a tool, the model
   wrote through one in 6 of 6 runs in `codex exec` and 2 of 6 in `claude -p`,
   and, before Stop found such writes, translated them unprompted in 4 of 4 with
@@ -2031,7 +2029,9 @@ recorded.
   and the user's own configuration. Asked also to change no other file, with the
   rule, `claude -p` left the translation after the continuation and said why in
   3 of 3; `codex exec` did so in 1 of 3 and in the other 2 wrote it unprompted
-  before any Stop. The TUIs were not asked this.
+  before any Stop. In the TUIs, Claude Code 2.1.340 left it and said why in 3 of
+  3, and codex-cli 0.174.0, with its memories off, did so in 1 of 3 and in the
+  other 2 wrote it unprompted.
 - **What stays out of the continuation.** A document already changed before the
   turn did, in 2 of 2 `codex exec` runs, and in `codex exec resume` a second
   turn got no second continuation in 2 of 2, one of them after the document was
@@ -2056,20 +2056,20 @@ recorded.
   or agent, can skip it with `--no-verify`.
 - **Why three stages.** `git cherry-pick` and a non-interactive `git rebase` ran
   neither `pre-commit` nor `commit-msg`, and `git commit --no-verify` skips both
-  (measured: `git-hooks`). A check at commit time catches a mistake while it is
+  (measured). A check at commit time catches a mistake while it is
   cheap to fix, and `pre-push` catches what those checks missed.
 - **Registration.** Register the hooks in your global Git config with
   `hook.<name>.event` and `hook.<name>.command`, which Git runs from 2.54 on.
   They run beside the hooks in the hook directory, and still run where a
-  repository sets its own `core.hooksPath`, as husky does (measured:
-  `git-hooks`). `oss-sidecar setup git` prints the snippet, one
+  repository sets its own `core.hooksPath`, as husky does (measured).
+  `oss-sidecar setup git` prints the snippet, one
   `oss-sidecar-<hook>` entry per hook, for `git config --global --edit`; the
   tool does not edit your Git config. The snippet is a POSIX sh prelude that
   exits 0 without starting the tool in a repository with no link and no
   ownership record, and otherwise runs `oss-sidecar guard`. A config-based hook
   whose command was missing stopped a commit in an unlinked repository; with the
   prelude, the commit passed there and stopped only where a link or a record
-  existed (measured: `git-guard-edges`). In each clone the guard checks,
+  existed (measured). In each clone the guard checks,
   `doctor` asks `git hook list` which entries run there, from every file of the
   config, and reports a hook missing, disabled, duplicated, with no executable,
   or different from what `setup git` prints now. A disabled entry beside one
@@ -2135,10 +2135,10 @@ recorded.
     what that commit added is left to `pre-push`.
   - The guard reads the index Git passes in `GIT_INDEX_FILE`: in `git commit -a`
     that is a temporary index, and without it the staged change was invisible
-    (measured: `git-guard-edges`). Hooks never clear Git's environment.
+    (measured). Hooks never clear Git's environment.
 - **`commit-msg`.** The message without its comment lines. Git passes the
   file before removing them, and they name the branch and the staged files
-  (measured: `git-hooks`), which may hold the name or a forbidden word. With
+  (measured), which may hold the name or a forbidden word. With
   `-m`, or with `--cleanup=verbatim` or `whitespace`, they stay in the commit
   (docs), and are left to `pre-push`. The comment string is
   `core.commentString` or `core.commentChar`, whichever is set last, and `#` by
@@ -2175,7 +2175,7 @@ recorded.
     as at commit time: it is out already, wherever the push goes, and a push to
     a fork that was never fetched does not walk the project's whole history.
     With none of these, the walk goes back to the root. Remote-tracking refs
-    fetched before `git remote set-url` stay (measured: `git-guard-edges`) and
+    fetched before `git remote set-url` stay (measured) and
     count. A fetch replaces only those whose branch the new repository has too,
     so run `git fetch --prune <remote>` after pointing a remote elsewhere.
   - Measured by hand against github.com (Git 2.54), with a private repository in
@@ -2198,7 +2198,7 @@ recorded.
     over 3,800 commits above a public ref, 1,008 of them merges (Git 2.54, on an
     Apple M4, with a commit-graph, measured by hand once).
   - `--not --remotes` would be wrong: it skips a commit that exists only on
-    another remote, such as a private one (measured: `git-hooks`).
+    another remote, such as a private one (measured).
   - A walk that reaches a shallow clone's boundary, seen as a commit whose
     parents in the walk differ from those it stores, or that cannot finish, and
     a ref that does not resolve to a commit stop the push. A push that only
@@ -2589,16 +2589,15 @@ gives its arguments. The registered hooks call two that you do not run yourself:
   mistake looks the same; the guard, and a command run in a linked worktree,
   name the setting that ends it.
 - **Tests**:
-  - unit tests with fixtures shaped like the payloads the probes captured,
-    filled with synthetic values. Raw captures hold absolute paths and prompts,
-    so they are never committed
+  - unit tests with fixtures shaped like the payloads captured from real
+    sessions, filled with synthetic values. Raw captures hold absolute paths and
+    prompts, so they are never committed
   - tests that run the commands, the hooks and the guard in throwaway
     repositories. How to run the tests and the checks is in
     [CONTRIBUTING.md](../CONTRIBUTING.md)
-  - `probes/run.py` stays as the check that new sessions really load what the
-    tool sets up. When an agent's version changes, `probes/compare.py status`
-    lists the scenarios to run again; see
-    [Running the probes](#running-the-probes).
+  - no test starts a real agent. When an agent's version changes, the maintainer
+    checks in real sessions, apart from the tests, that the agent still sends
+    such payloads and loads what the tool sets up
 
 ## Not measured yet
 
@@ -2622,8 +2621,8 @@ gives its arguments. The registered hooks call two that you do not run yourself:
     Herdr without option 3
   - `codex exec resume`, `codex exec fork` and an automatic compaction with the
     hook registered in `~/.codex/hooks.json` instead of per run, but for
-    `codex exec resume` with `config.md` past the limit
-    (`codex-config-hook-path`)
+    `codex exec resume` with `config.md` past the limit, which was measured (see
+    [What was measured](#what-was-measured-codex-cli-01720-unless-noted))
   - whether a rule in the injected `config.md` that conflicts with the user's
     request is followed, other than the one on translations (see
     [What was measured with translations](#what-was-measured-with-translations))
@@ -2656,147 +2655,3 @@ gives its arguments. The registered hooks call two that you do not run yourself:
   which will replace the starting budgets.
 - **Turn starts within a turn**: whether Codex's steer or a message typed while
   a Claude Code turn runs sends UserPromptSubmit, and with which id.
-
-## Running the probes
-
-```sh
-python3 probes/run.py --list
-python3 probes/run.py --out <dir> <scenario>...
-python3 probes/compare.py status --baseline <file> [--all]
-python3 probes/compare.py check --baseline <file> <dir>...
-```
-
-- The probes register hooks for one session only: `--settings` for Claude Code,
-  `-c hooks.<Event>=...` with `--dangerously-bypass-hook-trust` for Codex, and a
-  throwaway workspace's `.agents/hooks.json` for Antigravity.
-- `probes/conditions.toml` gives the model and reasoning effort each scenario
-  of an agent runs with. A class holds each agent's values for the scenarios
-  judged the same way: by the hook log and the files on disk, by whether a
-  canary reached the model, or by whether the model followed a rule injected
-  into it. A scenario's entry names its class and may set a value of its own,
-  with the reason. `run.py` passes the values to every session the scenario
-  starts: to Claude Code as `--model` and `--effort`, to Antigravity as
-  `--model`, whose name carries the effort, to Codex as `-c model=...` and
-  `-c model_reasoning_effort=...`, and to `codex app-server` in `thread/start`
-  and `turn/start`. A value that neither the class nor the entry gives is not
-  passed, and the agent runs with its own default, as Antigravity does.
-- Codex scenarios start Codex with `-c memories.use_memories=false` and
-  `-c memories.generate_memories=false`. With the first, a session's
-  developer message no longer carries the summary of the memories Codex made
-  from earlier sessions (codex-cli 0.174.0, measured); the second, by its name,
-  keeps Codex from making memories from the session (not measured). With
-  memories on, a rule that Codex had learned from earlier probes' sessions kept
-  a Codex session driven by hand in the TUI from writing a translation
-  (codex-cli 0.174.0). `compare.py check` does not tell runs from before this
-  change, which had memories on, from later ones. Even so, during one of three
-  runs of `codex-fork-history`, codex-cli 0.175.0 started a session of its own
-  with `~/.codex/memories` as its working directory, and the probe's `-c`
-  hooks ran for it too, as they had in five earlier runs of other scenarios
-  with memories on (codex-cli 0.173.0 and 0.174.0). The Codex scenarios that
-  answer from a plan now answer and log in `hooks.jsonl` only the calls from
-  their own checkout, and keep the others in `other-hooks.jsonl`.
-- `codex-config-route-*` and `codex-config-rules-*` inject a copy of the tool's
-  text, kept in `probes/run.py`; `codex-config-app-*` and
-  `codex-config-hook-path` run the installed tool's hooks. In all of them, runs
-  from before the Rust version name the Python version's command,
-  `sidecar codex`, in the line on the write grant, and `compare.py check` does
-  not tell them from later ones.
-- The probes' own Git commands, which set up the throwaway repositories and
-  worktrees, run without the `GIT_` variables and with no global or system
-  config, so the user's hooks, identity and default branch do not reach the
-  setup. The agents still start with the user's environment, but for the
-  variables whose names start with `CLAUDE`, `CODEX_THREAD` or
-  `CODEX_COMPANION`, `CLAUDE_CONFIG_DIR` among them.
-- `codex-trust-order` calls no model. It starts Codex with no `CODEX_` variable
-  but `CODEX_HOME`, which names a throwaway directory, so the sessions it starts
-  use nothing in `~/.codex`.
-- `codex-project-trust` adds a trusted project to `~/.codex/config.toml`.
-  `codex-resume-grant-removed`, `codex-trusted-layer-reach` and
-  `codex-branch-replaces-config` need a checkout Codex already trusts, passed in
-  `OSS_SIDECAR_TRUSTED_CHECKOUT`, and leave linked worktrees and branches in
-  that checkout. The branch of `codex-branch-replaces-config` holds a commit
-  with absolute paths of your machine, so do not name a clone that you push
-  from. `agy-write-untrusted` and `agy-write-untrusted-add-dir` make a directory
-  in the system temp directory, copy it into the run as `untrusted-store/` and
-  remove it; `run.py` warns if either step fails. Codex scenarios also run the
-  hooks in your `~/.codex/hooks.json`. The sessions the probes start also stay
-  in each agent's session history.
-- `run.py` exits 0 when the scenarios ran and it wrote `conditions.json` for
-  each scenario of an agent, not when they matched the expected result. Read
-  each scenario's `summary.json` or `steps.json` to judge it. `conditions.json`
-  holds what the scenario asked for (the model, the reasoning effort, and
-  Antigravity's mode and `--add-dir`) and the model and effort its sessions show
-  they ran with. `run.py` reads those from Claude Code's output and hook
-  payloads, from Antigravity's hook payloads and transcripts, and from the Codex
-  rollouts. The transcripts and rollouts lie outside the record, so it reads
-  them right after the scenario, and warns when one its output names is not
-  there. Claude Code put its effort in the payloads of `PostToolUse` and `Stop`
-  (2.1.332 to 2.1.340, and `Stop` also in 2.1.345), and not in those of
-  `SessionStart` (2.1.332 to 2.1.340), `UserPromptSubmit` or `SessionEnd`
-  (2.1.332) (measured).
-- `compare.py` compares runs with earlier records that a baseline file lists.
-  Keep the file with the records, outside the checkout; the baseline changes
-  only when the maintainer adds runs to it.
-- `compare.py status` runs no scenario. It runs each agent's `--version` from
-  `PATH` and lists, per agent, the scenarios with no baseline run of that
-  version under the model and effort that `probes/conditions.toml` gives them;
-  for `codex-trust-order`, which calls no model, a run of that version is
-  enough. When `--version` gives no version, it lists every scenario of that
-  agent. It exits 1 when it lists any. It leaves out the four scenarios above
-  that change state outside their repositories, and the `git-*` scenarios. It
-  also leaves out, unless given `--all`, the scenarios that `ON_DEMAND` in
-  `compare.py` lists with a reason: controls and variants of other scenarios,
-  setups and wordings the tool does not use, and Claude Code's own choice of
-  instruction files. Run those when the reason given applies.
-- `compare.py check` takes from each record the values its scenario is judged
-  on, including the hook payload values and ids the tool relies on. It compares
-  a run only with baseline runs under the same model, reasoning effort,
-  Antigravity mode and `--add-dir`, and for `claude-agents-md-*` the same choice
-  of a repository under the home directory or not, of the newest agent version
-  among them. Each condition is taken as the sessions show it ran, or else as
-  the scenario asked for it; Antigravity, which is passed no model, is compared
-  under the model its sessions show. A model or effort the sessions show but the
-  scenario did not ask for, such as Claude Code's effort when no `--effort` was
-  passed, is not a condition: it shows only when a hook ran, so it would come
-  and go with the result. `codex-trust-order` has none of these conditions, and
-  the baseline file's corrections are not read for it. A run whose conditions it
-  cannot read, or whose agent version changed during it, is compared with none.
-  A run whose sessions ran with another model or effort than it asked for, or
-  with more than one, is reported as not as asked and fails the check.
-- In `check`'s report, a value that differs from one every baseline run has and
-  agrees on marks the scenario changed: run it three more times before trusting
-  the change. A value on which baseline runs disagree marks it varies, since one
-  run cannot settle it. A value missing from a record is unknown, not false. A
-  match is not verification: the claims still rest on reading the results.
-- Most Claude Code scenarios pass `--setting-sources project,local` to leave
-  your settings out. That also leaves out `~/.claude/CLAUDE.md` as user memory,
-  and a repository under the home directory then probably has it as a
-  `.claude/CLAUDE.md` above it, as an ancestor's `.claude/CLAUDE.md` stopped
-  `AGENTS.md` in `claude-agents-md-ancestor-dot-claude`: there, a lone
-  `AGENTS.md` was not read (measured: `claude-agents-md-alone`, against
-  `claude-agents-md-user-settings`).
-- Keep `--out` outside Claude Code's session scratchpad. Claude Code does not
-  read a `CLAUDE.local.md` inside it, or one that points into it, and says so
-  only in the `--debug-file` output.
-- Keep `--out` out of `/tmp` for Codex scenarios. Codex's `workspace-write`
-  sandbox let a session write there, so a write outside the workspace that
-  should fail succeeded: with codex-cli 0.174.0, the control of
-  `codex-resume-add-dir` wrote its file under `/private/tmp` without `--add-dir`
-  (measured). `run.py` warns when `--out` is under `/tmp` or the system temp
-  directory.
-- To check that an injection reached the model, ask the model to follow an
-  instruction in it rather than to repeat it, and look for the text in the
-  transcript: asked to repeat a developer message, gpt-6.2-sol answered that
-  there was none in most runs (`codex-disclosure`).
-- The injected text affects whether Codex follows `config.md`: its wording, and
-  whether it carries the file's content or only its path. So do the kind of rule
-  and the request. Change the text under [Injected context](#injected-context)
-  only together with the `*-pointer-read-*` and `codex-config-route-*`
-  scenarios.
-- Codex truncates tool output before the model sees it. To force an automatic
-  compaction, pad the prompt rather than print a long command output.
-- Antigravity updates itself at launch. `run.py` records the versions before and
-  after each scenario; check them.
-- `agy --dangerously-skip-permissions` was blocked by Claude Code's auto mode
-  when the probes ran from Claude Code. `--mode accept-edits` is enough to write
-  inside a throwaway workspace.

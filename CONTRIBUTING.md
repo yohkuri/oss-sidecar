@@ -9,9 +9,6 @@ This guide is for working on oss-sidecar itself. To use the tool, see the
 - [rustup](https://rustup.rs/). `rust-toolchain.toml` pins the toolchain, with
   rustfmt and clippy; `rustup toolchain install` installs it.
 - Git, as in the README's [Requirements](README.md#requirements).
-- Python 3.14 or later, for the probes and their tests.
-- [uv](https://docs.astral.sh/uv/), whose `uvx` runs the ruff and ty that check
-  the probes.
 - Node 22 or later, for the Markdown check, which runs markdownlint-cli2
   through `npx`.
 
@@ -42,12 +39,8 @@ cargo test --locked
 The tests write scripts to the temporary directory (`TMPDIR`) and run them, so
 it must not be on a file system mounted `noexec`.
 
-The probes have tests of their own, which start no agent:
-
-```sh
-python3 -m unittest discover -b -s probes             # all of them
-python3 -m unittest discover -b -s probes -k <name>   # those whose name has it
-```
+No test starts a real agent: the hooks get payloads shaped like those that the
+agents sent.
 
 ## Checks
 
@@ -57,13 +50,10 @@ scripts/check --staged   # what the index holds, as a commit would get it
 ```
 
 `scripts/check` runs `cargo fmt --check` and `cargo clippy` with warnings as
-errors, then `ruff format --check`, `ruff check` and `ty check` on the probes,
-then markdownlint-cli2, and only reports. To fix what can be fixed:
+errors, then markdownlint-cli2, and only reports. To fix what can be fixed:
 
 ```sh
 cargo fmt
-uvx ruff@0.17.6 format probes
-uvx ruff@0.17.6 check --fix probes
 npx --yes markdownlint-cli2@0.24.2 --fix <file>
 ```
 
@@ -84,7 +74,7 @@ Every pull request runs these jobs. A push to `main` does not run them again:
 the pull request held the same tree. To run them on `main` by hand, use
 `gh workflow run test.yml`.
 
-- `check`: `scripts/check` and the tests of the probes, on Ubuntu.
+- `check`: `scripts/check`, on Ubuntu.
 - `rust`: on Ubuntu, `cargo deny check` and a release build.
 - `rust-test (ubuntu-latest, …)` and `rust-test (macos-latest, …)`:
   `cargo test --locked` for two of the three targets that releases ship,
@@ -158,15 +148,3 @@ again.
 A published release is not replaced: the repository's setting for immutable
 releases, which must be on before publishing, keeps its tag and archives as they
 are. Fix it with a new version.
-
-## Probes
-
-The tests check the tool against payloads shaped like what the agents sent. The
-probes in `probes/` start real agent sessions to check that the agents still
-send such payloads and load what the tool sets up. They spend those agents'
-usage, and some change state outside their throwaway repositories, such as your
-Codex configuration: read [Running the probes](docs/design.md#running-the-probes)
-before running one. When an agent's version changes,
-`python3 probes/compare.py status --baseline <file>` lists the scenarios to run
-again; the baseline file it reads is kept by the maintainer, outside the
-checkout.
