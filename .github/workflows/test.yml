@@ -15,10 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
-        with:
-          # no lock file to key the cache on, and little to download
-          enable-cache: false
       # for markdownlint-cli2, which scripts/check runs through npx
       - uses: actions/setup-node@v7
         with:
@@ -26,8 +22,6 @@ jobs:
       # the toolchain rust-toolchain.toml pins, with rustfmt and clippy
       - run: rustup toolchain install
       - run: scripts/check
-      # Python 3.14 or later, which the runner's image may not have
-      - run: uv run --no-project --python 3.14 python -m unittest discover -b -s probes
 
   rust:
     runs-on: ubuntu-latest

@@ -4,11 +4,6 @@
 # `.git/info/exclude`, where the connection files such as `GEMINI.md` are
 # hidden. Run it through scripts/check: given no files, markdownlint-cli2
 # checks nothing and still succeeds. The version is pinned in scripts/check.
-ignores:
-  # Probe inputs. Their size and wording are part of what the probes compare
-  # with earlier runs, so they are not reformatted to suit a linter.
-  - "probes/synthetic-config*.md"
-
 config:
   MD013:
     line_length: 80

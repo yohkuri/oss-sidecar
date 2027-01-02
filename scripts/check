@@ -1,17 +1,13 @@
 #!/bin/sh
 # The checks CI runs: format and lint of the Rust code, with the toolchain that
-# rust-toolchain.toml pins; format, lint and types of the probes' Python, with
-# ruff and ty run through uvx; and the Markdown, with markdownlint-cli2 run
-# through npx, which needs Node. The versions of those three are pinned below.
+# rust-toolchain.toml pins; and the Markdown, with markdownlint-cli2 run through
+# npx, which needs Node. Its version is pinned below.
 # They only report: CONTRIBUTING.md has the commands that fix what can be fixed.
 # With --staged, they check what the index holds rather than the working tree,
-# so that a pre-commit hook checks what the commit gets. The versions pinned
-# below are the exception: they are those of the copy of this script being run,
-# and ruff's has to be the one that probes/ruff.toml in the index requires.
+# so that a pre-commit hook checks what the commit gets. The version pinned
+# below is the exception: it is that of the copy of this script being run.
 set -e
 CDPATH= cd -- "$(dirname -- "$0")/.."
-# ty would look for modules in both, before probes/ in the second
-unset VIRTUAL_ENV PYTHONPATH
 # each would have the pattern for Markdown below match less, or nothing
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS
 tmp=$(mktemp -d)
@@ -38,13 +34,6 @@ case $# in
 esac
 cargo fmt --check
 cargo clippy --quiet --locked --all-targets -- -D warnings
-# from probes/, whose ruff.toml and ty.toml then hold for the whole run
-(
-    cd probes
-    uvx ruff@0.17.6 format --check
-    uvx ruff@0.17.6 check
-    uvx ty@1.2.0 check
-)
 # npx installs this exact version, which pins the markdownlint it runs. The
 # names go in as they are, so a name that markdownlint-cli2 would read as a
 # glob, or the shell npx goes through would expand, is refused rather than
